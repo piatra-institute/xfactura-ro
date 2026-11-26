@@ -1,4 +1,4 @@
-import { and, eq, gte, like, lt, max, or, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
+import { and, eq, gte, like, lt, max, ne, or, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import { canonical } from 'xfactura-core/hash';
 import type { Effect } from 'xfactura-core/kernel';
 import type { Transaction } from '../db/database';
@@ -6,6 +6,7 @@ import {
   entries,
   lines,
   openItems,
+  proposals,
   scheduleRows,
   stockLayers,
   stockMoves,
@@ -45,6 +46,41 @@ const standsText = (entry: string) => `not exists (select 1 from acc_proposals s
     join acc_entries ste on ste.company_id = stv.company_id and ste.proposal_id = stv.id
     where stv.company_id = ${entry}.company_id and stv.subject_key = 'reverse:' || ${entry}.id)`;
 export const entryStands = (entry: string) => sql.raw(standsText(entry));
+
+export async function standingOpening(tx: Transaction, companyId: string, subject: string) {
+  const [entry] = await tx
+    .select({
+      id: entries.id,
+      date: entries.date,
+      seq: entries.seq,
+      version: entries.version,
+      proposalId: proposals.id,
+    })
+    .from(proposals)
+    .innerJoin(
+      entries,
+      and(eq(entries.companyId, proposals.companyId), eq(entries.proposalId, proposals.id)),
+    )
+    .where(
+      and(
+        eq(proposals.companyId, companyId),
+        eq(proposals.subjectKey, subject),
+        eq(entries.journalCode, 'DESCHIDERE'),
+        entryStands('"acc_entries"'),
+      ),
+    )
+    .limit(1);
+  return entry;
+}
+
+export async function hasOrdinaryEntries(tx: Transaction, companyId: string) {
+  const [entry] = await tx
+    .select({ id: entries.id })
+    .from(entries)
+    .where(and(eq(entries.companyId, companyId), ne(entries.journalCode, 'DESCHIDERE')))
+    .limit(1);
+  return !!entry;
+}
 
 /**
  * Whether the proposal `proposal` (a table alias or the quoted name of `acc_proposals`) holds its

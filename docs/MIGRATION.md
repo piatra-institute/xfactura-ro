@@ -15,6 +15,7 @@ For a 1 July 2026 handover, preserve the approved 1 January opening position and
 | Identity, policy and authority | CUI/entity, chart/mappings, dated fiscal and VAT regimes, reporting periods, materiality/accrual/correction policies, accountant/administrator and filing authority. |
 | Current-year history | Approved year-opening position, journals/trial balances through cutover, subledgers, adjustments/reversals, settlements, source evidence, closed snapshots and tax-position revisions. |
 | Open items | Itemized AP/AR, advances/unallocated amounts, 408/418 accruals, prepaid/deferred items, bank balances/timing items, equity/loans and tax-payable balances. |
+| Fixed assets | Outgoing asset cards and acquisition and commissioning evidence, gross values and accumulated depreciation reconciled per account, and remaining accounting lives. The fiscal register separately proves the fiscal bases, prior deductions and remaining fiscal values. |
 | Fiscal history | D100/D101 positions and payments, losses by vintage, credit use, fiscal asset bases where relevant, prior declarations/receipts and pending corrections. |
 | Source archive | Original exports, XML/responses, statements, register/inventory/annual evidence, hashes and retrieval paths. |
 | Responsibility | Each pending/due/future obligation, covered period, preparer, reviewer, authorized submitter, deadline and acceptance/handback procedure. |
@@ -31,6 +32,7 @@ sum(B_a(H)) = 0
 AR control = itemized outstanding receivables
 AP control = itemized outstanding payables
 Bank GL = bank statement + individually evidenced timing adjustments
+Fixed-asset gross and accumulated depreciation accounts = the corresponding totals of the outgoing asset register
 Loss remaining = reviewed opening + approved revisions - utilization - expiry
 ```
 
@@ -55,6 +57,8 @@ Stage imports and run reconciliations without changing official prior books. Act
 If first-half journals/tax history are missing, either establish an explicit partition of old-system responsibility with proven annual continuity and qualified approval, or refuse replacement eligibility. A partition is a limited claim, not full xFactura replacement. Never synthesize a fictional historical ledger to make totals match.
 
 Opening balances/XML/bank extracts cannot independently recover old account/period choices, uninvoiced services, transactions outside e-Factura, settlement intent, deductibility, accruals, asset bases, tax-loss vintages, prior professional judgments or filer authority. Record every such gap and its resolution path.
+
+At the start of the books' first financial year, `assets.takeover` can itemize the opening 28x balances from the evidenced outgoing asset register, after the opening trial balance and cards are recorded and before ordinary postings. Reconcile both gross cost and accumulated depreciation to the opening trial balance. The approver checks the depreciation start convention, rounding and the remaining life of any revalued asset, and confirms the separate fiscal reconciliation. See the [accounting behavior](ACCOUNTING_ENGINE.md#assetsdepreciate-a-months-depreciation).
 
 The existing public invoicer remains available. Browser invoices become source records, not proof of acceptance/payment/posting. Do not merge unrelated companies into one ledger or consume legacy AI entitlements to complete an accounting migration. Retain the original browser export and data until the user removes them explicitly.
 

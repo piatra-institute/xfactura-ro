@@ -21,7 +21,7 @@ import {
 import { divRound, formatMoney, LEDGER_CURRENCY, parseMoney } from '../../money';
 import { questionIssue } from '../../questions/kinds';
 import { daysBetween, isLocalDate, type LocalDate } from '../../time';
-import { straightLine } from '../treatments/assets';
+import { depreciationAt } from '../treatments/assets';
 import { inventoryDocumentKind, inventoryListSchema, type InventoryList } from './documents';
 import { compareInventory, type BookCash } from './inventory';
 import {
@@ -581,15 +581,7 @@ function bookAsset(loaded: Loaded, asset: AssetState, date: LocalDate) {
   };
 }
 
-const monthIndex = (date: string) => Number(date.slice(0, 4)) * 12 + Number(date.slice(5, 7)) - 1;
-/** Straight-line depreciation due by the end of `date`'s month (OMFP nr. 1.802/2014 pct. 238):
- * from the month after commissioning. */
-export function depreciationAt(
-  asset: Pick<AssetState, 'value' | 'lifeMonths' | 'commissionedOn'>,
-  date: LocalDate,
-) {
-  return straightLine(asset, monthIndex(date) - monthIndex(asset.commissionedOn));
-}
+export { depreciationAt };
 
 // ---------------------------------------------------------------------------------------------
 // The impairment of receivables (491)

@@ -1549,6 +1549,24 @@ const openingEntry = () =>
     { journalCode: 'DESCHIDERE', date: '2026-01-01' as LocalDate, description: 'Deschidere' },
   );
 
+/** Writes the approved takeover straight to the database, past the treatment's opening checks. */
+const bookAssetTakeover = (world: World) =>
+  book(
+    world,
+    effect(
+      [
+        { account: '2814', side: 'D', bani: 140000n },
+        { account: '2814', side: 'C', bani: 140000n, analytics: { item: randomUUID() } },
+      ],
+      {
+        journalCode: 'DESCHIDERE',
+        date: day('2026-01-01'),
+        description: 'Preluarea mijloacelor fixe',
+      },
+    ),
+    { treatmentId: 'assets.takeover', subjectKey: 'opening:2026-01-01:assets' },
+  );
+
 async function lockYear(world: World) {
   const id = randomUUID();
   const decidedEpoch = await epoch(world, world.reviewer);
@@ -2299,6 +2317,15 @@ const attacks: Attack[] = [
     run: async (world) => {
       await addYear(world, '2025-01-01', '2025-12-31');
       return book(world, openingEntry());
+    },
+  },
+  {
+    trigger: entry,
+    code: 'opening_first_year',
+    name: 'a fixed-asset takeover in a year whose previous year the books keep',
+    run: async (world) => {
+      await addYear(world, '2025-01-01', '2025-12-31');
+      return bookAssetTakeover(world);
     },
   },
   {
@@ -3907,6 +3934,15 @@ const attacks: Attack[] = [
     name: 'a financial year before the opening entry of the first',
     run: async (world) => {
       await book(world, openingEntry());
+      return addYear(world, '2025-01-01', '2025-12-31');
+    },
+  },
+  {
+    trigger: 'inv_fiscal_year_overlap',
+    code: 'year_before_opening',
+    name: 'a financial year before a standing fixed-asset takeover',
+    run: async (world) => {
+      await bookAssetTakeover(world);
       return addYear(world, '2025-01-01', '2025-12-31');
     },
   },

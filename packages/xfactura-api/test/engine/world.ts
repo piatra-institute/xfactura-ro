@@ -39,6 +39,7 @@ const chart: [code: string, controlKind: string | null, postable?: boolean][] = 
   ['4426', 'tax'],
   ['4427', 'tax'],
   ['4423', 'tax'],
+  ['2814', null],
   // The stock register's: goods and their expense.
   ['371', null],
   ['607', null],
@@ -213,6 +214,7 @@ export async function propose(
   value: Effect,
   options: {
     proposalId?: string;
+    treatmentId?: string;
     subjectKey?: string;
     version?: number;
     blocking?: boolean;
@@ -235,7 +237,7 @@ export async function propose(
       await tx.insert(proposals).values({
         id: proposalId,
         companyId: world.company,
-        treatmentId: 'test.treatment',
+        treatmentId: options.treatmentId ?? 'test.treatment',
         subjectKey: options.subjectKey ?? proposalId,
         createdBy: world.owner,
       });

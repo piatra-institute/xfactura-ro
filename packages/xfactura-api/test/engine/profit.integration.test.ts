@@ -152,6 +152,103 @@ describe('the module is agent-ready', () => {
 });
 
 describe('profit tax (P1)', () => {
+  test('deducts fiscal depreciation from the original commissioning of a taken-over asset', async () => {
+    const { s, anaf, note, post, acks, answerIssue } = await company({
+      'entity.form': [['srl', '2020-01-01']],
+      'vat.status': [['non_vat', '2020-01-01']],
+      income_tax: [['profit', '2026-01-01']],
+      'profit.system': [['quarterly', '2026-01-01']],
+    });
+    await s.book(
+      'ledger.general',
+      journal(
+        (await s.evidence('balanta-deschidere.pdf')).id,
+        [
+          { account: '214', side: 'D', amount: '3600.00' },
+          { account: '2814', side: 'C', amount: '1200.00' },
+          { account: '1012', side: 'C', amount: '2400.00' },
+        ],
+        { date: '2026-01-01', purpose: 'opening' },
+      ),
+    );
+    const { id: assetId } = await s.invoke<{ id: string }>(s.owner, 'assets.register', {
+      number: 'MF-PRELUAT',
+      name: 'Echipament',
+      catalogCode: '2.2.9',
+      account: '214',
+      depreciationAccount: '2814',
+      value: '3600.00',
+      lifeMonths: 36,
+      fiscalLifeMonths: 36,
+      commissionedOn: '2024-10-15',
+      evidenceId: (await s.evidence('pv-punere-in-functiune.pdf')).id,
+    });
+    const takeoverInput = {
+      date: '2026-01-01',
+      evidenceId: (await s.evidence('registru-mijloace-fixe.pdf')).id,
+      assets: [{ assetId, depreciated: '1200.00', remainingMonths: 22 }],
+    };
+    let takeover = await s.propose('assets.takeover', takeoverInput);
+    expect(takeover.effect).toBeNull();
+    expect(takeover.issues).toMatchObject([
+      {
+        code: 'ASSET_FISCAL',
+        severity: 'block',
+        message: expect.stringContaining('assets.recordFiscal'),
+      },
+    ]);
+    const recordBasis = async (method: string) =>
+      s.invoke(s.owner, 'assets.recordFiscal', {
+        assetId,
+        method,
+        value: '6000.00',
+        m1: false,
+        evidenceId: (await s.evidence('fisa-fiscala.pdf')).id,
+      });
+    await recordBasis('linear');
+    takeover = await s.revise('assets.takeover', takeover, takeoverInput);
+    const acknowledged = await s.approve(takeover, s.reviewer, acks(takeover));
+    await recordBasis('degressive');
+    expect((await s.refused(s.post(acknowledged)))?.code).toBe('STALE');
+    takeover = await s.revise('assets.takeover', acknowledged, takeoverInput);
+    expect(takeover.issues).toContainEqual(
+      expect.objectContaining({
+        code: 'ASSET_TAKEOVER_FISCAL',
+        severity: 'ack',
+        details: {
+          assets: [
+            {
+              assetId,
+              number: 'MF-PRELUAT',
+              basis: { value: '6000.00', method: 'degressive', lifeMonths: 36 },
+              fiscalDepreciation: '3250.00',
+            },
+          ],
+        },
+      }),
+    );
+    await post(takeover);
+
+    await note('2026-01-20', '704', '10000.00');
+    for (let month = 1; month <= 12; month++)
+      await s.book('assets.depreciate', { month: `2026-${String(month).padStart(2, '0')}` });
+    const input = { period: '2026', date: '2026-12-31', authorityId: anaf.id };
+    let tax = await s.propose('tax.profit', input);
+    const losses = await answerIssue(tax, 'PROFIT_LOSSES', {
+      vintages: [],
+      evidenceIds: [(await s.evidence('d101-2025.pdf')).id],
+    });
+    tax = await s.invoke<ProposalView>(s.owner, 'tax.profit.revise', {
+      proposalId: tax.id,
+      version: tax.version,
+      input,
+      basis: { answers: [losses] },
+    });
+    // Book depreciation is added back. The fiscal line is in years two and three of the basis.
+    expect(rowsOf(tax, 'P28', 'P11', 'P40')).toEqual(['1309', '1500', '8500']);
+    expect((await post(tax)).status).toBe('posted');
+  });
+
   test('a year under the quarterly system: questions, fiscal depreciation, D100 and D101', async () => {
     const { s, anaf, note, post, answerIssue, prepare } = await company({
       'entity.form': [['srl', '2020-01-01']],

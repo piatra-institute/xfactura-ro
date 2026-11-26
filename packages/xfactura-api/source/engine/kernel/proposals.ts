@@ -61,7 +61,13 @@ import {
   segregationOn,
   type Segregation,
 } from './controls';
-import { documentBookingRows, holdsSubject, writeEntry } from './ledger';
+import {
+  documentBookingRows,
+  hasOrdinaryEntries,
+  holdsSubject,
+  standingOpening,
+  writeEntry,
+} from './ledger';
 import { closedMonths } from './periods';
 import { loadAccounts, loadState, mergeStates } from './state';
 import { auditHead } from './events';
@@ -600,6 +606,33 @@ export class Proposals {
       const issue = await this.openingIssue(tx, companyId, subject.slice('document:'.length));
       if (issue) issues.push(issue);
     }
+    if (treatment.id === 'ledger.reverse') {
+      const entry = loaded.entries.get(subject.slice('reverse:'.length));
+      if (entry?.journalCode === 'DESCHIDERE' && !entry.reverses) {
+        const takeover = await standingOpening(tx, companyId, `opening:${entry.date}:assets`);
+        if (takeover && (await hasOrdinaryEntries(tx, companyId)))
+          issues.push(
+            block(
+              'ASSET_TAKEOVER_LATE',
+              'Preluarea mijloacelor fixe se poate storna doar înainte de prima înregistrare curentă. Reconstituiți registrele de la deschidere, cu toate fișele incluse în preluare.',
+            ),
+          );
+        else if (takeover && takeover.id !== entry.id)
+          issues.push(
+            block(
+              'ASSET_TAKEOVER_DEPENDENCY',
+              'Stornați întâi preluarea mijloacelor fixe din această balanță.',
+            ),
+          );
+        else if (takeover && (input as { date: string }).date !== entry.date)
+          issues.push(
+            block(
+              'ASSET_TAKEOVER_REVERSAL_DATE',
+              'Stornați preluarea mijloacelor fixe la data deschiderii.',
+            ),
+          );
+      }
+    }
     try {
       const evaluation = treatment.evaluate(input, loaded, rules);
       issues.push(...evaluation.issues);
@@ -742,14 +775,20 @@ export class Proposals {
         'Propunerea s-a schimbat. Reîncărcați datele.',
         409,
       );
-    } else if (existing)
-      requireCondition(
-        latest?.input === canonical(input),
-        'SUBJECT_EXISTS',
-        'Există deja o propunere pentru acest obiect. Revizuiți propunerea existentă.',
-        409,
-        { proposalId: existing.id, version: latest?.version ?? 0 },
-      );
+    } else if (existing && latest?.input !== canonical(input)) {
+      let message = 'Există deja o propunere pentru acest obiect. Revizuiți propunerea existentă.';
+      if (
+        treatment.id === 'assets.takeover' &&
+        (await standingOpening(tx, actor.companyId, subjectKey))
+      )
+        message = (await hasOrdinaryEntries(tx, actor.companyId))
+          ? 'Preluarea este închisă. Reconstituiți registrele de la deschidere, cu toate fișele preluate înainte de prima înregistrare curentă.'
+          : 'Stornați preluarea la data deschiderii și refaceți-o cu toate fișele înainte de prima înregistrare curentă.';
+      throw new DomainError('SUBJECT_EXISTS', message, 409, {
+        proposalId: existing.id,
+        version: latest?.version ?? 0,
+      });
+    }
     return { declared, subjectKey, pay, existing, latest };
   }
 

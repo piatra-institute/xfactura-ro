@@ -476,7 +476,10 @@ export const reversal: Treatment<ReversalInput> = {
     const effect: Effect = {
       schema: moves.length ? 'effect@2' : 'effect@1',
       date: input.date,
-      journalClass: moves.length && entry.journalClass === 'memo' ? 'memo' : 'general',
+      journalClass:
+        entry.journalClass === 'memo' && (moves.length || entry.journalCode === 'DESCHIDERE')
+          ? 'memo'
+          : 'general',
       journalCode: entry.journalCode,
       description: `Stornare nota ${entry.number}: ${input.reason}`,
       lines,

@@ -6,6 +6,7 @@ import {
   gte,
   inArray,
   isNotNull,
+  isNull,
   like,
   lte,
   ne,
@@ -61,7 +62,13 @@ import {
 } from 'xfactura-core/kernel';
 import type { LocalDate } from 'xfactura-core/time';
 import type { Transaction } from '../db/database';
-import { documentBookingRows, entryStands, linesUnder } from './ledger';
+import {
+  documentBookingRows,
+  entryStands,
+  hasOrdinaryEntries,
+  linesUnder,
+  standingOpening,
+} from './ledger';
 import { rootOf } from './sources';
 import {
   assetEvents,
@@ -1323,7 +1330,51 @@ export async function loadState(tx: Transaction, companyId: string, plan: ReadPl
     readSet.push({ kind: 'itemLines', id: key, version: `${mark!.count}/${mark!.last}` });
   }
 
+  let assetOpening: Loaded['assetOpening'];
+  if (plan.assetOpening) {
+    const { date: cutover } = plan.assetOpening;
+    const opening = await standingOpening(tx, companyId, `opening:${cutover}`);
+    const balances = await tx
+      .select({
+        account: lines.account,
+        bani: sql<bigint>`sum((${sign}) * ${lines.bani})`.mapWith(BigInt),
+      })
+      .from(lines)
+      .innerJoin(
+        entries,
+        and(eq(entries.companyId, lines.companyId), eq(entries.id, lines.entryId)),
+      )
+      .where(
+        or(
+          and(linesUnder(companyId, ['28']), isNull(lines.item)),
+          and(linesUnder(companyId, ['21']), lte(entries.date, cutover)),
+        ),
+      )
+      .groupBy(lines.account)
+      .orderBy(asc(lines.account));
+    assetOpening = {
+      entryId: opening?.id ?? null,
+      hasOrdinaryEntries: await hasOrdinaryEntries(tx, companyId),
+      untaggedDepreciation: new Map(
+        balances
+          .filter((row) => row.account.startsWith('28'))
+          .map((row) => [row.account, -row.bani]),
+      ),
+      costBalances: new Map(
+        balances
+          .filter((row) => row.account.startsWith('21'))
+          .map((row) => [row.account, row.bani]),
+      ),
+    };
+    readSet.push({
+      kind: 'assetOpening',
+      id: cutover,
+      version: hashOf([assetOpening.entryId, assetOpening.hasOrdinaryEntries, balances]),
+    });
+  }
+
   const assetMap = new Map<string, AssetState>();
+  let assetTakeoverDate: LocalDate | undefined;
   if (plan.assets) {
     const cards = await tx
       .select()
@@ -1355,6 +1406,43 @@ export async function loadState(tx: Transaction, companyId: string, plan: ReadPl
       )
       .where(and(linesUnder(companyId, ['28']), isNotNull(lines.item)))
       .groupBy(lines.item, lines.account);
+    const firstYear = years.find((year) => year.kind === 'financial');
+    const takeover =
+      firstYear && cards.length
+        ? await standingOpening(tx, companyId, `opening:${firstYear.from}:assets`)
+        : undefined;
+    const anchors = new Map<string, { account: string | null; bani: bigint }>();
+    if (takeover) {
+      assetTakeoverDate = date(takeover.date);
+      for (const row of await tx
+        .select({ item: lines.item, account: lines.account, bani: lines.bani })
+        .from(lines)
+        .where(
+          and(
+            linesUnder(companyId, ['28']),
+            eq(lines.entryId, takeover.id),
+            eq(lines.side, 'C'),
+            isNotNull(lines.item),
+          ),
+        ))
+        anchors.set(row.item!, { account: row.account, bani: row.bani });
+      // Zero lines cannot be posted. The approved effect records these cards without a line.
+      const [version] = await tx
+        .select({
+          ids: sql<string>`json_extract(${proposalVersions.effect}, '$.explanation.details.zeroDepreciationAssets')`,
+        })
+        .from(proposalVersions)
+        .where(
+          and(
+            eq(proposalVersions.companyId, companyId),
+            eq(proposalVersions.proposalId, takeover.proposalId),
+            eq(proposalVersions.version, takeover.version),
+          ),
+        );
+      for (const id of JSON.parse(version?.ids ?? '[]') as string[])
+        anchors.set(id, { account: null, bani: 0n });
+      readSet.push({ kind: 'entry', id: takeover.id, version: String(takeover.seq) });
+    }
     // Each asset's latest fiscal basis (art. 28): a new version changes what the tax deducts.
     const bases = new Map<string, typeof assetFiscal.$inferSelect>();
     for (const row of await tx
@@ -1372,6 +1460,7 @@ export async function loadState(tx: Transaction, companyId: string, plan: ReadPl
       marks += row?.count ?? 0;
       last = Math.max(last, row?.last ?? 0);
       const basis = bases.get(card.id);
+      const anchor = anchors.get(card.id);
       assetMap.set(card.id, {
         id: card.id,
         number: card.number,
@@ -1385,6 +1474,11 @@ export async function loadState(tx: Transaction, companyId: string, plan: ReadPl
         commissionedOn: card.commissionedOn as LocalDate,
         disposedOn: (disposals.get(card.id) as LocalDate | undefined) ?? null,
         depreciated: row?.bani ?? 0n,
+        ...(takeover &&
+        anchor &&
+        (anchor.account === null || anchor.account === card.depreciationAccount)
+          ? { takeover: { date: date(takeover.date), depreciated: anchor.bani } }
+          : {}),
         fiscal: basis
           ? {
               version: basis.version,
@@ -1524,6 +1618,8 @@ export async function loadState(tx: Transaction, companyId: string, plan: ReadPl
     turnover,
     itemLines: itemLineMap,
     assets: assetMap,
+    ...(assetTakeoverDate ? { assetTakeoverDate } : {}),
+    ...(assetOpening ? { assetOpening } : {}),
     profitPostings,
     partyStatus: statusMap,
     // A basis's answers, never a plan's: the proposal adds them (`basisAnswers`).
@@ -1575,6 +1671,12 @@ export function mergeStates(
     turnover: merge(first.loaded.turnover, second.loaded.turnover),
     itemLines: merge(first.loaded.itemLines, second.loaded.itemLines),
     assets: merge(first.loaded.assets, second.loaded.assets),
+    ...((first.loaded.assetTakeoverDate ?? second.loaded.assetTakeoverDate)
+      ? { assetTakeoverDate: first.loaded.assetTakeoverDate ?? second.loaded.assetTakeoverDate }
+      : {}),
+    ...((first.loaded.assetOpening ?? second.loaded.assetOpening)
+      ? { assetOpening: first.loaded.assetOpening ?? second.loaded.assetOpening }
+      : {}),
     profitPostings: first.loaded.profitPostings.length
       ? first.loaded.profitPostings
       : second.loaded.profitPostings,

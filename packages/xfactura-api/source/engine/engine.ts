@@ -45,7 +45,11 @@ import {
 } from 'xfactura-core/ro/schemes';
 import { payrollRecognition } from 'xfactura-core/ro/treatments/payroll';
 import { microTax } from 'xfactura-core/ro/treatments/micro-tax';
-import { assetDepreciation, assetDerecognition } from 'xfactura-core/ro/treatments/assets';
+import {
+  assetDepreciation,
+  assetDerecognition,
+  assetTakeover,
+} from 'xfactura-core/ro/treatments/assets';
 import { legalReserve, resultClosing, resultTransfer } from 'xfactura-core/ro/treatments/year-end';
 import { deferral, deferralRelease } from 'xfactura-core/ro/treatments/deferrals';
 import { accrual, accrualSettlement } from 'xfactura-core/ro/treatments/accruals';
@@ -752,6 +756,7 @@ export class Engine {
       nonresidentWithholding,
       assetDepreciation,
       assetDerecognition,
+      assetTakeover,
       resultClosing,
       legalReserve,
       resultTransfer,

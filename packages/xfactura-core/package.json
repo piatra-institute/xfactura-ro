@@ -59,6 +59,7 @@
     "./ro/withholding/agent": "./src/ro/withholding/agent.ts",
     "./ro/treatments/withholding": "./src/ro/treatments/withholding.ts",
     "./ro/treatments/assets": "./src/ro/treatments/assets.ts",
+    "./ro/assets/agent": "./src/ro/assets/agent.ts",
     "./ro/etva": "./src/ro/etva.ts",
     "./ro/declarations/d205": "./src/ro/declarations/d205.ts",
     "./ro/declarations/d207": "./src/ro/declarations/d207.ts",

@@ -67,6 +67,7 @@ async function company(
   vatPeriod: 'monthly' | 'quarterly' | null,
   validator?: DeclarationValidator,
   status: 'normal_vat' | 'non_vat' = 'normal_vat',
+  openingAssets: Parameters<typeof journal>[1] = [],
 ) {
   const s = await scenario({ cui, ...(validator ? { declarationValidator: validator } : {}) });
   open.push(s);
@@ -101,6 +102,7 @@ async function company(
       [
         { account: '5121', side: 'D', amount: '20000.00' },
         { account: '1012', side: 'C', amount: '20000.00' },
+        ...openingAssets,
       ],
       { date: '2026-01-01', purpose: 'opening' },
     ),
@@ -1218,6 +1220,69 @@ describe('D406 for a finance lease and the annual assets file', () => {
         prepared.steps.at(-1)?.actor,
         prepared.steps.at(-1)?.detail ?? null,
       ]).toEqual(['validated_official', saftKitId, null]);
+    },
+    120_000,
+  );
+
+  official(
+    "the annual file reports a taken-over asset as opening balances and passes ANAF's SAF-T validator",
+    async () => {
+      const { s, prepare } = await company('monthly', kits(), 'normal_vat', [
+        { account: '214', side: 'D', amount: '3600.00' },
+        { account: '2814', side: 'C', amount: '1400.00' },
+        { account: '1012', side: 'C', amount: '2200.00' },
+      ]);
+      const { id: assetId } = await s.invoke<{ id: string }>(s.owner, 'assets.register', {
+        number: 'MF-PRELUAT',
+        name: 'Echipament',
+        catalogCode: '2.2.9',
+        account: '214',
+        depreciationAccount: '2814',
+        value: '3600.00',
+        lifeMonths: 36,
+        fiscalLifeMonths: 36,
+        commissionedOn: '2024-10-15',
+        evidenceId: (await s.evidence('pv-punere-in-functiune.pdf')).id,
+      });
+      const takeover = await s.propose('assets.takeover', {
+        date: '2026-01-01',
+        evidenceId: (await s.evidence('registru-mijloace-fixe.pdf')).id,
+        assets: [{ assetId, depreciated: '1400.00', remainingMonths: 22 }],
+      });
+      await s.post(await s.approve(takeover, s.reviewer, ['ASSET_TAKEOVER_FISCAL']));
+      for (let month = 1; month <= 12; month++)
+        await s.book('assets.depreciate', { month: `2026-${String(month).padStart(2, '0')}` });
+
+      const prepared = await prepare('2026', { contact });
+      expect(prepared.state).toBe('validated_official');
+      expect(prepared.steps.at(-1)).toMatchObject({ actor: saftKitId, detail: null });
+      const file = await fileOf(s, prepared);
+      expect(
+        children(file, 'Account').map((account) => [
+          value(account, 'AccountID'),
+          balance(account, 'Opening'),
+          balance(account, 'Closing'),
+        ]),
+      ).toEqual([
+        ['214', 360000n, 360000n],
+        ['2814', -140000n, -260000n],
+      ]);
+      const [asset] = children(file, 'Asset');
+      const [valuation] = children(asset!, 'Valuation');
+      expect(
+        [
+          'AssetAddition',
+          'BookValueBegin',
+          'BookValueEnd',
+          'DepreciationForPeriod',
+          'AccumulatedDepreciation',
+        ].map((field) => value(valuation!, field)),
+      ).toEqual(['0.00', '2200.00', '1000.00', '-1200.00', '-2600.00']);
+      const movements = children(file, 'AssetTransaction');
+      expect(movements).toHaveLength(12);
+      expect(movements.every((movement) => value(movement, 'AssetTransactionType') === '30')).toBe(
+        true,
+      );
     },
     120_000,
   );

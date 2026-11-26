@@ -50,6 +50,8 @@ export interface ReadPlan {
   /** Every fixed asset in the register, with the depreciation booked for it and its latest
    * fiscal basis. */
   assets?: boolean;
+  /** The ledger opening, ordinary postings, current untagged 28x and cutover 21x balances. */
+  assetOpening?: { date: LocalDate };
   /** The postings that stand of the profit tax (`tax.profit`) and of prior-year corrections
    * (`correction.priorYear`), with the position each effect recorded: earlier quarters' tax, the
    * years' loss vintages. */
@@ -292,6 +294,8 @@ export interface AssetState {
   disposedOn: LocalDate | null;
   /** Depreciation booked on its depreciation account (lines carrying the asset as their item). */
   depreciated: bigint;
+  /** Accumulated book depreciation at the end of the day before the books opened. */
+  takeover?: { date: LocalDate; depreciated: bigint };
   /** Its latest fiscal basis, or null while none is recorded. */
   fiscal: AssetFiscalBasis | null;
 }
@@ -388,6 +392,7 @@ export interface ReadSetEntry {
     | 'turnover'
     | 'itemLines'
     | 'assets'
+    | 'assetOpening'
     | 'profitPostings'
     | 'partyStatus'
     /** Where a document read comes from: its authority, its group and whether it was
@@ -642,6 +647,13 @@ export interface Loaded {
   /** By `itemLinesKey(query)`: each item, account and open item with tagged lines. */
   itemLines: ReadonlyMap<string, readonly ItemLines[]>;
   assets: ReadonlyMap<string, AssetState>;
+  assetTakeoverDate?: LocalDate;
+  assetOpening?: {
+    entryId: string | null;
+    hasOrdinaryEntries: boolean;
+    untaggedDepreciation: ReadonlyMap<string, bigint>;
+    costBalances: ReadonlyMap<string, bigint>;
+  };
   /** In posting order. */
   profitPostings: readonly ProfitPosting[];
   /** By `partyStatusKey`: only the statuses a snapshot exists for. */

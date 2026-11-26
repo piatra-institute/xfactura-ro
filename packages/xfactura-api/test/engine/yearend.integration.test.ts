@@ -254,6 +254,80 @@ async function inventoryList(
 const review = (s: Scenario) =>
   s.invoke<Review>(s.owner, 'yearend.review', { financialYearId: s.year.id });
 
+test('year-end inventory values and impairment use the takeover depreciation anchor', async () => {
+  const s = await scenario({ clock: at('2027-02-20') });
+  open.push(s);
+  await s.book(
+    'ledger.general',
+    journal(
+      (await s.evidence('balanta-deschidere.pdf')).id,
+      [
+        { account: '214', side: 'D', amount: '3600.00' },
+        { account: '2814', side: 'C', amount: '800.00' },
+        { account: '1012', side: 'C', amount: '2800.00' },
+      ],
+      { date: '2026-01-01', purpose: 'opening' },
+    ),
+  );
+  const { id: assetId } = await s.invoke<{ id: string }>(s.owner, 'assets.register', {
+    number: 'MF-PRELUAT',
+    name: 'Echipament',
+    catalogCode: '2.2.9',
+    account: '214',
+    depreciationAccount: '2814',
+    value: '3600.00',
+    lifeMonths: 36,
+    fiscalLifeMonths: 36,
+    commissionedOn: '2024-12-15',
+    evidenceId: (await s.evidence('pv-punere-in-functiune.pdf')).id,
+  });
+  const takeover = await s.propose('assets.takeover', {
+    date: '2026-01-01',
+    evidenceId: (await s.evidence('registru-mijloace-fixe.pdf')).id,
+    assets: [{ assetId, depreciated: '800.00', remainingMonths: 24 }],
+  });
+  await s.post(await s.approve(takeover, s.reviewer, ['ASSET_TAKEOVER_FISCAL']));
+  for (let month = 1; month <= 12; month++)
+    await s.book('assets.depreciate', { month: `2026-${String(month).padStart(2, '0')}` });
+  await inventoryList(
+    s,
+    async (filename, content, mediaType) =>
+      s.invoke<{ id: string }>(s.owner, 'evidence.record', {
+        filename,
+        mediaType,
+        base64: Buffer.from(content).toString('base64'),
+      }),
+    {
+      assets: [{ number: 'MF-PRELUAT', name: 'Echipament', found: true, value: '1300.00' }],
+    },
+  );
+  const compared = await s.invoke<{ differences: unknown[] }>(s.owner, 'inventory.compare', {
+    date: '2026-12-31',
+  });
+  const difference = expect.objectContaining({
+    kind: 'asset.impaired',
+    number: 'MF-PRELUAT',
+    net: '1400.00',
+    value: '1300.00',
+  });
+  expect(compared.differences).toEqual([difference]);
+  expect((await review(s)).items).toContainEqual(
+    expect.objectContaining({
+      check: 'inventory.differences',
+      severity: 'block',
+      details: expect.objectContaining({ differences: [difference] }),
+    }),
+  );
+  const impairment = await s.propose('impairment.assets', {
+    date: '2026-12-31',
+    evidenceId: (await s.evidence('decizie-administrator.pdf')).id,
+    assets: [
+      { assetId, value: '1300.00', evidenceId: (await s.evidence('test-depreciere.pdf')).id },
+    ],
+  });
+  expect(lines(impairment)).toEqual(['C 2914 100.00', 'D 6813 100.00']);
+});
+
 describe('the FY2026 close of a services SRL', () => {
   test('inventory, impairment, provisions, cut-off, the closing journal, the year lock and the 2027 opening', async () => {
     const { s, fact, file, customer, employee, laptop } = await company();
