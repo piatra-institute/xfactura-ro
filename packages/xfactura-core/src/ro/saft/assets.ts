@@ -64,6 +64,8 @@ export type D406AssetsAccount = {
   /** AccountID when the code has no numeric form. */
   id?: string;
   description: string;
+  /** StandardAccountID, for synthetics with several standard accounts (d406AmbiguousAccounts). */
+  standard?: string;
   /** Opening and closing balances, debit positive. */
   opening: string;
   closing: string;
@@ -240,6 +242,7 @@ export function checkD406Assets(model: D406Assets): D406Check[] {
 
   // Accounts.
   const accounts = new Map<string, D406AssetsAccount>();
+  const accountIds = new Map<string, string>();
   model.accounts.forEach((account, index) => {
     const path = `accounts.${index}`;
     if (accounts.has(account.code))
@@ -249,7 +252,7 @@ export function checkD406Assets(model: D406Assets): D406Check[] {
     amount(`${path}.opening`, account.opening, true);
     amount(`${path}.closing`, account.closing, true);
     const id = account.id ?? d406AccountId(account.code);
-    if (!d406AccountType(account.code) || !d406StandardAccount(account.code))
+    if (!d406AccountType(account.code) || !d406StandardAccount(account.code, account.standard))
       error(
         'D406_ACCOUNT',
         path,
@@ -265,6 +268,13 @@ export function checkD406Assets(model: D406Assets): D406Check[] {
         `${path}.id`,
         `Contul ${account.code} nu are un AccountID care să corespundă planului de conturi standard.`,
       );
+    else if (accountIds.has(id))
+      error(
+        'D406_ACCOUNT_ID',
+        `${path}.id`,
+        `Conturile ${accountIds.get(id)} și ${account.code} au același AccountID ${id}.`,
+      );
+    else accountIds.set(id, account.code);
   });
 
   // Assets.
@@ -515,7 +525,7 @@ export function writeD406Assets(model: D406Assets): string {
               null,
               leaf('AccountID', accountIds.get(account.code)),
               leaf('AccountDescription', account.description),
-              leaf('StandardAccountID', d406StandardAccount(account.code)),
+              leaf('StandardAccountID', d406StandardAccount(account.code, account.standard)),
               leaf('AccountType', type),
               balance('Opening', lei(account.opening), creditWhenZero),
               balance('Closing', lei(account.closing), creditWhenZero),

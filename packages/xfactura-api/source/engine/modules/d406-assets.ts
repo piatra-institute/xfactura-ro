@@ -2,11 +2,15 @@ import { and, asc, desc, eq, gte, inArray, like, lte, or, sql } from 'drizzle-or
 import { z } from 'zod';
 import type { Party } from 'xfactura-core/einvoice';
 import { hashOf } from 'xfactura-core/hash';
-import { profileAt, type ReadSetEntry } from 'xfactura-core/kernel';
+import { profileAt, type JsonValue, type ReadSetEntry } from 'xfactura-core/kernel';
 import { formatScaled } from 'xfactura-core/money';
 import { euVatPrefixes } from 'xfactura-core/ro/geo';
 import { isValidCui } from 'xfactura-core/ro/identifiers';
-import { d406AmbiguousAccounts, syntheticOf } from 'xfactura-core/ro/saft/accounts';
+import {
+  d406AmbiguousAccounts,
+  resolveD406StandardAccount,
+  syntheticOf,
+} from 'xfactura-core/ro/saft/accounts';
 import {
   checkD406Assets,
   writeD406Assets,
@@ -176,14 +180,16 @@ async function registerOf(tx: Transaction, companyId: string, period: string) {
     .from(lines)
     .innerJoin(entries, posted)
     .where(and(eq(lines.companyId, companyId), lte(entries.date, end)));
-  const names = new Map(
-    (
-      await tx
-        .select({ code: ledgerAccounts.code, name: ledgerAccounts.name })
-        .from(ledgerAccounts)
-        .where(and(eq(ledgerAccounts.companyId, companyId), like(ledgerAccounts.code, '2%')))
-    ).map((row) => [row.code, row.name]),
-  );
+  const accountRows = await tx
+    .select({
+      code: ledgerAccounts.code,
+      name: ledgerAccounts.name,
+      saftAccount: ledgerAccounts.saftAccount,
+    })
+    .from(ledgerAccounts)
+    .where(and(eq(ledgerAccounts.companyId, companyId), like(ledgerAccounts.code, '2%')));
+  const names = new Map(accountRows.map((row) => [row.code, row.name]));
+  const saftAccounts = new Map(accountRows.map((row) => [row.code, row.saftAccount]));
   // The purchase documents' partners and the lessors.
   const documentIds = cards.flatMap((card) => card.documentId ?? []);
   const documentRows = documentIds.length
@@ -252,6 +258,7 @@ async function registerOf(tx: Transaction, companyId: string, period: string) {
     disposals,
     ledger,
     names,
+    saftAccounts,
     documents: new Map(documentRows.map((row) => [row.id, row])),
     lessors,
     parties: new Map(partyRows.map((row) => [row.id, row])),
@@ -279,6 +286,7 @@ export async function prepareAssets(
   period: string,
   options: {
     contact?: { firstName: string; lastName: string; phone: string; email?: string };
+    accounts?: Record<string, string>;
     disposals?: z.infer<typeof disposalsOption>;
   },
   rules: RuleContext,
@@ -287,9 +295,9 @@ export async function prepareAssets(
   const books = await registerOf(tx, companyId, period);
   const { start, end, loaded, inputs } = books;
   const problems: DeclarationProblem[] = [];
-  const problem = (code: string, message: string) => {
+  const problem = (code: string, message: string, details?: JsonValue) => {
     if (!problems.some((item) => item.code === code && item.message === message))
-      problems.push({ code, message });
+      problems.push({ code, message, ...(details !== undefined ? { details } : {}) });
   };
   if (!books.year)
     problem('D406_YEAR', `Exercițiul financiar care se încheie în ${period} nu este înregistrat.`);
@@ -582,15 +590,37 @@ export async function prepareAssets(
         .map(([code]) => code),
     ]),
   ].sort();
-  for (const code of codes)
-    if (d406AmbiguousAccounts[syntheticOf(code)])
-      problem('D406_ACCOUNT_CHOICE', `Contul ${code} corespunde mai multor conturi standard ANAF.`);
-  const accounts = codes.map((code) => ({
-    code,
-    description: (books.names.get(code) ?? code).slice(0, 256),
-    opening: lei(balances.get(code)?.opening ?? 0n),
-    closing: lei(balances.get(code)?.closing ?? 0n),
-  }));
+  const accounts = codes.map((code) => {
+    const synthetic = syntheticOf(code);
+    const choices = d406AmbiguousAccounts[synthetic];
+    const saftAccount = books.saftAccounts.get(code);
+    const standard = resolveD406StandardAccount(code, saftAccount, options.accounts);
+    if (choices && !standard) {
+      const supplied =
+        saftAccount ??
+        (code !== synthetic ? options.accounts?.[code] : undefined) ??
+        options.accounts?.[synthetic];
+      problem(
+        'D406_ACCOUNT_CHOICE',
+        supplied !== undefined
+          ? `Contul ${code} corespunde conturilor standard ANAF (${choices.join(', ')}), nu ${supplied}.`
+          : `Contul ${code} corespunde mai multor conturi standard ANAF (${choices.join(', ')}): alegeți unul.`,
+        {
+          account: code,
+          synthetic,
+          choices: [...choices],
+          ...(supplied !== undefined ? { choice: supplied } : {}),
+        },
+      );
+    }
+    return {
+      code,
+      description: (books.names.get(code) ?? code).slice(0, 256),
+      ...(choices && standard ? { standard } : {}),
+      opening: lei(balances.get(code)?.opening ?? 0n),
+      closing: lei(balances.get(code)?.closing ?? 0n),
+    };
+  });
   if (!cards.length)
     problem(
       'D406A_EMPTY',

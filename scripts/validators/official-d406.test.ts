@@ -781,9 +781,135 @@ function unionSchemeQuarter(): D406 {
   return model;
 }
 
+/**
+ * A month with two analytics under 605 mapped to distinct standard accounts (605.01 → 6051
+ * energy, 605.02 → 6052 water) and one under 612 (612.01 → 6123 rent), each with its own
+ * balances, journal entry line and purchase invoice line.
+ */
+function analyticUtilitiesMonth(): D406 {
+  const model = period('L', [10, 10, 10]);
+  model.accounts.push(
+    {
+      code: '605.01',
+      id: '60501',
+      description: 'Cheltuieli privind consumul de energie',
+      standard: '6051',
+      opening: '150.00',
+    },
+    {
+      code: '605.02',
+      id: '60502',
+      description: 'Cheltuieli privind consumul de apă',
+      standard: '6052',
+      opening: '50.00',
+    },
+    {
+      code: '612.01',
+      id: '61201',
+      description: 'Cheltuieli cu chiriile',
+      standard: '6123',
+      opening: '0',
+    },
+  );
+  // Keep opening balances balanced (200.00 extra debit offset in 1171).
+  model.accounts = model.accounts
+    .map((account) => (account.code === '1171' ? { ...account, opening: '-28820.00' } : account))
+    .sort((a, b) => (a.code < b.code ? -1 : 1));
+  model.products.push(
+    { code: 'UTIL-EL', description: 'Energie electrică', kind: 'goods', unit: 'KWH' },
+    { code: 'UTIL-APA', description: 'Apă rece', kind: 'goods', unit: 'MTQ' },
+    { code: 'SRV-CHIR', description: 'Chirie birou', kind: 'services', unit: 'E48' },
+  );
+  const purchase = (
+    id: string,
+    date: string,
+    account: string,
+    product: string,
+    description: string,
+    net: string,
+    vatAmount: string,
+    gross: string,
+  ) => {
+    model.journals[1]!.transactions.push({
+      id: `CP-${id}`,
+      date,
+      description: `Factura ${id} Furnizor Test SRL`,
+      lines: [
+        {
+          id: `CP-${id}-1`,
+          account,
+          side: 'debit',
+          amount: net,
+          document: id,
+          description,
+          tax: [{ type: '300', code: '301104', base: net, amount: vatAmount }],
+        },
+        {
+          id: `CP-${id}-2`,
+          account: '4426',
+          side: 'debit',
+          amount: vatAmount,
+          document: id,
+          description: 'TVA deductibilă 21%',
+        },
+        {
+          id: `CP-${id}-3`,
+          account: '401.01',
+          side: 'credit',
+          amount: gross,
+          supplier,
+          document: id,
+          description: 'Furnizor Test SRL',
+        },
+      ],
+    });
+    model.purchaseInvoices.push({
+      number: id,
+      party: supplier,
+      date,
+      type: '380',
+      transaction: `CP-${id}`,
+      lines: [
+        {
+          account,
+          product,
+          description,
+          quantity: '1',
+          unitPrice: net,
+          amount: net,
+          tax: [{ type: '300', code: '301104', base: net, amount: vatAmount }],
+        },
+      ],
+    });
+  };
+  purchase(
+    'F-EL',
+    '2026-10-05',
+    '605.01',
+    'UTIL-EL',
+    'Energie electrică',
+    '300.00',
+    '63.00',
+    '363.00',
+  );
+  purchase('F-APA', '2026-10-08', '605.02', 'UTIL-APA', 'Apă rece', '120.00', '25.20', '145.20');
+  purchase(
+    'F-CHIR',
+    '2026-10-12',
+    '612.01',
+    'SRV-CHIR',
+    'Chirie birou',
+    '800.00',
+    '168.00',
+    '968.00',
+  );
+  return model;
+}
+
 const files: Record<string, D406> = {
   'month-2026-10': period('L', [10, 10, 10]),
   'month-2026-10-eur': period('L', [10, 10, 10], true),
+  'month-2026-10-analytics': analyticUtilitiesMonth(),
   'quarter-2026-q3': period('T', [7, 8, 9]),
   'month-2026-04-lease': leaseMonth(),
   'quarter-2026-q3-oss': unionSchemeQuarter(),
@@ -1098,6 +1224,23 @@ describe('official D406 annual assets file', () => {
     expect(checkD406Assets(depreciation).map((check) => check.code)).toEqual([
       'D406A_TRANSACTIONS',
       'D406A_TRANSACTIONS',
+    ]);
+    const collidingId = assetsYear();
+    collidingId.accounts.push({
+      code: '2131.01',
+      id: '2131',
+      description: 'Echipamente — analitic',
+      opening: '0',
+      closing: '0',
+    });
+    expect(checkD406Assets(collidingId).map((check) => check.code)).toEqual(['D406_ACCOUNT_ID']);
+    const collidingDerived = assetsYear();
+    collidingDerived.accounts.push(
+      { code: '2131.01', description: 'Echipamente A', opening: '0', closing: '0' },
+      { code: '2131.0.1', description: 'Echipamente B', opening: '0', closing: '0' },
+    );
+    expect(checkD406Assets(collidingDerived).map((check) => check.code)).toEqual([
+      'D406_ACCOUNT_ID',
     ]);
   });
 

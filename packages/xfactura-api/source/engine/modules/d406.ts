@@ -2,7 +2,7 @@ import { and, asc, desc, eq, gte, inArray, lte, sql, type SQL } from 'drizzle-or
 import { z } from 'zod';
 import { readInvoice, type Invoice, type Party } from 'xfactura-core/einvoice';
 import { hashOf } from 'xfactura-core/hash';
-import { profileAt, vatPeriodOf, type ReadSetEntry } from 'xfactura-core/kernel';
+import { profileAt, vatPeriodOf, type JsonValue, type ReadSetEntry } from 'xfactura-core/kernel';
 import {
   allocate,
   divRound,
@@ -14,7 +14,11 @@ import {
 } from 'xfactura-core/money';
 import { euVatPrefixes } from 'xfactura-core/ro/geo';
 import { isValidCnp, isValidCui } from 'xfactura-core/ro/identifiers';
-import { d406AmbiguousAccounts, syntheticOf } from 'xfactura-core/ro/saft/accounts';
+import {
+  d406AmbiguousAccounts,
+  resolveD406StandardAccount,
+  syntheticOf,
+} from 'xfactura-core/ro/saft/accounts';
 import {
   calculateD406,
   checkD406,
@@ -97,9 +101,12 @@ export const d406Options = z
       })
       .strict()
       .optional(),
-    /** The standard account chosen for each synthetic ANAF subdivides (605, 612, 623, 635, 646),
-     * by its synthetic: `{ "646": "6461" }`. */
-    accounts: z.record(z.string().regex(/^\d{3,4}$/), z.string().regex(/^\d{3,4}$/)).default({}),
+    /** The standard account chosen for accounts under a synthetic ANAF subdivides (605, 612, 623,
+     * 635, 646), keyed by full analytic account code or by synthetic: `{ "605.01": "6051", "646":
+     * "6461" }`. Used when an analytic has no `saftAccount` of its own. */
+    accounts: z
+      .record(z.string().regex(/^\d{3,4}(?:\.[A-Z0-9_-]{1,24}){0,4}$/), z.string().max(40))
+      .default({}),
     /** The AccountID of an account whose code has no numeric form, as the company numbers it in
      * its chart: digits beginning with its synthetic, `{ "371.M2-21": "3712021" }` (a
      * warehouse's accounts at retail price, G2). */
@@ -357,6 +364,7 @@ async function booksOf(tx: Transaction, companyId: string, period: string) {
     .select({
       code: lines.account,
       name: ledgerAccounts.name,
+      saftAccount: ledgerAccounts.saftAccount,
       opening: sql<bigint>`coalesce(sum(case when ${before} then ${signed} else 0 end), 0)`.mapWith(
         BigInt,
       ),
@@ -864,9 +872,9 @@ export function d406Declaration(
       const books = await booksOf(tx, companyId, period);
       const { loaded, end, inputs } = books;
       const problems: DeclarationProblem[] = [];
-      const problem = (code: string, message: string) => {
+      const problem = (code: string, message: string, details?: JsonValue) => {
         if (!problems.some((item) => item.code === code && item.message === message))
-          problems.push({ code, message });
+          problems.push({ code, message, ...(details !== undefined ? { details } : {}) });
       };
 
       // The file follows the company's VAT period: monthly (L) or quarterly (T); outside VAT,
@@ -918,38 +926,40 @@ export function d406Declaration(
           'Ieșirile mijloacelor fixe (disposals) se indică doar pentru fișierul anual al activelor.',
         );
 
-      // Accounts of classes 1–7, with the standard account chosen where ANAF subdivides one.
-      for (const [synthetic, choice] of Object.entries(options.accounts)) {
-        const choices = d406AmbiguousAccounts[synthetic];
-        if (!choices)
-          problem(
-            'D406_ACCOUNT_CHOICE',
-            `Contul ${synthetic} are un singur cont standard ANAF; nu se alege.`,
-          );
-        else if (!choices.includes(choice))
-          problem(
-            'D406_ACCOUNT_CHOICE',
-            `Contul ${synthetic} corespunde conturilor standard ${choices.join(', ')}, nu ${choice}.`,
-          );
-      }
+      // Accounts of classes 1–7, with the standard account resolved where ANAF subdivides one:
+      // the analytic's own saft_account first, else an analytic-keyed choice, else the synthetic's.
+      // Unused, unambiguous or superseded entries in `options.accounts` are ignored.
       const accountNames = new Map(books.accounts.map((row) => [row.code, row.name]));
       const accounts = books.accounts
         .filter((row) => /^[1-7]/.test(row.code))
         .map((row) => {
           const synthetic = syntheticOf(row.code);
           const choices = d406AmbiguousAccounts[synthetic];
-          const standard = options.accounts[synthetic];
-          if (choices && !standard)
+          const standard = resolveD406StandardAccount(row.code, row.saftAccount, options.accounts);
+          if (choices && !standard) {
+            const supplied =
+              row.saftAccount ??
+              (row.code !== synthetic ? options.accounts[row.code] : undefined) ??
+              options.accounts[synthetic];
             problem(
               'D406_ACCOUNT_CHOICE',
-              `Contul ${synthetic} corespunde mai multor conturi standard ANAF (${choices.join(', ')}): alegeți unul.`,
+              supplied !== undefined
+                ? `Contul ${row.code} corespunde conturilor standard ANAF (${choices.join(', ')}), nu ${supplied}.`
+                : `Contul ${row.code} corespunde mai multor conturi standard ANAF (${choices.join(', ')}): alegeți unul.`,
+              {
+                account: row.code,
+                synthetic,
+                choices: [...choices],
+                ...(supplied !== undefined ? { choice: supplied } : {}),
+              },
             );
+          }
           const id = options.accountIds[row.code];
           return {
             code: row.code,
             ...(id ? { id } : {}),
             description: clip(row.name, 256),
-            ...(choices && standard && choices.includes(standard) ? { standard } : {}),
+            ...(choices && standard ? { standard } : {}),
             opening: lei(row.opening),
           };
         });

@@ -22,7 +22,12 @@ import { maskCnpText } from '../kernel/personal';
 type State = (typeof artifactStates)[number];
 /** A return's problem; `health` when it names a medical certificate or quotes its codes (D112's
  * sick leave), which a caller who may not read health data reads as `healthProblem`. */
-export type DeclarationProblem = { code: string; message: string; health?: true };
+export type DeclarationProblem = {
+  code: string;
+  message: string;
+  health?: true;
+  details?: JsonValue;
+};
 
 /** The steps whose detail comes from outside the engine (ANAF's validator, ANAF's answer as
  * recorded), and what a caller who may not read a return's health data reads instead. */

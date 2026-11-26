@@ -39,8 +39,30 @@ export function d406StandardAccount(code: string, choice?: string): string | und
   const synthetic = syntheticOf(code);
   const choices = d406AmbiguousAccounts[synthetic];
   if (choices) return choice !== undefined && choices.includes(choice) ? choice : undefined;
-  if (choice !== undefined) return choice === synthetic ? synthetic : undefined;
+  if (choice !== undefined)
+    return standardAccounts[synthetic] !== undefined && choice === synthetic
+      ? synthetic
+      : undefined;
   return standardAccounts[synthetic] === undefined ? undefined : synthetic;
+}
+
+/**
+ * StandardAccountID for an account, resolving synthetics ANAF subdivides (d406AmbiguousAccounts)
+ * in order:
+ *   1. the account's own `saftAccount` (stored on the analytic account);
+ *   2. an analytic-keyed choice in `choices` (`choices[code]`), for analytics created without one;
+ *   3. a synthetic-keyed choice in `choices` (`choices[syntheticOf(code)]`).
+ * Returns undefined when none supplies a standard account allowed under the synthetic.
+ */
+export function resolveD406StandardAccount(
+  code: string,
+  saftAccount: string | null | undefined,
+  choices: Readonly<Record<string, string>> = {},
+): string | undefined {
+  const synthetic = syntheticOf(code);
+  const candidate =
+    saftAccount ?? (code !== synthetic ? choices[code] : undefined) ?? choices[synthetic];
+  return d406StandardAccount(code, candidate);
 }
 
 /** AccountType: the balance side of the synthetic in the engine's chart. */
@@ -55,7 +77,7 @@ export function d406AccountType(code: string): 'Activ' | 'Pasiv' | 'Bifunctional
  * account of the standard chart (ANAF's example: 4426 analytical 0001 is 44260001). An engine
  * code with numeric segments writes as its digits (4111.01 → 411101). Undefined, so that the
  * caller gives one, when a segment is not numeric or when a three-digit synthetic with
- * four-digit subdivisions would read as one of them (605.1 → 6051).
+ * four-digit subdivisions would be read as one of them (605.1 → 6051).
  */
 export function d406AccountId(code: string): string | undefined {
   if (!/^[1-9]\d{1,3}(?:\.\d+)*$/.test(code)) return undefined;

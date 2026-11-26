@@ -7,6 +7,7 @@ import {
   d406AmbiguousAccounts,
   d406InStandardChart,
   d406StandardAccount,
+  resolveD406StandardAccount,
 } from '../src/ro/saft/accounts';
 import { standardAccounts } from '../src/ro/saft/data/accounts';
 import { invoiceTypes, paymentMechanisms, units } from '../src/ro/saft/data/codes';
@@ -260,6 +261,33 @@ describe('D406 code tables and account mapping', () => {
     expect(d406StandardAccount('646', '6463')).toBeUndefined();
     expect(d406StandardAccount('4111', '411')).toBeUndefined();
     expect(d406StandardAccount('999')).toBeUndefined();
+    expect(d406StandardAccount('999', '999')).toBeUndefined();
+  });
+
+  test('resolves standard accounts in order: analytic saftAccount, analytic choice, synthetic choice', () => {
+    // Own saftAccount wins over both analytic-keyed and synthetic-keyed choices (even an invalid
+    // superseded analytic option).
+    expect(resolveD406StandardAccount('605.01', '6051', { '605': '6058', '605.01': '6052' })).toBe(
+      '6051',
+    );
+    expect(resolveD406StandardAccount('605.01', '6051', { '605.01': '6059' })).toBe('6051');
+    // Analytic-keyed choice wins over synthetic-keyed choice when saftAccount is absent.
+    expect(resolveD406StandardAccount('605.02', null, { '605': '6058', '605.02': '6052' })).toBe(
+      '6052',
+    );
+    // Synthetic-keyed choice resolves when neither own saftAccount nor analytic key is given.
+    expect(resolveD406StandardAccount('605.03', null, { '605': '6058' })).toBe('6058');
+    expect(resolveD406StandardAccount('605', null, { '605': '6051' })).toBe('6051');
+    // Unresolved or disallowed choice returns undefined; an invalid analytic-keyed choice does not
+    // silently fall through to a synthetic-keyed choice.
+    expect(resolveD406StandardAccount('605.03', null, {})).toBeUndefined();
+    expect(resolveD406StandardAccount('605.03', null, { '605.03': '6059' })).toBeUndefined();
+    expect(
+      resolveD406StandardAccount('605.03', null, { '605': '6058', '605.03': '6059' }),
+    ).toBeUndefined();
+    // Unambiguous synthetic always resolves to itself, ignoring unused choices.
+    expect(resolveD406StandardAccount('628.01', null, {})).toBe('628');
+    expect(resolveD406StandardAccount('2131', null, { '2131': '2131' })).toBe('2131');
   });
 
   test('writes account codes as the integers the validator reads', () => {
@@ -268,8 +296,12 @@ describe('D406 code tables and account mapping', () => {
     expect(d406AccountId('401.01')).toBe('40101');
     expect(d406AccountId('4426.0001')).toBe('44260001');
     expect(d406AccountId('646')).toBe('646');
-    // 605.1 would read as 6051 (energy); a letter has no numeric form.
+    // A three-digit subdivided synthetic's analytic needs an explicit AccountID; a letter has no
+    // numeric form.
     expect(d406AccountId('605.1')).toBeUndefined();
+    expect(d406AccountId('605.01')).toBeUndefined();
+    expect(d406AccountId('605.02')).toBeUndefined();
+    expect(d406AccountId('612.01')).toBeUndefined();
     expect(d406AccountId('4111.CL')).toBeUndefined();
   });
 

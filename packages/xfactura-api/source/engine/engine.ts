@@ -4277,7 +4277,22 @@ export class Engine {
         effect: 'read',
         approval: 'none',
         input: accountQuery,
-        output: ok({ items: z.array(z.unknown()), next: z.string().nullable() }),
+        output: ok({
+          items: z.array(
+            z.object({
+              code: z.string(),
+              parentCode: z.string().nullable(),
+              name: z.string(),
+              nature: z.string(),
+              postable: z.boolean(),
+              controlKind: z.string().nullable(),
+              saftAccount: z.string().nullable(),
+              validFrom: z.string(),
+              validTo: z.string().nullable(),
+            }),
+          ),
+          next: z.string().nullable(),
+        }),
         run: (actor, _, input) => this.configuration.accounts(actor, input),
       }),
       define({
@@ -4298,6 +4313,7 @@ export class Engine {
           parentCode: z.string(),
           name: z.string(),
           controlKind: z.string().nullable(),
+          saftAccount: z.string().nullable().optional(),
         }),
         run: (actor, key, input) => this.configuration.createAccount(actor, key, input),
       }),

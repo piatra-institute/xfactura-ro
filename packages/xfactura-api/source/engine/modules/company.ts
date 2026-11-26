@@ -17,6 +17,11 @@ import {
   type EntityForm,
 } from 'xfactura-core/ro/entity';
 import { prorataValues } from 'xfactura-core/ro/exempt';
+import {
+  d406AmbiguousAccounts,
+  d406StandardAccount,
+  syntheticOf,
+} from 'xfactura-core/ro/saft/accounts';
 import { taxpayerCategories } from 'xfactura-core/ro/saft/applicability';
 import { isValidCnp } from 'xfactura-core/ro/identifiers';
 import { addDays, bucharestDate, type LocalDate } from 'xfactura-core/time';
@@ -83,6 +88,14 @@ export const accountInput = z
     code: z.string().regex(accountCodePattern).includes('.'),
     name: z.string().trim().min(2).max(300),
     validFrom: day,
+    /** Standard SAF-T account (PlanConturiBalSocCom) under this analytic's synthetic. */
+    saftAccount: z
+      .string()
+      .max(40)
+      .describe(
+        "Standard SAF-T account of the ANAF nomenclature (PlanConturiBalSocCom) under the analytic's synthetic, three or four digits (e.g. 6051 under 605).",
+      )
+      .optional(),
   })
   .strict();
 export const accountQuery = z
@@ -830,6 +843,7 @@ export class Configuration {
           nature: ledgerAccounts.nature,
           postable: ledgerAccounts.postable,
           controlKind: ledgerAccounts.controlKind,
+          saftAccount: ledgerAccounts.saftAccount,
           validFrom: ledgerAccounts.validFrom,
           validTo: ledgerAccounts.validTo,
         })
@@ -870,6 +884,21 @@ export class Configuration {
         'ACCOUNT_PARENT',
         'Contul analitic se creează sub un cont sintetic utilizabil.',
       );
+      const synthetic = syntheticOf(input.code);
+      if (input.saftAccount !== undefined) {
+        const choices = d406AmbiguousAccounts[synthetic];
+        requireCondition(
+          /^\d{3,4}$/.test(input.saftAccount) &&
+            d406StandardAccount(input.code, input.saftAccount) !== undefined,
+          'ACCOUNT_SAFT',
+          choices
+            ? `Contul ${synthetic} corespunde conturilor standard SAF-T ${choices.join(', ')}, nu ${input.saftAccount}.`
+            : d406StandardAccount(input.code) !== undefined
+              ? `Contul ${synthetic} are un singur cont standard SAF-T (${synthetic}), nu ${input.saftAccount}.`
+              : `Contul ${synthetic} nu are un cont standard SAF-T în PlanConturiBalSocCom.`,
+        );
+      }
+      const saftAccount = input.saftAccount ?? null;
       await tx.insert(ledgerAccounts).values({
         companyId: actor.companyId,
         code: input.code,
@@ -879,11 +908,18 @@ export class Configuration {
         book: parent.book,
         postable: true,
         controlKind: parent.controlKind,
+        saftAccount,
         validFrom: input.validFrom,
         chartVersion: 'company',
         createdBy: actor.actorId,
       });
-      return { code: input.code, parentCode, name: input.name, controlKind: parent.controlKind };
+      return {
+        code: input.code,
+        parentCode,
+        name: input.name,
+        controlKind: parent.controlKind,
+        saftAccount,
+      };
     });
   }
 

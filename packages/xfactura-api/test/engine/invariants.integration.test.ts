@@ -3893,6 +3893,18 @@ const attacks: Attack[] = [
   },
   {
     trigger: 'inv_account_update',
+    code: 'immutable_record',
+    name: 'changing an account’s SAF-T mapping when closing it',
+    run: async (world) =>
+      world.db.write((tx) =>
+        tx
+          .update(ledgerAccounts)
+          .set({ validTo: '2026-12-31', saftAccount: '704' })
+          .where(and(eq(ledgerAccounts.companyId, world.company), eq(ledgerAccounts.code, '704'))),
+      ),
+  },
+  {
+    trigger: 'inv_account_update',
     code: 'account_in_use',
     name: 'closing an account before its last posting',
     run: async (world) => {

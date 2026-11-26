@@ -1,5 +1,6 @@
 import { afterAll, describe, expect, test } from 'bun:test';
 import path from 'node:path';
+import { hashOf } from 'xfactura-core/hash';
 import { parseScaled } from 'xfactura-core/money';
 import * as saftAgent from 'xfactura-core/ro/saft/agent';
 import { sourceXml, type XmlElement } from 'xfactura-core/xml';
@@ -9,7 +10,9 @@ import {
   saftKitId,
   type DeclarationValidator,
 } from '../../source/engine/adapters/declaration-validator';
+import { commands } from '../../source/engine/db/schema';
 import type { ActionView } from '../../source/engine/kernel/actions';
+import { inputSchema } from '../../source/engine/kernel/operations';
 import type { ProposalView } from '../../source/engine/kernel/views';
 import { invoiceXml, type XmlInput } from './fixtures/invoice';
 import { service, type Issued } from './fixtures/sales';
@@ -1105,7 +1108,11 @@ describe('D406 for a finance lease and the annual assets file', () => {
     expect(
       (refused?.details as { problems: { code: string }[] }).problems.map((item) => item.code),
     ).toEqual(['D406A_DISPOSAL_KIND']);
-    const prepared = await prepare('2026', { contact, disposals: { 'MF-002': { kind: 'scrap' } } });
+    const prepared = await prepare('2026', {
+      contact,
+      accounts: { '2131': '2131' },
+      disposals: { 'MF-002': { kind: 'scrap' } },
+    });
     expect([prepared.state, prepared.format]).toEqual([
       'prepared',
       'D406 A mfp:anaf:dgti:d406:declaratie:v1',
@@ -1177,6 +1184,99 @@ describe('D406 for a finance lease and the annual assets file', () => {
     expect(
       (request.preview as { findings: { code: string }[] }).findings.map((item) => item.code),
     ).toContain('D406A_PERIODIC');
+  });
+
+  test('computes annual asset AccountIDs without accountIds overrides and refuses AccountID collisions', async () => {
+    const { s, buy, prepare } = await assetsYear();
+    await s.invoke(s.owner, 'accounts.create', {
+      code: '2131.01',
+      name: 'Echipamente tehnologice — linie A',
+      validFrom: '2026-01-01',
+    });
+    const extra = await buy(
+      {
+        number: 'F-UTILAJ-2',
+        counterparty: '26000020',
+        date: '2026-12-10',
+        net: '5000.00',
+        tax: '1050.00',
+        gross: '6050.00',
+      },
+      '2131.01',
+    );
+    await s.invoke(s.owner, 'assets.register', {
+      number: 'MF-003',
+      name: 'Utilaj linie A',
+      catalogCode: '2.2.9',
+      account: '2131.01',
+      depreciationAccount: '2813',
+      value: '5000.00',
+      lifeMonths: 60,
+      fiscalLifeMonths: 60,
+      commissionedOn: '2026-12-10',
+      documentId: extra.documentId,
+      evidenceId: (await s.evidence('pv-MF-003.pdf')).id,
+    });
+    // Annual assets ignores accountIds overrides and unused malformed account choices: 2131 and
+    // 2131.01 keep distinct AccountIDs.
+    const prepared = await prepare('2026', {
+      contact,
+      accounts: { '605.99': '605X' },
+      accountIds: { '2131.01': '2131' },
+      disposals: { 'MF-002': { kind: 'scrap' } },
+    });
+    expect(prepared.state).toBe('prepared');
+    const file = await fileOf(s, prepared);
+    expect(children(file, 'Account').map((node) => value(node, 'AccountID'))).toEqual([
+      '2131',
+      '213101',
+      '214',
+      '2813',
+      '2814',
+    ]);
+
+    // Two asset accounts whose computed AccountIDs collide (2131.01 and 2131.0.1 → 213101) are
+    // refused with D406_ACCOUNT_ID so the annual file can never emit duplicate AccountIDs.
+    await s.invoke(s.owner, 'accounts.create', {
+      code: '2131.0',
+      name: 'Echipamente tehnologice — grup 0',
+      validFrom: '2026-01-01',
+    });
+    await s.invoke(s.owner, 'accounts.create', {
+      code: '2131.0.1',
+      name: 'Echipamente tehnologice — linie B',
+      validFrom: '2026-01-01',
+    });
+    const colliding = await buy(
+      {
+        number: 'F-UTILAJ-3',
+        counterparty: '26000020',
+        date: '2026-12-12',
+        net: '4000.00',
+        tax: '840.00',
+        gross: '4840.00',
+      },
+      '2131.0.1',
+    );
+    await s.invoke(s.owner, 'assets.register', {
+      number: 'MF-004',
+      name: 'Utilaj linie B',
+      catalogCode: '2.2.9',
+      account: '2131.0.1',
+      depreciationAccount: '2813',
+      value: '4000.00',
+      lifeMonths: 60,
+      fiscalLifeMonths: 60,
+      commissionedOn: '2026-12-12',
+      documentId: colliding.documentId,
+      evidenceId: (await s.evidence('pv-MF-004.pdf')).id,
+    });
+    const refused = await s.refused(
+      prepare('2026', { contact, disposals: { 'MF-002': { kind: 'scrap' } } }),
+    );
+    expect(
+      (refused?.details as { problems: { code: string }[] }).problems.map((item) => item.code),
+    ).toContain('D406_ACCOUNT_ID');
   });
 
   test('lists the annual assets file in the calendar by the statements’ deadline', async () => {
@@ -1532,15 +1632,15 @@ const taxCodes = (lines: XmlElement[]) =>
           `${value(tax, 'TaxCode')} ${value(tax, 'TaxBase')} ${value(children(tax, 'TaxAmount')[0]!, 'Amount')}`,
       ),
   ]);
-const transactionLines = (file: XmlElement, document: string) =>
-  children(
-    children(file, 'Transaction').find((transaction) =>
-      children(transaction, 'TransactionLine').some(
-        (line) => value(line, 'SourceDocumentID') === document,
-      ),
-    )!,
-    'TransactionLine',
+const transactionLines = (file: XmlElement, document: string) => {
+  const matches = children(file, 'Transaction').filter((transaction) =>
+    children(transaction, 'TransactionLine').some(
+      (line) => value(line, 'SourceDocumentID') === document,
+    ),
   );
+  expect(matches).toHaveLength(1);
+  return children(matches[0]!, 'TransactionLine');
+};
 
 describe('D406 outside VAT, abroad and over several accounts', () => {
   /** A company outside VAT (art. 310) in the third quarter: a sale without VAT, a purchase with
@@ -2273,8 +2373,19 @@ describe('D406 and the refunds a credit note opens', () => {
       `4427 ${own} ${own}`,
     ]);
 
-    // April: nothing moves them, and the master files still list them, open.
+    // April: nothing moves them, and the master files still list them, open; 4111 stays in
+    // GeneralLedgerAccounts with zero opening and closing balances despite having no April lines.
     const april = await fileOf(s, await prepare('2026-04'));
+    expect(
+      children(april, 'Account')
+        .filter((node) => value(node, 'AccountID') === '4111')
+        .map((node) => [
+          value(node, 'AccountID'),
+          value(node, 'StandardAccountID'),
+          balance(node, 'Opening'),
+          balance(node, 'Closing'),
+        ]),
+    ).toEqual([['4111', '4111', 0n, 0n]]);
     expect(partners(april, 'Customer')).toEqual(['0014399840 462 -12100 -12100']);
     expect(partners(april, 'Supplier')).toEqual([
       '0026000020 461 6050 6050',
@@ -2336,5 +2447,434 @@ describe('D406 and the refunds a credit note opens', () => {
       }
     },
     180_000,
+  );
+});
+
+describe('D406 standard accounts per analytic account', () => {
+  /** A monthly payer with analytics under 605 (605.01 → 6051 electricity, 605.02 → 6052 water)
+   * and 612 (612.01 → 6123 rent), plus entries on each in September 2026 (and an August opening
+   * movement on 605.01 so opening and closing balances stay distinct across analytics). */
+  async function analyticUtilities(validator?: DeclarationValidator) {
+    const books = await company('monthly', validator);
+    const { s, buy, sell } = books;
+    const createAnalytic = (code: string, name: string, saftAccount?: string) =>
+      s.invoke<{ code: string; saftAccount: string | null }>(s.owner, 'accounts.create', {
+        code,
+        name,
+        validFrom: '2026-01-01',
+        ...(saftAccount !== undefined ? { saftAccount } : {}),
+      });
+    const energy = await createAnalytic('605.01', 'Cheltuieli energie electrică', '6051');
+    const water = await createAnalytic('605.02', 'Cheltuieli apă', '6052');
+    const rent = await createAnalytic('612.01', 'Cheltuieli chirie birou', '6123');
+    expect([energy.saftAccount, water.saftAccount, rent.saftAccount]).toEqual([
+      '6051',
+      '6052',
+      '6123',
+    ]);
+    await sell('2026-09-10', [service('2000')]);
+    // August electricity gives 605.01 a non-zero opening balance in September (150.00 lei).
+    await buy(
+      {
+        number: 'F-EL-08',
+        counterparty: '26000020',
+        date: '2026-08-20',
+        net: '150.00',
+        tax: '31.50',
+        gross: '181.50',
+        lines: [{ rate: '21', net: '150.00', name: 'Energie electrică august' }],
+      },
+      '605.01',
+    );
+    await buy(
+      {
+        number: 'F-EL-09',
+        counterparty: '26000020',
+        date: '2026-09-05',
+        net: '300.00',
+        tax: '63.00',
+        gross: '363.00',
+        lines: [{ rate: '21', net: '300.00', name: 'Energie electrică septembrie' }],
+      },
+      '605.01',
+    );
+    await buy(
+      {
+        number: 'F-APA-09',
+        counterparty: '26000039',
+        date: '2026-09-08',
+        net: '120.00',
+        tax: '25.20',
+        gross: '145.20',
+        lines: [{ rate: '21', net: '120.00', name: 'Apă rece septembrie' }],
+      },
+      '605.02',
+    );
+    await buy(
+      {
+        number: 'F-CHIR-09',
+        counterparty: '26000039',
+        date: '2026-09-12',
+        net: '800.00',
+        tax: '168.00',
+        gross: '968.00',
+        lines: [{ rate: '21', net: '800.00', name: 'Chirie sediu septembrie' }],
+      },
+      '612.01',
+    );
+    return { ...books, createAnalytic };
+  }
+
+  test('validates saftAccount at creation, lists it, resolves analytics without merging, and names unresolved analytics', async () => {
+    const { s, buy, prepare, createAnalytic } = await analyticUtilities();
+
+    // accounts.list exposes saftAccount for every account.
+    const listed = await s.invoke<{
+      items: { code: string; saftAccount: string | null }[];
+    }>(s.owner, 'accounts.list', { prefix: '605', limit: 20 });
+    expect(listed.items.map((item) => [item.code, item.saftAccount])).toEqual([
+      ['605', null],
+      ['605.01', '6051'],
+      ['605.02', '6052'],
+    ]);
+
+    // Invalid and malformed saftAccount values are refused at creation with Romanian ACCOUNT_SAFT.
+    for (const [code, saftAccount, expected] of [
+      ['605.99', '6059', '6051, 6052, 6053, 6058'],
+      ['605.99', '605X', '6051, 6052, 6053, 6058'],
+      ['605.99', '6123', '6051, 6052, 6053, 6058'],
+      ['605.99', '605', '6051, 6052, 6053, 6058'],
+      ['628.99', '6051', '628'],
+      ['628.99', '628X', '628'],
+    ] as const) {
+      const refused = await s.refused(createAnalytic(code, 'Cont test', saftAccount));
+      expect(refused?.code).toBe('ACCOUNT_SAFT');
+      expect(refused?.message).toContain(expected);
+      expect(refused?.message).toContain(saftAccount);
+    }
+
+    // An analytic without saftAccount that was never posted does not block D406.
+    const unused = await createAnalytic('605.04', 'Utilități neutilizate');
+    expect(unused.saftAccount).toBeNull();
+    // A mapped analytic booked and reversed in August (zero opening, zero September movement)
+    // stays listed in September's GeneralLedgerAccounts with zero balances.
+    const settled = await createAnalytic('605.05', 'Utilități stornate anterior', '6058');
+    const augEntry = await s.book(
+      'ledger.general',
+      journal(
+        (await s.evidence('nota-aug.pdf')).id,
+        [
+          { account: settled.code, side: 'D', amount: '50.00' },
+          { account: '5311', side: 'C', amount: '50.00' },
+        ],
+        { date: '2026-08-15' },
+      ),
+    );
+    await s.book('ledger.reverse', {
+      entryId: augEntry.entry!.id,
+      date: '2026-08-16',
+      reason: 'Eroare înregistrare.',
+      evidenceId: (await s.evidence('storno-aug.pdf')).id,
+      method: 'red',
+    });
+
+    const baseAccountIds = {
+      '605.01': '60501',
+      '605.02': '60502',
+      '605.05': '60505',
+      '612.01': '61201',
+    };
+    // D406 prepares without any `accounts` choice needed for mapped analytics, and ignores unused,
+    // unambiguous or superseded entries in `options.accounts` (well-formed or malformed).
+    const prepared = await prepare('2026-09', {
+      contact,
+      accountIds: baseAccountIds,
+      accounts: { '605.01': '6059', '605.99': '6059', '2131': '2131' },
+    });
+    expect(prepared.state).toBe('prepared');
+    expect(
+      (
+        await prepare('2026-09', {
+          contact,
+          accountIds: baseAccountIds,
+          accounts: { '605.99': '605X' },
+        })
+      ).state,
+    ).toBe('prepared');
+    expect(
+      (
+        await prepare('2026-09', {
+          contact,
+          accountIds: baseAccountIds,
+          accounts: { '605.01': '605X' },
+        })
+      ).state,
+    ).toBe('prepared');
+    const file = await fileOf(s, prepared);
+    const glAccounts = children(file, 'Account')
+      .filter((node) => ['60501', '60502', '60505', '61201'].includes(value(node, 'AccountID')!))
+      .map((node) => [
+        value(node, 'AccountID'),
+        value(node, 'StandardAccountID'),
+        balance(node, 'Opening'),
+        balance(node, 'Closing'),
+      ]);
+    expect(glAccounts).toEqual([
+      ['60501', '6051', 15000n, 45000n],
+      ['60502', '6052', 0n, 12000n],
+      ['60505', '6058', 0n, 0n],
+      ['61201', '6123', 0n, 80000n],
+    ]);
+    // Every entry line and purchase invoice line carries its own analytic AccountID (full sets).
+    const lineSummary = (doc: string) =>
+      transactionLines(file, doc).map((line) => {
+        const debit = children(line, 'DebitAmount')[0];
+        const credit = children(line, 'CreditAmount')[0];
+        return [value(line, 'AccountID'), debit ? 'D' : 'C', value((debit ?? credit)!, 'Amount')];
+      });
+    expect(lineSummary('F-EL-09')).toEqual([
+      ['60501', 'D', '300.00'],
+      ['4426', 'D', '63.00'],
+      ['401', 'C', '363.00'],
+    ]);
+    expect(lineSummary('F-APA-09')).toEqual([
+      ['60502', 'D', '120.00'],
+      ['4426', 'D', '25.20'],
+      ['401', 'C', '145.20'],
+    ]);
+    expect(lineSummary('F-CHIR-09')).toEqual([
+      ['61201', 'D', '800.00'],
+      ['4426', 'D', '168.00'],
+      ['401', 'C', '968.00'],
+    ]);
+    const invoiceLines = (doc: string) => {
+      const matches = children(file, 'Invoice').filter((node) => value(node, 'InvoiceNo') === doc);
+      expect(matches).toHaveLength(1);
+      return children(matches[0]!, 'InvoiceLine').map((line) => [
+        value(line, 'AccountID'),
+        value(children(line, 'InvoiceLineAmount')[0]!, 'Amount'),
+      ]);
+    };
+    expect(invoiceLines('F-EL-09')).toEqual([['60501', '300.00']]);
+    expect(invoiceLines('F-APA-09')).toEqual([['60502', '120.00']]);
+    expect(invoiceLines('F-CHIR-09')).toEqual([['61201', '800.00']]);
+
+    // Sub-analytic created under a mapped parent without saftAccount does NOT inherit the parent's
+    // mapping: 605.01 → 6051, then 605.01.02 without saftAccount stays null and is resolved by an
+    // analytic-keyed choice at prepare time.
+    const child = await createAnalytic('605.01.02', 'Apă sediu secundar');
+    expect(child.saftAccount).toBeNull();
+    await buy(
+      {
+        number: 'F-SUB-09',
+        counterparty: '26000039',
+        date: '2026-09-15',
+        net: '90.00',
+        tax: '18.90',
+        gross: '108.90',
+        lines: [{ rate: '21', net: '90.00', name: 'Apă sediu secundar' }],
+      },
+      '605.01.02',
+    );
+    type AccountChoiceProblem = {
+      code: string;
+      message: string;
+      details?: { account?: string; synthetic?: string; choices?: string[]; choice?: string };
+    };
+    const childRefused = await s.refused(
+      prepare('2026-09', {
+        contact,
+        accountIds: { ...baseAccountIds, '605.01.02': '6050102' },
+      }),
+    );
+    expect((childRefused?.details as { problems: AccountChoiceProblem[] }).problems).toEqual([
+      {
+        code: 'D406_ACCOUNT_CHOICE',
+        message:
+          'Contul 605.01.02 corespunde mai multor conturi standard ANAF (6051, 6052, 6053, 6058): alegeți unul.',
+        details: {
+          account: '605.01.02',
+          synthetic: '605',
+          choices: ['6051', '6052', '6053', '6058'],
+        },
+      },
+    ]);
+    const childResolved = await fileOf(
+      s,
+      await prepare('2026-09', {
+        contact,
+        accountIds: { ...baseAccountIds, '605.01.02': '6050102' },
+        accounts: { '605.01.02': '6052' },
+      }),
+    );
+    expect(
+      children(childResolved, 'Account')
+        .filter((node) => ['60501', '6050102'].includes(value(node, 'AccountID')!))
+        .map((node) => [
+          value(node, 'AccountID'),
+          value(node, 'StandardAccountID'),
+          balance(node, 'Closing'),
+        ]),
+    ).toEqual([
+      ['60501', '6051', 45000n],
+      ['6050102', '6052', 9000n],
+    ]);
+
+    // An analytic created without saftAccount (legacy) that has movement in the period raises
+    // D406_ACCOUNT_CHOICE naming it in both message and details.
+    await createAnalytic('605.03', 'Cheltuieli gaze naturale');
+    await buy(
+      {
+        number: 'F-GAZ-09',
+        counterparty: '26000020',
+        date: '2026-09-18',
+        net: '250.00',
+        tax: '52.50',
+        gross: '302.50',
+        lines: [{ rate: '21', net: '250.00', name: 'Gaze naturale septembrie' }],
+      },
+      '605.03',
+    );
+    const allAccountIds = { ...baseAccountIds, '605.01.02': '6050102', '605.03': '60503' };
+    const refused = await s.refused(
+      prepare('2026-09', {
+        contact,
+        accountIds: allAccountIds,
+        accounts: { '605.01.02': '6052' },
+      }),
+    );
+    const problems = (refused?.details as { problems: AccountChoiceProblem[] }).problems;
+    expect(problems).toEqual([
+      {
+        code: 'D406_ACCOUNT_CHOICE',
+        message:
+          'Contul 605.03 corespunde mai multor conturi standard ANAF (6051, 6052, 6053, 6058): alegeți unul.',
+        details: {
+          account: '605.03',
+          synthetic: '605',
+          choices: ['6051', '6052', '6053', '6058'],
+        },
+      },
+    ]);
+
+    // An invalid or malformed analytic-keyed option does not silently fall through to a valid
+    // synthetic fallback; it reports D406_ACCOUNT_CHOICE naming the account and choice.
+    for (const [choice, syntheticChoice] of [
+      ['6059', '6058'],
+      ['605X', '6051'],
+    ] as const) {
+      const invalidChoice = await s.refused(
+        prepare('2026-09', {
+          contact,
+          accountIds: allAccountIds,
+          accounts: { '605': syntheticChoice, '605.01.02': '6052', '605.03': choice },
+        }),
+      );
+      expect((invalidChoice?.details as { problems: AccountChoiceProblem[] }).problems).toEqual([
+        {
+          code: 'D406_ACCOUNT_CHOICE',
+          message: `Contul 605.03 corespunde conturilor standard ANAF (6051, 6052, 6053, 6058), nu ${choice}.`,
+          details: {
+            account: '605.03',
+            synthetic: '605',
+            choices: ['6051', '6052', '6053', '6058'],
+            choice,
+          },
+        },
+      ]);
+    }
+
+    // Resolved by an analytic-keyed choice; own saft_account still takes precedence over a
+    // synthetic fallback and analytic-keyed choice takes precedence over the synthetic fallback.
+    const resolved = await fileOf(
+      s,
+      await prepare('2026-09', {
+        contact,
+        accountIds: allAccountIds,
+        accounts: { '605': '6058', '605.01.02': '6052', '605.03': '6053' },
+      }),
+    );
+    expect(
+      children(resolved, 'Account')
+        .filter((node) =>
+          ['60501', '6050102', '60502', '60503', '60505', '61201'].includes(
+            value(node, 'AccountID')!,
+          ),
+        )
+        .map((node) => [
+          value(node, 'AccountID'),
+          value(node, 'StandardAccountID'),
+          balance(node, 'Closing'),
+        ]),
+    ).toEqual([
+      ['60501', '6051', 45000n],
+      ['6050102', '6052', 9000n],
+      ['60502', '6052', 12000n],
+      ['60503', '6053', 25000n],
+      ['60505', '6058', 0n],
+      ['61201', '6123', 80000n],
+    ]);
+  });
+
+  test('replays a pre-change accounts.create result without saftAccount and advertises saftAccount description', async () => {
+    const { s } = await company('monthly');
+    const input = {
+      code: '605.98',
+      name: 'Utilități create anterior',
+      validFrom: '2026-01-01',
+    };
+    const key = 'legacy-accounts-create-replay';
+    const legacyResult = {
+      code: input.code,
+      parentCode: '605',
+      name: input.name,
+      controlKind: null,
+    };
+    await s.db.write((tx) =>
+      tx.insert(commands).values({
+        companyId: s.company.id,
+        actorId: s.owner.actorId,
+        key,
+        operation: 'accounts.create',
+        hash: hashOf({ operation: 'accounts.create', input }),
+        result: legacyResult,
+      }),
+    );
+    // s.invoke validates the replayed result against accounts.create's advertised JSON Schema;
+    // making saftAccount required again causes checkContract to reject this replay.
+    const replayed = await s.invoke<Record<string, unknown>>(
+      s.owner,
+      'accounts.create',
+      input,
+      key,
+    );
+    expect(replayed).toEqual(legacyResult);
+    expect('saftAccount' in replayed).toBe(false);
+
+    const schema = inputSchema(s.engine.operations.get('accounts.create')) as {
+      properties: { saftAccount?: { type?: string; maxLength?: number; description?: string } };
+    };
+    expect(schema.properties.saftAccount).toMatchObject({
+      type: 'string',
+      maxLength: 40,
+    });
+    expect(schema.properties.saftAccount?.description).toMatch(/three or four digits/i);
+    expect(schema.properties.saftAccount?.description).toMatch(/SAF-T/i);
+  });
+
+  official(
+    "a month with analytics mapped to distinct standard accounts under 605 and 612 passes ANAF's SAF-T validator",
+    async () => {
+      const { prepare } = await analyticUtilities(kits());
+      const prepared = await prepare('2026-09', {
+        contact,
+        accountIds: { '605.01': '60501', '605.02': '60502', '612.01': '61201' },
+      });
+      expect([prepared.state, prepared.steps.at(-1)?.detail ?? null]).toEqual([
+        'validated_official',
+        null,
+      ]);
+    },
+    120_000,
   );
 });
