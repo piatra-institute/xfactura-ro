@@ -118,8 +118,10 @@ export type InformativeAnswer = { none: true } | { rows: Record<string, (number 
 export type InformativeIssue = { code: string; row: string; message: string };
 
 const yearEndOf = (year: number) => `${year}-12-31`;
-const matches = (account: string, prefixes: readonly string[]) =>
-  prefixes.some((prefix) => account.startsWith(prefix));
+const matches = (account: string, prefixes: readonly string[]) => {
+  const synthetic = account.split('.')[0]!;
+  return prefixes.some((prefix) => synthetic.startsWith(prefix));
+};
 const lei = (bani: bigint) => Number(bani < 0n ? -((-bani + 50n) / 100n) : (bani + 50n) / 100n);
 const daysBetween = (from: string, to: string) =>
   Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000);

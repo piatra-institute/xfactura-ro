@@ -1,3 +1,4 @@
+import { accountCodePattern } from '../../kernel';
 import {
   s1005F10Rows,
   s1005F20Rows,
@@ -407,10 +408,14 @@ function roundTo(amounts: readonly bigint[], target: bigint): bigint[] {
 
 type Candidate = { formula: S1005Formula; term: S1005Term };
 
-const longest = (formula: S1005Formula, account: string): S1005Term | undefined =>
-  formula.terms
-    .filter((term) => account.startsWith(term.account))
+const syntheticOf = (account: string) => account.split('.')[0]!;
+
+const longest = (formula: S1005Formula, account: string): S1005Term | undefined => {
+  const synthetic = syntheticOf(account);
+  return formula.terms
+    .filter((term) => synthetic.startsWith(term.account))
     .sort((a, b) => b.account.length - a.account.length)[0];
+};
 
 const admits = (term: S1005Term, lei: bigint) =>
   term.amount === 'debitBalances' ? lei > 0n : term.amount === 'creditBalances' ? lei < 0n : true;
@@ -551,8 +556,10 @@ export function annualFromLedger(
 ): S1005LedgerRows {
   const prefix = sets.prefix;
   const issues: S1005MappingIssue[] = [];
+  // Every postable account matches the kernel's accountCodePattern and sits under a 3- or 4-digit
+  // synthetic (2-digit codes are non-postable chart groups).
   const valid = (entry: S1005LedgerEntry, path: string) => {
-    if (!/^[1-9]\d{2}[0-9.]*$/.test(entry.account)) {
+    if (!accountCodePattern.test(entry.account) || syntheticOf(entry.account).length < 3) {
       issues.push({
         code: `${prefix}_ACCOUNT`,
         severity: 'error',
@@ -612,7 +619,7 @@ export function annualFromLedger(
   const flowLei = roundTo(flow, halfAway(sum(flow)));
 
   const balances = closing.map(({ entry }) => entry.debit - entry.credit);
-  const isResult = closing.map(({ entry }) => entry.account.startsWith('121'));
+  const isResult = closing.map(({ entry }) => syntheticOf(entry.account).startsWith('121'));
   const result = balances.filter((_, i) => isResult[i]);
   const rest = balances.filter((_, i) => !isResult[i]);
   const resultLei = roundTo(result, halfAway(sum(result)));

@@ -350,6 +350,80 @@ describe('S1005 from the ledger', () => {
     expect(year.F30).toMatchObject({ '179': 100, '180': 100, '187': 30, '195': 40, '185b': 25 });
   });
 
+  test('lettered analytics map to the same rows and totals as their synthetics; invalid codes are refused', () => {
+    const analytics: Record<string, string> = {
+      '401': '401.FURNIZOR-A',
+      '4111': '4111.CLIENT_RO.SUB-1',
+      '5121': '5121.BT_RON',
+      '2131': '2131.SERVER-01',
+      '2813': '2813.SERVER_01',
+      '6051': '6051.ENEL_RO',
+      '6123': '6123.CHIRIE-SEDIU',
+      '628': '628.SERVICII-IT',
+      '704': '704.CONSULT_EU',
+      '121': '121.REZULTAT-2025',
+    };
+    const remap = (entries: readonly S1005LedgerEntry[]) =>
+      entries.map((entry) => ({ ...entry, account: analytics[entry.account] ?? entry.account }));
+    const previous = s1005FromLedger({
+      closing: remap(services.closing2024),
+      turnover: remap(services.turnover2024),
+    });
+    const plain = s1005FromLedger({
+      closing: services.closing2025,
+      turnover: services.turnover2025,
+    });
+    const analytic = s1005FromLedger({
+      closing: remap(services.closing2025),
+      turnover: remap(services.turnover2025),
+    });
+    expect(previous.issues).toEqual([]);
+    expect(analytic.issues).toEqual([]);
+    expect(analytic.F10).toEqual(plain.F10);
+    expect(analytic.F20).toEqual(plain.F20);
+    expect(analytic.F30).toEqual(plain.F30);
+    const base = servicesStatements();
+    const completedPlain = completeS1005({
+      ...base,
+      ...s1005Columns({
+        previous: s1005FromLedger({
+          closing: services.closing2024,
+          turnover: services.turnover2024,
+        }),
+        current: plain,
+      }),
+    });
+    const completedAnalytic = completeS1005({
+      ...base,
+      ...s1005Columns({ previous, current: analytic }),
+    });
+    expect(completedAnalytic).toEqual(completedPlain);
+    expect(errors(completedAnalytic)).toEqual([]);
+
+    const bad = s1005FromLedger({
+      closing: [
+        debit('40', '10.00'),
+        debit('40.A', '10.00'),
+        debit('401.', '10.00'),
+        debit('401.a', '10.00'),
+        debit('0401', '10.00'),
+        debit('40100', '10.00'),
+      ],
+      turnover: [credit('704.', '10.00'), debit('628.a', '10.00'), debit('60', '10.00')],
+    });
+    expect(bad.issues.map((issue) => `${issue.code} ${issue.path}`)).toEqual([
+      'S1005_ACCOUNT turnover.0',
+      'S1005_ACCOUNT turnover.1',
+      'S1005_ACCOUNT turnover.2',
+      'S1005_ACCOUNT closing.0',
+      'S1005_ACCOUNT closing.1',
+      'S1005_ACCOUNT closing.2',
+      'S1005_ACCOUNT closing.3',
+      'S1005_ACCOUNT closing.4',
+      'S1005_ACCOUNT closing.5',
+    ]);
+  });
+
   test('a balanced ledger always gives statements whose controls hold', () => {
     const cents = fc.bigInt({ min: 0n, max: 50_000_000n });
     fc.assert(

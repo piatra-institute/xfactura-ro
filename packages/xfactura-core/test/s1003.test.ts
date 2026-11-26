@@ -18,13 +18,18 @@ import {
   writeS1003,
 } from '../src/ro/annual/s1003';
 import { s1003F20Formulas, s1003FromLedger } from '../src/ro/annual/s1003-accounts';
-import { s1005F30Formulas } from '../src/ro/annual/s1005-accounts';
+import {
+  s1005Columns,
+  s1005F30Formulas,
+  type S1005LedgerEntry,
+} from '../src/ro/annual/s1005-accounts';
 import { checkS1046, s1046Format, writeS1046, type S1046 } from '../src/ro/annual/s1046';
 import { obligationDue } from '../src/ro/obligations';
 import { roRegister } from '../src/ro/register';
 import { RuleContext, RuleGapError } from '../src/rules';
 import type { LocalDate } from '../src/time';
 import { consulting, consultingStatements } from './fixtures/s1003';
+import { credit, debit } from './fixtures/s1005';
 
 const rules = () => new RuleContext(roRegister(), 'preview');
 const errors = (model: Parameters<typeof checkS1003>[0]) =>
@@ -70,6 +75,69 @@ describe('S1003, the small entities’ statements for 2025', () => {
       '66': 212_560,
     });
     expect(year.F10).toMatchObject({ '08': 3_589_980, '30': 200_000, '43': 1_115_940 });
+  });
+
+  test('lettered analytics map to the same rows and totals as their synthetics; invalid codes are refused', () => {
+    const analytics: Record<string, string> = {
+      '401': '401.FURNIZOR-A',
+      '4111': '4111.CLIENT_RO',
+      '5121': '5121.BT_RON',
+      '6123': '6123.CHIRIE-A',
+      '628': '628.SERV_IT',
+      '704': '704.CONSULT-RO',
+      '121': '121.REZULTAT_2025',
+    };
+    const remap = (entries: readonly S1005LedgerEntry[]) =>
+      entries.map((entry) => ({ ...entry, account: analytics[entry.account] ?? entry.account }));
+    const previousPlain = s1003FromLedger({
+      closing: consulting.closing2024,
+      turnover: consulting.turnover2024,
+    });
+    const previousAnalytic = s1003FromLedger({
+      closing: remap(consulting.closing2024),
+      turnover: remap(consulting.turnover2024),
+    });
+    const plain = s1003FromLedger({
+      closing: consulting.closing2025,
+      turnover: consulting.turnover2025,
+    });
+    const analytic = s1003FromLedger({
+      closing: remap(consulting.closing2025),
+      turnover: remap(consulting.turnover2025),
+    });
+    expect(previousAnalytic.issues).toEqual([]);
+    expect(analytic.issues).toEqual([]);
+    expect(analytic.F10).toEqual(plain.F10);
+    expect(analytic.F20).toEqual(plain.F20);
+    const base = consultingStatements();
+    const toModel = (previous: typeof plain, current: typeof plain) => {
+      const cols = s1005Columns({ previous, current });
+      return completeS1003({
+        ...base,
+        F10: cols.F10,
+        F20: cols.F20 as Parameters<typeof completeS1003>[0]['F20'],
+      });
+    };
+    expect(toModel(previousAnalytic, analytic)).toEqual(toModel(previousPlain, plain));
+    expect(errors(toModel(previousAnalytic, analytic))).toEqual([]);
+
+    const bad = s1003FromLedger({
+      closing: [
+        debit('40', '10.00'),
+        debit('401.', '10.00'),
+        debit('401.a', '10.00'),
+        debit('0401', '10.00'),
+      ],
+      turnover: [credit('704.a', '10.00'), debit('60', '10.00')],
+    });
+    expect(bad.issues.map((issue) => `${issue.code} ${issue.path}`)).toEqual([
+      'S1003_ACCOUNT turnover.0',
+      'S1003_ACCOUNT turnover.1',
+      'S1003_ACCOUNT closing.0',
+      'S1003_ACCOUNT closing.1',
+      'S1003_ACCOUNT closing.2',
+      'S1003_ACCOUNT closing.3',
+    ]);
   });
 
   test('the writer completes and checks the form; a given total that disagrees is refused', () => {
@@ -190,6 +258,58 @@ describe('F30 from the registers', () => {
     expect(result.rows['06']).toBeUndefined();
     expect(result.asks.find((ask) => ask.chapter === 'II')!.rows.map((row) => row.row)).toContain(
       '06',
+    );
+  });
+
+  test('lettered analytics give the same informative rows as plain synthetics', () => {
+    const plain: AnnualYearBooks = {
+      ...empty(2025),
+      closing: [
+        { account: '5121', bani: 350_000_00n },
+        { account: '4111', bani: 120_000_00n, partner: { country: 'RO', kind: 'ro_legal_entity' } },
+        { account: '401', bani: -40_000_00n, partner: { country: 'RO', kind: 'ro_legal_entity' } },
+        { account: '1012', bani: -200_00n },
+      ],
+      turnover: [{ account: '621', debit: 5_000_00n, credit: 0n }],
+      openItems: [
+        {
+          account: '401',
+          bani: 25_000_00n,
+          dueDate: '2025-10-15',
+          partner: { country: 'RO', kind: 'ro_legal_entity' },
+        },
+        {
+          account: '4111',
+          bani: 30_000_00n,
+          dueDate: '2025-11-30',
+          partner: { country: 'RO', kind: 'ro_legal_entity' },
+        },
+      ],
+    };
+    const analytic: AnnualYearBooks = {
+      ...plain,
+      closing: [
+        { account: '5121.BT_RON', bani: 350_000_00n },
+        {
+          account: '4111.CLIENT-RO',
+          bani: 120_000_00n,
+          partner: { country: 'RO', kind: 'ro_legal_entity' },
+        },
+        {
+          account: '401.FURNIZOR-A',
+          bani: -40_000_00n,
+          partner: { country: 'RO', kind: 'ro_legal_entity' },
+        },
+        { account: '1012.ASOC_1', bani: -200_00n },
+      ],
+      turnover: [{ account: '621.COLAB-A', debit: 5_000_00n, credit: 0n }],
+      openItems: [
+        { ...plain.openItems[0]!, account: '401.FURNIZOR-A' },
+        { ...plain.openItems[1]!, account: '4111.CLIENT-RO' },
+      ],
+    };
+    expect(informativeRows(spec, { form: 'srl', current: analytic, previous: null }, {})).toEqual(
+      informativeRows(spec, { form: 'srl', current: plain, previous: null }, {}),
     );
   });
 });

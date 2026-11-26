@@ -77,15 +77,18 @@ const scrappable = new Set<S1005F40Row>([
   '17',
 ]);
 
+const syntheticOf = (account: string) => account.split('.')[0]!;
+
 /** Whether an account belongs to F40's scope: fixed assets, their depreciation and impairment,
  * and the advances for them. */
-const inScope = (account: string) => /^(2[0-9]|409[34]|490[34])/.test(account);
+const inScope = (account: string) => /^(2[0-9]|409[34]|490[34])/.test(syntheticOf(account));
 const rowOf = (account: string) => {
+  const synthetic = syntheticOf(account);
   let found: (typeof rows)[number] | undefined;
   let length = 0;
   for (const row of rows)
     for (const prefix of row.accounts)
-      if (account.startsWith(prefix) && prefix.length > length)
+      if (synthetic.startsWith(prefix) && prefix.length > length)
         [found, length] = [row, prefix.length];
   return found;
 };

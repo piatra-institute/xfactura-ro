@@ -27,6 +27,37 @@ describe('S1005 F40 from the ledger', () => {
     expect(checkS1005(model).filter((check) => check.severity === 'error')).toEqual([]);
   });
 
+  test('lettered analytics on fixed-asset and depreciation accounts give the same F40 rows', () => {
+    const suffix = (account: string) =>
+      ({
+        '2131': '2131.SERVER-A',
+        '214': '214.LAPTOP_1',
+        '2813': '2813.SERVER-A',
+        '2814': '2814.LAPTOP_1',
+      })[account] ?? account;
+    const previous = s1005FromLedger({
+      closing: services.closing2024.map((entry) => ({ ...entry, account: suffix(entry.account) })),
+      turnover: services.turnover2024,
+    });
+    const current = s1005FromLedger({
+      closing: services.closing2025.map((entry) => ({ ...entry, account: suffix(entry.account) })),
+      turnover: services.turnover2025,
+    });
+    expect(previous.issues).toEqual([]);
+    expect(current.issues).toEqual([]);
+    const { F40, issues } = s1005F40FromLedger({
+      opening: previous.closing,
+      closing: current.closing,
+      movements: [
+        debit('2131.SERVER-A', '8000.00'),
+        credit('2813.SERVER-A', '500.00'),
+        credit('2814.LAPTOP_1', '1000.00'),
+      ],
+    });
+    expect(issues).toEqual([]);
+    expect(F40).toEqual(servicesStatements().F40);
+  });
+
   test('rounding leaves the balances as F10 adds them; the residue goes to the larger movement', () => {
     const { F40 } = s1005F40FromLedger({
       opening: [],
