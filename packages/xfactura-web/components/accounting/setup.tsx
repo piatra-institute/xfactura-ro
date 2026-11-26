@@ -1,11 +1,12 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Button as AriaButton } from 'react-aria-components';
+import { todayInRomania } from './format';
 import { useAccountingNavigation } from './navigation';
 import { useProfile, type ProfileCurrent, type ProfileItem } from './settings';
 import { Button, DateField, LinkButton, icons } from './ui';
-import { useWorkspace } from './workspace';
+import { useWorkspace, type Year } from './workspace';
 
 /** The setup's questions in the order they are asked, by profile axis. */
 export const setupAxes = [
@@ -49,11 +50,18 @@ function asks(profile: ProfileCurrent, answers: Answers, axis: string) {
   return true;
 }
 
-/** The setup's answers the profile already holds. */
-function recordedAnswers(profile: ProfileCurrent) {
+/**
+ * The setup's answers the profile already holds, from whatever day each was recorded: the fact in
+ * effect on the day read, else the last fact recorded on the axis and not replaced, which may take
+ * effect later (an answer from 01.02.2027 is an answer before that day too).
+ */
+export function recordedAnswers(profile: ProfileCurrent) {
   const answers: Record<string, string> = {};
   for (const axis of setupAxes) {
-    const value = itemOf(profile, axis)?.current?.value;
+    const item = itemOf(profile, axis);
+    const value =
+      item?.current?.value ??
+      (item?.history ?? []).filter((fact) => !fact.superseded).at(-1)?.value;
     if (value) answers[axis] = value;
   }
   return answers;
@@ -66,6 +74,16 @@ function remaining(profile: ProfileCurrent, answers: Answers, skipped: ReadonlyS
   );
 }
 
+/**
+ * The day the setup reads the profile on: the first day of the company's first financial year,
+ * from which its answers are recorded, while that day is still ahead; the engine's today after.
+ * Read on any earlier day, answers recorded for a year not yet begun would not count as given.
+ */
+function setupDate(years: Year[]) {
+  const first = years.find((year) => year.kind === 'financial');
+  return first && first.from > todayInRomania() ? first.from : undefined;
+}
+
 const reasonOf = (reason: unknown) =>
   reason instanceof Error ? reason.message : 'Răspunsul nu a putut fi înregistrat.';
 
@@ -76,7 +94,8 @@ const reasonOf = (reason: unknown) =>
 export default function Setup() {
   const { years, can, invoke, act } = useWorkspace();
   const { href } = useAccountingNavigation();
-  const { data: profile, error, loading } = useProfile();
+  // Read once the company's years are known, on the day its answers count from.
+  const { data: profile, error, loading } = useProfile(can('profile.current'), setupDate(years));
   const [answers, setAnswers] = useState<Answers | null>(null);
   const [skipped, setSkipped] = useState<ReadonlySet<string>>(new Set());
   // The questions answered or skipped here, in order, and the one shown again after „Înapoi”.
@@ -84,7 +103,6 @@ export default function Setup() {
   const [back, setBack] = useState<number | null>(null);
   // The facts recorded here: going back and answering again corrects them.
   const [facts, setFacts] = useState<Record<string, { id: string; date: string }>>({});
-  const [dates, setDates] = useState<Record<string, string | null>>({});
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState('');
   if (profile && answers === null) setAnswers(recordedAnswers(profile));
@@ -113,10 +131,8 @@ export default function Setup() {
   if (!axis || !item) return <></>;
 
   const firstYear = years.find((year) => year.kind === 'financial');
-  const date =
-    axis in dates
-      ? (dates[axis] ?? null)
-      : (facts[axis]?.date ?? firstYear?.from ?? `${profile.date.slice(0, 4)}-01-01`);
+  // An answer given here is shown again from its own day; a new one from the first year's start.
+  const date = facts[axis]?.date ?? firstYear?.from ?? `${profile.date.slice(0, 4)}-01-01`;
   // The progress counts the questions shown that still apply, and those still to ask.
   const before = trail.slice(0, back ?? trail.length);
   const shown = trail.filter((asked) => asks(profile, answers, asked));
@@ -137,8 +153,8 @@ export default function Setup() {
       window.history.pushState(null, '', home);
   };
 
-  const choose = async (value: string) => {
-    if (!date) return;
+  /** Records the answer from the day its form submits, the one the date field shows. */
+  const choose = async (value: string, date: string) => {
     const previous = facts[axis];
     if (answers[axis] !== value || (previous && previous.date !== date)) {
       setBusy(true);
@@ -183,7 +199,6 @@ export default function Setup() {
       total={shown.length + left.length}
       chosen={answers[axis]}
       date={date}
-      onDate={(next) => setDates((known) => ({ ...known, [axis]: next }))}
       busy={busy}
       refused={can('profile.current') && !can('profile.record')}
       problem={problem}
@@ -207,7 +222,6 @@ function SetupQuestion({
   total,
   chosen,
   date,
-  onDate,
   busy,
   refused,
   problem,
@@ -219,20 +233,29 @@ function SetupQuestion({
   position: number;
   total: number;
   chosen: string | undefined;
-  date: string | null;
-  onDate: (date: string | null) => void;
+  /** The day the answer is recorded from unless the person types another. */
+  date: string;
   busy: boolean;
   /** The person's role records no facts. */
   refused: boolean;
   problem: string;
   onBack?: () => void;
   onLater: () => void;
-  onChoose: (value: string) => void;
+  onChoose: (value: string, date: string) => void;
 }) {
   const heading = useRef<HTMLHeadingElement>(null);
   // Each question takes the focus, so the keyboard and a screen reader start from it.
   useEffect(() => heading.current?.focus(), []);
   const choices = item.values.filter((choice) => choice.applies);
+  // A choice submits the form: the browser refuses it while the date field shows no day, and the
+  // answer is recorded from the day the field shows.
+  const submit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const submitter = (event.nativeEvent as SubmitEvent).submitter;
+    const value = submitter?.getAttribute('value');
+    const from = String(new FormData(event.currentTarget).get('effectiveFrom') ?? '');
+    if (value && from) onChoose(value, from);
+  };
   return (
     <div className="acc-setup">
       <div className="acc-setup-progress">
@@ -251,32 +274,40 @@ function SetupQuestion({
       <h2 ref={heading} tabIndex={-1} className="acc-setup-question">
         {item.name}
       </h2>
-      <DateField
-        label="De la"
-        className="acc-setup-date"
-        value={date}
-        onChange={onDate}
-        isRequired
-      />
-      <div className="acc-setup-choices" role="group" aria-label={item.name}>
-        {choices.map((choice) => (
-          <AriaButton
-            key={choice.value}
-            className="acc-setup-choice"
-            aria-pressed={choice.value === chosen ? true : undefined}
-            isDisabled={busy || refused || !date}
-            onPress={() => onChoose(choice.value)}
-          >
-            <span>{choice.label}</span>
-            {choice.value === chosen ? icons.check : null}
-          </AriaButton>
-        ))}
-      </div>
-      {refused ? (
-        <p className="acc-hint">Rolul tău în companie nu înregistrează fapte.</p>
-      ) : !date ? (
-        <p className="acc-hint">Completează data de la care se aplică răspunsul.</p>
-      ) : null}
+      <form
+        className="acc-setup-answer"
+        aria-label={item.name}
+        onSubmit={submit}
+        // Enter in the date answers nothing: an answer is one of the choices.
+        onKeyDown={(event) => {
+          if (event.key === 'Enter' && event.target instanceof HTMLInputElement)
+            event.preventDefault();
+        }}
+      >
+        <DateField
+          label="De la"
+          name="effectiveFrom"
+          className="acc-setup-date"
+          defaultValue={date}
+          isRequired
+        />
+        <div className="acc-setup-choices" role="group" aria-label={item.name}>
+          {choices.map((choice) => (
+            <AriaButton
+              key={choice.value}
+              type="submit"
+              value={choice.value}
+              className="acc-setup-choice"
+              aria-pressed={choice.value === chosen ? true : undefined}
+              isDisabled={busy || refused}
+            >
+              <span>{choice.label}</span>
+              {choice.value === chosen ? icons.check : null}
+            </AriaButton>
+          ))}
+        </div>
+      </form>
+      {refused ? <p className="acc-hint">Rolul tău în companie nu înregistrează fapte.</p> : null}
       {problem ? (
         <p role="alert" className="acc-error">
           {problem}
@@ -301,10 +332,10 @@ function SetupQuestion({
 
 /** On Acasă, while setup questions that apply have no answer, the way back to them. */
 export function SetupPrompt() {
-  const { can } = useWorkspace();
+  const { can, years } = useWorkspace();
   const { href } = useAccountingNavigation();
   const allowed = can('profile.record');
-  const { data: profile } = useProfile(allowed);
+  const { data: profile } = useProfile(allowed, setupDate(years));
   if (!allowed || !profile) return null;
   const count = remaining(profile, recordedAnswers(profile), new Set()).length;
   if (!count) return null;

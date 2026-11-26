@@ -12,6 +12,7 @@ import {
   isFactItem,
   kindFamilies,
   severities,
+  type FactLink,
   type Family,
   type WorkItem,
 } from './work-model';
@@ -82,7 +83,7 @@ function WorkPages({
 }: {
   family: Family | '';
   severity: WorkItem['severity'] | '';
-  facts: ReadonlyMap<string, string>;
+  facts: ReadonlyMap<string, FactLink>;
   /** Whether „Profilul firmei” lists facts: the list is then not reported as empty. */
   withFacts: boolean;
 }) {

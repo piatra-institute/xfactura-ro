@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { formatDate, formatPeriod, formatPeriods } from './format';
 import { yearForReturn, useAccountingNavigation } from './navigation';
 import { focusFact } from './profile-card';
@@ -72,6 +72,28 @@ export function WorkGroups({
   );
 }
 
+/**
+ * Opens a group's row from its action button, which the open row no longer shows: the focus moves
+ * to the row's heading, which says it is open, so the keyboard goes on into its members.
+ */
+function useOpenFromAction(open: boolean, expand: () => void) {
+  const toggle = useRef<HTMLButtonElement>(null);
+  const pending = useRef(false);
+  useEffect(() => {
+    if (open && pending.current) {
+      pending.current = false;
+      toggle.current?.focus();
+    }
+  });
+  return {
+    toggle,
+    open: () => {
+      pending.current = true;
+      expand();
+    },
+  };
+}
+
 /** A row's React key: an item keeps its own (`rowKey`), a group its key. */
 export const workRowKey = (row: WorkRowModel) => (row.kind === 'item' ? rowKey(row.item) : row.key);
 
@@ -88,6 +110,7 @@ function RowLine({
   title,
   open,
   onToggle,
+  toggleRef,
   chips,
   meta,
   action,
@@ -96,6 +119,7 @@ function RowLine({
   title: string;
   open: boolean;
   onToggle: () => void;
+  toggleRef?: RefObject<HTMLButtonElement | null>;
   chips: ReactNode;
   meta: ReactNode;
   action: ReactNode;
@@ -104,6 +128,7 @@ function RowLine({
     <div className="acc-work-line">
       <h3 className="acc-work-heading">
         <button
+          ref={toggleRef}
           type="button"
           className="acc-work-toggle"
           aria-expanded={open}
@@ -282,6 +307,7 @@ function CauseRow({
 }) {
   const open = expanded.has(row.key);
   const panel = useId();
+  const opening = useOpenFromAction(open, () => expanded.set(row.key, true));
   const returns = row.items.flatMap((item) =>
     item.kind === 'obligation.due' ? [item.subject.id] : affectedReturns(item),
   );
@@ -297,9 +323,10 @@ function CauseRow({
         title={row.cause.message}
         open={open}
         onToggle={() => expanded.set(row.key, !open)}
+        toggleRef={opening.toggle}
         chips={chipsOf(returns)}
         meta={blocking ? <Chip tone="danger">Blocant</Chip> : null}
-        action={open ? null : <ActionControl row={row} open={() => expanded.set(row.key, true)} />}
+        action={open ? null : <ActionControl row={row} open={opening.open} />}
       />
       {open ? (
         <ul id={panel} className="acc-work-list acc-work-members">
@@ -327,6 +354,7 @@ function ReturnRow({
 }) {
   const open = expanded.has(row.key);
   const panel = useId();
+  const opening = useOpenFromAction(open, () => expanded.set(row.key, true));
   const periods = row.items.map((item) => item.subject.id.split('|')[1] ?? item.period ?? '');
   const first = firstDue(row.items);
   return (
@@ -340,6 +368,7 @@ function ReturnRow({
         title={row.form}
         open={open}
         onToggle={() => expanded.set(row.key, !open)}
+        toggleRef={opening.toggle}
         chips={<Chip>{formatPeriods(periods)}</Chip>}
         meta={
           <>
@@ -354,7 +383,7 @@ function ReturnRow({
             ) : null}
           </>
         }
-        action={open ? null : <ActionControl row={row} open={() => expanded.set(row.key, true)} />}
+        action={open ? null : <ActionControl row={row} open={opening.open} />}
       />
       {open ? (
         <ul id={panel} className="acc-work-list acc-work-members">

@@ -6,7 +6,7 @@ import type { WorkItem } from '../../packages/xfactura-web/components/accounting
 import { invoiceXml } from '../../packages/xfactura-api/test/engine/fixtures/invoice';
 import { capability, evidence } from './support/books';
 import { approveAndPost, signInWithCompany } from './support/session';
-import { chooseMonth, chooseOption, openSection, typeDate } from './support/shell';
+import { chooseMonth, chooseOption, dateField, openSection, typeDate } from './support/shell';
 import { openWorkRow, workRow } from './support/worklist';
 
 test('a vehicle purchase asks a person, retains the answer and is revised by an agent before human approval', async ({
@@ -101,6 +101,14 @@ test('a vehicle purchase asks a person, retains the answer and is revised by an 
   await card
     .getByRole('combobox', { name: 'Folosirea vehiculului', exact: true })
     .selectOption('mixed');
+  // A date answer that is no day is refused where it is typed, and nothing is kept.
+  await dateField(card, 'De la').fill('31.02.2026');
+  await card.getByRole('button', { name: 'Păstrează răspunsul', exact: true }).click();
+  await expect(
+    card.getByText('Ziua scrisă nu există în calendar; verifică data.', { exact: true }),
+  ).toBeVisible();
+  await expect(dateField(card, 'De la')).toBeFocused();
+  await expect(card.getByRole('heading', { name: 'Răspuns păstrat', exact: true })).toHaveCount(0);
   await typeDate(card, 'De la', '01.01.2026');
   await expect(card.getByRole('link', { name: 'AUTO-10.xml', exact: true })).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(

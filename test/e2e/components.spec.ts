@@ -1,7 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import type { Question } from '../../packages/xfactura-web/components/accounting/questions';
-import { chooseMonth, clearSegment, typeDate } from './support/shell';
-import { mockWorklist } from './support/worklist';
+import { chooseMonth, dateField, monthField, typeDate } from './support/shell';
+import { held, mockWorklist } from './support/worklist';
 
 /** A form of the component page, its submit button and what it last submitted. */
 function sample(page: Page, title: string) {
@@ -18,62 +18,110 @@ test.beforeEach(async ({ page }) => {
   await expect(page.getByRole('heading', { level: 1, name: 'Componente' })).toBeVisible();
 });
 
-test('a date field submits a whole date or nothing, never part of one', async ({ page }) => {
-  const { form, submit, sent } = sample(page, 'Date');
-  await submit();
-  await expect(form.getByText('Completează data.', { exact: true })).toBeVisible();
-  await expect(sent).toHaveText('');
-  await typeDate(form, 'Data obligatorie', '17.11.2026');
-  await clearSegment(form, 'Data obligatorie', 1);
-  await submit();
-  await expect(
-    form.getByText('Data este incompletă: completează ziua, luna și anul sau golește câmpul.'),
-  ).toBeVisible();
-  await expect(sent).toHaveText('');
-  await typeDate(form, 'Data obligatorie', '17.11.2026');
-  // The optional date, fully cleared, submits empty.
-  for (const index of [0, 1, 2]) await clearSegment(form, 'Data opțională', index);
-  await submit();
-  await expect(sent).toHaveText(JSON.stringify({ required: '2026-11-17', optional: '' }));
-});
-
-test('a day that does not exist stays as typed and is refused, even after focus leaves', async ({
+test('a date field submits the day its text shows, or nothing, and completes nothing', async ({
   page,
 }) => {
   const { form, submit, sent } = sample(page, 'Date');
-  const field = form.getByRole('group', { name: 'Data obligatorie', exact: true });
-  await field.getByRole('spinbutton').first().click();
-  await page.keyboard.type('31022026');
-  // Pressing the button moves focus out of the field first; the draft is not replaced by 28.02.
+  const required = dateField(form, 'Data obligatorie');
+  await expect(required).toHaveAttribute('placeholder', 'zz.ll.aaaa');
+  await expect(required).toHaveAttribute('inputmode', 'numeric');
   await submit();
-  await expect(field).toContainText('31.02.2026');
-  await expect(
-    form.getByText('Ziua scrisă nu există în calendar; verifică data.', { exact: true }),
-  ).toBeVisible();
+  await expect(form.getByText('Completează data.', { exact: true })).toBeVisible();
   await expect(sent).toHaveText('');
-  await typeDate(form, 'Data obligatorie', '28.02.2026');
+  // Part of a date, a two-digit year and a pasted ISO date are refused as they are shown:
+  // nothing is completed or guessed.
+  for (const typed of ['17.11', '17.11.26', '2026-11-17']) {
+    await required.fill(typed);
+    await submit();
+    await expect(form.getByText('Scrie data ca 17.11.2026.', { exact: true })).toBeVisible();
+    await expect(required).toHaveValue(typed);
+    await expect(sent).toHaveText('');
+  }
+  // A whole date pasted with other separators, or as its eight digits, shows with dots.
+  for (const pasted of ['17/11/2026', '17112026']) {
+    await required.fill(pasted);
+    await expect(required).toHaveValue('17.11.2026');
+  }
+  await typeDate(form, 'Data obligatorie', '17.11.2026');
+  // The optional date, emptied, submits empty.
+  await dateField(form, 'Data opțională').fill('');
   await submit();
-  await expect(sent).toHaveText(JSON.stringify({ required: '2026-02-28', optional: '2026-11-17' }));
+  await expect(sent).toHaveText(JSON.stringify({ required: '2026-11-17', optional: '' }));
+  // A day written without its zeros, between spaces, is the same day, shown as it is read.
+  await required.fill(' 5.1.2026 ');
+  await submit();
+  await expect(sent).toHaveText(JSON.stringify({ required: '2026-01-05', optional: '' }));
+  await expect(required).toHaveValue('05.01.2026');
 });
 
-test('a refused date marks every part invalid, describes why and takes focus', async ({ page }) => {
-  const { form, submit } = sample(page, 'Date');
-  const field = form.getByRole('group', { name: 'Data obligatorie', exact: true });
-  await typeDate(form, 'Data obligatorie', '17.11.2026');
-  await clearSegment(form, 'Data obligatorie', 1);
+test('a day that does not exist stays as typed and is refused, after focus leaves too', async ({
+  page,
+}) => {
+  const { form, submit, sent } = sample(page, 'Date');
+  const required = dateField(form, 'Data obligatorie');
+  const reason = 'Ziua scrisă nu există în calendar; verifică data.';
+  await typeDate(form, 'Data obligatorie', '31.01.2026');
+  // The month changed under a 31st: the draft stays, refused, and no other day is submitted.
+  await required.fill('31.02.2026');
   await submit();
-  const reason = 'Data este incompletă: completează ziua, luna și anul sau golește câmpul.';
+  await expect(required).toHaveValue('31.02.2026');
   await expect(form.getByText(reason, { exact: true })).toBeVisible();
-  // Focus lands on an editable part, whatever its role (iOS renders the parts as text boxes).
-  const focused = page.locator(':focus');
-  await expect(focused).toHaveAttribute('contenteditable', 'true');
-  await expect(focused).toHaveAttribute('data-placeholder', 'true');
-  const parts = field.locator('[contenteditable="true"]');
-  await expect(parts).toHaveCount(3);
-  for (const part of await parts.all()) {
-    await expect(part).toHaveAttribute('aria-invalid', 'true');
-    await expect(part).toHaveAccessibleDescription(new RegExp(reason.replace(/[.:]/g, '\\$&')));
-  }
+  await expect(sent).toHaveText('');
+  // 29 February exists in a leap year only.
+  await required.fill('29.02.2026');
+  await submit();
+  await expect(form.getByText(reason, { exact: true })).toBeVisible();
+  await expect(sent).toHaveText('');
+  await typeDate(form, 'Data obligatorie', '29.02.2028');
+  await submit();
+  await expect(sent).toHaveText(JSON.stringify({ required: '2028-02-29', optional: '2026-11-17' }));
+});
+
+test('the dots the field puts as digits are typed are deleted with the digit before them', async ({
+  page,
+}, info) => {
+  test.skip(info.project.name !== 'desktop', 'Deleting from a keyboard.');
+  const { form, submit, sent } = sample(page, 'Date');
+  const required = dateField(form, 'Data obligatorie');
+  await required.click();
+  await page.keyboard.type('17');
+  await expect(required).toHaveValue('17.');
+  // Backspace on the dot the field put goes through it, never stops on it.
+  await page.keyboard.press('Backspace');
+  await expect(required).toHaveValue('1');
+  await page.keyboard.type('711');
+  await expect(required).toHaveValue('17.11.');
+  await page.keyboard.press('Backspace');
+  await expect(required).toHaveValue('17.1');
+  await page.keyboard.type('12026');
+  await expect(required).toHaveValue('17.11.2026');
+  // Inside the text, an edit is left as typed: nothing moves under the caret.
+  await page.keyboard.press('Home');
+  await page.keyboard.press('ArrowRight');
+  await page.keyboard.press('ArrowRight');
+  await page.keyboard.press('Backspace');
+  await expect(required).toHaveValue('1.11.2026');
+  await page.keyboard.type('8');
+  await expect(required).toHaveValue('18.11.2026');
+  await submit();
+  await expect(sent).toHaveText(JSON.stringify({ required: '2026-11-18', optional: '2026-11-17' }));
+});
+
+test('a refused date is marked invalid, described by its reason and takes focus', async ({
+  page,
+}) => {
+  const { form, submit } = sample(page, 'Date');
+  const required = dateField(form, 'Data obligatorie');
+  await required.fill('17.11');
+  await submit();
+  const reason = 'Scrie data ca 17.11.2026.';
+  await expect(form.getByText(reason, { exact: true })).toBeVisible();
+  await expect(required).toBeFocused();
+  await expect(required).toHaveAttribute('aria-invalid', 'true');
+  await expect(required).toHaveAccessibleDescription(reason);
+  // Corrected, the field is no longer marked.
+  await required.fill('17.11.2026');
+  await expect(required).not.toHaveAttribute('aria-invalid', 'true');
 });
 
 test.describe('with the browser in English', () => {
@@ -96,30 +144,36 @@ test.describe('with the browser in English', () => {
 test('answer dates and months cannot be edited while the answer is being saved', async ({
   page,
 }) => {
-  const question: Question = {
-    id: 'vehicle',
-    kind: 'vehicle.use',
+  const question = (id: string, kind: string, prompt: string): Question => ({
+    id,
+    kind,
     subject: { kind: 'vehicle', id: 'B123XFA' },
     params: {},
-    prompt: 'Vehiculul B123XFA este folosit exclusiv pentru activitatea economică?',
+    prompt,
     status: 'open',
     askedBy: 'person',
     agentId: null,
     createdAt: '2026-01-01T09:00:00Z',
     due: null,
     answer: null,
-  };
-  let release: () => void = () => {};
-  const held = new Promise<void>((resolve) => {
-    release = resolve;
   });
+  const vehicle = question(
+    'vehicle',
+    'vehicle.use',
+    'Vehiculul B123XFA este folosit exclusiv pentru activitatea economică?',
+  );
+  const deferral = question('deferral', 'deferral.schedule', 'Ce perioadă acoperă suma?');
+  let hold = held();
+  const answers: Record<string, unknown>[] = [];
   await mockWorklist(
     page,
-    async (operation) => {
-      if (operation === 'questions.list') return { body: { items: [question], next: null } };
+    async (operation, input) => {
+      if (operation === 'questions.list')
+        return { body: { items: [vehicle, deferral], next: null } };
       if (operation === 'questions.answer') {
-        await held;
-        return { body: question };
+        answers.push(input);
+        await hold.promise;
+        return { body: vehicle };
       }
       return { body: { items: [], next: null } };
     },
@@ -136,14 +190,23 @@ test('answer dates and months cannot be edited while the answer is being saved',
     .getByRole('combobox', { name: 'Folosirea vehiculului', exact: true })
     .selectOption('mixed');
   await typeDate(page, 'De la', '03.01.2026');
-  const field = page.getByRole('group', { name: 'De la', exact: true });
-  await expect(field.locator('[contenteditable="true"]')).toHaveCount(3);
   await page.getByRole('button', { name: 'Păstrează răspunsul', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Se păstrează…', exact: true })).toBeVisible();
-  // While the answer is saved, no part of the date takes focus or text.
-  await expect(field.locator('[contenteditable="true"]')).toHaveCount(0);
-  await expect(field.locator('[tabindex="0"]')).toHaveCount(0);
-  release();
+  // While the answer is saved, the date takes neither focus nor text.
+  await expect(dateField(page, 'De la')).toBeDisabled();
+  hold.release();
+  await expect(page.getByRole('button', { name: 'Se păstrează…', exact: true })).toHaveCount(0);
+
+  // A month answer is held the same way.
+  hold = held();
+  await page.goto('/contabilitate?company=company&view=questions&question=deferral');
+  await chooseMonth(page, 'Prima lună', '2026-03');
+  await page.getByLabel('Număr de luni', { exact: true }).fill('12');
+  await page.getByRole('button', { name: 'Păstrează răspunsul', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Se păstrează…', exact: true })).toBeVisible();
+  await expect(monthField(page, 'Prima lună').getByRole('button')).toBeDisabled();
+  hold.release();
+  expect(answers.at(-1)).toMatchObject({ value: { from: '2026-03', months: 12 } });
 });
 
 test('a month field refuses a value outside its bounds, set before or after', async ({ page }) => {

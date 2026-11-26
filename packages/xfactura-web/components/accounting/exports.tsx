@@ -3,7 +3,7 @@
 import { useEffect, useState } from 'react';
 import type { JobView } from 'xfactura-api/contracts';
 import { companyPath } from './api';
-import { useAccountingNavigation } from './navigation';
+import { useAccountingNavigation, useStillShown } from './navigation';
 import { Button, Chip, EmptyState, type Tone } from './ui';
 import { useWorkspace } from './workspace';
 
@@ -22,6 +22,7 @@ const preparing = (job: JobView) => job.status === 'pending' || job.status === '
 export default function Exports() {
   const { company, can, invoke, act } = useWorkspace();
   const { params, replace } = useAccountingNavigation();
+  const stillShown = useStillShown();
   const id = params.get('export');
   const readable = can('exports.get');
   const [job, setJob] = useState<JobView | null>(null);
@@ -50,12 +51,16 @@ export default function Exports() {
     };
   }, [id, readable, invoke]);
 
-  const request = () =>
-    act(async () => {
+  const request = () => {
+    const here = stillShown();
+    return act(async () => {
       const created = await invoke<JobView>('exports.request');
+      // Requested, then left: the export stays requested, and the person where they went.
+      if (!here()) return;
       setJob(created);
       replace({ export: created.id });
     }, 'Exportul a fost cerut.');
+  };
   const shown = job && job.id === id ? job : null;
   const mayRequest = can('exports.request');
 

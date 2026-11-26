@@ -441,7 +441,18 @@ const nestedFields: Record<string, DetailLabel> = {
   date: { label: 'Dată', type: 'date' },
   month: { label: 'Lună', type: 'period' },
   period: { label: 'Perioadă', type: 'period' },
+  // A tax account difference (`taxaccount.differs`): both sides in lei, and what separates them.
+  statement: { label: 'Conform fișei', type: 'amount', currency: 'RON' },
+  books: { label: 'Conform registrelor', type: 'amount', currency: 'RON' },
+  difference: { label: 'Diferență', type: 'amount', currency: 'RON' },
 };
+
+/** Whether a detail holds a record with a field the row does not name, which „Detalii tehnice”
+ * then keeps verbatim. */
+const unnamedInside = (value: unknown): boolean =>
+  Array.isArray(value)
+    ? value.some(unnamedInside)
+    : isRecord(value) && Object.keys(value).some((name) => !nestedFields[name]);
 
 /** The name an identifier resolves to, by the kind the engine's label gives it; null for a kind
  * no read names. */
@@ -553,7 +564,7 @@ export function ItemDetails({ item }: { item: WorkItem }) {
     const label = labels[key];
     const part = label ? shownValue(key, value, label, details) : null;
     if (part !== null) shown.push({ key, label: label!.label, value: part });
-    if (part === null || label?.type === 'id') technical[key] = value;
+    if (part === null || label?.type === 'id' || unnamedInside(value)) technical[key] = value;
   }
   return (
     <>

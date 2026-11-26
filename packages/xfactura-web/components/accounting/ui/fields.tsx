@@ -30,6 +30,9 @@ type FieldBase = {
   errorMessage?: string;
   isRequired?: boolean;
   isDisabled?: boolean;
+  /** Marks the field invalid for a problem shown elsewhere, which `aria-describedby` names. */
+  isInvalid?: boolean;
+  'aria-describedby'?: string;
   className?: string;
 };
 
@@ -143,6 +146,8 @@ export function MoneyField({
   currency = 'RON',
   isRequired,
   isDisabled,
+  isInvalid,
+  'aria-describedby': describedBy,
 }: MoneyFieldProps) {
   const input = useRef<HTMLInputElement>(null);
   const controlled = value !== undefined;
@@ -168,8 +173,9 @@ export function MoneyField({
       autoComplete="off"
       isRequired={isRequired}
       isDisabled={isDisabled}
-      isInvalid={!!shown}
+      isInvalid={!!shown || isInvalid}
       validationBehavior="aria"
+      aria-describedby={describedBy}
       onFocus={() => setFocused(true)}
       onChange={(next) => {
         setText(next);
@@ -280,6 +286,8 @@ export function matchesOption(textValue: string, typed: string) {
 
 export type ComboBoxProps = FieldBase & {
   options: readonly ComboOption[];
+  /** `aria` checks nothing at the form's submission: the field only shows what it is told. */
+  validationBehavior?: 'aria' | 'native';
   name?: string;
   value?: string | null;
   defaultValue?: string;

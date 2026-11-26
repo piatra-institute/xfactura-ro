@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { DropZone, FileTrigger, type FileDropItem } from 'react-aria-components';
 import type { ProposalView } from 'xfactura-api/contracts';
 import { ApiError, companyPath } from './api';
@@ -264,9 +264,15 @@ function DocumentList() {
     ? params.get('documentKind')!
     : 'all';
   const filters = JSON.stringify([month, booked, kind]);
-  // How many documents the list reads: a refresh reads as many again, so rows opened stay.
+  // How many documents the list reads: a refresh reads as many again, so rows opened stay. Past
+  // the largest page, the pages read by cursor are counted, and read again by cursor too.
   const [sized, setSized] = useState({ filters, size: pageSize });
   const size = sized.filters === filters ? sized.size : pageSize;
+  const cursorPages = useRef({ filters, count: 0 });
+  if (cursorPages.current.filters !== filters) cursorPages.current = { filters, count: 0 };
+  // Each read of the list, a refresh or another filter, is a new generation: a page read by
+  // cursor for an earlier one is dropped, and counts for nothing.
+  const generation = useRef(0);
   const query = useMemo(
     () => ({
       ...(from ? { from } : {}),
@@ -284,7 +290,16 @@ function DocumentList() {
   const [open, setOpen] = useState<string | null>(null);
   useEffect(() => {
     let active = true;
-    invoke<List<DocumentItem>>('documents.list', query)
+    generation.current += 1;
+    (async () => {
+      let page = await invoke<List<DocumentItem>>('documents.list', query);
+      const items = [...page.items];
+      for (let read = 0; read < cursorPages.current.count && page.next; read++) {
+        page = await invoke<List<DocumentItem>>('documents.list', { ...query, after: page.next });
+        items.push(...page.items);
+      }
+      return { items, next: page.next };
+    })()
       .then((page) => {
         if (active)
           setState({ key, items: page.items, next: page.next, loading: false, error: '' });
@@ -309,9 +324,13 @@ function DocumentList() {
   const more = () => {
     if (!current?.next) return;
     if (size < maxPage) return setSized({ filters, size: Math.min(size + pageSize, maxPage) });
+    const request = generation.current;
+    const counted = cursorPages.current;
     setState({ ...current, loading: true });
     invoke<List<DocumentItem>>('documents.list', { ...query, after: current.next })
-      .then((page) =>
+      .then((page) => {
+        if (generation.current !== request) return;
+        counted.count += 1;
         setState((previous) =>
           previous?.key === key
             ? {
@@ -321,9 +340,10 @@ function DocumentList() {
                 loading: false,
               }
             : previous,
-        ),
-      )
-      .catch((reason: unknown) =>
+        );
+      })
+      .catch((reason: unknown) => {
+        if (generation.current !== request) return;
         setState((previous) =>
           previous?.key === key
             ? {
@@ -333,8 +353,8 @@ function DocumentList() {
                   reason instanceof Error ? reason.message : 'Documentele nu au putut fi citite.',
               }
             : previous,
-        ),
-      );
+        );
+      });
   };
   const filtered = Boolean(month || booked !== 'all' || kind !== 'all');
   return (
@@ -657,5 +677,13 @@ export function BookingProposal({ id }: { id: string }) {
         Se încarcă propunerea…
       </p>
     );
-  return <ProposalCard key={`${read.data.id}:${read.data.version}`} proposal={read.data} />;
+  // While the proposal is read again (after a decision, or the books changed), no decision is
+  // offered on the version last read.
+  return (
+    <ProposalCard
+      key={`${read.data.id}:${read.data.version}`}
+      proposal={read.data}
+      available={!read.unavailable}
+    />
+  );
 }

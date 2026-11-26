@@ -1,15 +1,18 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import type { ActionView, ProposalView } from 'xfactura-api/contracts';
+import { derivedId } from 'xfactura-core/hash';
 import { ApiError, companyPath, field } from './api';
+import { presentEffect, unrendered, type EffectView, type Fact, type Unshown } from './effect-view';
 import { useLoad, useWorkspace } from './workspace';
 import { treatmentLabels, type WorkStepView } from './work-model';
 export { treatmentLabels } from './work-model';
 import { SectionLink } from './navigation';
-import { useAccountingData } from './use-data';
+import { documentLabel, positionName, type OpenItem } from './reference-data';
+import { readPages, useAccountingData } from './use-data';
 import { WorkDetails } from './work-details';
-import { formatDate, formatMoney, formatPeriod } from './format';
+import { formatDate, formatMoney } from './format';
 import {
   Button,
   Cell,
@@ -151,26 +154,263 @@ function AccountName({ code }: { code: string }) {
   return <>{data?.items?.find((account) => account.code === code)?.name ?? ''}</>;
 }
 
-/** A line's partner, named by `parties.get`. */
-function LinePartner({ id }: { id: string }) {
-  const { can } = useWorkspace();
-  const { data } = useLoad<{ name: string }>('parties.get', { partyId: id }, can('parties.get'));
-  return <>{data?.name ?? ''}</>;
+type Named = { number: string | null; date: string };
+/** A name read for a reference the effect makes, or why it could not be read. */
+type Read<T> = { value: T } | { error: string };
+
+/** What the effect references beyond itself: every partner, position and document it names. */
+type References = {
+  parties: Map<string, Read<string>>;
+  /** The positions its lines and schedules name and it does not open. */
+  items: Map<string, Read<OpenItem>>;
+  /** The documents of the positions it opens. */
+  documents: Map<string, Read<Named>>;
+};
+
+const unique = (values: (string | null | undefined)[]) =>
+  [...new Set(values.filter((value): value is string => !!value))].sort();
+
+/** Reads each reference on its own, so one that cannot be read leaves the others named. */
+async function readEach<T>(ids: string[], read: (id: string) => Promise<T>, failure: string) {
+  const results = await Promise.allSettled(ids.map(read));
+  return new Map<string, Read<T>>(
+    ids.map((id, index) => {
+      const result = results[index]!;
+      return [id, result.status === 'fulfilled' ? { value: result.value } : { error: failure }];
+    }),
+  );
 }
+
+/**
+ * The partners, positions and documents an effect names, which tell two effects apart where
+ * their accounts and amounts do not: the invoice a payment settles, the lender of a loan's
+ * schedule. Every one is read; `ready` only once each has been, and none failed.
+ */
+function useEffectReferences(effect: EffectView | null, enabled: boolean) {
+  const { invoke, version } = useWorkspace();
+  const opened = effect?.openItems ?? [];
+  const created = new Set(opened.map((item) => item.id));
+  const wanted = JSON.stringify({
+    items: unique(
+      [
+        ...(effect?.lines ?? []).map((line) => line.openItem),
+        ...(effect?.schedules ?? []).map((schedule) => schedule.openItem),
+      ].filter((id) => !created.has(id ?? '')),
+    ),
+    parties: unique([
+      ...(effect?.lines ?? []).map((line) => line.partyId),
+      ...opened.map((item) => item.partyId),
+    ]),
+    documents: unique(opened.map((item) => item.documentId)),
+  });
+  const [read, setRead] = useState<{ key: string; version: number; refs: References } | null>(null);
+  useEffect(() => {
+    if (!enabled) return;
+    let active = true;
+    const need = JSON.parse(wanted) as { items: string[]; parties: string[]; documents: string[] };
+    (async (): Promise<References> => {
+      const items = new Map<string, Read<OpenItem>>();
+      if (need.items.length) {
+        const missing = { error: 'Nu s-a putut citi poziția.' };
+        try {
+          const list = await readPages<OpenItem>(invoke, 'openItems.list', { openOnly: false });
+          const byId = new Map(list.map((item) => [item.id, item]));
+          for (const id of need.items) {
+            const item = byId.get(id);
+            items.set(id, item ? { value: item } : missing);
+          }
+        } catch {
+          for (const id of need.items) items.set(id, missing);
+        }
+      }
+      // A position's own partner is named too: a schedule may have no line that names it.
+      const partyIds = unique([
+        ...need.parties,
+        ...[...items.values()].map((item) => ('value' in item ? item.value.partyId : null)),
+      ]);
+      const [parties, documents] = await Promise.all([
+        readEach(
+          partyIds,
+          async (id) => {
+            const party = await invoke<{ name?: string }>('parties.get', { partyId: id });
+            if (!party.name) throw new Error('unnamed');
+            return party.name;
+          },
+          'Nu s-a putut citi partenerul.',
+        ),
+        readEach(
+          need.documents,
+          async (id) => {
+            const document = await invoke<Named>('documents.get', { id });
+            return { number: document.number, date: document.date };
+          },
+          'Nu s-a putut citi documentul.',
+        ),
+      ]);
+      return { parties, items, documents };
+    })().then((refs) => {
+      if (active) setRead({ key: wanted, version, refs });
+    });
+    return () => {
+      active = false;
+    };
+  }, [invoke, wanted, version, enabled]);
+  const current = read?.key === wanted && read.version === version ? read : null;
+  const refs = read?.key === wanted ? read.refs : null;
+  const failed =
+    !!refs &&
+    [...refs.parties.values(), ...refs.items.values(), ...refs.documents.values()].some(
+      (entry) => 'error' in entry,
+    );
+  return { refs, ready: !!current && !failed, failed };
+}
+
+/** The references a person typed for the positions an effect opens, by the id the engine derives
+ * from each (`derivedId(proposal, 'openItem', ref)`), from the proposal's input when it is read. */
+function typedReferences(proposal: ProposalView) {
+  const typed = new Map<string, string>();
+  const visit = (value: unknown, key: string) => {
+    if (typeof value === 'string') {
+      if (key === 'ref' || key === 'newItem')
+        typed.set(derivedId(proposal.id, 'openItem', value), value);
+    } else if (Array.isArray(value)) for (const item of value) visit(item, '');
+    else if (value && typeof value === 'object')
+      for (const [name, item] of Object.entries(value)) visit(item, name);
+  };
+  visit(proposal.input ?? null, '');
+  return typed;
+}
+
+/** What a read says: the value, or why it could not be read; nothing while it is read. */
+const said = <T,>(read: Read<T> | undefined, show: (value: T) => string) =>
+  !read ? '' : 'value' in read ? show(read.value) : read.error;
+
+const dueOn = (date: string | null | undefined) => (date ? `scadentă ${formatDate(date)}` : null);
+
+/**
+ * A position as a person tells it apart. One the effect opens: the reference typed for it, its
+ * document's number and date, its due date; its engine id stays under „Detalii tehnice”. One that
+ * exists: its document's number and date, else its reference, and its due date.
+ */
+function positionLabel(
+  id: string,
+  effect: EffectView,
+  refs: References | null,
+  typed: ReadonlyMap<string, string>,
+) {
+  const opened = effect.openItems?.find((item) => item.id === id);
+  if (opened) {
+    const reference = (opened as { ref?: string }).ref ?? typed.get(id);
+    const document = opened.documentId ? refs?.documents.get(opened.documentId) : undefined;
+    return [
+      reference ? `Poziție nouă ${reference}` : 'Poziție nouă',
+      document ? said(document, documentLabel) : null,
+      dueOn(opened.dueDate),
+    ]
+      .filter(Boolean)
+      .join(' · ');
+  }
+  return said(refs?.items.get(id), (item) =>
+    [positionName(item), dueOn(item.dueDate)].filter(Boolean).join(' · '),
+  );
+}
+
+/** The partner of a position: the one it was opened for, or the one an existing position has. */
+function positionPartner(id: string, effect: EffectView, refs: References | null) {
+  const opened = effect.openItems?.find((item) => item.id === id);
+  const read = opened ? undefined : refs?.items.get(id);
+  const partyId = opened?.partyId ?? (read && 'value' in read ? read.value.partyId : null);
+  return partyId ? said(refs?.parties.get(partyId), (name) => name) : '';
+}
+
+const technicalLabels: Record<string, string> = {
+  lines: 'Linii',
+  openItems: 'Poziții noi',
+  taxEntries: 'Înregistrări de TVA',
+  schedules: 'Scadențare',
+  rows: 'Rânduri',
+  stockLayers: 'Loturi de stoc',
+  stockMoves: 'Mișcări de stoc',
+  explanation: 'Explicație',
+  summary: 'Rezumat',
+  details: 'Detalii',
+  journalClass: 'Clasa jurnalului',
+  journalCode: 'Jurnal',
+  partyId: 'Partener',
+  openItem: 'Poziție',
+  rateId: 'Curs',
+  analytics: 'Analitice',
+  costCenter: 'Centru de cost',
+  project: 'Proiect',
+  item: 'Articol',
+  id: 'Identificator',
+  documentId: 'Document',
+  normalSide: 'Sold normal',
+  mayReverse: 'Poate trece pe sold invers',
+  key: 'Cheie',
+  attributes: 'Atribute',
+  warehouse: 'Gestiune',
+  layer: 'Lot',
+  mayGoNegative: 'Poate scădea sub zero',
+  kind: 'Tip',
+  currency: 'Monedă',
+};
+/** How an entry of a list is named under its list: `Linia 2`, `Rândul 1`. */
+const technicalEntries: Record<string, string> = {
+  lines: 'Linia',
+  openItems: 'Poziția',
+  taxEntries: 'Înregistrarea',
+  schedules: 'Scadențarul',
+  rows: 'Rândul',
+  stockLayers: 'Lotul',
+  stockMoves: 'Mișcarea',
+};
+
+/** What the named sections of the card do not show, verbatim, under its fields' names. */
+function TechnicalTree({ value, parent = '' }: { value: Unshown; parent?: string }) {
+  if (value === null || typeof value !== 'object')
+    return <code>{value === null ? '—' : String(value)}</code>;
+  return (
+    <dl className="acc-work-details">
+      {Object.entries(value).map(([key, item]) => (
+        <div key={key}>
+          <dt>
+            {/^\d+$/.test(key)
+              ? `${technicalEntries[parent] ?? 'Nr.'} ${Number(key) + 1}`
+              : (technicalLabels[key] ?? <code>{key}</code>)}
+          </dt>
+          <dd>
+            <TechnicalTree value={item} parent={key} />
+          </dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
+/** A section's facts, each with its label. */
+const factsText = (facts: Fact[]) => facts.map((fact) => `${fact.label} ${fact.value}`).join(' · ');
 
 /**
  * A proposal's review: the retained evidence beside the exact effect, the warnings a person
  * confirms, and the decision on this exact version (approve, or post once approved) or its
- * withdrawal. Hashes and rule keys stay under „Detalii tehnice”.
+ * withdrawal. The effect is shown whole: its named sections, then under „Detalii tehnice” every
+ * field they do not show, with the hashes and rule keys. No decision is offered until the read of
+ * the proposal is current (`available`) and every partner, position and document the effect names
+ * has been read.
  */
 export function ProposalCard({
   proposal,
   steps,
+  available = true,
 }: {
   proposal: ProposalView;
   steps?: WorkStepView[];
+  /** Whether the proposal shown is the one last read: false while it is read again, or when the
+   * read failed. */
+  available?: boolean;
 }) {
-  const { can, invoke, act } = useWorkspace();
+  const { can, invoke, act, refresh } = useWorkspace();
   const [acknowledged, setAcknowledged] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [withdrawing, setWithdrawing] = useState(false);
@@ -194,6 +434,16 @@ export function ProposalCard({
     return done;
   };
   const open = proposal.status !== 'posted' && proposal.status !== 'withdrawn';
+  const named = useEffectReferences(effect, !!effect && !proposal.redacted);
+  const typed = useMemo(() => typedReferences(proposal), [proposal]);
+  const presented = useMemo(() => (effect ? presentEffect(effect) : null), [effect]);
+  const technical = effect && presented ? unrendered(effect, presented.shown) : undefined;
+  // A decision waits until the card shows everything that tells this effect from another, as
+  // last read.
+  const decidable = available && (!effect || !!proposal.redacted || named.ready);
+  const positions = (presented?.lines ?? []).some((line) => line.openItem || line.settlement);
+  const partner = (partyId: string | null) =>
+    partyId ? said(named.refs?.parties.get(partyId), (name) => name) : '';
   return (
     <article
       className="acc-review acc-proposal"
@@ -240,50 +490,144 @@ export function ProposalCard({
         <ProposalEvidence proposal={proposal} />
         <section className="acc-review-effect" aria-label="Efectul exact">
           <h5>Efectul exact</h5>
-          {effect ? (
-            <Table aria-label="Efectul exact">
-              <TableHeader>
-                <Column isRowHeader>Cont</Column>
-                <Column>Denumire</Column>
-                <Column numeric>Debit</Column>
-                <Column numeric>Credit</Column>
-                <Column>Partener</Column>
-              </TableHeader>
-              <TableBody>
-                {effect.lines.map((line, index) => (
-                  <Row key={index} id={index}>
-                    <Cell>{line.account}</Cell>
-                    <Cell>
-                      <span className="acc-effect-name">
-                        <AccountName code={line.account} />
-                      </span>
-                      {line.memo ? <span className="acc-effect-memo">{line.memo}</span> : null}
-                    </Cell>
-                    <Cell numeric>{line.side === 'D' ? <LineAmount line={line} /> : null}</Cell>
-                    <Cell numeric>{line.side === 'C' ? <LineAmount line={line} /> : null}</Cell>
-                    <Cell>{line.partyId ? <LinePartner id={line.partyId} /> : null}</Cell>
-                  </Row>
-                ))}
-              </TableBody>
-            </Table>
-          ) : null}
-          {effect?.taxEntries.length ? (
-            <dl className="acc-review-meta">
-              {effect.taxEntries.map((entry) => (
-                <div key={entry.key}>
-                  <dt>
-                    TVA {entry.direction === 'output' ? 'colectată' : 'deductibilă'} {entry.code}
-                    {entry.taxPeriod ? ` · ${formatPeriod(entry.taxPeriod)}` : ''}
-                  </dt>
-                  <dd>
-                    bază {formatMoney(entry.base)}, TVA {formatMoney(entry.amount)}
-                    {entry.direction === 'input'
-                      ? `, deductibil ${formatMoney(entry.deductible)}`
-                      : ''}
-                  </dd>
-                </div>
-              ))}
-            </dl>
+          {effect && presented ? (
+            <>
+              <Table aria-label="Efectul exact">
+                <TableHeader>
+                  <Column isRowHeader>Cont</Column>
+                  <Column>Denumire</Column>
+                  <Column numeric>Debit</Column>
+                  <Column numeric>Credit</Column>
+                  <Column>Partener</Column>
+                  {positions ? <Column>Poziție</Column> : null}
+                </TableHeader>
+                <TableBody>
+                  {presented.lines.map((line, index) => (
+                    <Row key={index} id={index}>
+                      <Cell>{line.account}</Cell>
+                      <Cell>
+                        <span className="acc-effect-name">
+                          <AccountName code={line.account} />
+                        </span>
+                        {line.memo ? <span className="acc-effect-memo">{line.memo}</span> : null}
+                        {line.includes ? (
+                          <span className="acc-effect-memo">{line.includes}</span>
+                        ) : null}
+                      </Cell>
+                      <Cell numeric>
+                        {line.debit}
+                        {line.debit && line.currency ? (
+                          <span className="acc-effect-currency">{line.currency}</span>
+                        ) : null}
+                      </Cell>
+                      <Cell numeric>
+                        {line.credit}
+                        {line.credit && line.currency ? (
+                          <span className="acc-effect-currency">{line.currency}</span>
+                        ) : null}
+                      </Cell>
+                      <Cell>{partner(line.partyId)}</Cell>
+                      {positions ? (
+                        <Cell>
+                          {line.openItem ? (
+                            <span className="acc-effect-position">
+                              {positionLabel(line.openItem, effect, named.refs, typed)}
+                            </span>
+                          ) : null}
+                          {line.settlement ? (
+                            <span className="acc-effect-position">{line.settlement}</span>
+                          ) : null}
+                        </Cell>
+                      ) : null}
+                    </Row>
+                  ))}
+                </TableBody>
+              </Table>
+              {presented.created.length ? (
+                <dl className="acc-review-meta acc-review-positions" aria-label="Poziții noi">
+                  {presented.created.map((item) => (
+                    <div key={item.id}>
+                      <dt>
+                        {[positionLabel(item.id, effect, named.refs, typed), partner(item.partyId)]
+                          .filter(Boolean)
+                          .join(' · ')}
+                      </dt>
+                      <dd>{factsText(item.facts)}</dd>
+                    </div>
+                  ))}
+                </dl>
+              ) : null}
+              {presented.taxes.length ? (
+                <dl className="acc-review-meta acc-review-tax" aria-label="TVA">
+                  {presented.taxes.map((entry, index) => (
+                    <div key={index}>
+                      <dt>{entry.title}</dt>
+                      <dd>{factsText(entry.facts)}</dd>
+                    </div>
+                  ))}
+                </dl>
+              ) : null}
+              {presented.schedules.map((schedule, index) => {
+                const currency =
+                  effect.openItems?.find((item) => item.id === schedule.openItem)?.currency ??
+                  (() => {
+                    const read = named.refs?.items.get(schedule.openItem);
+                    return read && 'value' in read ? read.value.currency : 'RON';
+                  })();
+                return (
+                  <div key={index} className="acc-review-schedule">
+                    <p className="acc-review-schedule-title">
+                      {[
+                        'Scadențe',
+                        positionLabel(schedule.openItem, effect, named.refs, typed),
+                        positionPartner(schedule.openItem, effect, named.refs),
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')}
+                    </p>
+                    <p className="acc-review-schedule-facts">{factsText(schedule.facts)}</p>
+                    <table className="acc-review-rows">
+                      <thead>
+                        <tr>
+                          <th scope="col">Perioadă</th>
+                          <th scope="col">Scadență</th>
+                          <th scope="col" className="acc-numeric">
+                            Sumă
+                          </th>
+                          <th scope="col">Cont</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {schedule.rows.map((row, rowIndex) => (
+                          <tr key={rowIndex}>
+                            <td>{row.key}</td>
+                            <td>{row.due}</td>
+                            <td className="acc-numeric">{formatMoney(row.amount, currency)}</td>
+                            <td>{row.counterAccount}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                );
+              })}
+              {presented.layers.length || presented.moves.length ? (
+                <dl className="acc-review-meta acc-review-stock" aria-label="Stocuri">
+                  {presented.layers.map((facts, index) => (
+                    <div key={`layer${index}`}>
+                      <dt>Lot nou</dt>
+                      <dd>{factsText(facts)}</dd>
+                    </div>
+                  ))}
+                  {presented.moves.map((facts, index) => (
+                    <div key={`move${index}`}>
+                      <dt>Mișcare de stoc</dt>
+                      <dd>{factsText(facts)}</dd>
+                    </div>
+                  ))}
+                </dl>
+              ) : null}
+            </>
           ) : null}
         </section>
       </div>
@@ -322,7 +666,7 @@ export function ProposalCard({
         >
           <TextField label="Motivul retragerii" name="reason" isRequired minLength={10} />
           <div className="acc-form-actions">
-            <Button type="submit" variant="danger" isDisabled={busy}>
+            <Button type="submit" variant="danger" isDisabled={busy || !available}>
               Retrage propunerea
             </Button>
             <Button variant="quiet" onPress={() => setWithdrawing(false)}>
@@ -332,15 +676,31 @@ export function ProposalCard({
         </form>
       ) : (
         <div className="acc-actions">
+          {named.failed && effect && !proposal.redacted ? (
+            <p className="acc-hint acc-review-blocked">
+              Decizia așteaptă detaliile care nu s-au putut citi.{' '}
+              <Button size="small" variant="quiet" onPress={refresh}>
+                Reîncearcă
+              </Button>
+            </p>
+          ) : null}
           {open && permitted('proposals.withdraw') ? (
-            <Button variant="quiet" isDisabled={busy} onPress={() => setWithdrawing(true)}>
+            <Button
+              variant="quiet"
+              isDisabled={busy || !available}
+              onPress={() => setWithdrawing(true)}
+            >
               Retrage
             </Button>
           ) : null}
           {proposal.status === 'proposed' && permitted('proposals.approve') ? (
             <Button
               variant="primary"
-              isDisabled={busy || warnings.some((warning) => !acknowledged.includes(warning.code))}
+              isDisabled={
+                busy ||
+                !decidable ||
+                warnings.some((warning) => !acknowledged.includes(warning.code))
+              }
               onPress={() =>
                 run(
                   () => invoke('proposals.approve', { ...review, acknowledge: acknowledged }),
@@ -354,7 +714,7 @@ export function ProposalCard({
           {proposal.status === 'approved' && permitted('ledger.post') ? (
             <Button
               variant="primary"
-              isDisabled={busy}
+              isDisabled={busy || !decidable}
               onPress={() =>
                 run(() => invoke('ledger.post', review), 'Înregistrarea a fost contabilizată.')
               }
@@ -379,23 +739,17 @@ export function ProposalCard({
               <dd>{unreviewed.map((rule) => rule.id).join(', ')}</dd>
             </div>
           ) : null}
+          {technical !== undefined ? (
+            <div>
+              <dt>Efectul, în afara celor de mai sus</dt>
+              <dd>
+                <TechnicalTree value={technical} />
+              </dd>
+            </div>
+          ) : null}
         </dl>
       </details>
     </article>
-  );
-}
-
-/** A line's amount in lei and, for a foreign currency, its own amount and rate under it. */
-function LineAmount({ line }: { line: NonNullable<ProposalView['effect']>['lines'][number] }) {
-  return (
-    <>
-      {formatMoney(line.amount)}
-      {line.currency ? (
-        <span className="acc-effect-currency">
-          {formatMoney(line.currency.amount, line.currency.code)} · {line.currency.rate}
-        </span>
-      ) : null}
-    </>
   );
 }
 

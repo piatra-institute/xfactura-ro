@@ -60,7 +60,7 @@ export async function select(scope: Page | Locator, label: string, value: string
 /** One line's field: `Cont`, `Debit`, `Credit`, `Explicație` and the others, by line number. */
 export const cell = (page: Page, name: string, line: number) =>
   page.getByRole(
-    name === 'Cont' || name === 'Partener' || name === 'Factură' ? 'combobox' : 'textbox',
+    name === 'Cont' || name === 'Partener' || name === 'Poziție' ? 'combobox' : 'textbox',
     {
       name: `${name}, linia ${line}`,
       exact: true,

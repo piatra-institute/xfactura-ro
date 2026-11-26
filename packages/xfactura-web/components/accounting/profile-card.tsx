@@ -4,7 +4,7 @@ import { useId, useMemo, useState } from 'react';
 import { ApiError } from './api';
 import { useAccountingData } from './use-data';
 import { Button, DateField, Select } from './ui';
-import { factSteps, refusal, type WorkItem, type WorkStepView } from './work-model';
+import { factSteps, refusal, type FactLink, type WorkItem, type WorkStepView } from './work-model';
 import { useWorkspace } from './workspace';
 
 /** One axis of `profile.current`, as the card reads it. */
@@ -54,7 +54,8 @@ export function focusFact(key: string) {
 /**
  * The company facts people must record: every item waiting on a person's `profile.record` step,
  * one row per axis however many items name it, its values from `profile.current`. `facts` maps
- * the items' cause ids to their row, for the worklist rows that wait on the same fact.
+ * the items' cause ids to their row and whether this person may record it, for the worklist rows
+ * that wait on the same fact.
  */
 export function useFactRows() {
   const { can } = useWorkspace();
@@ -75,7 +76,7 @@ export function useFactRows() {
   return useMemo(() => {
     const axes = new Map((profile.data?.items ?? []).map((axis) => [axis.axis, axis]));
     const rows = new Map<string, FactRow>();
-    const facts = new Map<string, string>();
+    const keys = new Map<string, string>();
     for (const item of ready ? (work.data ?? []) : []) {
       for (const step of factSteps(item)) {
         const axis = String(step.inputHint.axis ?? '');
@@ -104,17 +105,26 @@ export function useFactRows() {
           });
         // The causes these items name, and the fact itself (`fact:<axis>`, of its year on a
         // yearly axis), are what other items wait on when they wait on this row.
-        for (const cause of item.causes ?? []) if (!facts.has(cause.id)) facts.set(cause.id, key);
-        if (!facts.has(`fact:${key}`)) facts.set(`fact:${key}`, key);
+        for (const cause of item.causes ?? []) if (!keys.has(cause.id)) keys.set(cause.id, key);
+        if (!keys.has(`fact:${key}`)) keys.set(`fact:${key}`, key);
       }
     }
+    // A row whose fact this person may not record is no work of theirs: rows waiting on it say so.
+    const facts = new Map<string, FactLink>(
+      [...keys].map(([cause, key]) => [
+        cause,
+        { key, recordable: !!rows.get(key)?.step.allowed && !!rows.get(key)?.values.length },
+      ]),
+    );
     return {
       rows: [...rows.values()],
       facts,
       loading: work.loading || (!!work.data?.length && !ready),
+      // The list was read again after the last change and the read succeeded.
+      fresh: !work.unavailable,
       error: work.error || profile.error,
     };
-  }, [work.data, work.loading, work.error, profile.data, profile.error, ready]);
+  }, [work.data, work.loading, work.unavailable, work.error, profile.data, profile.error, ready]);
 }
 export type FactRows = ReturnType<typeof useFactRows>;
 
@@ -124,6 +134,7 @@ export type FactRows = ReturnType<typeof useFactRows>;
  * worklist no longer waits on it.
  */
 export function ProfileCard({ needs, level = 2 }: { needs: FactRows; level?: 2 | 3 }) {
+  const { refresh } = useWorkspace();
   const heading = useId();
   if (!needs.rows.length && !needs.error) return null;
   const Heading = level === 2 ? 'h2' : 'h3';
@@ -131,29 +142,43 @@ export function ProfileCard({ needs, level = 2 }: { needs: FactRows; level?: 2 |
     <section className="acc-facts" aria-labelledby={heading} aria-busy={needs.loading}>
       <Heading id={heading}>Profilul firmei</Heading>
       {needs.error ? (
-        <p role="alert" className="acc-error">
-          {needs.error}
-        </p>
+        <div className="acc-facts-error">
+          <p role="alert" className="acc-error">
+            {needs.error}
+          </p>
+          <Button size="small" onPress={refresh}>
+            Reîncearcă
+          </Button>
+        </div>
       ) : null}
       <ul className="acc-fact-list">
         {needs.rows.map((row) => (
-          <FactRowView key={row.key} row={row} />
+          <FactRowView key={row.key} row={row} fresh={needs.fresh} />
         ))}
       </ul>
     </section>
   );
 }
 
-function FactRowView({ row }: { row: FactRow }) {
-  const { invoke, act } = useWorkspace();
+function FactRowView({ row, fresh }: { row: FactRow; fresh: boolean }) {
+  const { invoke, act, version } = useWorkspace();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  // The workspace's version before the fact was recorded here: until a list read after it
+  // succeeds and still names the row, the fact is not sent again. A failed read confirms nothing.
+  const [recordedAt, setRecordedAt] = useState<number | null>(null);
+  if (recordedAt !== null && version > recordedAt && fresh) setRecordedAt(null);
   const label = row.year ? `${row.name} · ${row.year}` : row.name;
+  // A fact the law decides each year is recorded from a day of that year.
+  const bounds = row.year ? { minValue: `${row.year}-01-01`, maxValue: `${row.year}-12-31` } : {};
   const save = async (value: string, from: string) => {
-    if (!value || !from) return;
+    if (!value || !from || busy || recordedAt !== null) return;
+    if (row.year && !from.startsWith(`${row.year}-`))
+      return setError(`Alege o dată din ${row.year}.`);
+    const before = version;
     setBusy(true);
     setError('');
-    await act(
+    const saved = await act(
       () => invoke('profile.record', { axis: row.axis, value, effectiveFrom: from }),
       'Faptul a fost înregistrat.',
       (reason) =>
@@ -164,6 +189,7 @@ function FactRowView({ row }: { row: FactRow }) {
         ),
     );
     setBusy(false);
+    if (saved) setRecordedAt(before);
   };
   return (
     <li className="acc-fact" id={factAnchor(row.key)} data-fact={row.key}>
@@ -189,9 +215,10 @@ function FactRowView({ row }: { row: FactRow }) {
             name="effectiveFrom"
             className="acc-fact-date"
             defaultValue={row.effectiveFrom}
+            {...bounds}
             isRequired
           />
-          <Button type="submit" size="small" isDisabled={busy}>
+          <Button type="submit" size="small" isDisabled={busy || recordedAt !== null}>
             Salvează
           </Button>
         </form>

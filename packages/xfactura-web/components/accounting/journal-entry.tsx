@@ -13,8 +13,8 @@ import {
 import { FileTrigger } from 'react-aria-components';
 import type { ProposalView } from 'xfactura-api/contracts';
 import { ApiError } from './api';
-import { formatMinor } from './format';
-import { followLink, useAccountingNavigation } from './navigation';
+import { formatMinor, todayInRomania } from './format';
+import { followLink, useAccountingNavigation, useStillShown } from './navigation';
 import {
   accountOptions,
   isVatAccount,
@@ -55,7 +55,8 @@ const purposes: { id: Purpose; label: string }[] = [
   { id: 'adjustment', label: 'Ajustare' },
 ];
 
-/** The open item a line on a control account settles, or the new invoice it opens. */
+/** The open item a line on a control account settles, or the new one it opens: a new one is
+ * named in the entry by a reference and may carry a due date, and is no invoice of its own. */
 type Item =
   | { mode: 'existing'; openItem: string | null }
   | { mode: 'new'; number: string; dueDate: string | null };
@@ -106,16 +107,9 @@ const newLine = (): Line => ({
   creditKey: 0,
 });
 
-const bucharestDay = new Intl.DateTimeFormat('en-CA', {
-  timeZone: 'Europe/Bucharest',
-  year: 'numeric',
-  month: '2-digit',
-  day: '2-digit',
-});
-
 /** Today in Romania, held to the financial year shown. */
 function defaultDate(year: { from: string; to: string } | undefined) {
-  const today = bucharestDay.format(new Date());
+  const today = todayInRomania();
   if (!year) return today;
   return today < year.from ? year.from : today > year.to ? year.to : today;
 }
@@ -142,7 +136,7 @@ function readDraft(companyId: string): Draft | null {
   }
 }
 
-/** A new invoice's reference in the entry, from its number: what `newItems[].ref` accepts. */
+/** A new position's reference in the entry, as typed: what `newItems[].ref` accepts. */
 function referenceOf(number: string) {
   const slug = number
     .normalize('NFD')
@@ -152,7 +146,7 @@ function referenceOf(number: string) {
     .replace(/^-+/, '')
     .slice(0, 36)
     .replace(/-+$/, '');
-  return slug || 'factura';
+  return slug || 'pozitie';
 }
 
 const hasContent = (line: Line) =>
@@ -162,7 +156,7 @@ type Built = {
   input: Record<string, unknown>;
   /** The line shown for each line of the input, in order. */
   rows: string[];
-  /** The lines that use each new invoice reference. */
+  /** The lines that use each new position's reference. */
   refs: Record<string, string[]>;
   /** What is still missing before the engine can evaluate the entry, in words. */
   missing: string[];
@@ -204,9 +198,9 @@ function build(draft: Draft, accounts: Map<string, Account>): Built {
     if (!line.debit && !line.credit) gap.amount = 'Completează suma la debit sau la credit.';
     if (controlled && !line.partyId) gap.party = 'Alege partenerul.';
     if (controlled && line.partyId) {
-      if (line.item.mode === 'existing' && !line.item.openItem) gap.item = 'Alege factura.';
+      if (line.item.mode === 'existing' && !line.item.openItem) gap.item = 'Alege poziția.';
       if (line.item.mode === 'new' && !line.item.number.trim())
-        gap.item = 'Completează numărul facturii.';
+        gap.item = 'Completează referința poziției.';
     }
     if (Object.keys(gap).length) {
       gaps.lines[line.id] = gap;
@@ -214,7 +208,7 @@ function build(draft: Draft, accounts: Map<string, Account>): Built {
     }
     let newItem: string | undefined;
     if (controlled && line.partyId && line.item.mode === 'new' && line.item.number.trim()) {
-      // One reference per invoice: the same number, partner and account is the same invoice.
+      // One reference per position: the same reference, partner and account is the same one.
       const owner = `${line.partyId}|${line.account}|${line.item.number.trim()}`;
       const base = referenceOf(line.item.number);
       let ref = base;
@@ -409,7 +403,11 @@ function JournalProposal({ id }: { id: string }) {
         </p>
       ) : null}
       {proposal ? (
-        <ProposalCard key={`${proposal.id}:${proposal.version}`} proposal={proposal} />
+        <ProposalCard
+          key={`${proposal.id}:${proposal.version}`}
+          proposal={proposal}
+          available={!read.unavailable}
+        />
       ) : !read.error ? (
         <p className="acc-hint" aria-busy="true">
           Se încarcă propunerea…
@@ -436,6 +434,7 @@ function JournalProposal({ id }: { id: string }) {
 function JournalEntryForm() {
   const { company, year, evidence, invoke, act, upload } = useWorkspace();
   const { href, filter } = useAccountingNavigation();
+  const stillShown = useStillShown();
   const { accounts, byCode } = useAccounts();
   const { parties } = useParties();
   const { items: openItems } = useOpenItems();
@@ -542,19 +541,31 @@ function JournalEntryForm() {
     });
     setFocusLine(line.id);
   };
-  const removeLine = (id: string) =>
+  /** Removes a line, and gives the focus to the line that takes its place: the next one, the one
+   * before the last, or, as an entry keeps two lines on screen, the same line emptied. */
+  const removeLine = (id: string) => {
+    const index = draft.lines.findIndex((line) => line.id === id);
+    if (index < 0) return;
+    if (draft.lines.length > 2) {
+      const next = draft.lines[index + 1] ?? draft.lines[index - 1];
+      setDraft((current) => ({
+        ...current,
+        lines: current.lines.filter((line) => line.id !== id),
+      }));
+      if (next) setFocusLine(next.id);
+      return;
+    }
+    const emptied = newLine();
     setDraft((current) => ({
       ...current,
-      // An entry keeps two lines on screen: removing one of the last two empties it instead.
-      lines:
-        current.lines.length > 2
-          ? current.lines.filter((line) => line.id !== id)
-          : current.lines.map((line) =>
-              line.id === id
-                ? { ...newLine(), debitKey: line.debitKey + 1, creditKey: line.creditKey + 1 }
-                : line,
-            ),
+      lines: current.lines.map((line) =>
+        line.id === id
+          ? { ...emptied, debitKey: line.debitKey + 1, creditKey: line.creditKey + 1 }
+          : line,
+      ),
     }));
+    setFocusLine(emptied.id);
+  };
 
   /** Enter in a line's explanation goes to the next line's account, adding one after the last. */
   const onMemoKey = (event: KeyboardEvent, line: Line) => {
@@ -585,6 +596,7 @@ function JournalEntryForm() {
       return;
     }
     setBusy(true);
+    const here = stillShown();
     const input = built.input;
     const shown = JSON.stringify(input);
     try {
@@ -611,7 +623,8 @@ function JournalEntryForm() {
       );
       if (done && made.proposal) {
         forget();
-        filter({ entry: made.proposal.id });
+        // Proposed after the person left: they stay where they went.
+        if (here()) filter({ entry: made.proposal.id });
       }
     } catch (reason) {
       const issues = refusalIssues(reason);
@@ -622,10 +635,10 @@ function JournalEntryForm() {
     }
   };
 
-  const headerProblem = (field: HeaderField) => {
-    const engine = placed.header[field]?.map((issue) => issue.message).join(' ');
-    return engine || (attempted ? built.gaps.header[field] : undefined);
-  };
+  const engineProblem = (field: HeaderField) =>
+    placed.header[field]?.map((issue) => issue.message).join(' ') || undefined;
+  const headerProblem = (field: HeaderField) =>
+    engineProblem(field) || (attempted ? built.gaps.header[field] : undefined);
   const problemText = (field: HeaderField) => {
     const problem = headerProblem(field);
     return problem ? <span className="acc-field-error">{problem}</span> : undefined;
@@ -647,13 +660,13 @@ function JournalEntryForm() {
       </div>
 
       <div className="acc-entry-header">
-        {/* Uncontrolled: a day half typed stays as typed, and the form refuses it. */}
+        {/* The day typed is the entry's date; a day half typed is none, and the form refuses it. */}
         <DateField
           label="Data"
-          defaultValue={draft.date ?? undefined}
+          value={draft.date}
           onChange={(date) => update({ date })}
           isRequired
-          description={problemText('date')}
+          errorMessage={engineProblem('date')}
         />
         <Select
           label="Tip"
@@ -725,7 +738,7 @@ function JournalEntryForm() {
               {anyControlled ? (
                 <>
                   <th scope="col">Partener</th>
-                  <th scope="col">Factură</th>
+                  <th scope="col">Poziție</th>
                 </>
               ) : null}
               <th scope="col" className="acc-numeric">
@@ -958,6 +971,11 @@ function EntryLine({
 }) {
   const invalid = (cell: Cell) =>
     placed?.cells.includes(cell) || Boolean(gaps?.[cell]) || undefined;
+  const issuesId = `${line.id}-issues`;
+  // A cell's control is marked invalid and described by the line's messages, which the row
+  // under the line shows.
+  const marked = (cell: Cell) =>
+    invalid(cell) ? { isInvalid: true, 'aria-describedby': issuesId } : {};
   const items = useMemo(
     () =>
       (openItems ?? []).filter(
@@ -987,6 +1005,8 @@ function EntryLine({
             label={label('Cont')}
             className="acc-cell-field"
             options={accountChoices}
+            validationBehavior="aria"
+            {...marked('account')}
             value={line.account}
             onChange={(account) => {
               onVatTyped(null);
@@ -1018,6 +1038,8 @@ function EntryLine({
                     label={label('Partener')}
                     className="acc-cell-field"
                     options={partyChoices}
+                    validationBehavior="aria"
+                    {...marked('party')}
                     value={line.partyId}
                     onChange={(partyId) =>
                       onChange((current) =>
@@ -1026,7 +1048,7 @@ function EntryLine({
                           : {
                               ...current,
                               partyId,
-                              // A partner without open invoices on the account starts a new one.
+                              // A partner without open positions on the account starts a new one.
                               item: (openItems ?? []).some(
                                 (item) =>
                                   item.partyId === partyId && item.account === current.account,
@@ -1053,9 +1075,11 @@ function EntryLine({
                 ) : line.item.mode === 'existing' ? (
                   <div className="acc-entry-with-action">
                     <ComboBox
-                      label={label('Factură')}
+                      label={label('Poziție')}
                       className="acc-cell-field"
                       options={itemChoices}
+                      validationBehavior="aria"
+                      {...marked('item')}
                       value={line.item.openItem}
                       onChange={(openItem) =>
                         onChange((current) => ({
@@ -1063,11 +1087,11 @@ function EntryLine({
                           item: { mode: 'existing', openItem },
                         }))
                       }
-                      placeholder={items.length ? 'Caută factura' : 'Nicio factură deschisă'}
-                      emptyMessage="Nicio factură deschisă"
+                      placeholder={items.length ? 'Caută poziția' : 'Nicio poziție deschisă'}
+                      emptyMessage="Nicio poziție deschisă"
                     />
                     <IconButton
-                      label={`Factură nouă, linia ${number}`}
+                      label={`Poziție nouă, linia ${number}`}
                       icon={icons.plus}
                       size="small"
                       onPress={() =>
@@ -1081,11 +1105,13 @@ function EntryLine({
                 ) : (
                   <div className="acc-entry-new-item">
                     <TextField
-                      label={label('Număr factură nouă')}
+                      label={label('Referință')}
                       className="acc-cell-field"
                       value={line.item.number}
-                      placeholder="Număr factură"
+                      placeholder="Referință"
                       maxLength={100}
+                      validationBehavior="aria"
+                      {...marked('item')}
                       onChange={(value) =>
                         onChange((current) =>
                           current.item.mode === 'new'
@@ -1094,11 +1120,13 @@ function EntryLine({
                         )
                       }
                     />
+                    {/* What it shows is what the line sends: another partner or account is
+                        another position, whose due date starts empty, a draft included. */}
                     <DateField
+                      key={`${line.partyId ?? ''}|${line.account ?? ''}`}
                       label={label('Scadență')}
-                      description="Scadența"
                       className="acc-cell-field"
-                      defaultValue={line.item.dueDate ?? undefined}
+                      value={line.item.dueDate}
                       onChange={(dueDate) =>
                         onChange((current) =>
                           current.item.mode === 'new'
@@ -1118,7 +1146,7 @@ function EntryLine({
                           }))
                         }
                       >
-                        Alege o factură deschisă
+                        Alege o poziție deschisă
                       </Button>
                     ) : null}
                   </div>
@@ -1134,6 +1162,7 @@ function EntryLine({
             key={`d${line.debitKey}`}
             label={label('Debit')}
             className="acc-cell-field"
+            {...marked('amount')}
             defaultValue={line.debit ?? undefined}
             onChange={(debit) =>
               onChange((current) =>
@@ -1149,6 +1178,7 @@ function EntryLine({
             key={`c${line.creditKey}`}
             label={label('Credit')}
             className="acc-cell-field"
+            {...marked('amount')}
             defaultValue={line.credit ?? undefined}
             onChange={(credit) =>
               onChange((current) =>
@@ -1165,6 +1195,8 @@ function EntryLine({
             className="acc-cell-field"
             value={line.memo}
             maxLength={500}
+            validationBehavior="aria"
+            {...marked('memo')}
             onChange={(memo) => onChange((current) => ({ ...current, memo }))}
             onKeyDown={onMemoKey}
           />
@@ -1197,7 +1229,7 @@ function EntryLine({
       ) : null}
       {messages.length ? (
         <tr className="acc-entry-note">
-          <td colSpan={columns}>
+          <td colSpan={columns} id={issuesId}>
             {messages.map((item, index) => (
               <p key={index} className="acc-entry-issue" data-severity={item.severity}>
                 {item.message}

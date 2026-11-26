@@ -1,14 +1,20 @@
 'use client';
 
-import { Fragment, useId, type ReactNode } from 'react';
-import { formatCount, formatDay, formatMinor, formatPeriod } from './format';
+import { Fragment, useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { formatCount, formatDate, formatDay, formatMinor, formatPeriod } from './format';
 import { useAccountingNavigation, yearForReturn } from './navigation';
 import { ProfileCard, useFactRows } from './profile-card';
-import { useAccountingData } from './use-data';
 import { Button, Chip, EmptyState, LinkButton } from './ui';
 import { WorkRow, useExpanded, workRowKey } from './work-rows';
-import { arrangeWork, isFactItem, returnStatuses, returnTones, type WorkItem } from './work-model';
-import { useWorkspace, type Money, type Summary } from './workspace';
+import {
+  arrangeWork,
+  isFactItem,
+  returnStatuses,
+  returnTones,
+  type FactLink,
+  type WorkItem,
+} from './work-model';
+import { useWorkspace, type List, type Money, type Summary } from './workspace';
 
 /** Acasă: what waits on the person now, the money as the engine states it, the next returns. */
 export default function Home() {
@@ -16,7 +22,19 @@ export default function Home() {
   return (
     <div className="acc-home">
       <Now summary={summary.data} />
-      <HomeSection title="Bani" busy={summary.loading} className="acc-home-money">
+      <HomeSection
+        title="Bani"
+        busy={summary.loading}
+        className="acc-home-money"
+        aside={
+          // The money is the engine's today, whichever financial year the context bar shows.
+          summary.data ? (
+            <p className="acc-home-asof">
+              la <time dateTime={summary.data.date}>{formatDate(summary.data.date)}</time>
+            </p>
+          ) : null
+        }
+      >
         {summary.data ? (
           <MoneyPosition summary={summary.data} />
         ) : summary.error ? (
@@ -34,11 +52,14 @@ export default function Home() {
 
 function HomeSection({
   title,
+  aside,
   busy,
   className,
   children,
 }: {
   title: string;
+  /** What qualifies the whole section, beside its heading. */
+  aside?: ReactNode;
   busy: boolean;
   className: string;
   children: ReactNode;
@@ -46,7 +67,10 @@ function HomeSection({
   const heading = useId();
   return (
     <section className={`acc-home-section ${className}`} aria-labelledby={heading} aria-busy={busy}>
-      <h2 id={heading}>{title}</h2>
+      <div className="acc-home-heading">
+        <h2 id={heading}>{title}</h2>
+        {aside}
+      </div>
       {children}
     </section>
   );
@@ -74,29 +98,83 @@ function Unread({ error, retry }: { error: string; retry: () => void }) {
   );
 }
 
+/** How many rows of what waits on the person Acasă shows. */
+const shownRows = 5;
+
+/** An item the person may move on now: one of their own steps is allowed. Items settled by
+ * recording a company fact are rows of „Profilul firmei”. */
+const actionable = (item: WorkItem) =>
+  !isFactItem(item) && item.next.some((step) => step.by === 'human' && step.allowed);
+
+/**
+ * What waits on the person, read a page at a time until five rows are found or the list ends:
+ * the engine may answer a page with nothing on it and a cursor to the next.
+ */
+function useWaiting(facts: ReadonlyMap<string, FactLink>) {
+  const { can, invoke, version } = useWorkspace();
+  const enabled = can('work.list');
+  // The facts as last known group the rows the reading counts; a change to them reads nothing.
+  const known = useRef(facts);
+  useEffect(() => {
+    known.current = facts;
+  }, [facts]);
+  const [read, setRead] = useState<{ version: number; items: WorkItem[]; error: string } | null>(
+    null,
+  );
+  useEffect(() => {
+    if (!enabled) return;
+    let active = true;
+    (async () => {
+      const items: WorkItem[] = [];
+      let after: string | null = null;
+      do {
+        const page: List<WorkItem> = await invoke('work.list', {
+          by: 'human',
+          limit: 50,
+          ...(after ? { after } : {}),
+        });
+        items.push(...page.items.filter(actionable));
+        after = page.next;
+      } while (
+        after &&
+        arrangeWork(items, known.current).flatMap((group) => group.rows).length < shownRows
+      );
+      return items;
+    })()
+      .then((items) => active && setRead({ version, items, error: '' }))
+      .catch(
+        (reason: unknown) =>
+          active &&
+          setRead((previous) => ({
+            version,
+            items: previous?.items ?? [],
+            error: reason instanceof Error ? reason.message : 'Lista nu a putut fi citită.',
+          })),
+      );
+    return () => {
+      active = false;
+    };
+  }, [invoke, version, enabled]);
+  return {
+    items: enabled ? (read?.items ?? null) : null,
+    error: enabled ? (read?.error ?? '') : '',
+    loading: enabled && read?.version !== version,
+  };
+}
+
 /** De făcut acum: the missing company facts, then up to five items that wait on the person. */
 function Now({ summary }: { summary: Summary | null }) {
-  const { can } = useWorkspace();
   const { href } = useAccountingNavigation();
   const needs = useFactRows();
-  const work = useAccountingData<{ items: WorkItem[] }>(
-    'work.list',
-    { by: 'human', limit: 50 },
-    can('work.list'),
-  );
+  const work = useWaiting(needs.facts);
   const expanded = useExpanded();
   // What waits on the person, grouped as De verificat groups it (a return's periods are one
   // row), the first five rows.
-  const rows = arrangeWork(
-    (work.data?.items ?? []).filter(
-      (item) => !isFactItem(item) && item.next.some((step) => step.by === 'human'),
-    ),
-    needs.facts,
-  )
+  const rows = arrangeWork(work.items ?? [], needs.facts)
     .flatMap((group) => group.rows)
-    .slice(0, 5);
+    .slice(0, shownRows);
   const waiting = summary?.work.by.person ?? 0;
-  const settled = !work.loading && !needs.loading && !!work.data;
+  const settled = !work.loading && !needs.loading && !!work.items;
   return (
     <HomeSection
       title="De făcut acum"
@@ -275,10 +353,23 @@ function OpenSide({
         <p className="acc-money-note">Nicio poziție deschisă.</p>
       )}
       {side.unrepresented ? (
-        <p className="acc-money-note">
-          Fără evidență pe parteneri, în afara totalului:{' '}
-          {side.unrepresented.accounts.map((account) => account.account).join(', ')}.
-        </p>
+        <>
+          <p className="acc-money-note">
+            Fără evidență pe parteneri, în afara totalului:{' '}
+            {side.unrepresented.accounts.map((account) => minorText(account.balance)).join(', ')}.
+          </p>
+          <details className="acc-disclosure acc-technical">
+            <summary>Detalii tehnice</summary>
+            <dl className="acc-work-details">
+              {side.unrepresented.accounts.map((account) => (
+                <div key={account.account}>
+                  <dt>Cont {account.account}</dt>
+                  <dd>{minorText(account.balance)}</dd>
+                </div>
+              ))}
+            </dl>
+          </details>
+        </>
       ) : null}
     </div>
   );

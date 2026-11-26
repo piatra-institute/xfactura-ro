@@ -16,14 +16,14 @@ import { capability, evidence } from './support/books';
 import { signInWithCompany } from './support/session';
 import {
   chooseOption,
-  clearSegment,
   closeMenu,
+  dateField,
   openMenu,
   openSection,
   sections,
   typeDate,
 } from './support/shell';
-import { mockWorklist, openWorkRow, summary, workItem, workRow } from './support/worklist';
+import { held, mockWorklist, openWorkRow, summary, workItem, workRow } from './support/worklist';
 
 /** Books an invoice as an agent and a person would: imported, proposed, approved, posted. */
 async function bookInvoice(page: Page, xml: XmlInput, account: string) {
@@ -445,6 +445,8 @@ test('Acasă states every figure as the summary gives it, its gaps in one line, 
   );
   await page.goto('/contabilitate?company=company');
   const money = page.getByRole('region', { name: 'Bani', exact: true });
+  // The money is a snapshot of the engine's day, whichever year the context bar shows.
+  await expect(money.locator('.acc-home-asof')).toHaveText('la 17.11.2026');
   const block = (name: string) =>
     money.locator('.acc-money-block', { has: page.getByRole('heading', { name, exact: true }) });
   await expect(block('Bancă și casă').locator('.acc-statement-line')).toHaveText([
@@ -460,10 +462,16 @@ test('Acasă states every figure as the summary gives it, its gaps in one line, 
     'De încasat1 poziție deschisă200,00 EUR',
   ]);
   await expect(block('Clienți').locator('.acc-amount--danger')).toHaveText('10.000,00 RON');
-  // A balance the open items cannot show is named in one line, outside the total.
+  // A balance the open items cannot show is stated in one line, outside the total, as the engine
+  // gives it; its account's code stays under „Detalii tehnice”.
   await expect(block('Clienți').locator('.acc-money-note')).toHaveText(
-    'Fără evidență pe parteneri, în afara totalului: 4118.',
+    'Fără evidență pe parteneri, în afara totalului: 500,00 RON.',
   );
+  const unrepresented = block('Clienți').locator('.acc-technical');
+  await expect(unrepresented).not.toHaveAttribute('open');
+  await unrepresented.getByText('Detalii tehnice', { exact: true }).click();
+  await expect(unrepresented).toContainText('4118');
+  await expect(unrepresented).toContainText('500,00 RON');
   await expect(block('Furnizori').locator('.acc-statement-line')).toHaveText([
     'De plătit1 poziție deschisă2.227,01 RON',
   ]);
@@ -662,15 +670,12 @@ test('the date of a fact, typed as 17.11.2026, reaches the engine as an ISO date
   await page.goto('/contabilitate?company=company&view=review');
   const fact = page.locator('[data-fact="employer"]');
   // The date starts from the day the engine names for the fact.
-  await expect(fact.getByRole('group', { name: 'De la', exact: true })).toContainText('01.01.2026');
+  await expect(dateField(fact, 'De la')).toHaveValue('01.01.2026');
   await chooseOption(fact, 'Calitatea de angajator', 'Angajator');
-  await typeDate(fact, 'De la', '17.11.2026');
   // Part of a date is no date: the fact is not recorded, and the field says why.
-  await clearSegment(fact, 'De la', 1);
+  await dateField(fact, 'De la').fill('17.11');
   await fact.getByRole('button', { name: 'Salvează', exact: true }).click();
-  await expect(
-    fact.getByText('Data este incompletă: completează ziua, luna și anul sau golește câmpul.'),
-  ).toBeVisible();
+  await expect(fact.getByText('Scrie data ca 17.11.2026.', { exact: true })).toBeVisible();
   expect(inputs['profile.record']).toBeUndefined();
   await typeDate(fact, 'De la', '17.11.2026');
   await fact.getByRole('button', { name: 'Salvează', exact: true }).click();
@@ -682,22 +687,209 @@ test('the date of a fact, typed as 17.11.2026, reaches the engine as an ISO date
   });
 });
 
-test('a role that may not record a fact reads why instead of the controls', async ({ page }) => {
-  const refused = need('employer', 'Nu este înregistrat dacă firma are salariați.');
+test('a role that may not record a fact reads why instead of the controls, and the returns waiting on it are not its work', async ({
+  page,
+}) => {
+  const message = 'Nu este înregistrat dacă firma are salariați.';
+  const refused = need('employer', message);
   refused.next = refused.next.map((step) =>
     step.operation === 'profile.record'
       ? { ...step, allowed: false, reason: { kind: 'role', permission: 'review' } }
       : step,
   );
-  await mockWorklist(page, () => ({ body: { items: [], next: null, asOfSeq: 1 } }), {
-    'work.list:human': [refused],
-    'profile.current': { date: '2026-11-17', items: [employerAxis], next: null, groups: [] },
-  });
+  const blocked = (period: string) =>
+    workItem(`obligation.due:obligation:D112|${period}`, {
+      kind: 'obligation.due',
+      subject: { kind: 'obligation', id: `D112|${period}` },
+      severity: 'block',
+      period,
+      message: `D112 pentru ${period} depinde de: ${message}`,
+      causes: [
+        {
+          id: 'fact:employer',
+          kind: 'fact',
+          message,
+          subject: { kind: 'profile', id: 'employer' },
+        },
+      ],
+      details: { kind: 'D112', period, status: 'blocked' },
+      next: [{ operation: 'questions.ask', by: 'agent', allowed: true, inputHint: { kind: 'x' } }],
+    });
+  const items = [refused, blocked('2026-01'), blocked('2026-02')];
+  await mockWorklist(
+    page,
+    (operation, input) => ({
+      body: {
+        items:
+          operation === 'work.list'
+            ? items.filter((item) => !input.kinds || (input.kinds as string[]).includes(item.kind))
+            : [],
+        next: null,
+        asOfSeq: 1,
+      },
+    }),
+    {
+      'work.list:human': [refused],
+      'profile.current': { date: '2026-11-17', items: [employerAxis], next: null, groups: [] },
+    },
+  );
   await page.goto('/contabilitate?company=company&view=review');
   const fact = page.locator('[data-fact="employer"]');
   await expect(fact).toHaveText('Calitatea de angajatorRolul tău nu are dreptul de verificare.');
   await expect(fact.getByRole('button')).toHaveCount(0);
-  await expect(fact.getByRole('group', { name: 'De la' })).toHaveCount(0);
+  await expect(fact.getByRole('textbox', { name: 'De la' })).toHaveCount(0);
+  // The returns blocked by the fact wait on whoever may act on them, here an agent; their row
+  // offers no control this role cannot use.
+  const row = page.locator('.acc-work-cause[data-cause="fact:employer"]');
+  await expect(
+    page.getByRole('region', { name: 'Așteaptă un agent', exact: true }).locator(row),
+  ).toBeVisible();
+  await expect(page.getByRole('region', { name: 'De făcut de tine', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Completează', exact: true })).toHaveCount(0);
+  // Opened from the keyboard, the row keeps the focus on its heading.
+  const check = row.getByRole('button', { name: 'Verifică', exact: true });
+  await check.focus();
+  await page.keyboard.press('Enter');
+  await expect(row.locator('.acc-work-toggle').first()).toBeFocused();
+  await expect(row.locator('.acc-work-toggle').first()).toHaveAttribute('aria-expanded', 'true');
   await chooseOption(page, 'Familie', 'Închidere');
   await expect(page.getByText('Niciun element pentru filtrele alese.')).toBeVisible();
+});
+
+test('a yearly fact is recorded from a day of its own year only', async ({ page }) => {
+  const recorded: Record<string, unknown>[] = [];
+  const vatPeriod = {
+    axis: 'vat.period',
+    name: 'Perioada fiscală de TVA',
+    yearly: true,
+    values: [
+      { value: 'monthly', label: 'Lunară', applies: true },
+      { value: 'quarterly', label: 'Trimestrială', applies: true },
+    ],
+  };
+  await mockWorklist(
+    page,
+    (operation, input) => {
+      if (operation === 'profile.record') recorded.push(input);
+      return { body: { items: [], next: null, asOfSeq: 1 } };
+    },
+    {
+      'work.list:human': [need('vat.period', 'Nu este înregistrată perioada fiscală de TVA.')],
+      'profile.current': { date: '2026-11-17', items: [vatPeriod], next: null, groups: [] },
+    },
+  );
+  await page.goto('/contabilitate?company=company&view=review');
+  const fact = page.locator('[data-fact="vat.period/2026"]');
+  await chooseOption(fact, 'Perioada fiscală de TVA · 2026', 'Lunară');
+  await typeDate(fact, 'De la', '01.01.2027');
+  await fact.getByRole('button', { name: 'Salvează', exact: true }).click();
+  await expect(
+    fact.getByText('Alege o dată între 01.01.2026 și 31.12.2026.', { exact: true }),
+  ).toBeVisible();
+  expect(recorded).toEqual([]);
+  await typeDate(fact, 'De la', '01.02.2026');
+  await fact.getByRole('button', { name: 'Salvează', exact: true }).click();
+  await expect(page.getByRole('status')).toContainText('Faptul a fost înregistrat.');
+  expect(recorded).toEqual([{ axis: 'vat.period', value: 'monthly', effectiveFrom: '2026-02-01' }]);
+});
+
+test('a fact just recorded is not saved again before a successful refresh says it still waits', async ({
+  page,
+}) => {
+  const recorded: Record<string, unknown>[] = [];
+  let refresh = held();
+  let holding = false;
+  let failing = true;
+  await mockWorklist(
+    page,
+    (operation, input) => {
+      if (operation === 'profile.record') {
+        recorded.push(input);
+        holding = true;
+      }
+      return { body: { items: [], next: null, asOfSeq: 1 } };
+    },
+    {
+      'work.list:human': async () => {
+        if (holding) await refresh.promise;
+        if (holding && failing)
+          return {
+            status: 503,
+            body: { error: { message: 'Lista de lucru nu poate fi citită acum.' } },
+          };
+        return {
+          items: [need('employer', 'Nu este înregistrat dacă firma are salariați.')],
+          next: null,
+          asOfSeq: 1,
+        };
+      },
+      'profile.current': { date: '2026-11-17', items: [employerAxis], next: null, groups: [] },
+    },
+  );
+  await page.goto('/contabilitate?company=company&view=review');
+  const card = page.getByRole('region', { name: 'Profilul firmei', exact: true });
+  const fact = page.locator('[data-fact="employer"]');
+  await chooseOption(fact, 'Calitatea de angajator', 'Angajator');
+  const save = fact.getByRole('button', { name: 'Salvează', exact: true });
+  await save.click();
+  await expect(page.getByRole('status')).toContainText('Faptul a fost înregistrat.');
+  // The list is read again: until it answers, the fact cannot be sent a second time.
+  await expect(save).toBeDisabled();
+  expect(recorded).toHaveLength(1);
+  // The read fails: that confirms nothing, so the fact still cannot be sent again.
+  refresh.release();
+  await expect(card.getByRole('alert')).toHaveText('Lista de lucru nu poate fi citită acum.');
+  await expect(save).toBeDisabled();
+  // Read again, successfully: the list still waits on the fact, which may be recorded again.
+  failing = false;
+  refresh = held();
+  refresh.release();
+  await card.getByRole('button', { name: 'Reîncearcă', exact: true }).click();
+  await expect(card.getByRole('alert')).toHaveCount(0);
+  await expect(save).toBeEnabled();
+  expect(recorded).toHaveLength(1);
+});
+
+test('Acasă reads past an empty page and shows only what the person may do', async ({ page }) => {
+  const approval = (id: string, message: string, allowed: boolean) =>
+    workItem(`action.awaitingDecision:action:${id}`, {
+      kind: 'action.awaitingDecision',
+      subject: { kind: 'action', id },
+      message,
+      next: [
+        {
+          operation: 'actions.approve',
+          by: 'human',
+          allowed,
+          ...(allowed ? {} : { reason: { kind: 'role' as const, permission: 'review' } }),
+          inputHint: { id, previewHash: 'b'.repeat(64) },
+        },
+      ],
+    });
+  const denied = approval(
+    'reopen',
+    'Redeschiderea lunii septembrie 2026 așteaptă aprobarea.',
+    false,
+  );
+  const decision = approval(
+    'close',
+    'Închiderea lunii octombrie 2026 așteaptă aprobarea ta.',
+    true,
+  );
+  const cursors: unknown[] = [];
+  await mockWorklist(page, () => ({ body: { items: [], next: null, asOfSeq: 1 } }), {
+    'work.list:human': (input: Record<string, unknown>) => {
+      if (input.kinds) return { items: [], next: null, asOfSeq: 1 };
+      cursors.push(input.after ?? null);
+      // The engine may answer a page with nothing and a cursor to the next one.
+      if (input.after === 'second') return { items: [], next: 'third', asOfSeq: 1 };
+      if (input.after === 'third') return { items: [decision], next: null, asOfSeq: 1 };
+      return { items: [denied], next: 'second', asOfSeq: 1 };
+    },
+  });
+  await page.goto('/contabilitate?company=company');
+  const now = page.getByRole('region', { name: 'De făcut acum', exact: true });
+  await expect(now.locator('.acc-work-title')).toHaveText([decision.message]);
+  await expect(now.getByText('Nimic nu așteaptă decizia ta.')).toHaveCount(0);
+  expect(cursors).toContain('third');
 });

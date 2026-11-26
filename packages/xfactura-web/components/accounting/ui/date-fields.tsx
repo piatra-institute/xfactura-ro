@@ -1,42 +1,22 @@
 'use client';
 
-import { parseDate, type CalendarDate } from '@internationalized/date';
-import {
-  useId,
-  useLayoutEffect,
-  useRef,
-  useState,
-  type KeyboardEvent,
-  type ReactNode,
-} from 'react';
+import { useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import {
   Button as AriaButton,
-  DateField as AriaDateField,
-  DateInput,
-  DateSegment,
   Dialog,
   DialogTrigger,
   FieldError,
+  Input,
   Label,
   Popover,
   Text,
+  TextField as AriaTextField,
 } from 'react-aria-components';
-import { formatMonth, monthName } from '../format';
+import { formatDate, formatMonth, monthName } from '../format';
 import { Button, IconButton } from './button';
 import { FormValue, useFocusAfterRender } from './form-value';
 import { icons } from './icons';
-import { dateComplete, dateProblem, dateRangeProblem, monthProblem } from './validation';
-
-/** An ISO date as the widgets' calendar date; anything else is no date. */
-function calendarDate(value: string | null | undefined) {
-  if (value === undefined) return undefined;
-  if (value === null || value === '') return null;
-  try {
-    return parseDate(value);
-  } catch {
-    return null;
-  }
-}
+import { formatDateTyping, monthProblem, readDate, writtenWhole } from './validation';
 
 export type DateFieldProps = {
   label: string;
@@ -45,20 +25,25 @@ export type DateFieldProps = {
   /** An ISO date, `2026-11-17`; null when empty. */
   value?: string | null;
   defaultValue?: string;
+  /** The ISO date the text now reads as, or null when it is empty or no date. */
   onChange?: (value: string | null) => void;
   minValue?: string;
   maxValue?: string;
   isRequired?: boolean;
   isDisabled?: boolean;
   description?: ReactNode;
+  /** A problem found outside the field (by the engine), shown as the field's own. */
+  errorMessage?: string;
   className?: string;
 };
 
 /**
- * A day, typed and shown as 17.11.2026 under the Romanian locale; its value is the ISO date. A
- * date with some parts left empty, a day that does not exist, or a day outside the bounds is no
- * date to submit: the field refuses the form, with its reason beside it and on every part of the
- * date, until the person corrects it or clears it.
+ * A day, typed and shown as 17.11.2026 in a plain text box, which puts the dots itself as the
+ * digits are typed (`formatDateTyping`), so a numeric keypad without a dot key types a date. What
+ * it submits, with its form and to `onChange`, is read from the text shown by `readDate` and from
+ * nothing else: a day that does not exist, part of a date or a day outside the bounds submits
+ * nothing and refuses the form, with its reason beside the field, until the person corrects it or
+ * empties it.
  */
 export function DateField({
   label,
@@ -68,96 +53,80 @@ export function DateField({
   onChange,
   minValue,
   maxValue,
-  description,
-  className,
   isRequired,
   isDisabled,
+  description,
+  errorMessage,
+  className,
 }: DateFieldProps) {
-  const root = useRef<HTMLDivElement>(null);
-  const [attempted, setAttempted] = useState(false);
-  const [report, setReport] = useState({ problem: '', settled: false });
-  // A wrong whole date is shown at once; a missing or partial one once the form is submitted.
-  const shown = report.problem && (attempted || report.settled) ? report.problem : '';
-  const focus = useFocusAfterRender(() => {
-    const parts = [
-      ...(root.current?.querySelectorAll<HTMLElement>('[contenteditable="true"]') ?? []),
-    ];
-    return parts.find((part) => part.hasAttribute('data-placeholder')) ?? parts[0];
+  const input = useRef<HTMLInputElement>(null);
+  const controlled = value !== undefined;
+  const [text, setText] = useState(() => {
+    const initial = controlled ? value : defaultValue;
+    return initial ? formatDate(initial) : '';
   });
+  const [attempted, setAttempted] = useState(false);
+  const bounds = { minValue, maxValue, isRequired };
+  const reading = readDate(text, bounds);
+  const iso = 'iso' in reading ? reading.iso : null;
+  const problem = 'problem' in reading ? reading.problem : '';
+  // A value set from outside shows when it names another day than the text reads as.
+  const [given, setGiven] = useState(value);
+  if (controlled && value !== given) {
+    setGiven(value);
+    if (value !== iso) setText(value ? formatDate(value) : '');
+  }
+  const focusInput = useFocusAfterRender(() => input.current);
+  // A day written whole that is none (31.02.2026, or outside the bounds) is refused as it is
+  // typed; part of a date once the form is sent. Leaving the field shows nothing new, so nothing
+  // moves under the pointer on its way to a button.
+  const shown = errorMessage || (problem && (attempted || writtenWhole(text)) ? problem : '');
   return (
-    <AriaDateField
-      ref={root}
-      value={calendarDate(value)}
-      defaultValue={calendarDate(defaultValue)}
-      minValue={calendarDate(minValue)}
-      maxValue={calendarDate(maxValue)}
-      onChange={(date: CalendarDate | null) => onChange?.(date ? date.toString() : null)}
+    <AriaTextField
+      className={['acc-field', 'acc-date-field', className].filter(Boolean).join(' ')}
+      value={text}
+      inputMode="numeric"
+      autoComplete="off"
       isRequired={isRequired}
       isDisabled={isDisabled}
-      // The field's own reason replaces React Aria's validation, whose messages follow the
-      // browser's language rather than the interface's.
       isInvalid={!!shown}
       validationBehavior="aria"
-      shouldForceLeadingZeros
-      className={['acc-field', className].filter(Boolean).join(' ')}
-    >
-      {({ state }) => {
-        const entered = state.value ? state.value.toString() : null;
-        const parts = dateProblem(state.segments, isRequired, entered);
-        const problem = parts || dateRangeProblem(entered, { minValue, maxValue });
-        const complete = dateComplete(state.segments);
-        // React Aria clamps a day that does not exist (31.02) to a real one when focus leaves the
-        // field; the person's draft stays instead, refused, until they correct it.
-        const confirm = state.confirmPlaceholder;
-        state.confirmPlaceholder = () => {
-          if (!(complete && parts)) confirm();
-        };
-        return (
-          <>
-            <Report
-              problem={problem}
-              settled={complete && !!problem}
-              onReport={(problem, settled) => setReport({ problem, settled })}
-            />
-            <Label className="acc-field-label">{label}</Label>
-            <DateInput className="acc-input acc-date-input">
-              {(segment) => <DateSegment segment={segment} className="acc-date-segment" />}
-            </DateInput>
-            <FormValue
-              name={name}
-              value={parts ? '' : (entered ?? '')}
-              problem={problem}
-              isDisabled={isDisabled}
-              onInvalid={(first) => {
-                setAttempted(true);
-                if (first) focus();
-              }}
-            />
-            {description ? (
-              <Text slot="description" className="acc-field-description">
-                {description}
-              </Text>
-            ) : null}
-            <FieldError className="acc-field-error">{shown}</FieldError>
-          </>
-        );
+      onChange={(typed) => {
+        // Typed at the end, the text takes its dots as it is typed; edited inside, it stays.
+        const field = input.current;
+        const atEnd =
+          !field || (field.selectionStart === typed.length && field.selectionEnd === typed.length);
+        const next = formatDateTyping(text, typed, atEnd);
+        setText(next);
+        const read = readDate(next, bounds);
+        const nextIso = 'iso' in read ? read.iso : null;
+        if (nextIso !== iso) onChange?.(nextIso);
       }}
-    </AriaDateField>
+      onBlur={() => {
+        // A day read from the text is shown as it was read: `5.1.2026` becomes `05.01.2026`.
+        if (iso) setText(formatDate(iso));
+      }}
+    >
+      <Label className="acc-field-label">{label}</Label>
+      <Input ref={input} className="acc-input acc-date-input" placeholder="zz.ll.aaaa" />
+      {description ? (
+        <Text slot="description" className="acc-field-description">
+          {description}
+        </Text>
+      ) : null}
+      <FieldError className="acc-field-error">{shown}</FieldError>
+      <FormValue
+        name={name}
+        value={iso ?? ''}
+        problem={problem}
+        isDisabled={isDisabled}
+        onInvalid={(first) => {
+          setAttempted(true);
+          if (first) focusInput();
+        }}
+      />
+    </AriaTextField>
   );
-}
-
-/** Passes a problem found while rendering up to the field, after the render. */
-function Report({
-  problem,
-  settled,
-  onReport,
-}: {
-  problem: string;
-  settled: boolean;
-  onReport: (problem: string, settled: boolean) => void;
-}) {
-  useLayoutEffect(() => onReport(problem, settled), [problem, settled]);
-  return null;
 }
 
 const pad = (month: number) => String(month).padStart(2, '0');

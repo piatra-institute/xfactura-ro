@@ -231,6 +231,11 @@
   outline: 2px solid var(--acc-focus);
   outline-offset: 4px;
 }
+/* The date and the choices are one form: a choice sends the answer from the date shown. */
+.acc-setup-answer {
+  display: grid;
+  gap: 18px;
+}
 .acc-setup-date {
   max-width: 200px;
 }

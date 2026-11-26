@@ -166,24 +166,15 @@ export async function chooseYear(page: Page, label: string) {
 
 const pageOf = (scope: Page | Locator): Page => ('keyboard' in scope ? scope : scope.page());
 
-/** Empties one segment of a date field (0 day, 1 month, 2 year) with Backspace, as a person does. */
-export async function clearSegment(scope: Page | Locator, label: string, index: number) {
-  const segment = scope
-    .getByRole('group', { name: label, exact: true })
-    .getByRole('spinbutton')
-    .nth(index);
-  await segment.click();
-  for (let press = 0; press < 5 && !(await segment.getAttribute('data-placeholder')); press++)
-    await pageOf(scope).keyboard.press('Backspace');
-  await expect(segment).toHaveAttribute('data-placeholder');
-}
+/** A date field by its label: a text box, typed and shown as 17.11.2026. */
+export const dateField = (scope: Page | Locator, label: string) =>
+  scope.getByRole('textbox', { name: label, exact: true });
 
-/** Types a day into a date field as a person does, digits only: `17.11.2026`. */
+/** Types a day into a date field as a person does: `17.11.2026`. */
 export async function typeDate(scope: Page | Locator, label: string, date: string) {
-  const field = scope.getByRole('group', { name: label, exact: true });
-  await field.getByRole('spinbutton').first().click();
-  await pageOf(scope).keyboard.type(date.replace(/\D/g, ''));
-  await expect(field).toContainText(date);
+  const field = dateField(scope, label);
+  await field.fill(date);
+  await expect(field).toHaveValue(date);
 }
 
 /** A month field by its label. */

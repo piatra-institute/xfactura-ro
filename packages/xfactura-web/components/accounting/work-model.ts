@@ -146,16 +146,17 @@ export function itemTitle(item: WorkItem) {
 /** A cause, as the worklist's items name it (`causes[]`). */
 export type WorkCause = NonNullable<WorkItem['causes']>[number];
 
-/** One row of the worklist: an item, or a cause several items share, collapsed. */
+/** One row of the worklist: an item, or a cause several items share, collapsed. `fact` names the
+ * card row that records the row's cause, whether or not this person may record it. */
 export type WorkRowModel =
-  | { kind: 'item'; key: string; who: Who; item: WorkItem; fact: string | null }
+  | { kind: 'item'; key: string; who: Who; item: WorkItem; fact: FactLink | null }
   | {
       kind: 'cause';
       key: string;
       who: Who;
       cause: WorkCause;
       items: WorkItem[];
-      fact: string | null;
+      fact: FactLink | null;
     }
   | {
       kind: 'return';
@@ -178,13 +179,17 @@ function returnGroup(item: WorkItem) {
   return { form, status, key: `${form}|${status}|${whoActs(item)}|${steps}` };
 }
 
+/** The row of „Profilul firmei” that records a fact, and whether this person may record it. */
+export type FactLink = { key: string; recordable: boolean };
+
 /**
  * The worklist's rows under who acts. Items whose first cause is the same (`causes[0].id`, the
  * engine's order) collapse into one row for that cause. `facts` maps a cause id to the card row
- * that records it: causes a person settles by recording the same fact are one row, which waits on
- * that person.
+ * that records it: causes settled by recording the same fact are one row. The row waits on the
+ * person, with the card's control as its action, only when the person may record the fact;
+ * otherwise it waits on whoever may move its items on.
  */
-export function arrangeWork(items: readonly WorkItem[], facts: ReadonlyMap<string, string>) {
+export function arrangeWork(items: readonly WorkItem[], facts: ReadonlyMap<string, FactLink>) {
   const rows: WorkRowModel[] = [];
   const byCause = new Map<string, { cause: WorkCause; items: WorkItem[]; at: number }>();
   for (const item of items) {
@@ -194,7 +199,7 @@ export function arrangeWork(items: readonly WorkItem[], facts: ReadonlyMap<strin
       continue;
     }
     const fact = facts.get(cause.id);
-    const key = fact ? `fact:${fact}` : cause.id;
+    const key = fact ? `fact:${fact.key}` : cause.id;
     const known = byCause.get(key);
     if (known) known.items.push(item);
     else {
@@ -209,21 +214,24 @@ export function arrangeWork(items: readonly WorkItem[], facts: ReadonlyMap<strin
     const cause = owner?.causes?.[0] ?? first;
     const fact = facts.get(first.id) ?? null;
     const best = whoOrder.find((who) => members.some((item) => whoActs(item) === who))!;
-    const who = fact ? 'person' : best;
+    // The cause stays the row's, whoever may act on it: it waits on the person only when they may
+    // record the fact; otherwise on whoever may move its items on.
+    const who = fact?.recordable ? 'person' : best;
     rows[at] =
       members.length > 1
         ? { kind: 'cause', key: `cause:${first.id}`, who, cause, items: members, fact }
         : { kind: 'item', key: members[0]!.id, who, item: members[0]!, fact };
   }
   // Returns that wait on nothing else: the periods of one return in one state, moved on by the
-  // same steps, are one row (`D300`, its months), opened to each period.
+  // same steps, are one row (`D300`, its months), opened to each period. A return that waits on a
+  // cause stays in its cause's row, so two causes never merge.
   const merged: WorkRowModel[] = [];
   const byReturn = new Map<
     string,
     { at: number; form: string; status: string; items: WorkItem[] }
   >();
   for (const row of rows) {
-    const group = row.kind === 'item' && !row.fact ? returnGroup(row.item) : null;
+    const group = row.kind === 'item' && !row.item.causes?.length ? returnGroup(row.item) : null;
     if (group && row.kind === 'item') {
       const known = byReturn.get(group.key);
       if (known) {
@@ -284,7 +292,7 @@ export type RowAction =
 
 /** The one action at the right of a row: the step a person takes next, else „Verifică”. */
 export function rowAction(row: WorkRowModel): RowAction {
-  if (row.fact) return { kind: 'fact', label: 'Completează', fact: row.fact };
+  if (row.fact?.recordable) return { kind: 'fact', label: 'Completează', fact: row.fact.key };
   // A return's periods open in Declarații at the first of them, the earliest due.
   if (row.kind === 'return')
     return {

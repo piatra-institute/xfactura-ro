@@ -43,9 +43,10 @@ export type ProfileCurrent = {
 /** A person's own statement, which the engine keeps as the evidence of a fact without a document. */
 export const statementType = 'application/vnd.xfactura.answer+json';
 
-/** The company's profile on the engine's today, kept on screen while it reloads after a change. */
-export function useProfile(enabled = true) {
-  return useAccountingData<ProfileCurrent>('profile.current', {}, enabled);
+/** The company's profile on a day (the engine's today by default), kept on screen while it
+ * reloads after a change. */
+export function useProfile(enabled = true, date?: string) {
+  return useAccountingData<ProfileCurrent>('profile.current', date ? { date } : {}, enabled);
 }
 
 /** The financial year a day falls in. */
@@ -235,18 +236,19 @@ function FactEditor({
     current && choices.some((choice) => choice.value === current.value) ? current.value : null,
   );
   // A yearly fact is stated from the first day of its financial year; any other from today.
-  const [date, setDate] = useState<string | null>(
+  const initialDate =
     current?.effectiveFrom ??
-      (item.yearly
-        ? (yearOf(years, profile.date)?.from ?? `${profile.date.slice(0, 4)}-01-01`)
-        : profile.date),
-  );
+    (item.yearly
+      ? (yearOf(years, profile.date)?.from ?? `${profile.date.slice(0, 4)}-01-01`)
+      : profile.date);
   const [documentId, setDocumentId] = useState<string | null>(null);
   const [file, setFile] = useState<File | null>(null);
   const [problem, setProblem] = useState('');
   const [busy, setBusy] = useState(false);
-  const submit = async (event: FormEvent) => {
+  const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    // The day is the one its field shows: the form is not sent while the field shows none.
+    const date = String(new FormData(event.currentTarget).get('effectiveFrom') ?? '');
     if (!value) return setProblem('Alege valoarea.');
     if (!date) return;
     setProblem('');
@@ -291,7 +293,7 @@ function FactEditor({
             setProblem('');
           }}
         />
-        <DateField label="De la" value={date} onChange={setDate} isRequired />
+        <DateField label="De la" name="effectiveFrom" defaultValue={initialDate} isRequired />
         <ComboBox
           label="Document"
           options={documentsOf(evidence).map((kept) => ({ id: kept.id, name: kept.filename }))}

@@ -164,7 +164,7 @@ test('every view, light and dark', async ({ page }, info) => {
     await settled(page);
     await shoot(`Registre ${tab}`);
   }
-  // The journal entry with a supplier's line on an open invoice, unbalanced: the engine's difference.
+  // The journal entry with a supplier's line on an open position, unbalanced: the engine's difference.
   await openJournalEntry(page);
   await typeDate(page, 'Data', '16.11.2026');
   await page.getByRole('textbox', { name: 'Referință', exact: true }).fill('NC-14');
@@ -174,12 +174,12 @@ test('every view, light and dark', async ({ page }, info) => {
   await choose(page, 'Document justificativ', 'certificat', /certificat-tva\.pdf/);
   await choose(page, 'Cont, linia 1', '401');
   await choose(page, 'Partener, linia 1', 'Companie', /Companie 87654321/);
-  await choose(page, 'Factură, linia 1', 'FP-202', /FP-202/);
+  await choose(page, 'Poziție, linia 1', 'FP-202', /FP-202/);
   await cell(page, 'Debit', 1).fill('1.000,00');
   await cell(page, 'Explicație', 1).fill('Compensare FP-202');
   await choose(page, 'Cont, linia 2', '4111');
   await choose(page, 'Partener, linia 2', 'Companie', /Companie 87654321/);
-  await choose(page, 'Factură, linia 2', 'FV-101', /FV-101/);
+  await choose(page, 'Poziție, linia 2', 'FV-101', /FV-101/);
   await cell(page, 'Credit', 2).fill('900,00');
   await expect(page.locator('.acc-entry-grid tfoot')).toContainText('Diferență 100,00 RON');
   await settled(page);

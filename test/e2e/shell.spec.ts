@@ -3,10 +3,10 @@ import { signInWithCompany } from './support/session';
 import {
   chooseCompany,
   chooseTheme,
-  clearSegment,
   closeMenu,
   createCompany,
   currentCompany,
+  dateField,
   drawerClosed,
   expectTheme,
   menuClosed,
@@ -286,11 +286,10 @@ test('a date typed as 17.11.2026 and a month chosen by name reach the engine as 
   await choose(page, 'Cont, linia 2', '1012');
   await cell(page, 'Credit', 2).fill('10,00');
   // Part of a date is no date: the form is refused, with the reason on the field.
-  await clearSegment(page, 'Data', 1);
+  await dateField(page, 'Data').fill('17.11');
   await page.getByRole('button', { name: 'Pregătește înregistrarea', exact: true }).click();
-  await expect(
-    page.getByText('Data este incompletă: completează ziua, luna și anul sau golește câmpul.'),
-  ).toBeVisible();
+  await expect(page.getByText('Scrie data ca 17.11.2026.', { exact: true })).toBeVisible();
+  await expect(dateField(page, 'Data')).toBeFocused();
   expect(inputs['ledger.general.propose']).toBeUndefined();
   await typeDate(page, 'Data', '17.11.2026');
   await page.getByRole('button', { name: 'Pregătește înregistrarea', exact: true }).click();

@@ -44,11 +44,22 @@ export function summary(changes: Partial<Summary> = {}): Summary {
   };
 }
 
+/** A response held until the test releases it. */
+export function held() {
+  let release: () => void = () => {};
+  const promise = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  return { promise, release };
+}
+
 /**
  * Synthetic wire responses exercise states that a single real company cannot hold at once. The
  * reads of what waits on a person (`work.list` with `by: "human"`: „Profilul firmei” and Acasă)
- * answer `work.list:human` (none by default), filtered by `kinds`; every other read goes to
- * `handle` unless `overrides` names it (an override set to `undefined` sends it to `handle`).
+ * answer `work.list:human`: its items (none by default), filtered by `kinds`, as one page, or,
+ * when it is a function, the page it returns for the read, or the response (`{ status, body }`)
+ * it returns. Every other read goes to `handle` unless `overrides` names it (an override set to
+ * `undefined` sends it to `handle`).
  */
 export async function mockWorklist(
   page: Page,
@@ -102,7 +113,7 @@ export async function mockWorklist(
       ...overrides,
     };
     const input = (route.request().postDataJSON() ?? {}) as Record<string, unknown>;
-    const human = (common['work.list:human'] ?? []) as WorkItem[];
+    const human = common['work.list:human'] ?? [];
     const result = !operation
       ? {
           body: url.pathname.endsWith('/session')
@@ -110,15 +121,17 @@ export async function mockWorklist(
             : [{ id: 'company', name: 'Verificare sintetică SRL', cui: '12345678' }],
         }
       : operation === 'work.list' && input.by === 'human'
-        ? {
-            body: {
-              items: human.filter(
-                (item) => !input.kinds || (input.kinds as string[]).includes(item.kind),
-              ),
-              next: null,
-              asOfSeq: 1,
-            },
-          }
+        ? typeof human === 'function'
+          ? asResponse(await (human as (input: Record<string, unknown>) => unknown)(input))
+          : {
+              body: {
+                items: (human as WorkItem[]).filter(
+                  (item) => !input.kinds || (input.kinds as string[]).includes(item.kind),
+                ),
+                next: null,
+                asOfSeq: 1,
+              },
+            }
         : Object.hasOwn(common, operation) && common[operation] !== undefined
           ? { body: common[operation] }
           : await handle(operation, input, route.request().headers()['idempotency-key']);
@@ -129,6 +142,12 @@ export async function mockWorklist(
     });
   });
 }
+
+/** A page, or a whole response when it names its status. */
+const asResponse = (value: unknown): { body: unknown; status?: number } =>
+  value && typeof value === 'object' && 'status' in value && 'body' in value
+    ? (value as { body: unknown; status: number })
+    : { body: value };
 
 /** A row of the worklist by its item id. */
 export const workRow = (page: Page | Locator, id: string) => page.locator(`[data-work-id="${id}"]`);

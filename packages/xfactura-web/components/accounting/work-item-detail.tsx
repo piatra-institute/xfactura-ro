@@ -39,6 +39,8 @@ function ProposalDetail({ item }: DetailProps) {
           {error}
         </p>
       ) : data ? (
+        // `useLoad` gives the proposal only as read at the workspace's current version: while it
+        // is read again, or when that read failed, there is no card and so no decision.
         <ProposalCard
           key={`${data.id}:${data.version}:${data.effectHash}`}
           proposal={data}

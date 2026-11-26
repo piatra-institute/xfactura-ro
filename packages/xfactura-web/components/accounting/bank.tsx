@@ -4,7 +4,7 @@ import { useMemo, useState, type FormEvent } from 'react';
 import { ApiError } from './api';
 import { BookingProposal } from './documents';
 import { formatDate, formatMinor, formatMoney } from './format';
-import { followLink, useAccountingNavigation } from './navigation';
+import { followLink, useAccountingNavigation, useStillShown } from './navigation';
 import {
   accountOptions,
   openItemOption,
@@ -501,10 +501,10 @@ const currencies = ['RON', 'EUR', 'USD', 'GBP', 'CHF', 'HUF', 'PLN', 'CZK', 'BGN
 function TreasuryDialog({ chart, onClose }: { chart: Account[] | null; onClose: () => void }) {
   const { invoke, act } = useWorkspace();
   const { filter } = useAccountingNavigation();
+  const stillShown = useStillShown();
   const [kind, setKind] = useState<'bank' | 'cash'>('bank');
   const [currency, setCurrency] = useState('RON');
   const [ledgerAccount, setLedgerAccount] = useState<string | null>(null);
-  const [openedOn, setOpenedOn] = useState<string | null>(null);
   const [problem, setProblem] = useState('');
   const [busy, setBusy] = useState(false);
   // Lei are kept on 5121 and 5311, foreign currency on 5124 and 5314.
@@ -533,12 +533,15 @@ function TreasuryDialog({ chart, onClose }: { chart: Account[] | null; onClose: 
         className="acc-stack"
         onSubmit={(event) => {
           event.preventDefault();
+          // The opening day is the one its field shows: the form is not sent while it shows none.
           const data = new FormData(event.currentTarget);
           const value = (name: string) => String(data.get(name) ?? '').trim();
+          const openedOn = value('openedOn');
           if (!chosenLedger) return setProblem('Alege contul contabil.');
           if (!openedOn) return setProblem('Completează data deschiderii.');
           setProblem('');
           setBusy(true);
+          const here = stillShown();
           const made: { id?: string } = {};
           void act(
             async () => {
@@ -559,7 +562,7 @@ function TreasuryDialog({ chart, onClose }: { chart: Account[] | null; onClose: 
           ).then((done) => {
             setBusy(false);
             if (done && made.id) {
-              filter({ bankAccount: made.id });
+              if (here()) filter({ bankAccount: made.id });
               onClose();
             }
           });
@@ -608,7 +611,7 @@ function TreasuryDialog({ chart, onClose }: { chart: Account[] | null; onClose: 
             emptyMessage="Niciun cont potrivit"
           />
         </div>
-        <DateField label="Deschis la" value={openedOn} onChange={setOpenedOn} isRequired />
+        <DateField label="Deschis la" name="openedOn" isRequired />
         {problem ? (
           <p role="alert" className="acc-error">
             {problem}

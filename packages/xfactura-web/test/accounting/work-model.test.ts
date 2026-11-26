@@ -161,9 +161,10 @@ describe('rows by who acts', () => {
   });
 
   test('causes a person settles in the card wait on that person, as one row with its action', () => {
+    const fact = { key: 'income_tax/2026', recordable: true };
     const facts = new Map([
-      ['fact:income_tax/2026', 'income_tax/2026'],
-      ['question:micro.conditions|year:2026', 'income_tax/2026'],
+      ['fact:income_tax/2026', fact],
+      ['question:micro.conditions|year:2026', fact],
     ]);
     const groups = arrangeWork(
       [
@@ -182,6 +183,49 @@ describe('rows by who acts', () => {
       label: 'Completează',
       fact: 'income_tax/2026',
     });
+  });
+
+  test('a fact the person may not record keeps its row, which waits on whoever else may act', () => {
+    const fact = { key: 'employer', recordable: false };
+    const facts = new Map([['fact:employer', fact]]);
+    const groups = arrangeWork(
+      [obligation('D112|2026-01'), obligation('D112|2026-02'), obligation('D112|2026-03', [])],
+      facts,
+    );
+    expect(groups.map((group) => group.who)).toEqual(['agent']);
+    const [row] = groups[0]!.rows;
+    expect(row!.kind === 'cause' && row!.items.length).toBe(2);
+    // The row keeps its cause's fact, and only its action follows the permission.
+    expect(row!.fact).toEqual(fact);
+    expect(rowAction(row!)).toEqual({ kind: 'expand', label: 'Verifică' });
+    // Alone, the item the fact blocks is a row of its own, moved on by its own step.
+    const [single] = arrangeWork([obligation('D112|2026-01')], facts)[0]!.rows;
+    expect(single!.kind).toBe('item');
+    expect(rowAction(single!)).toMatchObject({ kind: 'link', label: 'Deschide' });
+  });
+
+  test('returns blocked by different causes stay apart, whatever the person may do about them', () => {
+    const facts = new Map([
+      ['fact:employer', { key: 'employer', recordable: false }],
+      ['fact:vat.status', { key: 'vat.status', recordable: false }],
+    ]);
+    // The same return, state and steps, each blocked by its own fact the person may not record.
+    const groups = arrangeWork(
+      [
+        obligation('D112|2026-01', [cause('fact:employer')]),
+        obligation('D112|2026-02', [cause('fact:vat.status')]),
+      ],
+      facts,
+    );
+    const rows = groups.flatMap((group) => group.rows);
+    expect(rows.map((row) => row.kind)).toEqual(['item', 'item']);
+    expect(rows.map((row) => row.fact?.key)).toEqual(['employer', 'vat.status']);
+    // Without causes, the same two periods are one row.
+    const plain = arrangeWork(
+      [obligation('D112|2026-01', []), obligation('D112|2026-02', [])],
+      new Map(),
+    ).flatMap((group) => group.rows);
+    expect(plain.map((row) => row.kind)).toEqual(['return']);
   });
 
   test('a question and the proposal waiting on it are one row, titled by the question and answered from it', () => {

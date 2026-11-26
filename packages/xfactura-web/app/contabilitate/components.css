@@ -141,8 +141,7 @@ textarea.acc-input {
   border-color: var(--acc-accent);
 }
 .acc-input[data-focus-visible],
-.acc-input:has(:focus-visible),
-.acc-date-input[data-focus-within] {
+.acc-input:has(:focus-visible) {
   outline: 2px solid var(--acc-focus);
   outline-offset: 1px;
 }
@@ -205,28 +204,9 @@ textarea.acc-input:focus {
   font-size: var(--acc-text-sm);
 }
 
-/* Dates: segments typed in place, day first. */
+/* Dates: typed as 17.11.2026, in tabular figures. */
 .acc-date-input {
-  gap: 0;
   font-variant-numeric: tabular-nums;
-  cursor: text;
-}
-.acc-date-segment {
-  padding: 1px;
-  border-radius: var(--acc-radius-sm);
-  caret-color: transparent;
-}
-.acc-date-segment[data-type='literal'] {
-  color: var(--acc-text-muted);
-  padding: 0;
-}
-.acc-date-segment[data-placeholder] {
-  color: var(--acc-text-muted);
-}
-.acc-date-segment[data-focused] {
-  background: var(--acc-accent);
-  color: var(--acc-on-accent);
-  outline: none;
 }
 
 /* Month: a button showing the month by name, opening a year of months. */

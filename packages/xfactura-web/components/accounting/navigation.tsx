@@ -1,7 +1,7 @@
 'use client';
 
 import { useSearchParams } from 'next/navigation';
-import { useEffect, type MouseEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, type MouseEvent, type ReactNode } from 'react';
 import { useWorkspace, type Year } from './workspace';
 
 /** Match the reporting period to the financial intervals supplied by the engine. */
@@ -149,9 +149,8 @@ export function movedUrl(search: string) {
   return moved ? sectionUrl(moved, {}, search) : null;
 }
 
-/** Native history keeps filters and section links shareable without refetching the route. */
-export function useAccountingNavigation() {
-  const params = useSearchParams() ?? new URLSearchParams();
+/** The view and section an address shows. */
+function shownBy(params: URLSearchParams) {
   // An old Registre link shows the moved section at once; useMovedSections fixes the address.
   const requested =
     params.get('view') === 'registers'
@@ -160,6 +159,13 @@ export function useAccountingNavigation() {
   const view = accountingViews.find((choice) => choice.id === requested) ?? accountingViews[0];
   const section =
     view.sections.find((choice) => choice.id === params.get('section')) ?? view.sections[0];
+  return { view, section };
+}
+
+/** Native history keeps filters and section links shareable without refetching the route. */
+export function useAccountingNavigation() {
+  const params = useSearchParams() ?? new URLSearchParams();
+  const { view, section } = shownBy(params);
   const href = (target: Section, changes: Record<string, string | null> = {}) =>
     sectionUrl(target, changes, params.toString());
   return {
@@ -185,6 +191,29 @@ export function useAccountingNavigation() {
         sectionUrl(section.id, changes, window.location.search.slice(1)),
       ),
   };
+}
+
+/**
+ * For a request that moves the person when it completes: called as the request starts, it returns
+ * whether the same company and section are still shown, so a late response never moves a person
+ * who has gone elsewhere since, nor writes one company's result into another's address.
+ */
+export function useStillShown() {
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  return useCallback(() => {
+    const where = (search: string) => {
+      const params = new URLSearchParams(search);
+      return `${params.get('company') ?? ''}|${shownBy(params).section.id}`;
+    };
+    const started = where(window.location.search);
+    return () => mounted.current && where(window.location.search) === started;
+  }, []);
 }
 
 /** Replaces an old Registre link to Documente or Bancă with the section's own address. */

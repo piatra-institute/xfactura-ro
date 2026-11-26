@@ -198,9 +198,14 @@
   font-size: var(--acc-text-md);
   font-weight: 620;
 }
-.acc-facts > .acc-error {
-  margin: 0;
+.acc-facts-error {
+  display: flex;
+  align-items: center;
+  gap: 12px;
   padding: 4px 16px;
+}
+.accounting .acc-facts-error > .acc-error {
+  margin: 0;
 }
 .acc-fact-list {
   list-style: none;
@@ -251,8 +256,22 @@
   display: grid;
   gap: 32px;
 }
-.accounting .acc-home-section > h2 {
+/* A section's heading, and what qualifies the whole section beside it (the day of the money). */
+.acc-home-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
   margin: 0 0 12px;
+}
+.accounting .acc-home-heading > h2 {
+  margin: 0;
+}
+.accounting .acc-home-asof {
+  margin: 0;
+  color: var(--acc-text-muted);
+  font-size: var(--acc-text-sm);
+  font-variant-numeric: tabular-nums;
 }
 .acc-home-section > .acc-facts {
   margin-bottom: 12px;
@@ -427,8 +446,42 @@
   white-space: nowrap;
   font-weight: 600;
 }
-.acc-effect-name {
+.acc-effect-name,
+.acc-effect-position {
   display: block;
+}
+/* A schedule of the effect: its position, its method and version, then its rows. */
+.acc-review-schedule {
+  margin: 14px 0;
+  font-size: var(--acc-text-sm);
+}
+.accounting .acc-review-schedule-title {
+  margin: 0;
+  font-weight: 600;
+}
+.accounting .acc-review-schedule-facts {
+  margin: 2px 0 6px;
+  color: var(--acc-text-muted);
+}
+.acc-review-rows {
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+.accounting .acc-review-rows th,
+.accounting .acc-review-rows td {
+  padding: 3px 14px 3px 0;
+  text-align: left;
+  white-space: nowrap;
+}
+.accounting .acc-review-rows th {
+  color: var(--acc-text-muted);
+  font-weight: 600;
+}
+.accounting .acc-review-rows .acc-numeric {
+  text-align: right;
+}
+.accounting .acc-review-blocked {
+  margin: 0 auto 0 0;
 }
 .acc-effect-memo,
 .acc-effect-currency {

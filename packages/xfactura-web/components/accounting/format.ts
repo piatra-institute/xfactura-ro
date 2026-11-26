@@ -238,6 +238,18 @@ export function formatDateTime(instant: string) {
   return `${part('day')}.${part('month')}.${part('year')}, ${part('hour')}:${part('minute')}`;
 }
 
+const bucharestDay = new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'Europe/Bucharest',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+});
+
+/** Today in Romania, as an ISO date. */
+export function todayInRomania() {
+  return bucharestDay.format(new Date());
+}
+
 /**
  * Reads an amount a person typed, Romanian style (`1.234,56`, `1234,5`, `-12`), into the decimal
  * string the engine expects for the currency (`1234.56`; `1234` for JPY, which has no minor unit).

@@ -1,7 +1,15 @@
 import { expect, test, type BrowserContext, type Page, type TestInfo } from '@playwright/test';
 import { changeFact, chooseOption, factEditor, openProfile, profileRow } from './support/profile';
 import { keep, signInWithCompany } from './support/session';
-import { createCompany, currentCompany, openSection, openTab, typeDate } from './support/shell';
+import {
+  createCompany,
+  currentCompany,
+  dateField,
+  openSection,
+  openTab,
+  typeDate,
+} from './support/shell';
+import { held, mockWorklist } from './support/worklist';
 
 /** The setup's question, as the engine names its axis. */
 const question = (page: Page) => page.locator('.acc-setup').getByRole('heading', { level: 2 });
@@ -47,13 +55,41 @@ test('a new company answers its setup one question at a time and the profile sho
   // The first question, from the first day of the company's first financial year.
   await expect(question(page)).toHaveText('Forma juridică');
   await expect(setup).toContainText('Întrebarea 1 din 7');
-  await expect(setup.getByRole('group', { name: 'De la', exact: true })).toContainText(
-    '01.01.2026',
-  );
+  const from = dateField(setup, 'De la');
+  await expect(from).toHaveValue('01.01.2026');
   await expect(setup.getByRole('button', { name: 'Înapoi', exact: true })).toHaveCount(0);
   // The choices are the engine's labels.
   await expect(setup.getByRole('button', { name: /^Persoană fizică autorizată/ })).toBeVisible();
-  await answer(page, 'Forma juridică', 'Societate cu răspundere limitată (SRL)');
+  // A day changed into one that does not exist is refused where it is typed: the answer is not
+  // recorded, from that day or from the one shown before.
+  const recorded: unknown[] = [];
+  page.on('request', (request) => {
+    if (request.url().endsWith('/capabilities/profile.record'))
+      recorded.push(request.postDataJSON());
+  });
+  await from.fill('31.01.2026');
+  await from.fill('31.02.2026');
+  await setup
+    .getByRole('button', { name: 'Societate cu răspundere limitată (SRL)', exact: true })
+    .click();
+  await expect(
+    setup.getByText('Ziua scrisă nu există în calendar; verifică data.', { exact: true }),
+  ).toBeVisible();
+  await expect(from).toBeFocused();
+  await expect(question(page)).toHaveText('Forma juridică');
+  expect(recorded).toEqual([]);
+  // Enter in the date answers nothing.
+  await from.fill('01.01.2026');
+  await from.press('Enter');
+  await expect(question(page)).toHaveText('Forma juridică');
+  expect(recorded).toEqual([]);
+  await setup
+    .getByRole('button', { name: 'Societate cu răspundere limitată (SRL)', exact: true })
+    .click();
+  await expect(question(page)).toHaveText('Regimul de TVA');
+  expect(recorded).toEqual([
+    expect.objectContaining({ axis: 'entity.form', value: 'srl', effectiveFrom: '2026-01-01' }),
+  ]);
   await answer(page, 'Regimul de TVA', 'Plătitor de TVA');
   // A VAT payer is asked its VAT period; „Înapoi” shows the answer given, and choosing it again
   // moves on without recording it twice.
@@ -167,9 +203,7 @@ test('a fact is changed from a day, corrected, confirmed for the year and kept i
   const size = profileRow(page, 'Categoria de mărime a entității');
   await size.getByRole('button', { name: 'Schimbă', exact: true }).click();
   const sizeEditor = factEditor(page);
-  await expect(sizeEditor.getByRole('group', { name: 'De la', exact: true })).toContainText(
-    `01.01.${year}`,
-  );
+  await expect(dateField(sizeEditor, 'De la')).toHaveValue(`01.01.${year}`);
   await chooseOption(sizeEditor, 'Valoare', 'Microentitate');
   await typeDate(sizeEditor, 'De la', `01.01.${year - 1}`);
   await sizeEditor.locator('input[type="file"]').setInputFiles({
@@ -303,4 +337,117 @@ test('the complete export is requested, followed and downloaded; the months keep
   await expect(page.locator('.acc-month-row').first()).toContainText('ianuarie 2026');
   await expect(page.locator('.acc-month-row').first()).toContainText('deschisă');
   expect(errors).toEqual([]);
+});
+
+test('a company whose first year is still ahead counts its answers from the days they were given', async ({
+  page,
+}) => {
+  const year = new Date().getFullYear() + 1;
+  const first = `${year}-01-01`;
+  // The legal form was answered from the year's first day, the VAT status from 1 February.
+  const answered: Record<string, string> = {
+    'entity.form': first,
+    'vat.status': `${year}-02-01`,
+  };
+  const reads: unknown[] = [];
+  const axis = (key: string, name: string, value: string, label: string) => ({
+    axis: key,
+    name,
+    group: 'company',
+    applies: true,
+    yearly: false,
+    values: [{ value, label, applies: true }],
+    impliedDefault: null,
+  });
+  const axes = [
+    axis('entity.form', 'Forma juridică', 'srl', 'Societate cu răspundere limitată (SRL)'),
+    axis('vat.status', 'Regimul de TVA', 'not_vat', 'Neplătitor de TVA'),
+  ];
+  await mockWorklist(
+    page,
+    (operation, input) => {
+      if (operation === 'profile.current') {
+        const day = typeof input.date === 'string' ? input.date : '2026-11-17';
+        reads.push(input.date ?? null);
+        return {
+          body: {
+            date: day,
+            items: axes.map((item) => {
+              const fact = {
+                value: item.values[0]!.value,
+                label: item.values[0]!.label,
+                effectiveFrom: answered[item.axis]!,
+                factId: `fact-${item.axis}`,
+                evidenceId: 'statement',
+                recordedBy: 'person',
+              };
+              return {
+                ...item,
+                // In effect only from its own day; recorded, in the history, whatever the day.
+                current: fact.effectiveFrom <= day ? fact : null,
+                history: [
+                  {
+                    ...fact,
+                    supersedesId: null,
+                    superseded: false,
+                    recordedAt: '2026-11-17T10:00:00Z',
+                  },
+                ],
+              };
+            }),
+            next: null,
+            groups: [{ group: 'company', name: 'Companie' }],
+          },
+        };
+      }
+      return { body: { items: [], next: null, asOfSeq: 1 } };
+    },
+    {
+      'years.list': {
+        items: [
+          { id: 'year', kind: 'financial', label: String(year), from: first, to: `${year}-12-31` },
+        ],
+        next: null,
+      },
+      'profile.current': undefined,
+    },
+  );
+  await page.goto('/contabilitate?company=company');
+  await expect(home(page)).toBeVisible();
+  await expect.poll(() => reads).toContain(first);
+  await expect(page.locator('.acc-setup-prompt')).toHaveCount(0);
+  // Opened, the setup has nothing to ask and gives way to Acasă.
+  await page.goto('/contabilitate?company=company&view=settings&section=setup');
+  await expect(page).not.toHaveURL(/section=setup/);
+  await expect(home(page)).toBeVisible();
+});
+
+test('an export requested before leaving does not bring the person back to it', async ({
+  page,
+}) => {
+  const requesting = held();
+  await mockWorklist(
+    page,
+    async (operation) => {
+      if (operation === 'exports.request') {
+        await requesting.promise;
+        return { body: { id: 'export', status: 'pending', error: null } };
+      }
+      if (operation === 'exports.get')
+        return { body: { id: 'export', status: 'pending', error: null } };
+      return { body: { items: [], next: null, asOfSeq: 1 } };
+    },
+    {
+      'capabilities.list': {
+        capabilities: ['exports.request', 'exports.get'].map((id) => ({ id })),
+      },
+    },
+  );
+  await page.goto('/contabilitate?company=company&view=settings&section=export');
+  await page.getByRole('button', { name: 'Cere exportul', exact: true }).click();
+  await openSection(page, 'Acasă');
+  requesting.release();
+  await expect(page.getByRole('status')).toContainText('Exportul a fost cerut.');
+  await expect(home(page)).toBeVisible();
+  await expect(page).not.toHaveURL(/export=/);
 });

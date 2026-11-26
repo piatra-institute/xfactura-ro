@@ -317,6 +317,62 @@ test('details read under the engine labels, typed, while codes and identifiers s
   await expect(technical.getByText('Declarație', { exact: true })).toBeVisible();
 });
 
+test('a tax account difference shows the amounts it compares, and keeps the rest under technical details', async ({
+  page,
+}) => {
+  const item = workItem('taxaccount.differs:document:statement', {
+    kind: 'taxaccount.differs',
+    subject: { kind: 'document', id: 'statement' },
+    message: 'Fișa pe plătitor la 2026-10-31 diferă de registre la 1 obligație.',
+    period: '2026-10',
+    details: {
+      asOf: '2026-10-31',
+      differences: [
+        {
+          obligation: 'vat',
+          kind: 'principal',
+          period: '2026-09',
+          statement: '1500.00',
+          books: '1200.00',
+          difference: '300.00',
+          explanations: ['AMOUNT'],
+        },
+      ],
+    },
+    labels: {
+      asOf: { label: 'Data situației', type: 'date' },
+      differences: { label: 'Diferențe', type: 'text' },
+    },
+  });
+  await mockWorklist(page, (operation) => {
+    if (operation === 'work.list') return { body: { items: [item], next: null, asOfSeq: 1 } };
+    if (operation === 'work.get') return { body: { state: 'open', item, disposition: null } };
+    return { body: {} };
+  });
+  await page.goto('/contabilitate?view=review');
+  const row = workRow(page, item.id);
+  await openWorkRow(row);
+  const differences = row
+    .locator('.acc-work-details')
+    .first()
+    .locator(':scope > div')
+    .filter({ has: page.locator(':scope > dt', { hasText: /^Diferențe$/ }) })
+    .locator(':scope > dd');
+  await expect(differences).toContainText('septembrie 2026');
+  await expect(differences.locator('.acc-work-amount')).toHaveText([
+    '1.500,00 RON',
+    '1.200,00 RON',
+    '300,00 RON',
+  ]);
+  for (const label of ['Conform fișei', 'Conform registrelor', 'Diferență'])
+    await expect(differences.getByText(label, { exact: true })).toBeVisible();
+  // What the row does not name stays verbatim under „Detalii tehnice”.
+  const technical = row.locator('.acc-technical');
+  await technical.getByText('Detalii tehnice', { exact: true }).click();
+  await expect(technical).toContainText('AMOUNT');
+  await expect(technical).toContainText('principal');
+});
+
 test('incomplete steps have no button, mismatched previews stay disabled and blocking items cannot be dismissed', async ({
   page,
 }) => {

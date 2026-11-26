@@ -33,12 +33,30 @@ export type OpenItem = {
   account: string;
   partyId: string;
   party: string | null;
-  document: string | null;
+  /** Its document's number; its number and date where the engine gives the date. */
+  document: string | { number: string | null; date: string } | null;
+  /** The reference typed when it was opened without a document, where the engine gives it. */
+  ref?: string | null;
   currency: string;
   balance: string;
   balanceCurrency: string;
   dueDate: string | null;
 };
+
+/** A document as a person tells it apart: its number and its date. */
+export const documentLabel = (document: { number: string | null; date: string }) =>
+  `${document.number ?? 'Document fără număr'} · ${formatDate(document.date)}`;
+
+/** An open item's document number, in whichever form the engine gives its document. */
+export const documentNumber = (item: OpenItem) =>
+  typeof item.document === 'string' ? item.document : (item.document?.number ?? null);
+
+/** An open item by name: its document (with its date when the engine gives it), else the
+ * reference typed when it was opened, else „Fără număr”. */
+export function positionName(item: OpenItem) {
+  if (item.document && typeof item.document === 'object') return documentLabel(item.document);
+  return item.document ?? item.ref ?? 'Fără număr';
+}
 
 /** Whether lines on an account of this control kind name an open item and its partner. */
 export const itemControlled = (kind: string | null) =>
@@ -96,15 +114,20 @@ export function useOpenItems(enabled = true) {
   return { items: read.data?.items ?? null, error: read.error };
 }
 
-/** An open item as a choice: its document, due date and balance as the engine states them. */
+/** An open item as a choice: its document or reference, due date and balance as the engine
+ * states them. */
 export function openItemOption(item: OpenItem, withParty = false): ComboOption {
   const balance = formatMoney(item.balanceCurrency.replace(/^-/, ''), item.currency);
+  const code = documentNumber(item) ?? item.ref ?? undefined;
   return {
     id: item.id,
-    code: item.document ?? undefined,
+    code,
     name: [
       withParty ? (item.party ?? undefined) : undefined,
-      item.document ? undefined : 'Fără număr',
+      code ? undefined : 'Fără număr',
+      item.document && typeof item.document === 'object'
+        ? formatDate(item.document.date)
+        : undefined,
       item.dueDate ? `scadentă ${formatDate(item.dueDate)}` : undefined,
       `sold ${balance}`,
     ]
