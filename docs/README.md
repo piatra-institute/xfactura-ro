@@ -32,7 +32,7 @@ xFactura's goal is a free, open Romanian accounting suite operated through a sha
 | Trust boundaries, privacy and credential controls | [SECURITY.md](SECURITY.md) |
 | Self-hosting, subsidy capacity and recovery | [OPERATIONS.md](OPERATIONS.md) |
 | License and contribution direction | [OPEN_SOURCE.md](OPEN_SOURCE.md) |
-| Black theme, Romanian labels and verification UI | [DESIGN.md](DESIGN.md) |
+| Interface layout, copy, themes and Romanian formats | [DESIGN.md](DESIGN.md) |
 | Decision rationale | [adr/](adr/) |
 
 ## Maintaining the documents

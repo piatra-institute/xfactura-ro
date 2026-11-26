@@ -31,7 +31,7 @@ AI agents drive the engine: they gather evidence, propose bookings, ask the ques
    - differential comparison with other software;
    - an agent evaluation harness;
    - release gates per profile.
-5. **Phase 4:** the built-in agent on the company's own model key (Anthropic, OpenAI or any OpenAI-compatible endpoint), MCP over OAuth for external clients, and the five-view dashboard.
+5. **Phase 4:** the built-in agent on the company's own model key (Anthropic, OpenAI or any OpenAI-compatible endpoint), MCP over OAuth for external clients, and the accounting interface.
 6. **Phase 5:** the free hosted launch in the EU, and retiring the legacy paid extraction.
 
 PFA, II and IF are in scope ([PFA_II_IF.md](PFA_II_IF.md)). Excise, fiscal groups, IFRS and medium, large or audited entities stay explicitly unsupported.
@@ -48,11 +48,28 @@ Sizes: S (one focused piece), M (a module), L (several modules' worth). Every mo
 
 | Item | Why it matters |
 |---|---|
-| Commit the work, after re-staging (the index holds intermediate versions) | A large uncommitted change set is the biggest operational risk. |
-| Send the first review packets to the expert, in `bun scripts/review/queue.ts` order. The first: `ro.vat.rate.reduced` + `ro.micro.rate`, then `ro.dividend.tax_rate`, `ro.taxaccount.distribution`, `ro.vat.simplified_invoice.limit_eur`, `ro.rent.tax_rate` | Nothing can run live until rules are signed. The 52 ready packets take about 818 minutes (5 November 2026). |
-| Recruit one partner accountant (CECCAR), ideally a SAGA or WinMentor user | Unlocks the `interpreted` tier and shadow use, checking the evaluation's expected answers, and the differential comparison. |
-| The pilot company's SPV archives, filed returns, trial balances and bank statements (in `.private/`) | The first real replay. |
+| Download from SPV every e-Factura message still kept, received and sent, and repeat it monthly (ANAF keeps them about 60 days) | The only document evidence that does not come from the accountant's program. |
+| A first conversation with the expert, before any signature: what a signature binds, the open readings the pilot's profile touches, the first keys to read | A signature must survive the yearly renewal of a rule's horizon; the review binding is reworked first (V1 below). The queue holds 67 packets, about 1,023 minutes (26 November 2026). |
+| Recruit one partner accountant (CECCAR) who is not the pilot's own, ideally a SAGA or WinMentor user | Unlocks the `interpreted` tier and shadow use, checking the evaluation's expected answers, and an oracle independent of the pilot's books. |
+| From January 2027, for the pilot: bank statements as MT940 or camt.053 for every account, a SAGA backup after each monthly close, the filed returns as they are filed | The parallel run and its comparison. |
+| The accountant's answers on the bookings the replay could not read (lines filed without a VAT code, an ambiguous code, all-zero notes, a static 4428 balance, the standard account under each subdivided synthetic, instalments to ANAF) | Each stays an open difference until a named person answers. |
 | An Anthropic API key with a budget for `bun run eval:record` | The first measurement of a real agent; today only the scripted baseline is scored. |
+
+### The pilot's first close (owner decision, 26 November 2026)
+
+Until the pilot's January 2027 close has been compared with its accountant's filed returns, every lane serves the pilot: waves 3 to 5 below, the agent runtime, MCP over OAuth, chat and hand-built forms for the treatments without one wait. Capture of the pilot's documents starts in January 2027; a model reads the pilot's real documents only when the owner has named it.
+
+| Track | Work | Proof |
+|---|---|---|
+| Gates | An other-vendor review of the interface rebuilt on 17 November; the browser suite passing in one run and typechecked; the reference images building; fetched legal sources kept by hash, never overwritten | `bun run check`, `bun run test:e2e`, image builds |
+| Real books | The replay of the filed journals balances over double-entry accounts; D300, then D394, rebuilt from it and compared; a reader of the accountant's invoice tables; one past month booked from its invoices through the engine's own treatments; payroll replayed against the filed D112 figures; a semantic D406 comparison; checks across returns | Every difference classified under a named cause |
+| Engine | The annual statements accept every account code; a SAF-T standard account per analytic account; deferred VAT carried in at an opening (`vat.carryDeferred`); assets carried in with the depreciation already booked (`assets.takeover`); tax obligations carried in with their periods (`tax.opening`); a storno correcting several invoices and an advance deducted as an allowance; a verified-through period for every return layout; `migration.activate` | Continuation equivalence: a company closed natively and one taken over give the same next return |
+| Takeover | The takeover package and a rebuildable staging build with product operations only; a command journal that replays the staging run; the reconciliation proof and manifest of [MIGRATION.md](MIGRATION.md) | Two builds give one ledger hash; a planted difference fails one equality |
+| Rules 2027 | Renewal tooling (the keys a company's months read, a per-clause difference between snapshots, the gates run with the clock in January); the rollover in three passes, each extracted twice independently; the 2027 formats as ANAF publishes them | [ROLLOVER.md](ROLLOVER.md) shows no gap for the pass's keys; everything stays `extracted` |
+| Review | A binding on what the reviewer judged (value, scope, interval, the excerpt, the reading and its cases) with a yearly renewal record; specs for the pilot's keys without one; parameter mutation on those keys; the CIUS-RO rules in the official tests | A horizon extension keeps a signature; a changed excerpt voids it |
+| Screens | Agent credentials and the automation switch; SPV archives in Documente; batch approval beside the evidence; storno from an entry; VAT settlement, payments to the state and the month close; the invoicer's storno mode, corrected-invoice references, CNP as the plain identifier, the rate from the register and totals from core | Browser flows; official validation of four invoice shapes |
+
+Milestones: by 20 December 2026 the replay balances and D300 is compared for every month it has a format; by 5 January 2027 January is bookable in preview and capture works; by 5 February the provisional takeover reconciles to December's closing balances; on 19 February the January figures are frozen before the filed returns are seen, then compared; activation follows the final FY2026 balances.
 
 ### Wave 1: unblock ordinary services companies (November–December 2026)
 
@@ -68,8 +85,8 @@ Sizes: S (one focused piece), M (a module), L (several modules' worth). Every mo
 | # | Module | Content | Oracle | Size |
 |---|---|---|---|---|
 | 5 | Y1 Year-end in full | Built 5 November 2026 ([ACCOUNTING_ENGINE.md](ACCOUNTING_ENGINE.md#year-end-in-full-y1)): the annual inventory's lists (OMF 2861/2009) against the books and their cash and fixed-asset differences, impairment on 491 and 29x, provisions (untaken leave, bonuses, litigation, warranties) per obligation with their art. 26 parts, the cut-off review (408/418, 471/472, FX of every monetary item, unbooked SPV invoices, the bank), the half-year report in the closure, the reviewed year close with its database lock, and the 2027 opening checked against the itemized closing snapshot. Left: stock differences (G1), recovering imputations from the salary, releasing 4754, additional depreciation, write-offs and the VAT at a customer's bankruptcy, 4118. | property tests, replay | M |
-| 6 | R0 Rollover 2027 | 92 of 94 keys stop on 1 January ([ROLLOVER.md](ROLLOVER.md)). Source the December acts (minimum-wage decision, fiscal measures, budget laws) and review the stable keys again. Pin the 2027 return formats as ANAF publishes them: D300, D394, D112, D406, D100. | texts, new ANAF packages | S–M, calendar-driven |
-| 7 | FY2026 forms as published | S1005 and S1003 for FY2026 (expected January–February 2027); D212 for 2026 income (due 25 May 2027); D101 for FY2026 (due 25 June 2027). Each is a `FORMAT_GAP` until pinned; nothing is inferred from 2025. | ANAF packages | S each |
+| 6 | R0 Rollover 2027 | 154 of 156 keys stop on 1 January ([ROLLOVER.md](ROLLOVER.md)): 148 past their review horizon, 6 without a version. Source the December acts (minimum-wage decision, fiscal measures, budget laws) and review the stable keys again. Pin the 2027 return formats as ANAF publishes them: D112 has none for January 2027 (`FORMAT_GAP`); D300, D301, D390, D394, D100, D398 and D406 would be written in their 2026 layouts and need a verified-through period. | texts, new ANAF packages | S–M, calendar-driven |
+| 7 | FY2026 forms as published | S1005, S1003 and S1046 for FY2026 (expected January–February 2027) and D212 for 2026 income (due 25 May 2027) are a `FORMAT_GAP` until pinned; nothing is inferred from 2025. D101 for FY2026 (due 25 June 2027) is written in the layout of OPANAF nr. 206/2025 and needs its check against the form then in force. | ANAF packages | S each |
 
 ### Wave 3: remaining VAT schemes, payroll, profit-tax leftovers (Q1 2027)
 
@@ -102,7 +119,7 @@ Sizes: S (one focused piece), M (a module), L (several modules' worth). Every mo
 
 | Item | Content |
 |---|---|
-| Expert reviews | Send packets as the queue ranks them. Write specs for the 67 keys that have none, so the queue can score them. Partner accountants raise rules to `interpreted`. |
+| Expert reviews | Send packets as the queue ranks them. Write specs for the 85 keys that have none, so the queue can score them. Partner accountants raise rules to `interpreted`. |
 | Cross-return checks | A registry run in the `declarations.authorize.request` preview: D300↔D394, D300↔D406↔trial balance, D112↔payroll↔421/431/444, D100↔4418/446, D205↔D100s, D204↔D212s, F10↔trial balance, D101↔fiscal register. |
 | Readiness report per profile | `scripts/conformance/report.ts`: preview, shadow or live per company type, from the register and the recorded proof ([CONFORMANCE.md](CONFORMANCE.md)). |
 | Parameter mutation tests | `scripts/mutate-params.ts`: perturb each version; a mutant no test catches enters the review queue. |
@@ -118,7 +135,7 @@ Sizes: S (one focused piece), M (a module), L (several modules' worth). Every mo
 |---|---|---|
 | Agent runtime | `engine/agent/`: providers for Anthropic, OpenAI and OpenAI-compatible endpoints; the `Keyring` with key ids; egress records; limits and a three-level kill switch; the run loop (intake, worklist, ask, propose, report); run records. | L |
 | MCP over OAuth | An authorization server with PKCE and client ID metadata documents; a consent screen; short-lived tokens bound to grants; scopes matching toolsets; live checks from Claude.ai, Claude Code and ChatGPT. | M |
-| Dashboard | Five views (De verificat, Întrebări, Termene, Registre, Setări) plus the accountant portfolio; batch approval with exact totals; evidence beside the effect; camera upload. | L |
+| Interface | Built (17 November 2026): the shell with Acasă, De verificat, Întrebări, Documente, Bancă, Registre, Declarații and Setări, the company setup, the journal entry grid, evidence beside the effect. Left: one schema-driven form for the treatments without their own, agent credentials and automation, SPV archives, batch approval with exact totals, storno, the month-end actions, the accountant portfolio, camera upload. | L |
 | PDF page images | `evidence.render` for providers without PDF input: PDFium compiled to WebAssembly (MIT) or MuPDF (AGPL, which would settle ADR 0004). | S |
 | Chat | Streaming chat with a per-member grant; citations checked against tool results. | M |
 

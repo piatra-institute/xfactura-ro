@@ -8,9 +8,9 @@ Local storage uses atomic durable writes, safe company/content addressing and in
 
 Self-hostable means the documented reference topology passes clean-room install, upgrade, export and restore tests. It does not promise commercial support for every operating system, storage driver, Kubernetes variant or custom fork. Publish the tested matrix and community-support boundary.
 
-Hosted identity uses the Piatra adapter; the reference self-host identity is standalone Better Auth. Both use product-local permissions. Regular Piatra/OpenAI/OpenRouter keys call those services directly when AI is enabled, as defined in [AI.md](AI.md).
+The reference self-host identity is standalone Better Auth with invitations and product-local permissions; the hosted identity (standalone, or a handoff from Piatra) is not decided ([ROADMAP.md](ROADMAP.md)). Regular Piatra/OpenAI/OpenRouter keys call those services directly when AI is enabled, as defined in [AI.md](AI.md).
 
-The current MCP endpoint shares the existing API and uses scoped accounting credentials. Configure the public URL consistently across web and API. If a reverse proxy rewrites Host, list its exact internal hostname in `ACCOUNTING_MCP_PROXY_HOSTS`; reference Compose sets `api`. Local installs admit loopback hostnames. Preserve Host/Origin checks and never trust arbitrary forwarded headers. [AGENT_API.md](AGENT_API.md) owns the connection procedure and unfinished browser OAuth boundary.
+The current MCP endpoint shares the existing API and uses scoped accounting credentials. Configure the public URL consistently across web and API. If a reverse proxy rewrites Host, list its exact internal hostname in `ACCOUNTING_MCP_PROXY_HOSTS`; reference Compose sets `api`. Local installs admit loopback hostnames. Preserve Host/Origin checks and never trust arbitrary forwarded headers. [AGENT_API.md](AGENT_API.md) owns the connection procedure; browser OAuth is not built ([SECURITY.md](SECURITY.md)).
 
 ## Funded free hosting
 
