@@ -1,4 +1,5 @@
-import { expect, test, type Page } from '@playwright/test';
+import type { Page } from '@playwright/test';
+import { expect, test } from './support/test';
 import type { Declaration } from '../../packages/xfactura-web/components/accounting/deadlines';
 import type { Question } from '../../packages/xfactura-web/components/accounting/questions';
 import type { ActionView } from '../../packages/xfactura-api/source/engine/contracts';

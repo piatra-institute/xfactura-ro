@@ -1,4 +1,5 @@
-import { expect, test } from '@playwright/test';
+import { e2eClock } from '../../playwright.config';
+import { expect, test } from './support/test';
 import type { ProposalView } from '../../packages/xfactura-api/source/engine/contracts';
 import type { Question } from '../../packages/xfactura-web/components/accounting/questions';
 import type { Declaration } from '../../packages/xfactura-web/components/accounting/deadlines';
@@ -51,7 +52,7 @@ test('a vehicle purchase asks a person, retains the answer and is revised by an 
       'questions.ask',
       'work.list',
     ],
-    expiresAt: new Date(Date.now() + 3600000).toISOString(),
+    expiresAt: new Date(Date.parse(e2eClock) + 3600000).toISOString(),
   });
   const input = {
     documentId: document.id,
@@ -111,9 +112,9 @@ test('a vehicle purchase asks a person, retains the answer and is revised by an 
   await expect(card.getByRole('heading', { name: 'Răspuns păstrat', exact: true })).toHaveCount(0);
   await typeDate(card, 'De la', '01.01.2026');
   await expect(card.getByRole('link', { name: 'AUTO-10.xml', exact: true })).toBeVisible();
-  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
-    true,
-  );
+  expect(
+    await page.evaluate(() => window.document.documentElement.scrollWidth <= window.innerWidth),
+  ).toBe(true);
   await page.screenshot({ path: info.outputPath('question-form.png'), fullPage: true });
   await card.getByRole('button', { name: 'Păstrează răspunsul', exact: true }).click();
   await expect(card.getByRole('heading', { name: 'Răspuns păstrat', exact: true })).toBeVisible();
@@ -214,9 +215,9 @@ test('a VAT deadline prepares D300, shows the validator response and retains the
   await card.getByLabel('Cod CAEN', { exact: true }).fill('6201');
   await card.getByLabel('Bancă', { exact: true }).fill('Banca Exemplu');
   await card.getByLabel('Cont bancar', { exact: true }).fill('RO49AAAA1B31007593840000');
-  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
-    true,
-  );
+  expect(
+    await page.evaluate(() => window.document.documentElement.scrollWidth <= window.innerWidth),
+  ).toBe(true);
   await page.screenshot({ path: info.outputPath('declaration-form.png'), fullPage: true });
   const preparation = page.waitForResponse((response) =>
     response.url().endsWith('/capabilities/declarations.prepare'),

@@ -18,6 +18,15 @@ if (web === api) {
 
 export const e2ePorts = { web, api } as const;
 
+/**
+ * Fixed clock for the browser suite (API, worker and browser): every 2026 rule resolves and
+ * October's D300 (due 25.11.2026) is due, not overdue. Specs that read this instant:
+ * questions-deadlines.spec.ts (D300 2026-10 due rather than overdue; expiresAt from e2eClock),
+ * shell.spec.ts (current month "noiembrie 2026"), settings.spec.ts (years derived from e2eClock),
+ * and registers.spec.ts (default registerMonth read on opening Registre).
+ */
+export const e2eClock = '2026-11-17T10:00:00Z';
+
 export default defineConfig({
   testDir: './test/e2e',
   timeout: 60000,

@@ -1,4 +1,5 @@
-import { expect, test, type Page } from '@playwright/test';
+import type { Page } from '@playwright/test';
+import { expect, test } from './support/test';
 import type { ProposalView } from '../../packages/xfactura-api/source/engine/contracts';
 import { iban } from '../../packages/xfactura-api/test/engine/fixtures/bank';
 import {
@@ -63,12 +64,14 @@ const need = (axis: string, message: string, changes: Partial<WorkItem> = {}) =>
         operation: 'questions.ask',
         by: 'agent',
         allowed: true,
+        complete: true,
         inputHint: { kind: 'profile.fact' },
       },
       {
         operation: 'profile.record',
         by: 'human',
         allowed: true,
+        complete: true,
         inputHint: { axis, effectiveFrom: '2026-01-01' },
       },
     ],
@@ -315,6 +318,7 @@ test('Acasă states every figure as the summary gives it, its gaps in one line, 
         operation: 'actions.approve',
         by: 'human',
         allowed: true,
+        complete: true,
         inputHint: { id: 'close', previewHash: 'b'.repeat(64) },
       },
     ],
@@ -591,7 +595,15 @@ test('a cause row collapses its returns into chips and its action reaches the fa
         status: { label: 'Stare', type: 'text' },
         gap: { label: 'Ce lipsește', type: 'text' },
       },
-      next: [{ operation: 'questions.ask', by: 'agent', allowed: true, inputHint: { kind: 'x' } }],
+      next: [
+        {
+          operation: 'questions.ask',
+          by: 'agent',
+          allowed: true,
+          complete: true,
+          inputHint: { kind: 'x' },
+        },
+      ],
     });
   const items = [
     card,
@@ -713,7 +725,15 @@ test('a role that may not record a fact reads why instead of the controls, and t
         },
       ],
       details: { kind: 'D112', period, status: 'blocked' },
-      next: [{ operation: 'questions.ask', by: 'agent', allowed: true, inputHint: { kind: 'x' } }],
+      next: [
+        {
+          operation: 'questions.ask',
+          by: 'agent',
+          allowed: true,
+          complete: true,
+          inputHint: { kind: 'x' },
+        },
+      ],
     });
   const items = [refused, blocked('2026-01'), blocked('2026-02')];
   await mockWorklist(
@@ -861,6 +881,7 @@ test('Acasă reads past an empty page and shows only what the person may do', as
           operation: 'actions.approve',
           by: 'human',
           allowed,
+          complete: true,
           ...(allowed ? {} : { reason: { kind: 'role' as const, permission: 'review' } }),
           inputHint: { id, previewHash: 'b'.repeat(64) },
         },

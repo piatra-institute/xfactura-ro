@@ -88,7 +88,7 @@ Inside Compose, run backup with `docker compose exec api bun run backup /app/.ac
 
 ## Legacy paid acts
 
-Existing deployments of the original invoicer keep its Stripe-paid AI extractions ("acte inteligente"). Their routes mount only when `DATABASE_URL` (the legacy database with the `users` table) and `STRIPE_SECRET_KEY` are set:
+Existing deployments of the original invoicer keep its Stripe-paid AI extractions ("acte inteligente"). Their routes mount only when `LEGACY_DATABASE_URL` (the legacy database with the `users` table; use `LEGACY_DATABASE_AUTH_TOKEN` for Turso) and `STRIPE_SECRET_KEY` are set:
 
 - `STRIPE_SECRET_KEY`: the Stripe secret key.
 - `STRIPE_PRICE_300`, `STRIPE_PRICE_1000`, `STRIPE_PRICE_5000`: the Price ids of the three packs.
@@ -121,7 +121,7 @@ bun run test:official
 
 `bun run docs:rollover` prints and regenerates the register-derived table in [ROLLOVER.md](docs/ROLLOVER.md); `bun run test` includes its drift check.
 
-Browser tests use isolated temporary books, API port 8189 and web port 3100 by default. Each viewport gets a fresh server/database run so the growing suite respects local authentication rate limits. They exercise accounting and the existing invoicer without provider keys; artifacts are grouped under `test-results/desktop` and `test-results/mobile`. macOS uses installed Chrome; other systems need Playwright Chromium (`bunx playwright install chromium`). Keep those ports available during the tests, or move them with `XFACTURA_E2E_WEB_PORT` and `XFACTURA_E2E_API_PORT`.
+Browser tests use isolated temporary books, API port 8189 and web port 3100 by default, with a pinned clock (`e2eClock` in [playwright.config.ts](playwright.config.ts)) and a raised local sign-in rate limit in [e2e-server.ts](scripts/e2e-server.ts) so each viewport passes in one server run. They exercise accounting and the existing invoicer without provider keys; artifacts are grouped under `test-results/desktop` and `test-results/mobile`. macOS uses installed Chrome; other systems need Playwright Chromium (`bunx playwright install chromium`). Keep those ports available during the tests, or move them with `XFACTURA_E2E_WEB_PORT` and `XFACTURA_E2E_API_PORT`.
 
 The versioned API is mounted in the existing `xfactura-api` server. Its OpenAPI document is served at `/api/accounting/openapi.json`. [ARCHITECTURE.md](docs/ARCHITECTURE.md) describes the domain boundaries and [DESIGN.md](docs/DESIGN.md) the interface conventions.
 

@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { randomBytes } from 'node:crypto';
 import { Database } from '../packages/xfactura-api/source/engine/db/database';
 import { createAuth } from '../packages/xfactura-api/source/engine/http/auth';
-import { e2ePorts } from '../playwright.config';
+import { e2eClock, e2ePorts } from '../playwright.config';
 
 const directory = await mkdtemp(join(tmpdir(), 'xfactura-browser-'));
 const databaseUrl = `file:${join(directory, 'books.db')}`;
@@ -34,40 +34,57 @@ await writeFile(
     include: [resolve('packages/xfactura-web/**/*.ts'), resolve('packages/xfactura-web/**/*.tsx')],
   }),
 );
-const shared = {
-  ...process.env,
+const baseEnv: Record<string, string> = {
+  ...(process.env.PATH ? { PATH: process.env.PATH } : {}),
+  ...(process.env.HOME ? { HOME: process.env.HOME } : {}),
+  ...(process.env.TMPDIR ? { TMPDIR: process.env.TMPDIR } : {}),
+  NODE_ENV: 'development',
+};
+const engineEnv: Record<string, string> = {
+  ...baseEnv,
   DATABASE_URL: databaseUrl,
-  DATABASE_AUTH_TOKEN: '',
-  STRIPE_SECRET_KEY: '',
   ACCOUNTING_AUTH_SECRET: authSecret,
   ACCOUNTING_PUBLIC_URL: publicUrl,
+  ACCOUNTING_SIGN_IN_LIMIT: '1000',
+  ACCOUNTING_CLOCK: e2eClock,
   ACCOUNTING_OBJECT_DIR: join(directory, 'objects'),
-  NEXT_PUBLIC_GOOGLE_LOGIN: '',
-  NEXT_PUBLIC_STRIPE_KEY: '',
-  NEXT_PUBLIC_API_DOMAIN: '',
-  NEXT_PUBLIC_AI_DOMAIN: '',
-  NEXT_PUBLIC_X_DOMAIN: '',
 };
 const children = [
-  Bun.spawn(['bun', 'packages/xfactura-api/source/index.ts'], {
-    env: { ...shared, PORT: String(e2ePorts.api) },
+  Bun.spawn([process.execPath, '--no-env-file', 'packages/xfactura-api/source/index.ts'], {
+    env: { ...engineEnv, PORT: String(e2ePorts.api) },
     stdout: 'inherit',
     stderr: 'inherit',
   }),
-  Bun.spawn(['bun', 'packages/xfactura-api/source/engine/worker.ts'], {
-    env: shared,
+  Bun.spawn([process.execPath, '--no-env-file', 'packages/xfactura-api/source/engine/worker.ts'], {
+    env: engineEnv,
     stdout: 'inherit',
     stderr: 'inherit',
   }),
   Bun.spawn(
-    ['bun', 'run', '--cwd', 'packages/xfactura-web', 'dev', '--port', String(e2ePorts.web)],
+    [
+      process.execPath,
+      '--no-env-file',
+      'run',
+      '--cwd',
+      'packages/xfactura-web',
+      'dev',
+      '--port',
+      String(e2ePorts.web),
+    ],
     {
       env: {
-        ...shared,
+        ...baseEnv,
         PORT: String(e2ePorts.web),
         ACCOUNTING_API_URL: `http://127.0.0.1:${e2ePorts.api}`,
         NEXT_DIST_DIR: '.next-e2e',
         NEXT_TSCONFIG_PATH: tsconfig,
+        __NEXT_PROCESSED_ENV: 'true',
+        NEXT_PUBLIC_IN_PRODUCTION: '',
+        NEXT_PUBLIC_GOOGLE_LOGIN: '',
+        NEXT_PUBLIC_STRIPE_KEY: '',
+        NEXT_PUBLIC_API_DOMAIN: '',
+        NEXT_PUBLIC_AI_DOMAIN: '',
+        NEXT_PUBLIC_X_DOMAIN: '',
       },
       stdout: 'inherit',
       stderr: 'inherit',

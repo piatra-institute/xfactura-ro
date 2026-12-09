@@ -1,4 +1,5 @@
-import { afterAll, describe, expect, test } from 'bun:test';
+import { afterAll, describe, expect, spyOn, test } from 'bun:test';
+import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -9,6 +10,7 @@ import {
   proposalChecks,
   proposalVersions,
   schedules,
+  user,
 } from '../../source/engine/db/schema';
 import type { Actor } from '../../source/engine/kernel/commands';
 import { eventClasses, resultKind, type Ref } from '../../source/engine/kernel/events';
@@ -484,23 +486,37 @@ describe('createEngine', () => {
   test('builds the engine the API and the worker share, with the ANAF application', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'xfactura-runtime-'));
     const names = [
+      'NODE_ENV',
       'DATABASE_URL',
+      'DATABASE_AUTH_TOKEN',
+      'STRIPE_SECRET_KEY',
+      'LEGACY_DATABASE_URL',
       'ACCOUNTING_AUTH_SECRET',
+      'ACCOUNTING_PUBLIC_URL',
       'ACCOUNTING_OBJECT_DIR',
+      'ACCOUNTING_SIGN_IN_LIMIT',
+      'ACCOUNTING_CLOCK',
       'ACCOUNTING_ANAF_CLIENT_ID',
       'ACCOUNTING_ANAF_CLIENT_SECRET',
       'ACCOUNTING_ANAF_REDIRECT_URI',
     ];
     const saved = names.map((name) => process.env[name]);
-    Object.assign(process.env, {
-      DATABASE_URL: `file:${directory}/books.db`,
-      ACCOUNTING_AUTH_SECRET: 'synthetic-runtime-secret-at-least-32-characters',
-      ACCOUNTING_OBJECT_DIR: join(directory, 'objects'),
-      ACCOUNTING_ANAF_CLIENT_ID: 'client',
-      ACCOUNTING_ANAF_CLIENT_SECRET: 'secret',
-      ACCOUNTING_ANAF_REDIRECT_URI: 'https://example.test/anaf',
-    });
     try {
+      delete process.env.NODE_ENV;
+      delete process.env.DATABASE_AUTH_TOKEN;
+      delete process.env.STRIPE_SECRET_KEY;
+      delete process.env.LEGACY_DATABASE_URL;
+      delete process.env.ACCOUNTING_PUBLIC_URL;
+      delete process.env.ACCOUNTING_SIGN_IN_LIMIT;
+      delete process.env.ACCOUNTING_CLOCK;
+      Object.assign(process.env, {
+        DATABASE_URL: `file:${directory}/books.db`,
+        ACCOUNTING_AUTH_SECRET: 'synthetic-runtime-secret-at-least-32-characters',
+        ACCOUNTING_OBJECT_DIR: join(directory, 'objects'),
+        ACCOUNTING_ANAF_CLIENT_ID: 'client',
+        ACCOUNTING_ANAF_CLIENT_SECRET: 'secret',
+        ACCOUNTING_ANAF_REDIRECT_URI: 'https://example.test/anaf',
+      });
       const { db, engine, options } = await createEngine(config());
       expect(options.databaseUrl).toBe(`file:${directory}/books.db`);
       expect(engine.anaf).not.toBeNull();
@@ -510,6 +526,81 @@ describe('createEngine', () => {
       expect(await engine.consumers.runOnce()).toBe(false);
       await db.close();
     } finally {
+      names.forEach((name, index) => {
+        if (saved[index] === undefined) delete process.env[name];
+        else process.env[name] = saved[index];
+      });
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  test('warns once at start-up and applies the fixed clock when given local overrides', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'xfactura-runtime-warn-'));
+    const names = [
+      'NODE_ENV',
+      'DATABASE_URL',
+      'DATABASE_AUTH_TOKEN',
+      'STRIPE_SECRET_KEY',
+      'LEGACY_DATABASE_URL',
+      'ACCOUNTING_AUTH_SECRET',
+      'ACCOUNTING_PUBLIC_URL',
+      'ACCOUNTING_OBJECT_DIR',
+      'ACCOUNTING_SIGN_IN_LIMIT',
+      'ACCOUNTING_CLOCK',
+    ];
+    const saved = names.map((name) => process.env[name]);
+    const warn = spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      delete process.env.DATABASE_AUTH_TOKEN;
+      delete process.env.STRIPE_SECRET_KEY;
+      delete process.env.LEGACY_DATABASE_URL;
+      Object.assign(process.env, {
+        NODE_ENV: 'test',
+        DATABASE_URL: `file:${directory}/books.db`,
+        ACCOUNTING_AUTH_SECRET: 'synthetic-runtime-secret-at-least-32-characters',
+        ACCOUNTING_PUBLIC_URL: 'http://127.0.0.1:3100',
+        ACCOUNTING_OBJECT_DIR: join(directory, 'objects'),
+        ACCOUNTING_SIGN_IN_LIMIT: '100',
+        ACCOUNTING_CLOCK: '2026-11-17T10:00:00Z',
+      });
+      const first = await createEngine(config());
+      await first.db.migrate();
+      const actorId = randomUUID();
+      const now = new Date();
+      await first.db.write((tx) =>
+        tx.insert(user).values({
+          id: actorId,
+          name: 'owner',
+          email: 'clock@runtime.test',
+          createdAt: now,
+          updatedAt: now,
+        }),
+      );
+      const company = await first.engine.companies.create(actorId, randomUUID(), {
+        name: 'Clock SRL',
+        cui: '12345678',
+        year: 2026,
+      });
+      const summary = (await first.engine.invoke(
+        { actorId, companyId: company.id },
+        'company.summary',
+        randomUUID(),
+        {},
+      )) as { date: string };
+      expect(summary.date).toBe('2026-11-17');
+      await first.db.close();
+      expect(warn).toHaveBeenCalledTimes(2);
+      expect(String(warn.mock.calls[0]?.[0])).toContain('2026-11-17T10:00:00.000Z');
+      expect(String(warn.mock.calls[1]?.[0])).toContain('100');
+
+      warn.mockClear();
+      delete process.env.ACCOUNTING_SIGN_IN_LIMIT;
+      delete process.env.ACCOUNTING_CLOCK;
+      const second = await createEngine(config());
+      await second.db.close();
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
       names.forEach((name, index) => {
         if (saved[index] === undefined) delete process.env[name];
         else process.env[name] = saved[index];

@@ -1,4 +1,5 @@
-import { expect, test, type Page } from '@playwright/test';
+import type { Page } from '@playwright/test';
+import { expect, test } from './support/test';
 import type { Question } from '../../packages/xfactura-web/components/accounting/questions';
 import { chooseMonth, dateField, monthField, typeDate } from './support/shell';
 import { held, mockWorklist } from './support/worklist';

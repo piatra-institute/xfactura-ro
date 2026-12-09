@@ -382,8 +382,8 @@ describe('profile.record without a file', () => {
 });
 
 /** A company with a bank account in lei, a cash desk in euro, customers and suppliers. */
-async function trading() {
-  const s = await company();
+async function trading(options: Parameters<typeof company>[0] = {}) {
+  const s = await company(options);
   await s.invoke(s.owner, 'profile.record', {
     axis: 'vat.status',
     value: 'normal_vat',
@@ -539,7 +539,7 @@ type Summary = {
 
 describe('company.summary', () => {
   test('the money, what is owed either way, the tax position, the work and the next returns', async () => {
-    const { s, bank, desk, note } = await trading();
+    const { s, bank, desk, note } = await trading({ summaryWorkBudget: 60_000 });
     // VAT owed to the state for September, due on 25 October.
     const anaf = await s.invoke<{ id: string }>(s.owner, 'parties.create', {
       kind: 'ro_public_institution',
@@ -716,7 +716,7 @@ describe('company.summary', () => {
   });
 
   test('counts the work for the caller: an agent’s own steps, a viewer’s none', async () => {
-    const { s } = await trading();
+    const { s } = await trading({ summaryWorkBudget: 60_000 });
     const assistant = await agent(s, ['company.summary', 'work.list', 'questions.ask']);
     const seen = await s.invoke<Summary>(assistant, 'company.summary');
     const viewed = await s.invoke<Summary>(s.viewer, 'company.summary');
@@ -727,6 +727,13 @@ describe('company.summary', () => {
     expect(viewed.work.by.person + viewed.work.by.agent).toBe(0);
     expect(owned.work.by.person).toBeGreaterThan(0);
     expect(seen.work.by.agent).toBeGreaterThan(0);
+  });
+
+  test('stops counting work and marks the tally incomplete when its budget is zero', async () => {
+    const { s } = await trading({ summaryWorkBudget: 0 });
+    const summary = await s.invoke<Summary>(s.owner, 'company.summary');
+    expect(summary.work.complete).toBe(false);
+    expect(summary.work.next).not.toBeNull();
   });
 });
 

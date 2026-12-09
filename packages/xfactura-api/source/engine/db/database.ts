@@ -31,6 +31,14 @@ export class Database {
   }
 
   async initialize() {
+    const legacyTable = await this.client.execute(
+      "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'companyDetails'",
+    );
+    if (legacyTable.rows.length) {
+      throw new Error(
+        'DATABASE_URL points to an original invoicer database (companyDetails table found). Move it to LEGACY_DATABASE_URL and LEGACY_DATABASE_AUTH_TOKEN and give the accounting engine its own DATABASE_URL.',
+      );
+    }
     for (const client of [this.client, this.authClient]) {
       await client.execute('PRAGMA foreign_keys=ON');
       if (this.url.startsWith('file:')) {

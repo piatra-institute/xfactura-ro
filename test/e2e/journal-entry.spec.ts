@@ -1,4 +1,5 @@
-import { expect, test, type Page } from '@playwright/test';
+import type { Page } from '@playwright/test';
+import { expect, test } from './support/test';
 import { approveInPlace, cell, choose, entryTotals, openJournalEntry } from './support/entry';
 import { signInWithCompany } from './support/session';
 import { dateField, openSection, typeDate } from './support/shell';

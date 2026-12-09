@@ -3,22 +3,62 @@ import cookieParser from 'cookie-parser';
 import multer from 'multer';
 import home from './handlers/home';
 import { mountAccounting } from './engine';
+import { assertNoLegacyDatabaseOverlap } from './engine/config';
 
+assertNoLegacyDatabaseOverlap();
 const app = express();
 // Web Request handlers receive the original body, before Express's JSON parser.
 const accounting = process.env.ACCOUNTING_AUTH_SECRET ? await mountAccounting(app) : null;
+// Existing Turso/Google/Stripe deployments can retain the original endpoints.
+const legacyUrl = process.env.LEGACY_DATABASE_URL?.trim();
+const legacyToken = process.env.LEGACY_DATABASE_AUTH_TOKEN?.trim();
+const stripeKey = process.env.STRIPE_SECRET_KEY?.trim();
+const stripeWebhookSecret = process.env.STRIPE_WEBHOOK_SECRET?.trim();
+const databaseToken = process.env.DATABASE_AUTH_TOKEN?.trim();
+const legacyRemoteWithoutToken = Boolean(
+  legacyUrl && !legacyUrl.startsWith('file:') && legacyUrl !== ':memory:' && !legacyToken,
+);
+const legacy = Boolean(legacyUrl && stripeKey);
+let invoicer: 'on' | 'off' | 'misconfigured' = 'off';
+if (stripeKey && !legacyUrl) {
+  invoicer = 'misconfigured';
+  console.warn(
+    'STRIPE_SECRET_KEY is set without LEGACY_DATABASE_URL; original invoicer endpoints are off. Set LEGACY_DATABASE_URL and LEGACY_DATABASE_AUTH_TOKEN.',
+  );
+} else if (legacyUrl && !stripeKey) {
+  invoicer = 'misconfigured';
+  console.warn(
+    'LEGACY_DATABASE_URL is set without STRIPE_SECRET_KEY; original invoicer endpoints are off. Set STRIPE_SECRET_KEY (and LEGACY_DATABASE_AUTH_TOKEN for a remote database).',
+  );
+} else if (legacy) {
+  if (legacyRemoteWithoutToken) {
+    invoicer = 'misconfigured';
+    console.warn(
+      databaseToken
+        ? 'LEGACY_DATABASE_URL is remote without LEGACY_DATABASE_AUTH_TOKEN; DATABASE_AUTH_TOKEN no longer authenticates the original invoicer. Set LEGACY_DATABASE_AUTH_TOKEN.'
+        : 'LEGACY_DATABASE_URL is remote without LEGACY_DATABASE_AUTH_TOKEN; original invoicer database queries will fail without it. Set LEGACY_DATABASE_AUTH_TOKEN.',
+    );
+  }
+  if (!stripeWebhookSecret) {
+    invoicer = 'misconfigured';
+    console.warn(
+      'STRIPE_SECRET_KEY is set without STRIPE_WEBHOOK_SECRET; /stripe-webhook is off and paid acts will not be credited. Set STRIPE_WEBHOOK_SECRET.',
+    );
+  }
+  if (!legacyRemoteWithoutToken && stripeWebhookSecret) {
+    invoicer = 'on';
+  }
+}
 app.get('/health', async (_request, response) => {
   try {
     if (accounting) await accounting.client.execute('SELECT 1');
-    response.json({ status: 'ok', accounting: !!accounting });
+    response.json({ status: 'ok', accounting: !!accounting, invoicer });
   } catch {
     response.status(503).json({ status: 'unavailable' });
   }
 });
-// Existing Turso/Google/Stripe deployments can retain the original endpoints.
-const legacy = Boolean(process.env.DATABASE_URL && process.env.STRIPE_SECRET_KEY);
 // Stripe signs the raw body, so the legacy webhook is registered before the JSON parser.
-if (legacy && process.env.STRIPE_WEBHOOK_SECRET) {
+if (legacy && stripeWebhookSecret) {
   const stripeWebhook = await import('./handlers/stripeWebhook');
   app.post('/stripe-webhook', stripeWebhook.rawBody, stripeWebhook.default);
 }

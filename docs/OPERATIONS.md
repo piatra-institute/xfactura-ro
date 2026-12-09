@@ -12,6 +12,32 @@ The reference self-host identity is standalone Better Auth with invitations and 
 
 The current MCP endpoint shares the existing API and uses scoped accounting credentials. Configure the public URL consistently across web and API. If a reverse proxy rewrites Host, list its exact internal hostname in `ACCOUNTING_MCP_PROXY_HOSTS`; reference Compose sets `api`. Local installs admit loopback hostnames. Preserve Host/Origin checks and never trust arbitrary forwarded headers. [AGENT_API.md](AGENT_API.md) owns the connection procedure; browser OAuth is not built ([SECURITY.md](SECURITY.md)).
 
+### Environment
+
+| Variable | Role | Notes |
+| --- | --- | --- |
+| `DATABASE_URL` | Accounting engine database | SQLite file or libSQL URL; used by the accounting engine alone |
+| `DATABASE_AUTH_TOKEN` | Accounting engine libSQL token | Required for remote Turso accounting databases |
+| `ACCOUNTING_AUTH_SECRET` | Accounting session and sealing secret | Minimum 32 random characters; mounts `/api/accounting/*` when set |
+| `ACCOUNTING_PUBLIC_URL` | Public origin URL | Defaults to `http://localhost:3000`; HTTPS required in production outside `localhost` |
+| `ACCOUNTING_MCP_PROXY_HOSTS` | Allowed internal proxy Host headers | Comma-separated hostnames; reference Compose sets `api` |
+| `ACCOUNTING_OBJECT_DIR` | Local ObjectStore directory | Defaults to `.accounting/objects` |
+| `ACCOUNTING_ANAF_VALIDATOR_DIR` | ANAF DUKIntegrator dist directory | Optional; defaults to `.validators/anaf/dist` |
+| `ACCOUNTING_ANAF_SAFT_VALIDATOR_DIR` | ANAF SAF-T validator dist directory | Optional; defaults to `.validators/anaf-saft/duk_SAFT_an_luna/dist` |
+| `ACCOUNTING_ANAF_CLIENT_ID`, `ACCOUNTING_ANAF_CLIENT_SECRET`, `ACCOUNTING_ANAF_REDIRECT_URI`, `ACCOUNTING_ANAF_ENVIRONMENT` | ANAF OAuth application | Optional; SPV stays offline when omitted |
+| `ACCOUNTING_SIGN_IN_LIMIT` | Per-minute `/sign-in/email` limit | Default 10; values above 10 are refused unless `ACCOUNTING_PUBLIC_URL` is explicitly set to `localhost` or `127.0.0.1` and `NODE_ENV` is `development` or `test` |
+| `ACCOUNTING_CLOCK` | Fixed engine clock (ISO-8601) | Test-only; refused unless `ACCOUNTING_PUBLIC_URL` is explicitly set to `localhost` or `127.0.0.1` and `NODE_ENV` is `development` or `test` |
+| `PORT` | HTTP listen port | Defaults to `8089` for API and `3000` for web |
+| `ACCOUNTING_API_URL` | Web-to-API base URL | Used by Next.js server/proxy (e.g. `http://api:8089`) |
+| `LEGACY_DATABASE_URL`, `LEGACY_DATABASE_AUTH_TOKEN` | Original invoicer database | Required with `STRIPE_SECRET_KEY` and `STRIPE_WEBHOOK_SECRET` to mount legacy endpoints |
+| `STRIPE_SECRET_KEY`, `STRIPE_PRICE_300`, `STRIPE_PRICE_1000`, `STRIPE_PRICE_5000`, `STRIPE_WEBHOOK_SECRET`, `LEGACY_ALLOWED_ORIGINS` | Legacy paid acts and CORS | Original invoicer endpoints remain off without `LEGACY_DATABASE_URL` |
+| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | Google OAuth for legacy sign-in | Optional; legacy `/google-login` stops when omitted |
+| `COOKIE_DOMAIN` | Legacy auth cookie domain | Optional; sets `Domain` on `XFCT_AT` and `XFCT_RT` cookies |
+
+On `/health` (HTTP 200), `invoicer` reports `"on"` when `LEGACY_DATABASE_URL`, `STRIPE_SECRET_KEY` and `STRIPE_WEBHOOK_SECRET` are set (plus `LEGACY_DATABASE_AUTH_TOKEN` for a remote URL), `"off"` when neither `LEGACY_DATABASE_URL` nor `STRIPE_SECRET_KEY` is set (the original invoicer is not configured, by design, and its endpoints answer 404), or `"misconfigured"` when configured partly (`STRIPE_SECRET_KEY` without `LEGACY_DATABASE_URL`, `LEGACY_DATABASE_URL` without `STRIPE_SECRET_KEY`, `STRIPE_SECRET_KEY` without `STRIPE_WEBHOOK_SECRET`, or a remote `LEGACY_DATABASE_URL` without `LEGACY_DATABASE_AUTH_TOKEN`).
+
+`DATABASE_URL` and `DATABASE_AUTH_TOKEN` belong solely to the accounting engine with no fallback to the original invoicer. When `DATABASE_URL` and `STRIPE_SECRET_KEY` are set without `LEGACY_DATABASE_URL`, the API (whether or not `ACCOUNTING_AUTH_SECRET` is set), the worker, `db:migrate`, `account:create` and `backup` refuse to start. The accounting engine also refuses to initialize or migrate a `DATABASE_URL` whose database holds the original invoicer's `companyDetails` table. To run the original invoicer, give the accounting engine its own `DATABASE_URL` (and `DATABASE_AUTH_TOKEN` if remote) when accounting is enabled, and set `LEGACY_DATABASE_URL`, `LEGACY_DATABASE_AUTH_TOKEN` (if remote), `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `STRIPE_PRICE_300`, `STRIPE_PRICE_1000`, `STRIPE_PRICE_5000`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `COOKIE_DOMAIN` and `LEGACY_ALLOWED_ORIGINS`.
+
 ## Funded free hosting
 
 Free hosted accounting is the chosen strategic subsidy, not a claim of zero operating cost. Maintain an internal operator budget that is not copied into public product documentation. Publish the resulting service/support envelope and capacity constraints without disclosing supplier costs or margins.

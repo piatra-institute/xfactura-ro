@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test } from './support/test';
 import { iban } from '../../packages/xfactura-api/test/engine/fixtures/bank';
 import { formatMinor } from '../../packages/xfactura-web/components/accounting/format';
 import type { Summary } from '../../packages/xfactura-web/components/accounting/workspace';

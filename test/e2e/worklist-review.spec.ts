@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test } from './support/test';
 import { chooseOption, openSection, selectButton } from './support/shell';
 import { mockWorklist, openWorkRow, workItem, workRow } from './support/worklist';
 import type { WorkItem } from '../../packages/xfactura-web/components/accounting/work-model';
@@ -10,6 +10,7 @@ test('a padded dismissal reason reaches the engine and shows its error', async (
         operation: 'work.dispose',
         by: 'human',
         allowed: true,
+        complete: true,
         inputHint: {
           id: 'Document de clasat',
           fingerprint: 'a'.repeat(64),
@@ -85,7 +86,15 @@ test('items that share a cause collapse across pages into one row and keep each 
       },
       labels,
       next: question
-        ? [{ operation: 'questions.ask', by: 'agent', allowed: true, inputHint: question }]
+        ? [
+            {
+              operation: 'questions.ask',
+              by: 'agent',
+              allowed: true,
+              complete: true,
+              inputHint: question,
+            },
+          ]
         : [],
     });
   };
@@ -376,13 +385,13 @@ test('a tax account difference shows the amounts it compares, and keeps the rest
 test('incomplete steps have no button, mismatched previews stay disabled and blocking items cannot be dismissed', async ({
   page,
 }) => {
-  const action = (id: string, inputHint: Record<string, unknown>) =>
+  const action = (id: string, inputHint: Record<string, unknown>, complete = true) =>
     workItem(id, {
       kind: 'action.awaitingDecision',
       subject: { kind: 'action', id },
-      next: [{ operation: 'actions.approve', by: 'human', allowed: true, inputHint }],
+      next: [{ operation: 'actions.approve', by: 'human', allowed: true, complete, inputHint }],
     });
-  const incomplete = action('Acțiune incompletă', { id: 'incomplete' });
+  const incomplete = action('Acțiune incompletă', { id: 'incomplete' }, false);
   const mismatch = action('Acțiune schimbată', { id: 'mismatch', previewHash: 'a'.repeat(64) });
   const blocking = workItem('Mesaj SPV necitit', {
     kind: 'spv.message',
@@ -392,12 +401,21 @@ test('incomplete steps have no button, mismatched previews stay disabled and blo
         operation: 'work.dispose',
         by: 'human',
         allowed: true,
+        complete: true,
         inputHint: { id: 'blocked', fingerprint: 'a'.repeat(64), disposition: 'dealt_with' },
       },
     ],
   });
   const unrelated = workItem('Pas fără formular', {
-    next: [{ operation: 'payroll.reges.record', by: 'human', allowed: true, inputHint: {} }],
+    next: [
+      {
+        operation: 'payroll.reges.record',
+        by: 'human',
+        allowed: true,
+        complete: false,
+        inputHint: {},
+      },
+    ],
   });
   const staleJournal = workItem('Notă de revizuit', {
     kind: 'proposal.stale',
@@ -407,6 +425,7 @@ test('incomplete steps have no button, mismatched previews stay disabled and blo
         operation: 'proposals.revise',
         by: 'agent',
         allowed: true,
+        complete: false,
         inputHint: { proposalId: 'journal', input: {} },
       },
     ],
@@ -472,6 +491,7 @@ for (const state of ['resolved', 'disposed'] as const)
           operation: 'work.dispose',
           by: 'human',
           allowed: true,
+          complete: true,
           inputHint: { id: 'one', fingerprint: 'a'.repeat(64), disposition: 'no_booking' },
         },
       ],
@@ -519,6 +539,7 @@ test('refresh after a decision uses fresh cursors and retains items from the sec
         operation: 'work.dispose',
         by: 'human',
         allowed: true,
+        complete: true,
         inputHint: { id: 'first', fingerprint: 'a'.repeat(64), disposition: 'no_booking' },
       },
     ],

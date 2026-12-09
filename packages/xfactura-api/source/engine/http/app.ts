@@ -18,7 +18,12 @@ const bearer = /^Bearer (xfa_[a-f0-9]{64})$/;
 
 export function createApp(
   engine: Engine,
-  options: { publicUrl: string; authSecret: string; mcpProxyHosts?: string[] },
+  options: {
+    publicUrl: string;
+    authSecret: string;
+    mcpProxyHosts?: string[];
+    signInLimit?: number;
+  },
 ) {
   const auth = createAuth(engine.db, options);
   const origin = new URL(options.publicUrl).origin;

@@ -72,6 +72,8 @@ export async function scenario(
         ? A
         : never
       : never;
+    /** Worklist tally budget (ms) for `company.summary`. */
+    summaryWorkBudget?: number;
   } = {},
 ) {
   const directory = await mkdtemp(join(tmpdir(), 'xfactura-scenario-'));
@@ -89,6 +91,9 @@ export async function scenario(
     ...(options.anaf ? { anaf: options.anaf } : {}),
     ...(options.register ? { register: options.register } : {}),
     ...(options.treatments ? { treatments: options.treatments } : {}),
+    ...(options.summaryWorkBudget !== undefined
+      ? { summaryWorkBudget: options.summaryWorkBudget }
+      : {}),
   });
   const people = async (...names: string[]) => {
     const ids = names.map(() => (options.ids ?? randomUUID)());

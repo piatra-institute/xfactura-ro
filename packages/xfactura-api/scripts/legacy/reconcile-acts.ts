@@ -12,7 +12,7 @@
  * From the repository root, with the legacy deployment's values in the environment
  * (Bun loads `.env` from the working directory):
  *
- *     STRIPE_SECRET_KEY=... DATABASE_URL=... DATABASE_AUTH_TOKEN=... \
+ *     STRIPE_SECRET_KEY=... LEGACY_DATABASE_URL=... LEGACY_DATABASE_AUTH_TOKEN=... \
  *         bun packages/xfactura-api/scripts/legacy/reconcile-acts.ts [--since=YYYY-MM-DD] [--json]
  *
  * `--since` limits the Stripe listing (and so the "paid, never credited" check);
@@ -202,9 +202,9 @@ const print = (
 
 const main = async () => {
     const secretKey = process.env.STRIPE_SECRET_KEY;
-    const databaseURL = process.env.DATABASE_URL;
+    const databaseURL = process.env.LEGACY_DATABASE_URL;
     if (!secretKey || !databaseURL) {
-        console.error('Set STRIPE_SECRET_KEY and DATABASE_URL (and DATABASE_AUTH_TOKEN for Turso) for the legacy deployment.');
+        console.error('Set STRIPE_SECRET_KEY and LEGACY_DATABASE_URL (and LEGACY_DATABASE_AUTH_TOKEN for Turso) for the legacy deployment.');
         process.exit(2);
     }
 
@@ -221,7 +221,7 @@ const main = async () => {
     const stripe = new Stripe(secretKey);
     const database = createClient({
         url: databaseURL,
-        authToken: process.env.DATABASE_AUTH_TOKEN || undefined,
+        authToken: process.env.LEGACY_DATABASE_AUTH_TOKEN || undefined,
     });
 
     try {

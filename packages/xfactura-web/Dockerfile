@@ -1,12 +1,12 @@
-FROM oven/bun:1.4.2 AS bun
+FROM oven/bun:1.4.2 AS manifests
+WORKDIR /manifests
+RUN --mount=type=bind,target=/ctx \
+  bun -e 'import{cpSync,mkdirSync,readFileSync}from"node:fs";import{dirname}from"node:path";const pkg=JSON.parse(readFileSync("/ctx/package.json","utf8"));const spaces=Array.isArray(pkg.workspaces)?pkg.workspaces:pkg.workspaces.packages;const files=["package.json","bun.lock",...spaces.flatMap(w=>Array.from(new Bun.Glob(`${w}/package.json`).scanSync("/ctx")))];for(const f of files){mkdirSync(dirname(f),{recursive:true});cpSync(`/ctx/${f}`,f);}'
+
 FROM node:24-bookworm-slim AS builder
-COPY --from=bun /usr/local/bin/bun /usr/local/bin/bun
+COPY --from=manifests /usr/local/bin/bun /usr/local/bin/bun
 WORKDIR /app
-COPY package.json bun.lock ./
-COPY packages/xfactura-core/package.json packages/xfactura-core/package.json
-COPY packages/xfactura-api/package.json packages/xfactura-api/package.json
-COPY packages/xfactura-web/package.json packages/xfactura-web/package.json
-COPY packages/xfactura-eval/package.json packages/xfactura-eval/package.json
+COPY --from=manifests /manifests/ ./
 RUN bun install --frozen-lockfile
 COPY packages/xfactura-core packages/xfactura-core
 COPY packages/xfactura-api packages/xfactura-api

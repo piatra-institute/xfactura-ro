@@ -171,6 +171,7 @@ export async function companySummary(
     work: Work;
     rules: (tx: Transaction, companyId: string) => Promise<RuleContext>;
     clock: () => number;
+    workBudget?: number;
   },
   actor: Actor,
   input: z.infer<typeof summaryInput>,
@@ -353,7 +354,12 @@ export async function companySummary(
         artifactId: item.artifactId,
       }));
 
-    const work = await deps.work.tally(tx, actor, access.role, started + workBudget);
+    const work = await deps.work.tally(
+      tx,
+      actor,
+      access.role,
+      started + (deps.workBudget ?? workBudget),
+    );
     return {
       date,
       cash: {

@@ -1,4 +1,5 @@
-import { expect, test, type Page } from '@playwright/test';
+import type { Page } from '@playwright/test';
+import { expect, test } from './support/test';
 import type { ProposalView } from '../../packages/xfactura-api/source/engine/contracts';
 import { iban, mt940 } from '../../packages/xfactura-api/test/engine/fixtures/bank';
 import { invoiceXml } from '../../packages/xfactura-api/test/engine/fixtures/invoice';

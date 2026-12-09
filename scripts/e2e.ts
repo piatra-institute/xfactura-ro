@@ -36,8 +36,8 @@ if (busy.length > 0) {
   process.exit(1);
 }
 
-// All local requests share an IP. Give each viewport its own isolated server run
-// rather than weakening the application's login rate limit for a growing suite.
+// Run each viewport in its own isolated server/database with test-only local overrides
+// (ACCOUNTING_SIGN_IN_LIMIT and ACCOUNTING_CLOCK in e2e-server.ts) and separate test-results.
 const args = process.argv.slice(2);
 const selectedProject = args.some((arg) => arg === '--project' || arg.startsWith('--project='));
 const runs = selectedProject

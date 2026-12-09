@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test } from './support/test';
 import { chooseMonth, chooseYear, monthField, yearSelect } from './support/shell';
 import { mockWorklist, workItem } from './support/worklist';
 

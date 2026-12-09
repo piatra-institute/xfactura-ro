@@ -1,9 +1,13 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
+import { createServer, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createClient } from '@libsql/client';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
+import { config } from '../../source/engine/config';
 import { Database } from '../../source/engine/db/database';
 import { LocalObjectStore } from '../../source/engine/adapters/object-store';
 import { Engine } from '../../source/engine/engine';
@@ -727,5 +731,521 @@ describe('OpenAPI', () => {
         .map((operation) => operation.id)
         .sort(),
     );
+  });
+});
+
+describe('sign-in rate limit and local test config', () => {
+  test('the default sign-in limit refuses after 10 attempts in a minute', async () => {
+    const ip = '198.51.100.42';
+    for (let attempt = 0; attempt < 10; attempt++) {
+      const response = await app.request(`${publicUrl}/api/accounting/auth/sign-in/email`, {
+        method: 'POST',
+        headers: {
+          origin: publicUrl,
+          'content-type': 'application/json',
+          'x-forwarded-for': ip,
+        },
+        body: JSON.stringify({ email: 'owner@http.test', password: 'synthetic-http-password' }),
+      });
+      expect(response.status).toBe(200);
+    }
+    const eleventh = await app.request(`${publicUrl}/api/accounting/auth/sign-in/email`, {
+      method: 'POST',
+      headers: {
+        origin: publicUrl,
+        'content-type': 'application/json',
+        'x-forwarded-for': ip,
+      },
+      body: JSON.stringify({ email: 'owner@http.test', password: 'synthetic-http-password' }),
+    });
+    expect(eleventh.status).toBe(429);
+  });
+
+  test('a raised sign-in limit passed to createApp reaches the auth rate limiter', async () => {
+    const raised = createApp(engine, { publicUrl, authSecret: secret, signInLimit: 11 }).app;
+    const ip = '198.51.100.43';
+    for (let attempt = 0; attempt < 11; attempt++) {
+      const response = await raised.request(`${publicUrl}/api/accounting/auth/sign-in/email`, {
+        method: 'POST',
+        headers: {
+          origin: publicUrl,
+          'content-type': 'application/json',
+          'x-forwarded-for': ip,
+        },
+        body: JSON.stringify({ email: 'owner@http.test', password: 'synthetic-http-password' }),
+      });
+      expect(response.status).toBe(200);
+    }
+    const twelfth = await raised.request(`${publicUrl}/api/accounting/auth/sign-in/email`, {
+      method: 'POST',
+      headers: {
+        origin: publicUrl,
+        'content-type': 'application/json',
+        'x-forwarded-for': ip,
+      },
+      body: JSON.stringify({ email: 'owner@http.test', password: 'synthetic-http-password' }),
+    });
+    expect(twelfth.status).toBe(429);
+  });
+
+  test('config refuses overrides unless ACCOUNTING_PUBLIC_URL is explicitly local and NODE_ENV is development or test, and refuses legacy DATABASE_URL overlap', () => {
+    const keys = [
+      'NODE_ENV',
+      'DATABASE_URL',
+      'DATABASE_AUTH_TOKEN',
+      'STRIPE_SECRET_KEY',
+      'LEGACY_DATABASE_URL',
+      'ACCOUNTING_AUTH_SECRET',
+      'ACCOUNTING_PUBLIC_URL',
+      'ACCOUNTING_SIGN_IN_LIMIT',
+      'ACCOUNTING_CLOCK',
+    ];
+    const saved = keys.map((name) => process.env[name]);
+    const restore = () =>
+      keys.forEach((name, index) => {
+        if (saved[index] === undefined) delete process.env[name];
+        else process.env[name] = saved[index];
+      });
+    try {
+      delete process.env.DATABASE_URL;
+      delete process.env.DATABASE_AUTH_TOKEN;
+      delete process.env.STRIPE_SECRET_KEY;
+      delete process.env.LEGACY_DATABASE_URL;
+      process.env.ACCOUNTING_AUTH_SECRET = secret;
+
+      delete process.env.NODE_ENV;
+      process.env.ACCOUNTING_PUBLIC_URL = 'http://localhost:3000';
+      process.env.ACCOUNTING_SIGN_IN_LIMIT = '11';
+      delete process.env.ACCOUNTING_CLOCK;
+      expect(() => config()).toThrow(/ACCOUNTING_SIGN_IN_LIMIT/);
+
+      delete process.env.ACCOUNTING_SIGN_IN_LIMIT;
+      process.env.ACCOUNTING_CLOCK = '2026-11-17T10:00:00Z';
+      expect(() => config()).toThrow(/ACCOUNTING_CLOCK/);
+
+      for (const nodeEnv of [
+        'production',
+        'Production',
+        'PRODUCTION',
+        ' production',
+        'prod',
+        'Development',
+        'TEST',
+        ' test',
+        'dev',
+      ]) {
+        process.env.NODE_ENV = nodeEnv;
+        process.env.ACCOUNTING_PUBLIC_URL = 'http://localhost:3000';
+        process.env.ACCOUNTING_SIGN_IN_LIMIT = '11';
+        delete process.env.ACCOUNTING_CLOCK;
+        expect(() => config()).toThrow(/ACCOUNTING_SIGN_IN_LIMIT/);
+
+        delete process.env.ACCOUNTING_SIGN_IN_LIMIT;
+        process.env.ACCOUNTING_CLOCK = '2026-11-17T10:00:00Z';
+        expect(() => config()).toThrow(/ACCOUNTING_CLOCK/);
+      }
+
+      process.env.NODE_ENV = 'production';
+      process.env.ACCOUNTING_PUBLIC_URL = 'http://accounting.example.test';
+      process.env.ACCOUNTING_SIGN_IN_LIMIT = '11';
+      delete process.env.ACCOUNTING_CLOCK;
+      expect(() => config()).toThrow(/ACCOUNTING_SIGN_IN_LIMIT/);
+
+      delete process.env.ACCOUNTING_SIGN_IN_LIMIT;
+      process.env.ACCOUNTING_CLOCK = '2026-11-17T10:00:00Z';
+      expect(() => config()).toThrow(/ACCOUNTING_CLOCK/);
+
+      for (const nodeEnv of ['development', 'test']) {
+        process.env.NODE_ENV = nodeEnv;
+        delete process.env.ACCOUNTING_PUBLIC_URL;
+        process.env.ACCOUNTING_SIGN_IN_LIMIT = '11';
+        delete process.env.ACCOUNTING_CLOCK;
+        expect(() => config()).toThrow(/ACCOUNTING_SIGN_IN_LIMIT/);
+
+        delete process.env.ACCOUNTING_SIGN_IN_LIMIT;
+        process.env.ACCOUNTING_CLOCK = '2026-11-17T10:00:00Z';
+        expect(() => config()).toThrow(/ACCOUNTING_CLOCK/);
+
+        process.env.ACCOUNTING_PUBLIC_URL = 'https://accounting.example.test';
+        process.env.ACCOUNTING_SIGN_IN_LIMIT = '11';
+        delete process.env.ACCOUNTING_CLOCK;
+        expect(() => config()).toThrow(/ACCOUNTING_SIGN_IN_LIMIT/);
+
+        delete process.env.ACCOUNTING_SIGN_IN_LIMIT;
+        process.env.ACCOUNTING_CLOCK = '2026-11-17T10:00:00Z';
+        expect(() => config()).toThrow(/ACCOUNTING_CLOCK/);
+      }
+
+      for (const nodeEnv of ['development', 'test']) {
+        process.env.NODE_ENV = nodeEnv;
+        process.env.ACCOUNTING_PUBLIC_URL = 'http://127.0.0.1:3100';
+        process.env.ACCOUNTING_SIGN_IN_LIMIT = '100';
+        process.env.ACCOUNTING_CLOCK = '2026-11-17T10:00:00Z';
+        const local = config();
+        expect(local.signInLimit).toBe(100);
+        expect(local.clock?.()).toBe(Date.parse('2026-11-17T10:00:00Z'));
+      }
+
+      process.env.ACCOUNTING_CLOCK = '2026-11-17T12:00:00+02:00';
+      expect(config().clock?.()).toBe(Date.parse('2026-11-17T10:00:00Z'));
+
+      for (const bad of [
+        '2026-02-30T10:00:00Z',
+        '2026-02-29T10:00:00Z',
+        '2026-11-17T10:00:00+25:00',
+      ]) {
+        process.env.ACCOUNTING_CLOCK = bad;
+        expect(() => config()).toThrow(/ACCOUNTING_CLOCK/);
+      }
+
+      delete process.env.ACCOUNTING_SIGN_IN_LIMIT;
+      delete process.env.ACCOUNTING_CLOCK;
+      process.env.DATABASE_URL = 'file:/tmp/synthetic-legacy.db';
+      process.env.STRIPE_SECRET_KEY = 'sk_test_synthetic';
+      expect(() => config()).toThrow(/DATABASE_URL.*STRIPE_SECRET_KEY.*LEGACY_DATABASE_URL/);
+    } finally {
+      restore();
+    }
+  });
+
+  test('the worker process refuses invalid overrides and legacy DATABASE_URL overlap without touching checkout files', async () => {
+    const workerPath = fileURLToPath(new URL('../../source/engine/worker.ts', import.meta.url));
+    const workerDir = await mkdtemp(join(tmpdir(), 'xfactura-worker-refusal-'));
+    try {
+      const baseEnv: Record<string, string | undefined> = {
+        PATH: process.env.PATH,
+        HOME: process.env.HOME,
+        TMPDIR: process.env.TMPDIR,
+        DATABASE_URL: `file:${join(workerDir, 'books.db')}`,
+        ACCOUNTING_OBJECT_DIR: join(workerDir, 'objects'),
+        ACCOUNTING_AUTH_SECRET: secret,
+      };
+      const runWorker = (extra: Record<string, string>) =>
+        Bun.spawnSync([process.execPath, '--no-env-file', workerPath], {
+          cwd: workerDir,
+          env: { ...baseEnv, ...extra },
+          timeout: 15_000,
+        });
+
+      const unsetUrlClock = runWorker({
+        NODE_ENV: 'development',
+        ACCOUNTING_CLOCK: '2026-11-17T10:00:00Z',
+      });
+      expect(unsetUrlClock.exitedDueToTimeout).toBeFalsy();
+      expect(unsetUrlClock.exitCode).not.toBe(0);
+      expect(unsetUrlClock.stderr.toString()).toMatch(/ACCOUNTING_CLOCK/);
+
+      const unsetEnvClock = runWorker({
+        ACCOUNTING_PUBLIC_URL: 'http://localhost:3000',
+        ACCOUNTING_CLOCK: '2026-11-17T10:00:00Z',
+      });
+      expect(unsetEnvClock.exitedDueToTimeout).toBeFalsy();
+      expect(unsetEnvClock.exitCode).not.toBe(0);
+      expect(unsetEnvClock.stderr.toString()).toMatch(/ACCOUNTING_CLOCK/);
+
+      const prodLocalLimit = runWorker({
+        NODE_ENV: 'production',
+        ACCOUNTING_PUBLIC_URL: 'http://localhost:3000',
+        ACCOUNTING_SIGN_IN_LIMIT: '11',
+      });
+      expect(prodLocalLimit.exitedDueToTimeout).toBeFalsy();
+      expect(prodLocalLimit.exitCode).not.toBe(0);
+      expect(prodLocalLimit.stderr.toString()).toMatch(/ACCOUNTING_SIGN_IN_LIMIT/);
+
+      const legacyOverlap = runWorker({
+        STRIPE_SECRET_KEY: 'sk_test_synthetic',
+      });
+      expect(legacyOverlap.exitedDueToTimeout).toBeFalsy();
+      expect(legacyOverlap.exitCode).not.toBe(0);
+      expect(legacyOverlap.stderr.toString()).toMatch(
+        /DATABASE_URL.*STRIPE_SECRET_KEY.*LEGACY_DATABASE_URL/,
+      );
+    } finally {
+      await rm(workerDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('API process start-up, legacy invoicer gating and /health', () => {
+  const indexPath = fileURLToPath(new URL('../../source/index.ts', import.meta.url));
+
+  async function freePort(): Promise<number> {
+    const server = createServer();
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const port = (server.address() as AddressInfo).port;
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    return port;
+  }
+
+  function cleanEnv(
+    dir: string,
+    extra: Record<string, string>,
+  ): Record<string, string | undefined> {
+    return {
+      PATH: process.env.PATH,
+      HOME: process.env.HOME,
+      TMPDIR: process.env.TMPDIR,
+      ACCOUNTING_OBJECT_DIR: join(dir, 'objects'),
+      ...extra,
+    };
+  }
+
+  async function withApi(extra: Record<string, string>, check: (baseUrl: string) => Promise<void>) {
+    const dir = await mkdtemp(join(tmpdir(), 'xfactura-api-startup-'));
+    const port = await freePort();
+    const baseUrl = `http://127.0.0.1:${port}`;
+    const child = Bun.spawn([process.execPath, '--no-env-file', indexPath], {
+      cwd: dir,
+      env: cleanEnv(dir, { PORT: String(port), ...extra }),
+      stdout: 'pipe',
+      stderr: 'pipe',
+    });
+    const stdoutPromise = new Response(child.stdout).text();
+    const stderrPromise = new Response(child.stderr).text();
+    try {
+      const deadline = Date.now() + 15_000;
+      let exited = false;
+      child.exited.then(() => {
+        exited = true;
+      });
+      while (Date.now() < deadline) {
+        if (exited) {
+          throw new Error(`API exited before listening: ${await stderrPromise}`);
+        }
+        try {
+          const probe = await fetch(`${baseUrl}/health`);
+          if (probe.ok) break;
+        } catch {
+          // Server still starting.
+        }
+        await Bun.sleep(25);
+      }
+      if (Date.now() >= deadline) {
+        throw new Error('Timed out waiting for API /health.');
+      }
+      await check(baseUrl);
+    } finally {
+      child.kill('SIGTERM');
+      await Promise.race([child.exited, Bun.sleep(5_000)]);
+      if (child.exitCode === null) child.kill('SIGKILL');
+      await child.exited;
+      await rm(dir, { recursive: true, force: true });
+    }
+    return { stdout: await stdoutPromise, stderr: await stderrPromise };
+  }
+
+  test('reports invoicer off and keeps legacy endpoints at 404 when neither Stripe nor legacy DB is set', async () => {
+    const cases: Record<string, string>[] = [{}, { DATABASE_URL: 'file:unused-accounting.db' }];
+    for (const extra of cases) {
+      const { stderr } = await withApi(extra, async (baseUrl) => {
+        const health = await fetch(`${baseUrl}/health`);
+        expect(health.status).toBe(200);
+        expect(await health.json()).toEqual({ status: 'ok', accounting: false, invoicer: 'off' });
+        for (const path of ['/get-user', '/google-login', '/stripe-webhook']) {
+          expect((await fetch(`${baseUrl}${path}`, { method: 'POST' })).status).toBe(404);
+        }
+      });
+      expect(stderr).toBe('');
+    }
+  });
+
+  test('warns and reports misconfigured when Stripe is set without LEGACY_DATABASE_URL', async () => {
+    const withoutDb = await withApi({ STRIPE_SECRET_KEY: 'sk_test_synthetic' }, async (baseUrl) => {
+      const health = await fetch(`${baseUrl}/health`);
+      expect(health.status).toBe(200);
+      expect(await health.json()).toEqual({
+        status: 'ok',
+        accounting: false,
+        invoicer: 'misconfigured',
+      });
+      for (const path of ['/get-user', '/google-login', '/stripe-webhook']) {
+        expect((await fetch(`${baseUrl}${path}`, { method: 'POST' })).status).toBe(404);
+      }
+    });
+    expect(withoutDb.stderr).toContain('LEGACY_DATABASE_URL');
+    expect(withoutDb.stderr).toContain('LEGACY_DATABASE_AUTH_TOKEN');
+  });
+
+  test('warns and reports misconfigured when LEGACY_DATABASE_URL is set without Stripe, without a remote token, or without STRIPE_WEBHOOK_SECRET', async () => {
+    const withoutStripe = await withApi(
+      { LEGACY_DATABASE_URL: 'file:legacy.db' },
+      async (baseUrl) => {
+        const health = await fetch(`${baseUrl}/health`);
+        expect(health.status).toBe(200);
+        expect(await health.json()).toEqual({
+          status: 'ok',
+          accounting: false,
+          invoicer: 'misconfigured',
+        });
+        expect((await fetch(`${baseUrl}/get-user`, { method: 'POST' })).status).toBe(404);
+      },
+    );
+    expect(withoutStripe.stderr).toContain('LEGACY_DATABASE_URL');
+    expect(withoutStripe.stderr).toContain('STRIPE_SECRET_KEY');
+
+    const remoteNoToken = await withApi(
+      {
+        STRIPE_SECRET_KEY: 'sk_test_synthetic',
+        LEGACY_DATABASE_URL: 'libsql://example.invalid',
+      },
+      async (baseUrl) => {
+        const health = await fetch(`${baseUrl}/health`);
+        expect(health.status).toBe(200);
+        expect(await health.json()).toEqual({
+          status: 'ok',
+          accounting: false,
+          invoicer: 'misconfigured',
+        });
+      },
+    );
+    expect(remoteNoToken.stderr).toContain('LEGACY_DATABASE_AUTH_TOKEN');
+    expect(remoteNoToken.stderr).not.toContain('DATABASE_AUTH_TOKEN no longer');
+
+    const remoteOldToken = await withApi(
+      {
+        STRIPE_SECRET_KEY: 'sk_test_synthetic',
+        LEGACY_DATABASE_URL: 'libsql://example.invalid',
+        DATABASE_AUTH_TOKEN: 'old-token',
+      },
+      async (baseUrl) => {
+        const health = await fetch(`${baseUrl}/health`);
+        expect(health.status).toBe(200);
+        expect(await health.json()).toEqual({
+          status: 'ok',
+          accounting: false,
+          invoicer: 'misconfigured',
+        });
+      },
+    );
+    expect(remoteOldToken.stderr).toContain('LEGACY_DATABASE_AUTH_TOKEN');
+    expect(remoteOldToken.stderr).toContain('DATABASE_AUTH_TOKEN no longer');
+
+    const missingWebhookSecret = await withApi(
+      {
+        STRIPE_SECRET_KEY: 'sk_test_synthetic',
+        LEGACY_DATABASE_URL: 'file:legacy.db',
+      },
+      async (baseUrl) => {
+        const health = await fetch(`${baseUrl}/health`);
+        expect(health.status).toBe(200);
+        expect(await health.json()).toEqual({
+          status: 'ok',
+          accounting: false,
+          invoicer: 'misconfigured',
+        });
+        expect((await fetch(`${baseUrl}/stripe-webhook`, { method: 'POST' })).status).toBe(404);
+      },
+    );
+    expect(missingWebhookSecret.stderr).toContain('STRIPE_SECRET_KEY');
+    expect(missingWebhookSecret.stderr).toContain('STRIPE_WEBHOOK_SECRET');
+  });
+
+  test('reports invoicer on and mounts legacy endpoints when legacy URL, remote token and Stripe are configured', async () => {
+    const localRun = await withApi(
+      {
+        STRIPE_SECRET_KEY: 'sk_test_synthetic',
+        STRIPE_WEBHOOK_SECRET: 'whsec_test_synthetic',
+        LEGACY_DATABASE_URL: 'file:legacy.db',
+      },
+      async (baseUrl) => {
+        const health = await fetch(`${baseUrl}/health`);
+        expect(health.status).toBe(200);
+        expect(await health.json()).toEqual({ status: 'ok', accounting: false, invoicer: 'on' });
+        expect((await fetch(`${baseUrl}/get-user`, { method: 'POST' })).status).toBe(200);
+        expect(
+          (
+            await fetch(`${baseUrl}/google-login`, {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: '{}',
+            })
+          ).status,
+        ).toBe(400);
+        expect(
+          (
+            await fetch(`${baseUrl}/stripe-webhook`, {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: '{}',
+            })
+          ).status,
+        ).toBe(400);
+      },
+    );
+    expect(localRun.stderr).not.toMatch(
+      /LEGACY_DATABASE_|STRIPE_SECRET_KEY|DATABASE_URL|DATABASE_AUTH_TOKEN/,
+    );
+
+    const remoteRun = await withApi(
+      {
+        STRIPE_SECRET_KEY: 'sk_test_synthetic',
+        STRIPE_WEBHOOK_SECRET: 'whsec_test_synthetic',
+        LEGACY_DATABASE_URL: 'libsql://example.invalid',
+        LEGACY_DATABASE_AUTH_TOKEN: 'legacy-token',
+      },
+      async (baseUrl) => {
+        const health = await fetch(`${baseUrl}/health`);
+        expect(health.status).toBe(200);
+        expect(await health.json()).toEqual({ status: 'ok', accounting: false, invoicer: 'on' });
+      },
+    );
+    expect(remoteRun.stderr).toBe('');
+  });
+
+  test('refuses to start the API or accounting engine when DATABASE_URL risks pointing at the original invoicer database', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'xfactura-api-overlap-'));
+    try {
+      const legacyOnlyOverlap = Bun.spawnSync([process.execPath, '--no-env-file', indexPath], {
+        cwd: dir,
+        env: cleanEnv(dir, {
+          DATABASE_URL: `file:${join(dir, 'legacy-books.db')}`,
+          STRIPE_SECRET_KEY: 'sk_test_synthetic',
+        }),
+        timeout: 15_000,
+      });
+      expect(legacyOnlyOverlap.exitedDueToTimeout).toBeFalsy();
+      expect(legacyOnlyOverlap.exitCode).not.toBe(0);
+      expect(legacyOnlyOverlap.stderr.toString()).toMatch(
+        /DATABASE_URL.*STRIPE_SECRET_KEY.*LEGACY_DATABASE_URL/,
+      );
+
+      const envOverlap = Bun.spawnSync([process.execPath, '--no-env-file', indexPath], {
+        cwd: dir,
+        env: cleanEnv(dir, {
+          ACCOUNTING_AUTH_SECRET: secret,
+          DATABASE_URL: `file:${join(dir, 'books.db')}`,
+          STRIPE_SECRET_KEY: 'sk_test_synthetic',
+        }),
+        timeout: 15_000,
+      });
+      expect(envOverlap.exitedDueToTimeout).toBeFalsy();
+      expect(envOverlap.exitCode).not.toBe(0);
+      expect(envOverlap.stderr.toString()).toMatch(
+        /DATABASE_URL.*STRIPE_SECRET_KEY.*LEGACY_DATABASE_URL/,
+      );
+
+      const legacyDbPath = join(dir, 'legacy-existing.db');
+      const legacyClient = createClient({ url: `file:${legacyDbPath}` });
+      await legacyClient.execute(
+        'CREATE TABLE companyDetails (id text PRIMARY KEY NOT NULL, vat_number text NOT NULL, data text NOT NULL)',
+      );
+      legacyClient.close();
+
+      const tableOverlap = Bun.spawnSync([process.execPath, '--no-env-file', indexPath], {
+        cwd: dir,
+        env: cleanEnv(dir, {
+          ACCOUNTING_AUTH_SECRET: secret,
+          DATABASE_URL: `file:${legacyDbPath}`,
+        }),
+        timeout: 15_000,
+      });
+      expect(tableOverlap.exitedDueToTimeout).toBeFalsy();
+      expect(tableOverlap.exitCode).not.toBe(0);
+      expect(tableOverlap.stderr.toString()).toMatch(
+        /DATABASE_URL.*companyDetails.*LEGACY_DATABASE_URL/,
+      );
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });

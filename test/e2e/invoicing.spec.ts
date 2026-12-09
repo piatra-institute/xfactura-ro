@@ -1,4 +1,5 @@
-import { test, expect, type Download } from '@playwright/test';
+import type { Download } from '@playwright/test';
+import { expect, test } from './support/test';
 
 async function contents(download: Download) {
   const stream = await download.createReadStream();

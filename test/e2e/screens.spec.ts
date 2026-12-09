@@ -1,4 +1,5 @@
-import { expect, test, type Page } from '@playwright/test';
+import type { Page } from '@playwright/test';
+import { expect, test } from './support/test';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { ProposalView } from '../../packages/xfactura-api/source/engine/contracts';

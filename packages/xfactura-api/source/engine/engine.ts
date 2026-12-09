@@ -653,6 +653,8 @@ export class Engine {
   readonly payroll: Payroll;
   /** The engine's time, for what depends on today (overdue returns, expiries). */
   private readonly clock: () => number;
+  /** Time budget (ms) for counting the worklist in `company.summary`. */
+  private readonly summaryWorkBudget?: number;
   readonly assets: Assets;
   readonly financing: Financing;
   readonly etva: Etva;
@@ -725,9 +727,12 @@ export class Engine {
       taxpayers?: TaxpayerRegistryPort;
       /** VIES on-the-Web; without it, partners' VAT codes in other Member States are not checked. */
       vies?: ViesPort;
+      /** Worklist tally time budget in ms for `company.summary`; defaults to 200 ms. */
+      summaryWorkBudget?: number;
     } = {},
   ) {
     this.clock = options.clock ?? Date.now;
+    this.summaryWorkBudget = options.summaryWorkBudget;
     this.commands = new Commands(db, this.operations.policy, {
       clock: this.clock,
       ...(options.ids ? { ids: options.ids } : {}),
@@ -4381,6 +4386,9 @@ export class Engine {
               work: this.work,
               rules: (tx, companyId) => this.proposals.ruleContext(tx, companyId),
               clock: this.clock,
+              ...(this.summaryWorkBudget !== undefined
+                ? { workBudget: this.summaryWorkBudget }
+                : {}),
             },
             actor,
             input,

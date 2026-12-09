@@ -1,4 +1,5 @@
-import { expect, test, type Page } from '@playwright/test';
+import type { Page } from '@playwright/test';
+import { expect, test } from './support/test';
 import { writeFile } from 'node:fs/promises';
 import { invoiceXml } from '../../packages/xfactura-api/test/engine/fixtures/invoice';
 import { derivedId } from '../../packages/xfactura-core/src/hash';
@@ -132,6 +133,7 @@ test('worklist pages prioritize people, explain access and require a dismissal r
         operation: 'proposals.propose',
         by: 'agent',
         allowed: true,
+        complete: false,
         inputHint: { treatment: 'bank.settle', input: { movementId: 'movement' } },
       },
     ],
@@ -142,13 +144,16 @@ test('worklist pages prioritize people, explain access and require a dismissal r
         operation: 'proposals.propose',
         by: 'agent',
         allowed: false,
+        complete: false,
         inputHint: {},
         needs: ['payroll', 'personal', 'health'],
       },
     ],
   });
   const deniedPermission = workItem('Document fără drept de închidere', {
-    next: [{ operation: 'work.dispose', by: 'human', allowed: false, inputHint: {} }],
+    next: [
+      { operation: 'work.dispose', by: 'human', allowed: false, complete: false, inputHint: {} },
+    ],
   });
   const decision = workItem('Document de clasat', {
     due: '2026-02-01',
@@ -157,6 +162,7 @@ test('worklist pages prioritize people, explain access and require a dismissal r
         operation: 'work.dispose',
         by: 'human',
         allowed: true,
+        complete: true,
         inputHint: {
           id: 'Document de clasat',
           fingerprint: 'a'.repeat(64),
@@ -173,6 +179,7 @@ test('worklist pages prioritize people, explain access and require a dismissal r
         operation: 'actions.approve',
         by: 'human',
         allowed: true,
+        complete: true,
         inputHint: { id: 'close', previewHash: 'b'.repeat(64) },
       },
     ],
@@ -324,6 +331,7 @@ test('a stale approval reloads the exact version and acknowledgements before pos
           operation: approved ? 'ledger.post' : 'proposals.approve',
           by: approved ? 'agent' : 'human',
           allowed: true,
+          complete: true,
           inputHint: { proposalId: 'one', version, effectHash: hash(), acknowledge: ['CHECK'] },
         },
       ],

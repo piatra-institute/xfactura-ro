@@ -1,4 +1,6 @@
-import { expect, test, type BrowserContext, type Page, type TestInfo } from '@playwright/test';
+import type { BrowserContext, Page, TestInfo } from '@playwright/test';
+import { e2eClock } from '../../playwright.config';
+import { expect, test } from './support/test';
 import { changeFact, chooseOption, factEditor, openProfile, profileRow } from './support/profile';
 import { keep, signInWithCompany } from './support/session';
 import {
@@ -199,7 +201,7 @@ test('a fact is changed from a day, corrected, confirmed for the year and kept i
 
   // A yearly fact is stated from the first day of a year, here with a file uploaded in place;
   // stated for last year, it asks to be confirmed for this one.
-  const year = new Date().getFullYear();
+  const year = Number(e2eClock.slice(0, 4));
   const size = profileRow(page, 'Categoria de mărime a entității');
   await size.getByRole('button', { name: 'Schimbă', exact: true }).click();
   const sizeEditor = factEditor(page);
@@ -268,6 +270,7 @@ test('a member is invited by a link shown once, reads the profile without its ac
     isMobile,
     hasTouch,
   });
+  await other.clock.setFixedTime(e2eClock);
   const guest = await other.newPage();
   await guest.goto(address);
   await expect(guest.getByRole('heading', { name: 'Autentificare', exact: true })).toBeVisible();
@@ -342,7 +345,7 @@ test('the complete export is requested, followed and downloaded; the months keep
 test('a company whose first year is still ahead counts its answers from the days they were given', async ({
   page,
 }) => {
-  const year = new Date().getFullYear() + 1;
+  const year = Number(e2eClock.slice(0, 4)) + 1;
   const first = `${year}-01-01`;
   // The legal form was answered from the year's first day, the VAT status from 1 February.
   const answered: Record<string, string> = {

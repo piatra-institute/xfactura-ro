@@ -1,4 +1,4 @@
-import { config } from './config';
+import { config, DEFAULT_SIGN_IN_LIMIT } from './config';
 import { Database } from './db/database';
 import { LocalObjectStore } from './adapters/object-store';
 import { Engine } from './engine';
@@ -12,6 +12,14 @@ import { ViesService } from './adapters/vies';
  * it here, so queued work runs with exactly the adapters requests have.
  */
 export async function createEngine(options: ReturnType<typeof config> = config()) {
+  if (options.clock)
+    console.warn(
+      `Accounting engine clock is fixed at ${new Date(options.clock()).toISOString()}; test-only override.`,
+    );
+  if (options.signInLimit > DEFAULT_SIGN_IN_LIMIT)
+    console.warn(
+      `Accounting sign-in rate limit is raised to ${options.signInLimit} attempts per minute (default ${DEFAULT_SIGN_IN_LIMIT}); test-only override.`,
+    );
   const db = new Database(options.databaseUrl, options.authToken);
   await db.initialize();
   const objects = new LocalObjectStore(options.objectDir);
@@ -27,6 +35,7 @@ export async function createEngine(options: ReturnType<typeof config> = config()
   const engine = new Engine(db, objects, options.authSecret, {
     ...(kits.general || kits.saft ? { declarationValidator: new AnafKits(kits) } : {}),
     ...(options.anaf ? { anaf: options.anaf } : {}),
+    ...(options.clock ? { clock: options.clock } : {}),
     // ANAF's public registers of taxpayers need no credentials.
     taxpayers: new AnafTaxpayers(),
     // VIES on-the-Web needs no credentials either; it is called only when a person asks.

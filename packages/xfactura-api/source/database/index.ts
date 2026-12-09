@@ -7,8 +7,8 @@ import * as schemaCompanyDetails from './schema/companyDetails';
 
 
 const client = createClient({
-    url: process.env.DATABASE_URL!,
-    authToken: process.env.DATABASE_AUTH_TOKEN!,
+    url: process.env.LEGACY_DATABASE_URL!,
+    authToken: process.env.LEGACY_DATABASE_AUTH_TOKEN!,
 });
 
 const database = drizzle(client, {
