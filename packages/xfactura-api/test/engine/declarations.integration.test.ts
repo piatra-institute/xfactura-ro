@@ -111,8 +111,8 @@ type Artifact = {
   }[];
 };
 
-async function company() {
-  const s = await scenario({ declarations: [testReturn], declarationValidator: validator });
+async function company(year = 2026) {
+  const s = await scenario({ year, declarations: [testReturn], declarationValidator: validator });
   open.push(s);
   await s.invoke(s.owner, 'profile.record', {
     axis: 'vat.status',
@@ -394,7 +394,11 @@ describe('declarations', () => {
       ]);
     };
     const signAndImport = async (mode: 'xml-only' | 'xml-and-zip' | 'xml-zip-and-extra') => {
-      const s = await scenario({ declarations: [s1005Test], declarationValidator: validator });
+      const s = await scenario({
+        year: 2025,
+        declarations: [s1005Test],
+        declarationValidator: validator,
+      });
       open.push(s);
       const prepared = await s.invoke<Artifact>(s.owner, 'declarations.prepare', {
         kind: 'S1005',
@@ -480,7 +484,11 @@ describe('declarations', () => {
       ]);
     };
 
-    const s5 = await scenario({ declarations: [s1005Kind], declarationValidator: validator });
+    const s5 = await scenario({
+      year: 2025,
+      declarations: [s1005Kind],
+      declarationValidator: validator,
+    });
     open.push(s5);
     const prep5 = await s5.invoke<Artifact>(s5.owner, 'declarations.prepare', {
       kind: 'S1005',
@@ -512,7 +520,11 @@ describe('declarations', () => {
     expect(refused?.code).toBe('SIGNED_EXTRA_ATTACHMENT');
     expect(refused?.message).toContain('anexe.ZIP');
 
-    const s3 = await scenario({ declarations: [s1003Kind], declarationValidator: validator });
+    const s3 = await scenario({
+      year: 2025,
+      declarations: [s1003Kind],
+      declarationValidator: validator,
+    });
     open.push(s3);
     const prep3 = await s3.invoke<Artifact>(s3.owner, 'declarations.prepare', {
       kind: 'S1003',
@@ -737,10 +749,38 @@ describe('declarations', () => {
   });
 
   test('a period without a pinned format is a format gap, and only people authorize', async () => {
-    const { s, prepare } = await company();
+    const { s, prepare } = await company(2025);
     expect((await s.refused(prepare('2025-12')))?.code).toBe('FORMAT_GAP');
     const operation = s.engine.operations.get('declarations.authorize.request');
     expect([operation.agent, operation.permission]).toEqual([false, 'review']);
+  });
+
+  test('the first financial year bounds monthly, quarterly and annual return preparation', async () => {
+    const kinds = [
+      { kind: 'MONTH', period: '2025-12' },
+      { kind: 'QUARTER', period: '2025-Q4' },
+      { kind: 'ANNUAL', period: '2025' },
+      { kind: 'STOCK', period: '2025-Q4-C' },
+    ];
+    const s = await scenario({
+      declarations: kinds.map(({ kind, period }) => ({
+        ...testReturn,
+        kind,
+        period: z.literal(period),
+        format: () => 'layout',
+        prepare: () => {
+          throw new Error('The period must be refused before reading the return.');
+        },
+      })),
+    });
+    open.push(s);
+    for (const { kind, period } of kinds) {
+      const error = await s.refused(s.invoke(s.owner, 'declarations.prepare', { kind, period }));
+      expect(error).toMatchObject({
+        code: 'DECLARATION_BEFORE_BOOKS',
+        message: expect.stringContaining('2026-01-01'),
+      });
+    }
   });
 });
 

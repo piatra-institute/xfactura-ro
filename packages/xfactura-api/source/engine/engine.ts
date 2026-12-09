@@ -8,6 +8,7 @@ import { procedureDefinitions, procedureVersions } from 'xfactura-core/ro/proced
 import { payrollDefinitions, payrollVersions } from 'xfactura-core/ro/payroll';
 import { sickLeaveDefinitions, sickLeaveVersions } from 'xfactura-core/ro/payroll/sick-leave';
 import { generalJournal, reversal } from 'xfactura-core/ro/treatments/ledger';
+import { vatCarryDeferred } from 'xfactura-core/ro/treatments/vat-carry';
 import { creditRecognition, invoiceRecognition } from 'xfactura-core/ro/treatments/invoices';
 import { settlement } from 'xfactura-core/ro/treatments/settlement';
 import { revaluation } from 'xfactura-core/ro/treatments/revaluation';
@@ -749,6 +750,7 @@ export class Engine {
     this.proposals = new Proposals(this.commands, this.register, this.policies, this.clock);
     this.proposals.addTreatment(
       generalJournal,
+      vatCarryDeferred,
       reversal,
       invoiceRecognition,
       creditRecognition,

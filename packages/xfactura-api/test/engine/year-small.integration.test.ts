@@ -1405,9 +1405,8 @@ official('a PFA’s D212 for 2025 income, from a 2025 book', () => {
     expect(official.messages).toContain(
       "eroare atribut: bifa19: atribut necunoscut ('bifa19') in namespace='mfp:anaf:dgti:d212:declaratie:v11'",
     );
-    // …and the income of 2024, which it would validate, has no PIT values in the engine's
-    // register: a RULE_GAP, never a value assumed (pfa.integration.test.ts runs that path on
-    // marked test fixtures).
+    // The 2024 income would precede these books. The PFA tests with a 2024 opening check the
+    // separate RULE_GAP when the register lacks the parameters.
     expect(
       (
         await s.refused(
@@ -1417,7 +1416,7 @@ official('a PFA’s D212 for 2025 income, from a 2025 book', () => {
           }),
         )
       )?.code,
-    ).toBe('RULE_GAP');
+    ).toBe('DECLARATION_BEFORE_BOOKS');
   }, 120_000);
 });
 

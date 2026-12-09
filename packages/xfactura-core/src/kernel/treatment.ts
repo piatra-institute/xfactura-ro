@@ -50,6 +50,8 @@ export interface ReadPlan {
   /** Every fixed asset in the register, with the depreciation booked for it and its latest
    * fiscal basis. */
   assets?: boolean;
+  /** The standing general opening, whether its cited entry was reversed, and ordinary postings. */
+  generalOpening?: { date: LocalDate; citedEntryId: string };
   /** The ledger opening, ordinary postings, current untagged 28x and cutover 21x balances. */
   assetOpening?: { date: LocalDate };
   /** The postings that stand of the profit tax (`tax.profit`) and of prior-year corrections
@@ -392,6 +394,7 @@ export interface ReadSetEntry {
     | 'turnover'
     | 'itemLines'
     | 'assets'
+    | 'generalOpening'
     | 'assetOpening'
     | 'profitPostings'
     | 'partyStatus'
@@ -647,10 +650,15 @@ export interface Loaded {
   /** By `itemLinesKey(query)`: each item, account and open item with tagged lines. */
   itemLines: ReadonlyMap<string, readonly ItemLines[]>;
   assets: ReadonlyMap<string, AssetState>;
+  generalOpening?: {
+    entryId: string | null;
+    citedEntryReversed: boolean;
+    ordinaryEntry?: OpeningBlocker;
+  };
   assetTakeoverDate?: LocalDate;
   assetOpening?: {
     entryId: string | null;
-    hasOrdinaryEntries: boolean;
+    ordinaryEntry?: OpeningBlocker;
     untaggedDepreciation: ReadonlyMap<string, bigint>;
     costBalances: ReadonlyMap<string, bigint>;
   };
@@ -667,6 +675,12 @@ export interface Loaded {
   warehouses: ReadonlyMap<string, WarehouseRecord>;
   /** Production (G4), when the plan reads it. */
   production?: ProductionState;
+}
+
+export interface OpeningBlocker {
+  number: number;
+  journalCode: string;
+  date: string;
 }
 
 /**

@@ -367,8 +367,11 @@ describe('opening items and their documents', () => {
     const refused = await s.refused(
       s.propose('invoices.recognize', { documentId: docs[0].id, account: '704' }),
     );
-    expect(refused?.code).toBe('DOCUMENT_IN_OPENING');
-    expect(refused?.message).toContain(opening.entry!.id);
+    expect(refused).toMatchObject({
+      code: 'DOCUMENT_IN_OPENING',
+      message: `Documentul nr. AR-1 din 2025-12-15 a fost preluat prin nota de deschidere nr. ${opening.entry!.number} din 2026-01-01. Nu îl contabilizați din nou.`,
+      details: { documentId: docs[0].id, entryId: opening.entry!.id },
+    });
     for (const [treatment, input] of [
       [
         'invoices.crossBorder',
@@ -815,12 +818,18 @@ describe('opening items and their documents', () => {
     await s.invoke(s.reviewer, 'documents.link', { documentId: copy.id, targetId: docs[0].id });
     const opening = await s.book('ledger.general', await openingInput(s, [copy, docs[1], docs[2]]));
     expect(await unbooked(s)).toEqual([]);
-    for (const documentId of [docs[0].id, copy.id]) {
+    for (const [documentId, label] of [
+      [docs[0].id, 'AR-1 din 2025-12-15'],
+      [copy.id, 'AR-COPY din 2025-12-16'],
+    ] as const) {
       const refused = await s.refused(
         s.propose('invoices.recognize', { documentId, account: '704' }),
       );
-      expect(refused?.code).toBe('DOCUMENT_IN_OPENING');
-      expect(refused?.message).toContain(opening.entry!.id);
+      expect(refused).toMatchObject({
+        code: 'DOCUMENT_IN_OPENING',
+        message: `Documentul nr. ${label} a fost preluat prin nota de deschidere nr. ${opening.entry!.number} din 2026-01-01. Nu îl contabilizați din nou.`,
+        details: { documentId, entryId: opening.entry!.id },
+      });
     }
   });
 });

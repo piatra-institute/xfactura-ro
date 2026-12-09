@@ -266,6 +266,7 @@ async function inputsOf(tx: Transaction, companyId: string, period: string) {
   // late registration or of the capital goods, which are no invoices.
   const days = (ledger.loaded.taxLedger.get(`VAT|${period}`)?.entries ?? []).filter(
     (entry) =>
+      entry.attributes.carried !== 'opening' &&
       !(Object.values(regimeCodes) as string[]).includes(entry.code) &&
       profileAt(ledger.loaded, 'vat.status', entry.taxPoint) === 'normal_vat',
   );

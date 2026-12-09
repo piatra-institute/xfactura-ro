@@ -59,6 +59,46 @@ const plus = (a: CashVatAmounts, b: CashVatAmounts) => map((field) => a[field] +
 const minus = (a: CashVatAmounts, b: CashVatAmounts) => map((field) => a[field] - b[field]);
 const isZero = (a: CashVatAmounts) => fields.every((field) => a[field] === 0n);
 
+/** The share released by all settlements since the invoice or its latest credit note. */
+const cumulativeCashVat = (amounts: CashVatAmounts, settled: bigint, gross: bigint) =>
+  map((field) => divRound(amounts[field] * settled, gross, 'halfAwayFromZero'));
+
+/** The basis of a partly settled opening item, after its last pre-opening credit, if any. */
+export function carriedCashVat(
+  amounts: CashVatAmounts,
+  gross: bigint,
+  outstanding: bigint,
+): { remaining: CashVatAmounts; attributes: Record<string, string> } {
+  return {
+    remaining: minus(amounts, cumulativeCashVat(amounts, gross - outstanding, gross)),
+    attributes:
+      gross === outstanding
+        ? {}
+        : {
+            openingGross: String(gross),
+            openingBase: String(amounts.base),
+            openingTax: String(amounts.tax),
+            openingDeductible: String(amounts.deductible),
+          },
+  };
+}
+
+function carriedAnchor(origin: TaxEntrySpec) {
+  const { carried, openingGross, openingBase, openingTax, openingDeductible } = origin.attributes;
+  if (carried !== 'opening' || openingGross === undefined) return null;
+  const tax = BigInt(openingTax!);
+  const deductible = BigInt(openingDeductible!);
+  return {
+    gross: BigInt(openingGross),
+    amounts: {
+      base: BigInt(openingBase!),
+      tax,
+      deductible,
+      ledger: origin.direction === 'output' ? tax : deductible,
+    },
+  };
+}
+
 /** One VAT category of an invoice under the system. */
 export type DeferredCategory = {
   /** The invoice's tax entry: its key, code (S-<rate>), direction, tax point and attributes. */
@@ -116,18 +156,22 @@ export function deferredInvoice(
     entry.lines
       .filter((line) => line.openItem === item.id)
       .reduce((sum, line) => sum + (line.side === item.normalSide ? -line.bani : line.bani), 0n);
-  const categories: DeferredCategory[] = deferred.map((origin) => ({
-    origin,
-    remaining: amountsOf(origin),
-    anchor: amountsOf(origin),
-    released: none(),
-  }));
+  const categories: DeferredCategory[] = deferred.map((origin) => {
+    const remaining = amountsOf(origin);
+    const anchor = carriedAnchor(origin)?.amounts;
+    return {
+      origin,
+      remaining,
+      anchor: anchor ?? remaining,
+      released: anchor ? minus(anchor, remaining) : none(),
+    };
+  });
   const category = (tax: TaxEntrySpec) =>
     categories.find(
       (item) => item.origin.code === tax.code && item.origin.direction === tax.direction,
     );
   let balance = -reduction(origin);
-  let anchorBalance = balance;
+  let anchorBalance = carriedAnchor(deferred[0]!)?.gross ?? balance;
   for (const id of item.history) {
     if (id === origin.id) continue;
     const entry = loaded.entries.get(id);
@@ -203,10 +247,9 @@ export function releasedShare(invoice: DeferredInvoice, settled: bigint) {
     amounts:
       invoice.anchorBalance <= 0n
         ? none()
-        : map(
-            (field) =>
-              divRound(category.anchor[field] * since, invoice.anchorBalance, 'halfAwayFromZero') -
-              category.released[field],
+        : minus(
+            cumulativeCashVat(category.anchor, since, invoice.anchorBalance),
+            category.released,
           ),
   }));
 }
@@ -229,6 +272,14 @@ export function bookRelease(
   for (const { category, amounts } of releasedShare(invoice, settled)) {
     if (isZero(amounts)) continue;
     const { origin } = category;
+    const attributes: Record<string, string> = { ...origin.attributes, release };
+    if (attributes.carried === 'opening') {
+      delete attributes.openingGross;
+      delete attributes.openingBase;
+      delete attributes.openingTax;
+      delete attributes.openingDeductible;
+      delete attributes.carried;
+    }
     const common = {
       tax: origin.tax,
       code: origin.code,
@@ -238,7 +289,7 @@ export function bookRelease(
       ...(origin.partyId ? { partyId: origin.partyId } : {}),
       documentId: invoice.documentId,
       originTaxEntry: `${invoice.origin.id}:${origin.key}`,
-      attributes: { ...origin.attributes, release },
+      attributes,
     };
     const line = (account: string, side: 'D' | 'C') => {
       if (amounts.ledger === 0n) return {};
@@ -280,8 +331,11 @@ export function bookRelease(
  * credit note's date. A credit note that settles the invoice in full takes the whole deferral, so
  * nothing stays on 4428: the difference, of either sign, is chargeable.
  */
-export function creditSplit(category: DeferredCategory, credit: CashVatAmounts, settles: boolean) {
-  const { remaining } = category;
+export function creditSplit(
+  { remaining }: Pick<DeferredCategory, 'remaining'>,
+  credit: CashVatAmounts,
+  settles: boolean,
+) {
   const deferred = settles
     ? remaining
     : credit.tax <= remaining.tax
@@ -289,5 +343,8 @@ export function creditSplit(category: DeferredCategory, credit: CashVatAmounts, 
       : remaining;
   return { deferred, chargeable: minus(credit, deferred) };
 }
+
+export const cashVatAfterCredit = (remaining: CashVatAmounts, credit: CashVatAmounts) =>
+  minus(remaining, creditSplit({ remaining }, credit, false).deferred);
 
 export const isZeroAmounts = isZero;

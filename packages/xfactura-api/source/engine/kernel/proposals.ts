@@ -11,6 +11,7 @@ import {
   type Issue,
   type JsonValue,
   type Loaded,
+  type PostedEntry,
   type ReadSetEntry,
   type Treatment,
 } from 'xfactura-core/kernel';
@@ -30,6 +31,7 @@ import {
   approvals,
   documents,
   entries,
+  lines,
   periodEvents,
   profileFacts,
   proposalChecks,
@@ -65,7 +67,7 @@ import {
 } from './controls';
 import {
   documentBookingRows,
-  hasOrdinaryEntries,
+  firstOrdinaryEntry,
   holdsSubject,
   standingOpening,
   writeEntry,
@@ -573,16 +575,154 @@ export class Proposals {
   }
 
   private async openingIssue(tx: Transaction, companyId: string, documentId: string) {
-    const [booking] = await tx.all<{ entryId: string; number: number }>(
-      sql`select entryId, number from (${documentBookingRows(companyId, documentId, { openingOnly: true })}) limit 1`,
+    const [booking] = await tx.all<{
+      entryId: string;
+      number: number;
+      date: string;
+      documentNumber: string | null;
+      documentDate: string;
+    }>(
+      sql`select booking.entryId, booking.number, booking.date,
+        d.number as documentNumber, d.doc_date as documentDate
+        from (${documentBookingRows(companyId, documentId, { openingOnly: true })}) booking
+        join acc_documents d on d.company_id = ${companyId} and d.id = ${documentId}
+        limit 1`,
     );
     return booking
       ? block(
           'DOCUMENT_IN_OPENING',
-          `Soldul documentului ${documentId} este preluat prin nota de deschidere ${booking.number} (${booking.entryId}): nu îl contabilizați din nou.`,
+          `Documentul${booking.documentNumber ? ` nr. ${booking.documentNumber}` : ''} din ${booking.documentDate} a fost preluat prin nota de deschidere nr. ${booking.number} din ${booking.date}. Nu îl contabilizați din nou.`,
           { documentId, entryId: booking.entryId },
         )
       : null;
+  }
+
+  private async openingReversalIssues(
+    tx: Transaction,
+    companyId: string,
+    entry: PostedEntry,
+    date: string,
+  ): Promise<Issue[]> {
+    const subject = `opening:${entry.date}`;
+    const general = (await standingOpening(tx, companyId, subject))?.id === entry.id;
+    const takeover = await standingOpening(tx, companyId, `${subject}:assets`);
+    const carry = await standingOpening(tx, companyId, `${subject}:vat`);
+    const ordinary =
+      takeover || carry ? await firstOrdinaryEntry(tx, companyId, entry.date) : undefined;
+    const issues: Issue[] = [];
+    if (takeover && (general || takeover.id === entry.id)) {
+      // On the general opening both late refusals name the same remedy, a correcting entry.
+      if (ordinary)
+        issues.push(
+          block(
+            'ASSET_TAKEOVER_LATE',
+            general
+              ? `Nota generală de deschidere nu mai poate fi stornată: de ea depinde nota de preluare a mijloacelor fixe nr. ${takeover.number} din ${takeover.date}, care nu se mai poate storna după nota nr. ${ordinary.number} din jurnalul ${ordinary.journalCode}, din data de ${ordinary.date}. Corectați soldurile preluate printr-o înregistrare curentă.`
+              : `Preluarea mijloacelor fixe nu mai poate fi stornată după nota nr. ${ordinary.number} din jurnalul ${ordinary.journalCode}, din data de ${ordinary.date}. Reconstituiți registrele de la deschidere într-o companie nouă, cu toate fișele incluse în preluare.`,
+          ),
+        );
+      else if (general)
+        issues.push(
+          block(
+            'ASSET_TAKEOVER_DEPENDENCY',
+            'Stornați întâi preluarea mijloacelor fixe din această balanță.',
+          ),
+        );
+      else if (date !== entry.date)
+        issues.push(
+          block(
+            'ASSET_TAKEOVER_REVERSAL_DATE',
+            'Stornați preluarea mijloacelor fixe la data deschiderii.',
+          ),
+        );
+    }
+    // Once the first ordinary entry exists the carry can no longer be reversed, so neither can
+    // the general opening it depends on: what remains is a correcting entry.
+    if (carry && general)
+      issues.push(
+        block(
+          'VAT_CARRY_DEPENDENCY',
+          ordinary
+            ? `Nota generală de deschidere nu mai poate fi stornată: de ea depinde nota de preluare a TVA nr. ${carry.number} din ${carry.date}, care nu se mai poate storna după nota nr. ${ordinary.number} din jurnalul ${ordinary.journalCode}, din data de ${ordinary.date}. Corectați soldurile preluate printr-o înregistrare curentă.`
+            : `Stornați întâi nota de preluare a TVA nr. ${carry.number} din ${carry.date}.`,
+        ),
+      );
+    if (carry?.id === entry.id) {
+      if (ordinary)
+        issues.push(
+          block(
+            'VAT_CARRY_REVERSAL_LATE',
+            `Preluarea TVA nu mai poate fi stornată după nota nr. ${ordinary.number} din jurnalul ${ordinary.journalCode}, din data de ${ordinary.date}. Pentru a corecta preluarea, reconstituiți registrele de la deschidere într-o companie nouă.`,
+          ),
+        );
+      else if (date !== entry.date)
+        issues.push(
+          block('VAT_CARRY_REVERSAL_DATE', 'Stornați preluarea TVA la data deschiderii.'),
+        );
+      // The replacement is refused after the first ordinary entry, like the storno itself.
+      else
+        issues.push({
+          code: 'VAT_CARRY_REPLACEMENT',
+          severity: 'ack',
+          message:
+            'După stornare, contabilizați noua preluare a TVA înaintea oricărei înregistrări curente: după prima înregistrare curentă, preluarea TVA nu mai poate fi contabilizată.',
+        });
+    }
+    return issues;
+  }
+
+  /**
+   * A retail opening is an ordinary entry: after it neither the VAT carry nor the fixed-asset
+   * takeover can be posted. Before the first ordinary entry it warns while the standing general
+   * opening of the first financial year holds a balance one of them takes over and that part does
+   * not stand: 473, where the handover nets the balances the carry opens (MIGRATION.md), for the
+   * carry; 21x and 28x, which the takeover reads (`assetOpening`), for the fixed assets. After
+   * that entry both parts are refused anyway and the warning would only change the hash.
+   */
+  private async retailOpeningIssue(
+    tx: Transaction,
+    companyId: string,
+    loaded: Loaded,
+  ): Promise<Issue | null> {
+    const year = loaded.years.find((item) => item.kind === 'financial');
+    if (!year) return null;
+    const subject = `opening:${year.from}`;
+    const general = await standingOpening(tx, companyId, subject);
+    if (!general) return null;
+    const held = (
+      await tx
+        .select({
+          account: lines.account,
+          bani: sql<bigint>`sum(case ${lines.side} when 'D' then ${lines.bani} else -${lines.bani} end)`.mapWith(
+            BigInt,
+          ),
+        })
+        .from(lines)
+        .where(and(eq(lines.companyId, companyId), eq(lines.entryId, general.id)))
+        .groupBy(lines.account)
+        .orderBy(asc(lines.account))
+    )
+      .filter((row) => row.bani !== 0n)
+      .map((row) => row.account);
+    const named = (accounts: string[]) =>
+      accounts.length === 1
+        ? `contul ${accounts[0]}`
+        : `conturile ${accounts.slice(0, -1).join(', ')} și ${accounts.at(-1)}`;
+    const parts: { name: string; accounts: string[] }[] = [];
+    const vat = held.filter((account) => account === '473' || account.startsWith('473.'));
+    if (vat.length && !(await standingOpening(tx, companyId, `${subject}:vat`)))
+      parts.push({ name: 'TVA la încasare de preluat', accounts: vat });
+    const assets = held.filter((account) => /^2[18]/.test(account));
+    if (assets.length && !(await standingOpening(tx, companyId, `${subject}:assets`)))
+      parts.push({ name: 'mijloace fixe', accounts: assets });
+    if (!parts.length || (await firstOrdinaryEntry(tx, companyId, year.from))) return null;
+    const one = parts.length === 1;
+    return {
+      code: 'RETAIL_OPENING_ORDER',
+      severity: 'ack',
+      message: `Dacă nota generală de deschidere cuprinde ${parts.map((part) => `${part.name} (${named(part.accounts)})`).join(' sau ')}, contabilizați întâi ${one ? 'această preluare' : 'aceste preluări'}: după preluarea mărfurilor la preț cu amănuntul nu mai ${one ? 'poate fi contabilizată' : 'pot fi contabilizate'}.`,
+      details: { accounts: parts.flatMap((part) => part.accounts) },
+    };
   }
 
   /** Evaluates a treatment for a proposal: deterministic for the same input and state. A preview
@@ -615,30 +755,19 @@ export class Proposals {
     }
     if (treatment.id === 'ledger.reverse') {
       const entry = loaded.entries.get(subject.slice('reverse:'.length));
-      if (entry?.journalCode === 'DESCHIDERE' && !entry.reverses) {
-        const takeover = await standingOpening(tx, companyId, `opening:${entry.date}:assets`);
-        if (takeover && (await hasOrdinaryEntries(tx, companyId)))
-          issues.push(
-            block(
-              'ASSET_TAKEOVER_LATE',
-              'Preluarea mijloacelor fixe se poate storna doar înainte de prima înregistrare curentă. Reconstituiți registrele de la deschidere, cu toate fișele incluse în preluare.',
-            ),
-          );
-        else if (takeover && takeover.id !== entry.id)
-          issues.push(
-            block(
-              'ASSET_TAKEOVER_DEPENDENCY',
-              'Stornați întâi preluarea mijloacelor fixe din această balanță.',
-            ),
-          );
-        else if (takeover && (input as { date: string }).date !== entry.date)
-          issues.push(
-            block(
-              'ASSET_TAKEOVER_REVERSAL_DATE',
-              'Stornați preluarea mijloacelor fixe la data deschiderii.',
-            ),
-          );
-      }
+      if (entry?.journalCode === 'DESCHIDERE' && !entry.reverses)
+        issues.push(
+          ...(await this.openingReversalIssues(
+            tx,
+            companyId,
+            entry,
+            (input as { date: string }).date,
+          )),
+        );
+    }
+    if (treatment.id === 'retail.opening') {
+      const issue = await this.retailOpeningIssue(tx, companyId, loaded);
+      if (issue) issues.push(issue);
     }
     try {
       const evaluation = treatment.evaluate(input, loaded, rules);
@@ -784,12 +913,13 @@ export class Proposals {
       );
     } else if (existing && latest?.input !== canonical(input)) {
       let message = 'Există deja o propunere pentru acest obiect. Revizuiți propunerea existentă.';
-      if (
-        treatment.id === 'assets.takeover' &&
-        (await standingOpening(tx, actor.companyId, subjectKey))
-      )
-        message = (await hasOrdinaryEntries(tx, actor.companyId))
-          ? 'Preluarea este închisă. Reconstituiți registrele de la deschidere, cu toate fișele preluate înainte de prima înregistrare curentă.'
+      const takeover =
+        treatment.id === 'assets.takeover'
+          ? await standingOpening(tx, actor.companyId, subjectKey)
+          : undefined;
+      if (takeover)
+        message = (await firstOrdinaryEntry(tx, actor.companyId, takeover.date))
+          ? 'Preluarea este închisă. Reconstituiți registrele de la deschidere într-o companie nouă, cu toate fișele preluate înainte de prima înregistrare curentă.'
           : 'Stornați preluarea la data deschiderii și refaceți-o cu toate fișele înainte de prima înregistrare curentă.';
       throw new DomainError('SUBJECT_EXISTS', message, 409, {
         proposalId: existing.id,

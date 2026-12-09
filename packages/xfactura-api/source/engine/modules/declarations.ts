@@ -3,12 +3,14 @@ import { z } from 'zod';
 import { requireCondition } from 'xfactura-core/errors';
 import { hashOf } from 'xfactura-core/hash';
 import type { DataClass, JsonValue, ReadSetEntry } from 'xfactura-core/kernel';
+import { vatPeriodEnd } from 'xfactura-core/ro/treatments/vat-settlement';
 import type { Transaction } from '../db/database';
 import {
   artifactEvents,
   artifacts,
   commands,
   evidence,
+  fiscalYears,
   taxPeriodEvents,
   type artifactStates,
 } from '../db/schema';
@@ -269,6 +271,20 @@ export class Declarations {
       input,
       'write',
       async (tx, access) => {
+        const [firstYear] = await tx
+          .select({ from: fiscalYears.from })
+          .from(fiscalYears)
+          .where(and(eq(fiscalYears.companyId, actor.companyId), eq(fiscalYears.kind, 'financial')))
+          .orderBy(asc(fiscalYears.from))
+          .limit(1);
+        const calendarPeriod = period.replace(/-C$/, '');
+        const end =
+          calendarPeriod.length === 4 ? `${calendarPeriod}-12-31` : vatPeriodEnd(calendarPeriod);
+        requireCondition(
+          !firstYear || end >= firstYear.from,
+          'DECLARATION_BEFORE_BOOKS',
+          `Perioada ${period} precedă primul exercițiu financiar, deschis la ${firstYear?.from}.`,
+        );
         const format = kind.format(period);
         requireCondition(
           format,

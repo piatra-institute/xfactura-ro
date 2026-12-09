@@ -65,7 +65,7 @@ import type { Transaction } from '../db/database';
 import {
   documentBookingRows,
   entryStands,
-  hasOrdinaryEntries,
+  firstOrdinaryEntry,
   linesUnder,
   standingOpening,
 } from './ledger';
@@ -736,6 +736,9 @@ export async function loadState(tx: Transaction, companyId: string, plan: ReadPl
   }
 
   const entryMap = new Map<string, PostedEntry>();
+  const openingQuery = plan.generalOpening;
+  const openingSubject = openingQuery && `opening:${openingQuery.date}`;
+  let citedGeneralOpening = false;
   if (plan.entries?.length) {
     const ids = plan.entries;
     const headers = await tx
@@ -756,6 +759,13 @@ export async function loadState(tx: Transaction, companyId: string, plan: ReadPl
       )
       .where(and(eq(entries.companyId, companyId), inArray(entries.id, ids)))
       .orderBy(asc(entries.seq));
+    if (openingQuery)
+      citedGeneralOpening = headers.some(
+        (header) =>
+          header.id === openingQuery.citedEntryId &&
+          header.subject === openingSubject &&
+          header.journalCode === 'DESCHIDERE',
+      );
     const lineRows = await tx
       .select()
       .from(lines)
@@ -1330,6 +1340,23 @@ export async function loadState(tx: Transaction, companyId: string, plan: ReadPl
     readSet.push({ kind: 'itemLines', id: key, version: `${mark!.count}/${mark!.last}` });
   }
 
+  let generalOpening: Loaded['generalOpening'];
+  if (openingQuery && openingSubject) {
+    const opening = await standingOpening(tx, companyId, openingSubject);
+    const entryId = opening?.id ?? null;
+    const ordinaryEntry = await firstOrdinaryEntry(tx, companyId, openingQuery.date);
+    generalOpening = {
+      entryId,
+      citedEntryReversed: citedGeneralOpening && entryId !== openingQuery.citedEntryId,
+      ...(ordinaryEntry ? { ordinaryEntry } : {}),
+    };
+    readSet.push({
+      kind: 'generalOpening',
+      id: openingQuery.date,
+      version: hashOf(generalOpening),
+    });
+  }
+
   let assetOpening: Loaded['assetOpening'];
   if (plan.assetOpening) {
     const { date: cutover } = plan.assetOpening;
@@ -1352,9 +1379,10 @@ export async function loadState(tx: Transaction, companyId: string, plan: ReadPl
       )
       .groupBy(lines.account)
       .orderBy(asc(lines.account));
+    const ordinaryEntry = await firstOrdinaryEntry(tx, companyId, cutover);
     assetOpening = {
       entryId: opening?.id ?? null,
-      hasOrdinaryEntries: await hasOrdinaryEntries(tx, companyId),
+      ...(ordinaryEntry ? { ordinaryEntry } : {}),
       untaggedDepreciation: new Map(
         balances
           .filter((row) => row.account.startsWith('28'))
@@ -1369,7 +1397,7 @@ export async function loadState(tx: Transaction, companyId: string, plan: ReadPl
     readSet.push({
       kind: 'assetOpening',
       id: cutover,
-      version: hashOf([assetOpening.entryId, assetOpening.hasOrdinaryEntries, balances]),
+      version: hashOf([assetOpening.entryId, !!ordinaryEntry, balances]),
     });
   }
 
@@ -1618,6 +1646,7 @@ export async function loadState(tx: Transaction, companyId: string, plan: ReadPl
     turnover,
     itemLines: itemLineMap,
     assets: assetMap,
+    ...(generalOpening ? { generalOpening } : {}),
     ...(assetTakeoverDate ? { assetTakeoverDate } : {}),
     ...(assetOpening ? { assetOpening } : {}),
     profitPostings,
@@ -1671,6 +1700,9 @@ export function mergeStates(
     turnover: merge(first.loaded.turnover, second.loaded.turnover),
     itemLines: merge(first.loaded.itemLines, second.loaded.itemLines),
     assets: merge(first.loaded.assets, second.loaded.assets),
+    ...((first.loaded.generalOpening ?? second.loaded.generalOpening)
+      ? { generalOpening: first.loaded.generalOpening ?? second.loaded.generalOpening }
+      : {}),
     ...((first.loaded.assetTakeoverDate ?? second.loaded.assetTakeoverDate)
       ? { assetTakeoverDate: first.loaded.assetTakeoverDate ?? second.loaded.assetTakeoverDate }
       : {}),

@@ -48,6 +48,10 @@ These equalities are necessary, not sufficient. Keep advances/prepayments and ot
 | Reproducibility | Reimport is idempotent; a fresh environment reproduces the frozen snapshot and reconciliation proof. |
 | Cutover and recovery | Approved outgoing/incoming positions and a controlled activation/handback procedure. |
 
+At a first-financial-year opening that begins a VAT period, reconcile the old VAT-on-collection register to the open items and 4428 by invoice and rate. Put their net balance on a clearing account without a control in the general opening (473, the account `retail.opening` checks before it warns), then use `vat.carryDeferred` to open the items, book the deferred tax and clear that account. After the general opening, post the fixed-asset takeover and VAT carry on the opening date; the stock opening at cost and opening loan schedules may come before, between or after them, on that date or later. Complete the VAT carry and fixed-asset takeover before posting `retail.opening` or any other ordinary entry. Keep the recorded invoices and credits, balances before credits, historical VAT profile, settlement evidence and purchase deduction choices or allocations. Reconcile the resulting trial balance and the first return to the outgoing books. List evidenced unitemized 4428 separately, including who will resolve it and what they need to obtain.
+
+The carry uses the invoice's historical tax point and period and the same rate code as native recognition. It rounds cumulatively using the invoice or its balance after the most recent credit. The accountant should confirm those readings across a rate or VAT-period change, check original eligibility and deductions against the handover records, and approve the handling of any unitemized balance. Other historical adjustments that changed the rounding basis require their own reconciliation.
+
 A Q2 filing due after a 1 July cutover is assigned explicitly; accounting-period dates alone do not decide who files it. Existing receipts are imported as evidence, not regenerated as new submissions.
 
 ## Staging, activation and incomplete history

@@ -1,16 +1,32 @@
-import { and, eq, gte, inArray, isNotNull, isNull, lte, not, like, sql } from 'drizzle-orm';
+import {
+  and,
+  asc,
+  eq,
+  gt,
+  gte,
+  inArray,
+  isNotNull,
+  isNull,
+  lte,
+  not,
+  like,
+  sql,
+} from 'drizzle-orm';
 import { profileAt } from 'xfactura-core/kernel';
 import { formatMoney, parseMoney } from 'xfactura-core/money';
 import { cashVatClauses } from 'xfactura-core/ro/cash-vat';
+import { vatCarryEvidenceName } from 'xfactura-core/ro/treatments/vat-carry';
 import { RuleGapError, type RuleContext } from 'xfactura-core/rules';
 import { monthEnd, type LocalDate, type Month } from 'xfactura-core/time';
 import type { Transaction } from '../db/database';
-import { entries, lines, openItems, taxEntries } from '../db/schema';
+import { entries, evidence, lines, openItems, taxEntries } from '../db/schema';
+import { entryStands } from '../kernel/ledger';
 import type { CloseCheck, Finding } from '../kernel/periods';
 import { loadState } from '../kernel/state';
 
 const sign = sql`case ${lines.side} when 'D' then 1 else -1 end`;
 const invoiceOf = sql<string>`json_extract(${taxEntries.attributes}, '$.invoice')`;
+const carryEvidence = sql<string>`json_extract(${taxEntries.attributes}, '$.evidenceId')`;
 
 /**
  * Month-close warnings of VAT on collection: invoices settled in full whose VAT is still deferred
@@ -23,6 +39,45 @@ export function cashVatChecks(
   rules: (tx: Transaction, companyId: string) => Promise<RuleContext>,
 ): CloseCheck[] {
   return [
+    {
+      id: 'vat.carriedUnitemized',
+      async run(tx, companyId, month) {
+        const balances = await tx
+          .select({
+            amount: taxEntries.ledgerBani,
+            direction: taxEntries.direction,
+            evidenceId: carryEvidence,
+            filename: evidence.filename,
+            mediaType: evidence.mediaType,
+            date: taxEntries.taxPoint,
+          })
+          .from(taxEntries)
+          .innerJoin(
+            entries,
+            and(eq(entries.companyId, taxEntries.companyId), eq(entries.id, taxEntries.entryId)),
+          )
+          .leftJoin(
+            evidence,
+            and(eq(evidence.companyId, companyId), eq(evidence.id, carryEvidence)),
+          )
+          .where(
+            and(
+              eq(taxEntries.companyId, companyId),
+              eq(taxEntries.code, 'VAT-CARRY-UNITEMIZED'),
+              gt(taxEntries.ledgerBani, 0n),
+              lte(entries.date, monthEnd(month as Month)),
+              entryStands('"acc_entries"'),
+            ),
+          )
+          .orderBy(asc(entries.seq), asc(taxEntries.taxNo));
+        return balances.map(({ amount, direction, evidenceId, filename, mediaType, date }) => ({
+          code: 'VAT_CARRIED_UNITEMIZED',
+          severity: 'warn',
+          message: `Contul 4428 are un sold ${direction === 'input' ? 'debitor' : 'creditor'} neindividualizat de ${formatMoney(amount, 'RON')} lei, justificat prin „${vatCarryEvidenceName(filename, mediaType, date)}”. Suma rămâne în afara declarațiilor până la regularizare.`,
+          items: [evidenceId],
+        }));
+      },
+    },
     {
       id: 'vat.cashUnreleased',
       async run(tx, companyId, month) {

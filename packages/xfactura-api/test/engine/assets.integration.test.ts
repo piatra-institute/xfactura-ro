@@ -242,7 +242,11 @@ describe('fixed assets', () => {
 describe('fixed-asset takeover', () => {
   test('continuation matches the native schedule for all 22 months, including a disposal in month six', async () => {
     const native = await company({ year: 2024 });
-    const opening = await company();
+    let sequence = 0;
+    const opening = await company({
+      clock: () => Date.UTC(2026, 11, 9),
+      ids: () => `00000000-0000-4000-8000-${String(++sequence).padStart(12, '0')}`,
+    });
     await native.s.invoke(native.s.owner, 'years.create', year(2025));
     await native.s.invoke(native.s.owner, 'years.create', year(2026));
     for (const { s } of [native, opening]) await s.invoke(s.owner, 'years.create', year(2027));
@@ -271,11 +275,18 @@ describe('fixed-asset takeover', () => {
 
     await openAssets(opening.s, '2000.00', '777.78', '1222.22');
     const carriedCards = await register(opening);
-    const input = await takeoverInput(
-      opening.s,
-      carriedCards.map(({ id }) => carried(id, '388.89')),
-    );
+    const input = {
+      date: cutover,
+      evidenceId: (
+        await opening.s.evidence('registru-mijloace-fixe.pdf', 'Registru sintetic de preluare')
+      ).id,
+      assets: carriedCards.map(({ id }) => carried(id, '388.89')),
+    };
     const proposed = await opening.s.propose('assets.takeover', input);
+    // The effect hash binds the persisted effect and read-set.
+    expect(proposed.effectHash).toBe(
+      '1355bf25f90f2f9af4f7705de7d54a3a4a2989a495255e54726b96407b741a46',
+    );
     expect((await preview(opening.s, input)).subject).toBe('opening:2026-01-01:assets');
     expect(proposed.effect?.journalCode).toBe('DESCHIDERE');
     expect(proposed.issues).toMatchObject([{ code: fiscalAck, severity: 'ack' }]);
@@ -589,7 +600,17 @@ describe('fixed-asset takeover', () => {
         message: expect.stringContaining('Reconstituiți registrele de la deschidere'),
       },
     ]);
-    for (const entry of [posted.entry!, opening.entry!]) {
+    // The takeover can only be rebuilt; the general opening's balances still take a correcting entry.
+    for (const [entry, message] of [
+      [
+        posted.entry!,
+        /^Preluarea mijloacelor fixe nu mai poate fi stornată după .*Reconstituiți registrele de la deschidere într-o companie nouă, /,
+      ],
+      [
+        opening.entry!,
+        /^Nota generală de deschidere nu mai poate fi stornată: .*Corectați soldurile preluate printr-o înregistrare curentă\.$/,
+      ],
+    ] as const) {
       const reversal = await preview(
         s,
         {
@@ -606,7 +627,7 @@ describe('fixed-asset takeover', () => {
         {
           code: 'ASSET_TAKEOVER_LATE',
           severity: 'block',
-          message: expect.stringContaining('se poate storna doar înainte de'),
+          message: expect.stringMatching(message),
         },
       ]);
     }

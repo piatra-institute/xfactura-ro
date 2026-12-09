@@ -223,7 +223,11 @@ const inactiveExceptions = {
   bankruptcy: 'achiziție de la un furnizor aflat în procedura falimentului (Legea nr. 85/2014)',
 } as const;
 
-type Invoice = { record: DocumentRecord; body: InvoiceDocument; direction: 'sale' | 'purchase' };
+export type Invoice = {
+  record: DocumentRecord;
+  body: InvoiceDocument;
+  direction: 'sale' | 'purchase';
+};
 
 function invoiceOf(loaded: Loaded, id: string, credit: boolean): Invoice | Issue {
   const record = loaded.documents.get(id);
@@ -244,7 +248,7 @@ function invoiceOf(loaded: Loaded, id: string, credit: boolean): Invoice | Issue
   return { record, body: invoiceDocumentSchema.parse(record.body), direction };
 }
 
-const vatEntry = (
+export const vatEntry = (
   invoice: Invoice,
   entry: Partial<TaxEntrySpec> &
     Pick<
@@ -491,16 +495,7 @@ function vatCategories(invoice: Invoice, loaded: Loaded, rules: RuleContext, tax
       });
       if (tax.rate !== standard) {
         if (reduced === undefined) {
-          reduced = null;
-          try {
-            reduced = rules.param<string>(
-              'ro.vat.rate.reduced',
-              'vat_chargeability_date',
-              taxPoint,
-            );
-          } catch (error) {
-            if (!(error instanceof RuleGapError)) throw error;
-          }
+          reduced = reducedInvoiceVatRate(rules, taxPoint);
         }
         // The reduced rate applies only to the supplies of art. 291 alin. (2): the reviewer
         // confirms.
@@ -550,9 +545,45 @@ function vatCategories(invoice: Invoice, loaded: Loaded, rules: RuleContext, tax
   return { issues, status, categories };
 }
 
+export function reducedInvoiceVatRate(rules: RuleContext, taxPoint: LocalDate): string | null {
+  try {
+    return rules.param<string>('ro.vat.rate.reduced', 'vat_chargeability_date', taxPoint);
+  } catch (error) {
+    if (!(error instanceof RuleGapError)) throw error;
+    return null;
+  }
+}
+
 /** `total` split by `weights`, or zeros when the weights are all zero. */
 const share = (total: bigint, weights: readonly bigint[]) =>
   weights.some((weight) => weight !== 0n) ? allocate(total, weights) : weights.map(() => 0n);
+export { share as shareInvoiceVat };
+
+type Deduction = 'full' | 'none' | 'limited' | 'prorata';
+
+export const limitedVatShare = (rules: RuleContext, taxPoint: LocalDate) =>
+  parseScaled(
+    rules.param<string>('ro.vat.deduction.limited', 'vat_chargeability_date', taxPoint),
+    4,
+  );
+
+export function deductInvoiceVat(
+  vat: bigint,
+  deduction: Deduction,
+  limited: bigint,
+  percent?: number,
+) {
+  switch (deduction) {
+    case 'full':
+      return vat;
+    case 'limited':
+      return divRound(vat * limited, 1_000_000n, 'halfAwayFromZero');
+    case 'prorata':
+      return prorataShare(vat, percent!);
+    case 'none':
+      return 0n;
+  }
+}
 
 /**
  * Recognizes a domestic invoice: revenue and output VAT for a sale, expense or fixed asset and
@@ -1004,19 +1035,12 @@ export const invoiceRecognition: Treatment<RecognitionInput> = {
     // the expense.
     const limited =
       direction === 'purchase' && parts.some((part) => part.deduction === 'limited')
-        ? parseScaled(
-            rules.param<string>('ro.vat.deduction.limited', 'vat_chargeability_date', taxPoint),
-            4,
-          )
+        ? limitedVatShare(rules, taxPoint)
         : 0n;
     const portion = (amount: bigint, part: (typeof parts)[number]) =>
-      direction !== 'purchase' || part.deduction === 'none'
-        ? 0n
-        : part.deduction === 'full'
-          ? amount
-          : part.deduction === 'prorata'
-            ? prorataShare(amount, prorata.percent!)
-            : divRound(amount * limited, 1_000_000n, 'halfAwayFromZero');
+      direction === 'purchase'
+        ? deductInvoiceVat(amount, part.deduction, limited, prorata.percent)
+        : 0n;
     const deducted = parts.map((part, p) => portion(partTax[p]!, part));
     const deductedMinor = parts.map((part, p) => portion(partTaxMinor[p]!, part));
     if (direction === 'sale')
@@ -2296,14 +2320,7 @@ export const creditRecognition: Treatment<CreditInput> = {
     });
     const limited =
       purchase && parts.some((part) => part.deduction === 'limited')
-        ? parseScaled(
-            rules.param<string>(
-              'ro.vat.deduction.limited',
-              'vat_chargeability_date',
-              originalTaxPoint,
-            ),
-            4,
-          )
+        ? limitedVatShare(rules, originalTaxPoint)
         : 0n;
     // A credit note on a purchase for both kinds of operations reverses its deduction at the
     // provisional pro-rata of its own tax point, in the original's year; across years the
@@ -2334,13 +2351,7 @@ export const creditRecognition: Treatment<CreditInput> = {
       percent = provisional.fact.percent;
     }
     const portion = (amount: bigint, part: (typeof parts)[number]) =>
-      !purchase || part.deduction === 'none'
-        ? 0n
-        : part.deduction === 'full'
-          ? amount
-          : part.deduction === 'prorata'
-            ? prorataShare(amount, percent)
-            : divRound(amount * limited, 1_000_000n, 'halfAwayFromZero');
+      purchase ? deductInvoiceVat(amount, part.deduction, limited, percent) : 0n;
     const deducted = parts.map((part, p) => portion(partTax[p]!, part));
     const deductedMinor = parts.map((part, p) => portion(partTaxMinor[p]!, part));
     // A line of a credit note in a currency records its currency amount (negative, as its lei)

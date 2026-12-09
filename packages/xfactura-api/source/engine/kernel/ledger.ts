@@ -1,6 +1,6 @@
-import { and, eq, gte, like, lt, max, ne, or, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
+import { and, eq, gte, like, lt, max, or, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import { canonical } from 'xfactura-core/hash';
-import type { Effect } from 'xfactura-core/kernel';
+import type { Effect, OpeningBlocker } from 'xfactura-core/kernel';
 import type { Transaction } from '../db/database';
 import {
   entries,
@@ -51,6 +51,7 @@ export async function standingOpening(tx: Transaction, companyId: string, subjec
   const [entry] = await tx
     .select({
       id: entries.id,
+      number: entries.number,
       date: entries.date,
       seq: entries.seq,
       version: entries.version,
@@ -73,13 +74,28 @@ export async function standingOpening(tx: Transaction, companyId: string, subjec
   return entry;
 }
 
-export async function hasOrdinaryEntries(tx: Transaction, companyId: string) {
-  const [entry] = await tx
-    .select({ id: entries.id })
-    .from(entries)
-    .where(and(eq(entries.companyId, companyId), ne(entries.journalCode, 'DESCHIDERE')))
-    .limit(1);
-  return !!entry;
+/**
+ * The first entry in posting order that is not part of the opening. Entries in `DESCHIDERE`, stock
+ * taken into the register (`stock:opening:*`) and loan schedules (`loan-schedule:*`) are parts of
+ * it whatever their date: a stock opening nets to zero on each account and a schedule has no
+ * lines, so neither can misstate what the VAT carry or the fixed-asset takeover reads. A storno
+ * inherits its original's classification. The opening date does not narrow the search.
+ */
+export async function firstOrdinaryEntry(tx: Transaction, companyId: string, _openingDate: string) {
+  const [entry] = await tx.all<OpeningBlocker>(sql`
+    select e.number, e.journal_code as journalCode, e.date
+    from acc_entries e
+    join acc_proposals p on p.company_id = e.company_id and p.id = e.proposal_id
+    left join acc_entries original on original.company_id = e.company_id
+      and p.subject_key glob 'reverse:*' and original.id = substr(p.subject_key, 9)
+    left join acc_proposals op on op.company_id = original.company_id and op.id = original.proposal_id
+    where e.company_id = ${companyId} and e.journal_code <> 'DESCHIDERE'
+      and not (coalesce(op.subject_key, p.subject_key) glob 'stock:opening:*'
+        or coalesce(op.subject_key, p.subject_key) glob 'loan-schedule:*')
+    order by e.seq
+    limit 1
+  `);
+  return entry;
 }
 
 /**
@@ -95,9 +111,9 @@ export const holdsSubject = (proposal: string) =>
         and not ${standsText('hse')}))`);
 
 /** Bookings of a document's group. Pending document proposals hold the subject too, unless a
- * caller needs posted balances only. Opening associations come from their items, never from a
- * second subject claim; the document index serves both a root and its copies. Evidence
- * corrections also respect explicit references from effects with another subject. */
+ * caller needs posted balances only. Opening items and carried credits account for the document
+ * and its copies. Evidence corrections respect explicit references from effects with another
+ * subject. */
 export function documentBookingRows(
   companyId: string | SQLWrapper,
   documentId: string | SQLWrapper,
@@ -110,15 +126,26 @@ export function documentBookingRows(
     select bm.from_id from acc_document_links bm
     where bm.company_id = ${companyId} and bm.to_id = ${root}
       and bm.kind in ('same_as', 'same_as_confirmed')`;
-  const opening = sql`select bp.id as proposalId, be.id as entryId, be.number, 1 as opening
+  const opening = sql`select bp.id as proposalId, be.id as entryId, be.number, be.date, 1 as opening
     from acc_open_items bo
     join acc_entries be on be.company_id = bo.company_id and be.id = bo.origin_entry_id
     join acc_proposals bp on bp.company_id = be.company_id and bp.id = be.proposal_id
     where bo.company_id = ${companyId} and bo.document_id in (${group})
       and be.journal_code = 'DESCHIDERE' and bp.subject_key like 'opening:%'
-      and ${entryStands('be')}`;
+      and ${entryStands('be')}
+    union all
+    select bp.id as proposalId, be.id as entryId, be.number, be.date, 1 as opening
+    from acc_proposals bp
+    join acc_entries be on be.company_id = bp.company_id and be.proposal_id = bp.id
+    join acc_proposal_versions bv on bv.company_id = be.company_id
+      and bv.proposal_id = be.proposal_id and bv.version = be.version
+    where bp.company_id = ${companyId} and bp.subject_key glob 'opening:*:vat'
+      and be.journal_code = 'DESCHIDERE' and ${entryStands('be')}
+      and exists (select 1 from json_each(bv.input_json, '$.invoices') invoice
+        join json_each(invoice.value, '$.credits') credit
+        where credit.value in (${group}))`;
   if (options.openingOnly) return opening;
-  return sql`select bp.id as proposalId, be.id as entryId, be.number, 0 as opening
+  return sql`select bp.id as proposalId, be.id as entryId, be.number, be.date, 0 as opening
     from acc_proposals bp
     left join acc_entries be on be.company_id = bp.company_id and be.proposal_id = bp.id
     where bp.company_id = ${companyId}
@@ -129,7 +156,7 @@ export function documentBookingRows(
     union all ${opening}`;
 }
 
-/** Whether a group's document subject is held, or a standing opening carries its balance. */
+/** Whether a group's document subject is held or a standing opening carries the document. */
 export const documentBooked = (
   companyId: string | SQLWrapper,
   documentId: string | SQLWrapper,

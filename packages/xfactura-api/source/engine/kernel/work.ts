@@ -2101,7 +2101,7 @@ const documentsDetector: Detector = {
             and not exists (select 1 from ${documentLinks} m
               where m.company_id = ${q(documents.companyId)} and m.to_id = ${q(documents.id)}
                 and m.kind in ${groupKinds}))`,
-          // No held document subject or standing opening carries the group's balance.
+          // Held subjects, opening items and carried credits account for their document groups.
           sql`not ${documentBooked(q(documents.companyId), q(documents.id))}`,
         ),
       )

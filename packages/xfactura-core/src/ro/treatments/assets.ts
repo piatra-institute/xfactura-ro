@@ -41,7 +41,7 @@ export type DepreciationInput = z.infer<typeof depreciationInput>;
 const monthIndex = (date: string) => Number(date.slice(0, 4)) * 12 + Number(date.slice(5, 7)) - 1;
 
 const rebuildOpening =
-  'Reconstituiți registrele de la deschidere, cu toate fișele preluate înainte de prima înregistrare curentă.';
+  'Reconstituiți registrele de la deschidere într-o companie nouă, cu toate fișele preluate înainte de prima înregistrare curentă.';
 
 /** Whether the month an asset is disposed of is depreciated: the company's accounting policy. */
 const disposalMonth = (loaded: Loaded, date: string) =>
@@ -224,11 +224,12 @@ export const assetTakeover: Treatment<AssetTakeoverInput> = {
           'date',
         ),
       );
-    if (loaded.assetOpening?.hasOrdinaryEntries)
+    const ordinary = loaded.assetOpening?.ordinaryEntry;
+    if (ordinary)
       issues.push(
         block(
           'ASSET_TAKEOVER_LATE',
-          `Preluarea mijloacelor fixe se poate înregistra doar înainte de prima înregistrare curentă. ${rebuildOpening}`,
+          `Preluarea mijloacelor fixe trebuia înregistrată înaintea notei nr. ${ordinary.number} din jurnalul ${ordinary.journalCode}, din data de ${ordinary.date}. ${rebuildOpening}`,
           'date',
         ),
       );

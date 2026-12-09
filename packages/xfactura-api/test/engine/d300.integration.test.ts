@@ -28,8 +28,12 @@ type Artifact = {
   steps: { state: string; detail: string | null; evidenceId: string | null }[];
 };
 
-async function company(validator?: DeclarationValidator) {
-  const s = await scenario({ cui, ...(validator ? { declarationValidator: validator } : {}) });
+async function company(validator?: DeclarationValidator, year = 2026) {
+  const s = await scenario({
+    cui,
+    year,
+    ...(validator ? { declarationValidator: validator } : {}),
+  });
   open.push(s);
   await s.invoke(s.owner, 'profile.record', {
     axis: 'vat.status',
@@ -128,11 +132,13 @@ describe('D300 from the books', () => {
     }
   });
 
-  test('refuses a period of the wrong kind or a company without its details', async () => {
+  test('refuses the wrong VAT period, a period before the books and a period without a format', async () => {
     const { s, book, prepare } = await company();
     await book({ number: 'V-2', direction: 'sale' }, '704');
     expect((await s.refused(prepare('2026-Q4')))?.code).toBe('VAT_PERIOD');
-    expect((await s.refused(prepare('2025-06')))?.code).toBe('FORMAT_GAP');
+    expect((await s.refused(prepare('2025-06')))?.code).toBe('DECLARATION_BEFORE_BOOKS');
+    const historical = await company(undefined, 2025);
+    expect((await historical.s.refused(historical.prepare('2025-06')))?.code).toBe('FORMAT_GAP');
   });
 
   official(

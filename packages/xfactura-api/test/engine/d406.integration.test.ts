@@ -672,7 +672,20 @@ describe('D406 from the books', () => {
     const { s, prepare } = await company('monthly');
     const quarter = await s.refused(prepare('2026-Q3'));
     expect(quarter?.code).toBe('VAT_PERIOD');
-    expect((await s.refused(prepare('2025-06')))?.code).toBe('FORMAT_GAP');
+    expect((await s.refused(prepare('2025-06')))?.code).toBe('DECLARATION_BEFORE_BOOKS');
+    const historical = await scenario({ cui, year: 2025 });
+    open.push(historical);
+    expect(
+      (
+        await historical.refused(
+          historical.invoke(historical.owner, 'declarations.prepare', {
+            kind: 'D406',
+            period: '2025-06',
+            options: { contact },
+          }),
+        )
+      )?.code,
+    ).toBe('FORMAT_GAP');
     const none = await company(null);
     expect((await none.s.refused(none.prepare('2026-09')))?.code).toBe('VAT_PERIOD');
     const quarterly = await company('quarterly');
