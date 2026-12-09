@@ -752,3 +752,14 @@ describe('lab assumptions', () => {
     ).toThrow('ASSUMPTION_TARGET_NOT_UNRESOLVED');
   });
 });
+
+test('translation preserves mixed zero and nonzero lines for the kernel to refuse', () => {
+  const mixed = transaction('MIXED', '2026-01-10', [
+    line('628', 'debit', '4.19'),
+    line('5121', 'credit', '4.19'),
+    line('628', 'debit', '0.00'),
+  ]);
+  const result = posted(translate(filed([mixed])));
+  expect(result.comparison.memo).not.toBe(true);
+  expect(result.input.lines.map((line) => line.amount)).toEqual(['4.19', '4.19', '0.00']);
+});

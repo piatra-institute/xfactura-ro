@@ -97,6 +97,7 @@ describe('replaying filed D406 months through migration.journal', () => {
     expect(summary.transactions).toEqual({
       read: 9,
       posted: 9,
+      memo: 0,
       refused: 0,
       refusedByReason: {},
       acknowledgedWarnings: {},

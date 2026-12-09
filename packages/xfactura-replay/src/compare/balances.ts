@@ -31,7 +31,7 @@ const zero = (): BalanceValues => ({
   closing: { debit: '0', credit: '0' },
 });
 
-const fields = [
+export const balanceFields = [
   'opening.debit',
   'opening.credit',
   'debitTurnover',
@@ -39,8 +39,8 @@ const fields = [
   'closing.debit',
   'closing.credit',
 ] as const;
-type Field = (typeof fields)[number];
-function fieldValue(row: BalanceValues, field: Field): string | null {
+export type BalanceField = (typeof balanceFields)[number];
+export function fieldValue(row: BalanceValues, field: BalanceField): string | null {
   switch (field) {
     case 'opening.debit':
       return row.opening.debit;
@@ -230,7 +230,7 @@ export function compareBalances(
         );
         continue;
       }
-      for (const field of fields) {
+      for (const field of balanceFields) {
         const source = fieldValue(s, field);
         const engine = fieldValue(e, field);
         if (source !== null && engine !== null && source === engine) continue;

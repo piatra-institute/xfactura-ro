@@ -99,6 +99,25 @@ export const observationSchema = z
         assumptions: z.array(z.string().min(1)).optional(),
         /** Reason codes of decisions the driver took in translating the source transaction. */
         notes: z.array(z.string().min(1)).optional(),
+        /** Exact explanations, including private transaction or source-chain finding identities. */
+        attributions: z
+          .array(
+            z
+              .object({
+                reason: z.enum([
+                  'REFUSED_TRANSACTION',
+                  'AFTER_FILED_CHAIN_BREAK',
+                  'FILED_ACCOUNT_CHANGE',
+                ]),
+                period: periodSchema,
+                subject: z.string().optional(),
+                finding: z.string().optional(),
+                questions: z.array(z.string()),
+                class: z.enum(classes).exclude(['unclassified']),
+              })
+              .strict(),
+          )
+          .optional(),
         /** The driver's or the engine's refusal of the source transaction. */
         refusal: z
           .object({

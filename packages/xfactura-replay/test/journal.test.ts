@@ -27,6 +27,7 @@ async function company() {
   // An empty register proves that replay needs no legal parameter or assurance downgrade.
   const s = await scenario({
     name: 'Replay Sintetic SRL',
+    clock: () => Date.parse('2026-12-09T12:00:00Z'),
     treatments: [migrationJournal],
     register: new ParameterRegister([], []),
   });
@@ -1164,4 +1165,44 @@ describe('migration.journal through the private engine', () => {
       )?.code,
     ).toBe('AGENT_SCOPE');
   });
+});
+
+test('a mixed zero/nonzero journal retains the kernel LINE_ZERO refusal', async () => {
+  const b = await company();
+  const entry = b.input('mixed-zero', [
+    { account: '628', side: 'D', amount: '4.19' },
+    { account: '5121', side: 'C', amount: '4.19' },
+    { account: '628', side: 'D', amount: '0.00' },
+  ]);
+  const proposal = await b.s.propose('migration.journal', entry);
+  expect(proposal.status).toBe('blocked');
+  expect(proposal.issues.some((issue) => issue.code === 'LINE_ZERO')).toBe(true);
+  expect(
+    migrationJournalInput.safeParse({ ...entry, lines: entry.lines.slice(0, 1) }).success,
+  ).toBe(false);
+});
+
+test('a zero memo refuses tax entries, new items and open-item references with a typed issue', async () => {
+  const b = await company();
+  const posted = await b.book(purchase(b));
+  const base = b.input('ZERO-FACTS', [{ account: '628', side: 'D', amount: '0.00' }]);
+  const variants = [
+    { ...base, taxEntries: [tax(0)] },
+    { ...base, newItems: [{ ref: 'new', partyId: b.supplier.id }] },
+    { ...base, lines: [{ ...base.lines[0]!, openItem: posted.effect!.openItems[0]!.id }] },
+    { ...base, lines: [{ ...base.lines[0]!, newItem: 'undeclared' }] },
+  ];
+  for (const [index, input] of variants.entries()) {
+    const result = await evaluate(b.s, input);
+    expect(result.effect).toBeNull();
+    expect(result.issues).toContainEqual(
+      expect.objectContaining({ code: 'MEMO_FACTS', severity: 'block' }),
+    );
+    const proposal = await b.s.propose('migration.journal', {
+      ...input,
+      reference: `ZERO-FACTS-${index}`,
+    });
+    expect(proposal.status).toBe('blocked');
+    expect(codes(proposal)).toContain('MEMO_FACTS');
+  }
 });

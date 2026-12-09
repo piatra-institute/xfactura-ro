@@ -154,6 +154,8 @@ export function translateTaxes(input: {
   period: string;
   partyId?: string;
   readings?: ReadingTable;
+  /** A person's choice of semantic code for a named ambiguous filed code. */
+  choices?: ReadonlyMap<string, string>;
 }): TaxTranslation | TaxRefusal {
   const table = input.readings ?? d406CodeReadings;
   const lines = input.lines;
@@ -196,6 +198,7 @@ export function translateTaxes(input: {
   const coded = new Set(vat.map((block) => block.line));
   const effective = new Map<Located, number>();
   const reads = new Map<Located, Read>();
+  const usedChoices = new Set<string>();
   for (const block of vat) {
     if (block.tax.type !== '300') continue;
     if (settlements.has(block.line)) continue;
@@ -219,15 +222,28 @@ export function translateTaxes(input: {
     const all = table(block.tax.code ?? '');
     if (!all.length)
       return { code: 'TAX_CODE_UNREAD', message: 'Codul de taxă nu are o citire în motor.' };
+    const choice = input.choices?.get(block.tax.code ?? '');
     let candidates = all;
     if (all.length > 1) {
       const fits = (reading: D406CodeReading) => {
         const direction = directionOf(reading, family);
         if (!direction) return false;
         const target = isRelease(reading) ? family : targetFamily(direction, cashVatOf(reading));
-        return family ? target === family : presentFamilies.has(target!);
+        return family
+          ? target === family
+          : (choice !== undefined && !presentFamilies.size) || presentFamilies.has(target!);
       };
       candidates = all.filter(fits);
+    }
+    if (choice !== undefined) {
+      const selected = candidates.filter((reading) => reading.code === choice);
+      if (selected.length !== 1)
+        return {
+          code: 'ASSUMPTION_CODE_NOT_ALLOWED',
+          message: 'Codul ales nu este permis de mapare.',
+        };
+      if (candidates.length > 1) usedChoices.add(block.tax.code!);
+      candidates = selected;
     }
     if (candidates.length !== 1)
       return {
@@ -243,6 +259,8 @@ export function translateTaxes(input: {
       };
     reads.set(block, { reading, direction, cashVat: !isRelease(reading) && cashVatOf(reading) });
   }
+  if ([...(input.choices?.keys() ?? [])].some((code) => !usedChoices.has(code)))
+    return { code: 'ASSUMPTION_NOT_NEEDED', message: 'Codul nu mai necesită o citire.' };
 
   const operations = vat.filter((block) => block.role === 'operation' && reads.has(block));
   // A deductible (30xxxx) and a non-deductible (35xxxx) operation of one acquisition: on one

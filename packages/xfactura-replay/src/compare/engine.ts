@@ -104,6 +104,7 @@ export async function readEngineJournals(
         id: entry.id,
         subject: proposal.subject,
         date: entry.date,
+        journalClass: proposal.effect.journalClass,
         lines: entry.lines.map((line) => ({
           account: line.account,
           side: line.side,

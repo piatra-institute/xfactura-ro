@@ -22,12 +22,15 @@ export type SourceJournalTransaction = {
   transaction: D406FiledTransaction;
   /** Evidence supplied by the caller; D406 itself has no deductible or VAT-period field. */
   taxEntries?: readonly TaxSupplement[];
+  /** The lab preserves an all-zero transaction as a memo with no ledger or tax movement. */
+  memo?: boolean;
 };
 export type JournalLine = { account: string; side: 'D' | 'C'; amount: string };
 export type EngineJournalEntry = {
   id: string;
   subject: string;
   date: string;
+  journalClass?: string;
   lines: readonly JournalLine[];
   taxEntries: readonly ComparisonTax[];
 };
@@ -219,7 +222,14 @@ export function compareJournals(
     const b = engine.get(subject);
     const period = a ? transactionPeriod(a.transaction) : b!.date.slice(0, 7);
     const locator = { subject };
-    const sourceTax = a ? sourceTaxes(a) : null;
+    const memo =
+      a?.memo === true &&
+      a.transaction.lines.length > 0 &&
+      a.transaction.lines.every((line) => amount(line.amount?.amount) === '0') &&
+      b?.journalClass === 'memo';
+    const sourceTax = a
+      ? sourceTaxes(memo ? { ...a, transaction: { ...a.transaction, lines: [] } } : a)
+      : null;
     if (sourceTax?.contradiction)
       differences.push(
         difference({
@@ -299,7 +309,7 @@ export function compareJournals(
           engine: null,
         }),
       );
-    const left = mergeLines(mapped);
+    const left = memo ? [] : mergeLines(mapped);
     const right = mergeLines(b.lines);
     if (JSON.stringify(left) !== JSON.stringify(right)) {
       const changed = [...left, ...right].filter(

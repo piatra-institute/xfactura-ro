@@ -60,6 +60,8 @@ export const migrationJournalInput = z
             account: z.string().regex(accountCodePattern),
             side: z.enum(['D', 'C']),
             amount,
+            /** Filed tax codes retained by an all-zero memo, without tax entries. */
+            filedTaxCodes: z.array(text).optional(),
             partyId: z.uuid().optional(),
             openItem: z.uuid().optional(),
             newItem: itemRef.optional(),
@@ -81,8 +83,12 @@ export const migrationJournalInput = z
             'O linie are o singură poziție deschisă.',
           ),
       )
-      .min(2)
-      .max(2000),
+      .min(1)
+      .max(2000)
+      .refine(
+        (lines) => lines.length >= 2 || lines.every((line) => /^-?0(?:\.0+)?$/.test(line.amount)),
+        'O notă contabilă are cel puțin două linii.',
+      ),
     newItems: z
       .array(
         z
@@ -183,10 +189,59 @@ export const migrationJournal: Treatment<MigrationJournalInput> = {
       ]),
     ],
   }),
-  evaluate(input, loaded) {
+  evaluate(input, loaded): ReturnType<Treatment<MigrationJournalInput>['evaluate']> {
     const issues: Issue[] = [];
     if (!loaded.evidence.has(input.evidenceId))
       issues.push(block('EVIDENCE', 'Fișierul sursă nu este disponibil.', 'evidenceId'));
+
+    if (
+      input.lines.length &&
+      input.lines.every((line) => parseMoney(line.amount, LEDGER_CURRENCY) === 0n)
+    ) {
+      if (
+        input.taxEntries.length ||
+        input.newItems.length ||
+        input.lines.some((line) => line.openItem !== undefined || line.newItem !== undefined)
+      )
+        return {
+          effect: null,
+          issues: [
+            ...issues,
+            block(
+              'MEMO_FACTS',
+              'O notă fără mișcare nu poate conține taxe sau poziții de decontat.',
+              'lines',
+            ),
+          ],
+        };
+      return {
+        effect: {
+          schema: 'effect@1',
+          date: input.date,
+          journalClass: 'memo',
+          journalCode: input.journalCode,
+          description: input.description,
+          lines: [],
+          openItems: [],
+          taxEntries: [],
+          schedules: [],
+          explanation: {
+            summary: input.description,
+            details: {
+              source: input.source,
+              reference: input.reference,
+              evidenceId: input.evidenceId,
+              lines: input.lines.map((line) => ({
+                account: line.account,
+                side: line.side,
+                taxCodes: [...new Set(line.filedTaxCodes ?? [])],
+              })),
+            },
+          },
+        },
+        issues,
+      };
+    }
 
     const checkParty = (id: string | undefined, path: string) => {
       if (id !== undefined && !loaded.parties.has(id))
@@ -236,7 +291,13 @@ export const migrationJournal: Treatment<MigrationJournalInput> = {
             ...(item.documentId ? { documentId: item.documentId } : {}),
           });
       }
-      const { amount: lineAmount, currency, newItem, ...rest } = line;
+      const {
+        amount: lineAmount,
+        currency,
+        newItem,
+        filedTaxCodes: _filedTaxCodes,
+        ...rest
+      } = line;
       const partyId = line.partyId ?? (newItem ? declared.get(newItem)?.partyId : undefined);
       return {
         ...rest,

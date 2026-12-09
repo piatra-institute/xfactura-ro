@@ -10,11 +10,16 @@ import {
 } from '../mapping/schema';
 
 const reason = z.string().trim().min(1).max(500).optional();
+const reading = {
+  reference: z.string().min(1).max(100),
+  reason: z.string().trim().min(1).max(500),
+  statedBy: z.string().trim().min(1).max(100),
+};
 
 /**
  * What an operator states for one lab run, in a file under `.private/`: proposed mapping entries
- * accepted as they stand, and unresolved accounts mapped to a stated target. The driver applies
- * them to an in-memory copy of the mapping only; it never writes the mapping file and never sets
+ * accepted as they stand, unresolved accounts mapped to a stated target, and named transaction
+ * tax readings. The driver applies them in memory; it never writes the mapping file or sets
  * `confirmedByPerson`.
  */
 export const labAssumptionsSchema = z.strictObject({
@@ -23,6 +28,24 @@ export const labAssumptionsSchema = z.strictObject({
   company: z.string().min(1).optional(),
   /** Who states them: the owner, or the orchestrator acting for the owner in this lab. */
   statedBy: z.string().trim().min(1).max(100),
+  transactions: z
+    .array(
+      z.discriminatedUnion('kind', [
+        z.strictObject({
+          ...reading,
+          kind: z.literal('tax-line-unexplained'),
+          line: z.number().int().nonnegative(),
+          taxCode: z.string().regex(/^\d{6}$/),
+        }),
+        z.strictObject({
+          ...reading,
+          kind: z.literal('tax-code-ambiguous'),
+          taxCode: z.string().regex(/^\d{6}$/),
+          code: z.string().min(1).max(100),
+        }),
+      ]),
+    )
+    .default([]),
   accept: z
     .array(
       z.discriminatedUnion('kind', [
@@ -53,13 +76,20 @@ export type LabAssumptions = z.infer<typeof labAssumptionsSchema>;
 /** One assumption as applied, named by its path in the assumptions file. */
 export type AppliedAssumption = {
   id: string;
-  kind: 'accept-account' | 'accept-partner' | 'accept-placeholder' | 'account-target';
+  kind:
+    | 'accept-account'
+    | 'accept-partner'
+    | 'accept-placeholder'
+    | 'account-target'
+    | 'tax-line-unexplained'
+    | 'tax-code-ambiguous';
   /** The source account it concerns (accounts, placeholders). */
   sourceAccountId?: string;
   /** The partner source it concerns (partners). */
   partner?: z.infer<typeof partySourceSchema>;
-  /** The mapping path it applies to. */
+  /** Its mapping path, or its assumptions-file path for a transaction reading. */
   mappingPath: string;
+  reading?: LabAssumptions['transactions'][number];
 };
 
 export type AssumptionResult = {

@@ -11,7 +11,8 @@ import { add } from '../compare/decimal';
 import type { SourceJournalTransaction } from '../compare/journals';
 import type { DifferenceClass } from '../compare/differences';
 import type { MigrationJournalInput } from '../treatments/journal';
-import { money, negate, sameAmount } from './amounts';
+import { isZero, money, negate, sameAmount } from './amounts';
+import type { TransactionReading } from './transaction-readings';
 import { comparedTaxes, translateTaxes, type ReadingTable, type TaxRefusal } from './taxes';
 import { ResolutionError, type ReplayMapping } from './view';
 
@@ -121,6 +122,7 @@ export type TranslationContext = {
   /** What became of each transaction the run has already replayed, by `postingKey`. */
   postings?: ReadonlyMap<string, 'posted' | 'refused'>;
   readings?: ReadingTable;
+  transactionReadings?: ReadonlyMap<string, TransactionReading>;
 };
 
 /** An invoice whose document key already names an item. */
@@ -210,13 +212,14 @@ export function translateTransaction(
 ): Translated {
   const { mapping } = context;
   const reference = transactionReference(context.periodStart, journal, transaction);
+  const reading = context.transactionReadings?.get(reference);
   const compared = comparedTaxes(
     transaction,
     transaction.lines.map((line) => mapping.account(line.account)?.code),
     context.readings,
   );
   const notes: string[] = [];
-  const assumptions = new Set<string>();
+  const assumptions = new Set<string>(reading?.assumptions);
   const accounts: string[] = [];
   const base = () => ({
     reference,
@@ -279,6 +282,35 @@ export function translateTransaction(
     });
   }
 
+  if (lines.length && lines.every((line) => isZero(line.amount)))
+    return {
+      ...base(),
+      comparison: { ...base().comparison, memo: true },
+      ok: true,
+      input: {
+        source: mapping.source,
+        reference,
+        evidenceId: context.evidenceId,
+        date: date as LocalDate,
+        journalCode: (journal.id ?? 'D406').slice(0, 100) || 'D406',
+        description: (
+          transaction.description ||
+          journal.description ||
+          'Notă contabilă D406'
+        ).slice(0, 1000),
+        lines: lines.map((line, index) => ({
+          ...line,
+          filedTaxCodes: transaction.lines[index]!.tax?.flatMap((tax) => tax.code ?? []) ?? [],
+        })),
+        newItems: [],
+        taxEntries: [],
+      },
+      newItems: [],
+      settlements: [],
+      reused: [],
+      settledByDocument: 0,
+    };
+
   // The invoices this transaction books, with the engine account and party of each.
   const invoices = linked.invoices.flatMap(({ invoice, role }) => {
     const party = invoice.party?.id
@@ -292,7 +324,8 @@ export function translateTransaction(
       ? context.partyId(invoices[0]!.party)
       : undefined;
   const taxes = translateTaxes({
-    transaction,
+    transaction: reading?.transaction ?? transaction,
+    choices: reading?.choices,
     lines: lines.map((line) => ({ account: line.account, side: line.side, amount: line.amount })),
     taxPoint,
     period: month,

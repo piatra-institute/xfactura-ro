@@ -2,6 +2,7 @@ import { constants } from 'node:fs';
 import { lstat, mkdir, open, readFile, rmdir } from 'node:fs/promises';
 import { basename, join, resolve } from 'node:path';
 import { z } from 'zod';
+import { isDeepStrictEqual } from 'node:util';
 import { applyCauses, type Cause } from './causes';
 import {
   classes,
@@ -49,16 +50,26 @@ function observation(input: Observation): Observation {
 
 function fold(events: readonly Event[]): Map<string, StoredDifference> {
   const state = new Map<string, StoredDifference>();
+  const classifications = new Map<string, Extract<Event, { type: 'classified' }>>();
   for (const event of events) {
     if (event.type === 'observed') {
       const current = observation(event.observation);
       const previous = state.get(current.id);
       if (previous && previous.scope !== event.scope)
         fail('STORE_SCOPE', 'O diferență aparține deja altei comparații.');
+      const classification = classifications.get(current.id);
+      const replayMatches =
+        classification?.by.type === 'replay' &&
+        current.context?.cause?.class === classification.class &&
+        current.context.cause.reason === classification.by.reason;
       state.set(current.id, {
         ...current,
         scope: event.scope,
-        class: previous?.class ?? 'unclassified',
+        // A replay explanation is evidence about these values, not a permanent decision.
+        class:
+          classification?.by.type === 'replay' && !replayMatches
+            ? 'unclassified'
+            : (previous?.class ?? 'unclassified'),
         status: 'open',
         ...(previous?.causeId ? { causeId: previous.causeId } : {}),
       });
@@ -71,6 +82,7 @@ function fold(events: readonly Event[]): Map<string, StoredDifference> {
         fail('STORE_SCOPE', 'Rezolvarea aparține altei comparații.');
       state.set(event.id, { ...current, status: 'resolved' });
     } else {
+      classifications.set(event.id, event);
       const { causeId: _causeId, ...rest } = current;
       state.set(event.id, {
         ...rest,
@@ -210,6 +222,19 @@ export class DifferenceStore {
         if (seen.has(current.id))
           fail('STORE_DUPLICATE', 'Comparația conține aceeași diferență de două ori.');
         seen.add(current.id);
+        const previous = state.get(current.id);
+        if (previous) {
+          const {
+            class: _class,
+            status,
+            scope: previousScope,
+            causeId: _causeId,
+            ...raw
+          } = previous;
+          if (previousScope !== comparisonScope)
+            fail('STORE_SCOPE', 'O diferență aparține deja altei comparații.');
+          if (status === 'open' && isDeepStrictEqual(raw, current)) continue;
+        }
         next.push({ type: 'observed', scope: comparisonScope, observation: current });
       }
       for (const item of state.values())

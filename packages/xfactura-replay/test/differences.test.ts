@@ -350,3 +350,35 @@ test('summaries expose counts and synthetic accounts, never amounts, locators or
   );
   expect(() => summarizeDifferences([one], '')).toThrow('COMPARISON_HASH_KEY');
 });
+
+test('replay classifications append only when the observed cause changes', async () => {
+  const log = await store();
+  const classified = (reason: string, source = '10'): Difference => ({
+    ...finding(source),
+    context: { cause: { class: 'unsupported', reason } },
+  });
+  await log.reconcile('balances', [classified('FIRST')]);
+  const initial = await readFile(log.path, 'utf8');
+  await log.reconcile('balances', [classified('FIRST')]);
+  expect(await readFile(log.path, 'utf8')).toBe(initial);
+  await log.reconcile('balances', [classified('FIRST', '20')]);
+  const observed = await readFile(log.path, 'utf8');
+  expect(
+    observed
+      .slice(initial.length)
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line).type),
+  ).toEqual(['observed']);
+  await log.reconcile('balances', [classified('SECOND', '20')]);
+  const changed = await readFile(log.path, 'utf8');
+  expect(
+    changed
+      .slice(observed.length)
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line).type),
+  ).toEqual(['observed', 'classified']);
+  await log.reconcile('balances', [finding('20')]);
+  expect((await log.read())[0]!.class).toBe('unclassified');
+});

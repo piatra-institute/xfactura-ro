@@ -12,7 +12,6 @@ import {
   difference,
   kinds,
   order,
-  syntheticAccount,
   type Difference,
   type DifferenceClass,
   type Observation,
@@ -41,6 +40,15 @@ import {
   type SettlementNote,
 } from './translate';
 import { ReplayMapping } from './view';
+import { BalanceAttribution } from './attribution';
+import { prepareTransactionReadings } from './transaction-readings';
+import {
+  refusalQuestions,
+  privateQuestion,
+  summarizeQuestions,
+  synthetics,
+  type QuestionOccurrence,
+} from './questions';
 
 export class ReplayError extends Error {
   constructor(readonly code: string) {
@@ -171,8 +179,6 @@ const count = (map: Record<string, number>, key: string, by = 1) => {
 };
 const sorted = <T>(record: Record<string, T>): Record<string, T> =>
   Object.fromEntries(Object.entries(record).sort(([a], [b]) => order(a, b)));
-const synthetics = (accounts: Iterable<string>) =>
-  [...new Set([...accounts].flatMap((account) => syntheticAccount(account) ?? []))].sort(order);
 
 const balanceKinds = new Set<string>([
   'balance-field',
@@ -229,6 +235,14 @@ export async function replayCompany(input: ReplayInput) {
     if (filing.filed.header.defaultCurrency !== 'RON') throw new ReplayError('CURRENCY_NOT_RON');
   const filed = periods.map((item) => item.filing.filed);
   const assumed = applyLabAssumptions(input.mapping, filed, input.assumptions);
+  const transactionReadings = prepareTransactionReadings(
+    filed,
+    new ReplayMapping(assumed.mapping),
+    input.assumptions,
+    input.readings,
+    input.filings.map((item) => item.filed),
+  );
+  assumed.applied.push(...transactionReadings.applied);
   const byCode = (problems: { code: string }[]) => {
     const counts: Record<string, number> = {};
     for (const problem of problems) count(counts, problem.code);
@@ -237,6 +251,7 @@ export async function replayCompany(input: ReplayInput) {
   const labAssumptions = {
     stated: input.assumptions !== undefined,
     applied: assumed.applied.length,
+    outOfRange: transactionReadings.outOfRange,
     byKind: sorted(
       assumed.applied.reduce<Record<string, number>>((counts, item) => {
         count(counts, item.kind);
@@ -272,6 +287,7 @@ export async function replayCompany(input: ReplayInput) {
   try {
     return await run(input, periods, collapsed, view, books, {
       manifest,
+      transactionReadings: transactionReadings.readings,
       mapping: { blockers: {}, waived: byCode(assumed.waived) },
       labAssumptions,
     });
@@ -288,6 +304,7 @@ async function run(
   books: ReplayEngine,
   base: {
     manifest: RunManifest;
+    transactionReadings: ReturnType<typeof prepareTransactionReadings>['readings'];
     mapping: { blockers: Record<string, number>; waived: Record<string, number> };
     labAssumptions: Record<string, unknown>;
   },
@@ -521,6 +538,7 @@ async function run(
   const transactions = {
     read: 0,
     posted: 0,
+    memo: 0,
     refused: 0,
     refusedByReason: {} as Record<string, number>,
   };
@@ -533,11 +551,20 @@ async function run(
   const refusals: { reason: string; period: number; accounts: string[] }[] = [];
   const refusedTransactions: RefusedTransaction[] = [];
   const postings = new Map<string, 'posted' | 'refused'>();
-  /** Engine accounts a refused transaction touched, and those a filed chain break moved. */
-  const refusedAccounts = new Set<string>();
-  const broken = new Set<string>();
+  const attribution = new BalanceAttribution();
+  const questions: QuestionOccurrence[] = [];
+  const privateTransactions: {
+    period: string;
+    reference: string;
+    subject: string;
+    outcome: string;
+    accounts: string[];
+    questions: ReturnType<typeof privateQuestion>[];
+    refusal?: Refusal;
+  }[] = [];
+  const readingAccounts = new Map<string, Set<string>>();
   const diverged: { period: number; accounts: string[] }[] = [];
-  const periodSummaries: Record<string, unknown>[] = [];
+  const periodSummaries = [];
   const touched = new Map<string, number>();
   const reconciled: Difference[] = [];
   const causes = input.causes ?? [];
@@ -554,6 +581,7 @@ async function run(
       partyId: (key: string) => partyIds.get(key),
       invoices,
       postings,
+      transactionReadings: base.transactionReadings,
       ...(input.readings ? { readings: input.readings } : {}),
     };
     const sources = new Map<string, SourceJournalTransaction>();
@@ -576,6 +604,7 @@ async function run(
     const notesBySubject = new Map<string, string[]>();
     const references = new Set<string>();
     let posted = 0;
+    let memo = 0;
     for (const journal of filedPeriodBooks.generalLedgerEntries.journals)
       for (const transaction of journal.transactions) {
         transactions.read++;
@@ -587,13 +616,26 @@ async function run(
         assumptionsBySubject.set(subject, translated.assumptions);
         notesBySubject.set(subject, translated.notes);
         for (const id of translated.assumptions) touched.set(id, (touched.get(id) ?? 0) + 1);
+        for (const id of translated.assumptions.filter((id) => id.startsWith('transactions.')))
+          for (const account of translated.accounts) {
+            const ids = readingAccounts.get(account) ?? new Set<string>();
+            ids.add(id);
+            readingAccounts.set(account, ids);
+          }
         let refusal: Refusal | undefined;
+        let isMemo = false;
         if (!translated.ok) refusal = { stage: 'translate', ...translated.refusal };
         else {
           const result = await book('migration.journal', translated.input, translated.newItems);
           if (result.ok) {
-            posted++;
-            transactions.posted++;
+            isMemo = result.proposal.effect?.journalClass === 'memo';
+            if (isMemo) {
+              memo++;
+              transactions.memo++;
+            } else {
+              posted++;
+              transactions.posted++;
+            }
             settlementCounts.byDocument += translated.settledByDocument;
             settlementCounts.reusedKeys += translated.reused.length;
             for (const reuse of translated.reused)
@@ -620,7 +662,30 @@ async function run(
           } else refusal = result.refusal;
         }
         postings.set(postingKey(period.start, transaction.id), refusal ? 'refused' : 'posted');
+        const pending = isMemo
+          ? ['zero-transaction' as const]
+          : refusal
+            ? refusalQuestions(refusal.code)
+            : [];
+        for (const kind of pending)
+          questions.push({ kind, period: period.period, subject, accounts: translated.accounts });
+        privateTransactions.push({
+          period: period.period,
+          reference: translated.reference,
+          subject,
+          outcome: refusal ? 'refused' : isMemo ? 'memo' : 'posted',
+          accounts: translated.accounts,
+          questions: pending.map(privateQuestion),
+          ...(refusal ? { refusal } : {}),
+        });
         if (refusal) {
+          attribution.refuse(index, transaction, view.engineAccount, {
+            reason: 'REFUSED_TRANSACTION',
+            period: period.period,
+            subject,
+            questions: pending,
+            class: mappingRefusals.has(refusal.code) ? 'mapping' : 'unsupported',
+          });
           refused.set(subject, refusal);
           transactions.refused++;
           const reason = `${refusal.stage}:${refusal.code}`;
@@ -658,21 +723,19 @@ async function run(
           ),
         )
       : [];
-    for (const item of chain)
-      if (
-        item.locator.sourceAccount !== undefined &&
-        item.kind !== 'source-chain-presence-zero' &&
-        item.kind !== 'source-chain-gap'
-      ) {
-        const account = view.engineAccount(item.locator.sourceAccount);
-        if (account) broken.add(account);
-      }
-    for (const refusal of refusals)
-      for (const account of refusal.accounts) refusedAccounts.add(account);
+    const chainQuestions = attribution.chain(index, chain, view.engineAccount);
+    if (chainQuestions.length || chain.some((item) => item.kind === 'source-chain-gap'))
+      questions.push({
+        kind: 'filed-chain-break',
+        period: period.period,
+        accounts: chainQuestions,
+      });
+    const balanceRows = new Map(balanceResult.rows.map((row) => [row.account, row]));
     const balanceDifferences = [...balanceResult.differences, ...chain].map((item) => {
       const assumptions = [
         ...new Set([
           ...(item.locator.account ? view.engineAccountAssumptions(item.locator.account) : []),
+          ...(item.locator.account ? (readingAccounts.get(item.locator.account) ?? []) : []),
           ...(item.locator.account && balanceKinds.has(item.kind)
             ? view.placeholderAccountAssumptions(item.locator.account)
             : []),
@@ -683,10 +746,14 @@ async function run(
       ].sort(order);
       return withContext(item, {
         ...(assumptions.length ? { assumptions } : {}),
-        ...causeOf(item, accountAssumed(assumptions), {
-          refused: refusedAccounts,
-          broken,
-        }),
+        ...causeOf(
+          item,
+          accountAssumed(assumptions) &&
+            !(item.locator.account && attribution.concerns(item.locator.account)),
+        ),
+        ...(!item.locator.account || outsideDoubleEntry(item.locator.account)
+          ? {}
+          : attribution.explain(item, balanceRows.get(item.locator.account), index)),
       });
     });
     // Journals: every posted migration entry of the period but the opening.
@@ -788,17 +855,63 @@ async function run(
       ).filter((item) => item.scope === `replay:${period.period}`),
     );
     const balanceFindings = balanceDifferences.filter((item) => balanceKinds.has(item.kind));
-    diverged.push({
-      period: index,
-      accounts: balanceFindings.flatMap((item) => item.accounts),
-    });
+    const outside = balanceFindings.filter(
+      (item) => item.context?.cause?.reason === 'OUTSIDE_DOUBLE_ENTRY',
+    );
+    const relevant = balanceFindings.filter((item) => !outside.includes(item));
+    const unexplained = relevant.filter((item) => !item.context?.attributions?.length);
+    const unmatchedAccounts = attribution
+      .unexplainedAccounts(balanceRows, index)
+      .filter((account) => !outsideDoubleEntry(account));
+    const unexplainedAccounts = [
+      ...new Set([...unexplained.flatMap((item) => item.accounts), ...unmatchedAccounts]),
+    ];
+    const state =
+      unexplained.length || unmatchedAccounts.length
+        ? 'unexplained'
+        : relevant.length
+          ? 'explained'
+          : 'balanced';
+    const periodCauses = [
+      ...new Set(
+        relevant.flatMap((item) => item.context?.attributions?.map((cause) => cause.reason) ?? []),
+      ),
+    ]
+      .sort(order)
+      .map((reason) => {
+        const findings = relevant.filter((item) =>
+          item.context?.attributions?.some((cause) => cause.reason === reason),
+        );
+        const named = findings.flatMap((item) =>
+          item.context!.attributions!.filter((cause) => cause.reason === reason),
+        );
+        return {
+          reason,
+          differences: findings.length,
+          accounts: synthetics(findings.flatMap((item) => item.accounts)),
+          questions: [...new Set(named.flatMap((item) => item.questions))].sort(order),
+          transactions: new Set(named.flatMap((item) => item.subject ?? [])).size,
+        };
+      });
+    diverged.push({ period: index, accounts: unexplainedAccounts });
     periodSummaries.push({
       period: period.period,
       transactions: references.size,
       posted,
+      memo,
       refused: refused.size,
-      balanced: balanceFindings.length === 0,
-      balanceDifferences: balanceFindings.length,
+      state,
+      balanced: state === 'balanced',
+      causes: periodCauses,
+      unexplained: {
+        differences: unexplained.length,
+        accounts: synthetics(unexplainedAccounts),
+      },
+      outsideDoubleEntry: {
+        differences: outside.length,
+        accounts: synthetics(outside.flatMap((item) => item.accounts)),
+      },
+      balanceDifferences: relevant.length,
       journalDifferences: journalDifferences.length,
     });
   }
@@ -821,28 +934,6 @@ async function run(
       refused: refusedTransactions,
     });
 
-  // Which refusals touched accounts whose balances diverged then or later.
-  const refusalsAndBalances: Record<
-    string,
-    { transactions: number; accounts: string[]; divergedAccounts: string[] }
-  > = {};
-  const explained = new Set<string>();
-  for (const reason of new Set(refusals.map((item) => item.reason))) {
-    const own = refusals.filter((item) => item.reason === reason);
-    const accounts = new Set(own.flatMap((item) => item.accounts));
-    const later = new Set(
-      diverged
-        .filter((item) => item.period >= Math.min(...own.map((refusal) => refusal.period)))
-        .flatMap((item) => item.accounts)
-        .filter((account) => accounts.has(account)),
-    );
-    for (const account of later) explained.add(account);
-    refusalsAndBalances[reason] = {
-      transactions: own.length,
-      accounts: synthetics(accounts),
-      divergedAccounts: synthetics(later),
-    };
-  }
   const open = reconciled.filter((item) => item.status === 'open');
   const byClass = Object.fromEntries(classes.map((name) => [name, 0])) as Record<
     DifferenceClass,
@@ -859,9 +950,12 @@ async function run(
     periods: {
       selected: periods.length,
       refilingsCollapsed: collapsed.length,
-      balanced: periodSummaries.filter((item) => item.balanced).length,
+      balanced: periodSummaries.filter((item) => item.state === 'balanced').length,
+      explained: periodSummaries.filter((item) => item.state === 'explained').length,
+      unexplained: periodSummaries.filter((item) => item.state === 'unexplained').length,
       list: periodSummaries,
     },
+    openQuestions: summarizeQuestions(questions),
     mapping: base.mapping,
     labAssumptions: {
       ...base.labAssumptions,
@@ -886,17 +980,38 @@ async function run(
       invoiceKeysReused: settlementCounts.reusedKeys,
       importMarkersAttached: settlementCounts.importMarkersAttached,
     },
-    refusalsAndBalances: sorted(refusalsAndBalances),
+    refusalsAndBalances: sorted(
+      Object.fromEntries(
+        [...new Set(refusals.map((item) => item.reason))].map((reason) => {
+          const own = refusedTransactions.filter((item) => item.reason === reason);
+          const subjects = new Set(own.map((item) => item.subject));
+          const exact = open.filter(
+            (item) =>
+              balanceKinds.has(item.kind) &&
+              item.context?.attributions?.some(
+                (cause) => cause.subject && subjects.has(cause.subject),
+              ),
+          );
+          return [
+            reason,
+            {
+              transactions: own.length,
+              accounts: synthetics(own.flatMap((item) => item.accounts)),
+              divergedAccounts: synthetics(exact.flatMap((item) => item.accounts)),
+              exactlyAttributedDifferences: exact.length,
+            },
+          ];
+        }),
+      ),
+    ),
     divergedAfterFiledChainBreak: synthetics(
-      diverged
-        .flatMap((item) => item.accounts)
-        .filter((account) => !explained.has(account) && broken.has(account)),
+      open
+        .filter((item) =>
+          item.context?.attributions?.some((cause) => cause.reason === 'AFTER_FILED_CHAIN_BREAK'),
+        )
+        .flatMap((item) => item.accounts),
     ),
-    divergedOtherwise: synthetics(
-      diverged
-        .flatMap((item) => item.accounts)
-        .filter((account) => !explained.has(account) && !broken.has(account)),
-    ),
+    divergedOtherwise: synthetics(diverged.flatMap((item) => item.accounts)),
     differences: {
       total: open.length,
       byClass,
@@ -912,26 +1027,15 @@ async function run(
     summary,
     manifest: {
       ...base.manifest,
+      transactions: privateTransactions,
       evidence: periods.map((item) => ({ period: item.period, evidenceId: evidence.get(item) })),
       assumptionsTouched: Object.fromEntries([...touched].sort(([a], [b]) => order(a, b))),
     },
   };
 }
 
-/**
- * The class a finding's kind gives it, when the driver knows it. A balance of an account that a
- * refused transaction touched stays unclassified: the refusal explains it only in part, and the
- * summary attributes it. Otherwise a balance after a break in the filed chain is the filed file's
- * disagreement carried on, and one resting on a lab assumption is the mapping's.
- */
-function causeOf(
-  item: Difference,
-  assumed: boolean,
-  accounts: { refused: ReadonlySet<string>; broken: ReadonlySet<string> } = {
-    refused: new Set(),
-    broken: new Set(),
-  },
-): NonNullable<Observation['context']> {
+/** Structural causes only; numerical explanations require BalanceAttribution's exact check. */
+function causeOf(item: Difference, assumed: boolean): NonNullable<Observation['context']> {
   if (sourceKinds.has(item.kind))
     return { cause: { class: 'source-inconsistency', reason: 'FILED_FILE_DISAGREES' } };
   if (item.kind === 'balance-presence-zero' || item.kind === 'source-chain-presence-zero')
@@ -942,10 +1046,6 @@ function causeOf(
     outsideDoubleEntry(item.locator.account)
   )
     return { cause: { class: 'unsupported', reason: 'OUTSIDE_DOUBLE_ENTRY' } };
-  const account = balanceKinds.has(item.kind) ? item.locator.account : undefined;
-  if (account !== undefined && accounts.refused.has(account)) return {};
-  if (account !== undefined && accounts.broken.has(account))
-    return { cause: { class: 'source-inconsistency', reason: 'AFTER_FILED_CHAIN_BREAK' } };
   if (
     assumed &&
     (balanceKinds.has(item.kind) ||

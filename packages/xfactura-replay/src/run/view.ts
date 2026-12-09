@@ -92,6 +92,7 @@ export class ReplayMapping {
     const add = (map: Map<string, string[]>, key: string, id: string) =>
       map.set(key, [...(map.get(key) ?? []), id]);
     for (const assumption of applied) {
+      if (assumption.reading) continue;
       if (assumption.kind === 'accept-partner') {
         const key = this.partners.get(partyKey(assumption.partner!));
         if (key) add(this.byParty, key, assumption.id);
