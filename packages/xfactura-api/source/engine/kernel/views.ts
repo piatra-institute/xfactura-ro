@@ -17,6 +17,42 @@ export type StoredEffect = Stored<Effect>;
 const ron = (bani: string) => formatMoney(BigInt(bani), 'RON');
 const money = z.string().regex(/^-?\d+\.\d{2}$/);
 
+export const positionView = z.object({
+  id: z.string(),
+  kind: z.string(),
+  controlAccount: z.string(),
+  currency: z.string(),
+  normalSide: z.enum(['D', 'C']),
+  dueDate: z.string().nullable(),
+  balance: money.optional(),
+  balanceCurrency: z.string().optional(),
+  party: z.object({ id: z.string(), name: z.string(), taxId: z.string().nullable() }),
+  document: z
+    .object({ id: z.string(), kind: z.string(), number: z.string().nullable(), date: z.string() })
+    .nullable(),
+  origin: z
+    .object({
+      entryId: z.string(),
+      journal: z.string(),
+      number: z.number(),
+      date: z.string(),
+      reference: z.string().nullable(),
+    })
+    .nullable(),
+});
+export type Position = z.infer<typeof positionView>;
+
+export const bookedPositionView = positionView.required({ balance: true, balanceCurrency: true });
+export type BookedPosition = z.infer<typeof bookedPositionView>;
+
+export const touchedPositionView = z.union([
+  z.object({ id: z.string(), unavailable: z.literal(true) }),
+  positionView.extend({ created: z.literal(true), ref: z.string().nullable() }),
+  bookedPositionView,
+]);
+export const positionsView = z.record(z.string(), touchedPositionView);
+export type TouchedPosition = z.infer<typeof touchedPositionView>;
+
 export const effectView = z.object({
   date: z.string(),
   journalClass: z.enum(['general', 'memo']),
@@ -114,12 +150,15 @@ export const effectView = z.object({
 
 /** `provisional: true` on what a preview's effect would create, or names that would be created. */
 const provisionalMark = { provisional: z.literal(true).optional() };
+export const readEffectView = effectView.extend({ positions: positionsView });
+export type ReadEffect = z.infer<typeof readEffectView>;
+
 /**
  * A preview's effect (`proposals.preview`): the effect's view, with the open items, stock layers
  * and schedules it would create named by provisional references (`provisional:<kind>:<ref>`) and
  * marked `provisional: true`, as are the lines and moves that name them.
  */
-export const previewEffectView = effectView.extend({
+export const previewEffectView = readEffectView.extend({
   lines: z.array(effectView.shape.lines.element.extend(provisionalMark)),
   openItems: z.array(effectView.shape.openItems.element.extend(provisionalMark)),
   schedules: z.array(effectView.shape.schedules.element.extend(provisionalMark)),
@@ -303,3 +342,5 @@ export const proposalView = z.object({
   redacted: z.literal(true).optional(),
 });
 export type ProposalView = z.infer<typeof proposalView>;
+export const proposalReadView = proposalView.extend({ effect: readEffectView.nullable() });
+export type ProposalRead = z.infer<typeof proposalReadView>;

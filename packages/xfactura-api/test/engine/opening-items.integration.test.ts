@@ -1,10 +1,16 @@
 import { afterAll, describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import { and, eq } from 'drizzle-orm';
-import { entries, jobs, taxEntries, templatePredictions } from '../../source/engine/db/schema';
+import {
+  entries,
+  jobs,
+  proposalVersions,
+  taxEntries,
+  templatePredictions,
+} from '../../source/engine/db/schema';
 import type { ActionView } from '../../source/engine/kernel/actions';
 import { loadState } from '../../source/engine/kernel/state';
-import type { ProposalView } from '../../source/engine/kernel/views';
+import type { BookedPosition, ProposalRead, ProposalView } from '../../source/engine/kernel/views';
 import type { WorkItem } from '../../source/engine/kernel/work';
 import { camt, camtEntry, iban } from './fixtures/bank';
 import { invoiceXml, type XmlInput } from './fixtures/invoice';
@@ -157,34 +163,109 @@ describe('opening items and their documents', () => {
     open.push(s);
     const { id: evidenceId } = await s.evidence('balanta.pdf', 'Synthetic opening RB-31');
     const supplier = await s.party('Furnizor sintetic SRL', '87654321');
-    const proposal = await s.propose(
-      'ledger.general',
-      journal(
-        evidenceId,
-        [
-          { account: '5121', side: 'D', amount: '10000.00' },
-          { account: '401', side: 'C', amount: '1500.00', newItem: 'supplier' },
-          { account: '1012', side: 'C', amount: '8500.00' },
-        ],
-        {
-          date: '2026-01-01',
-          purpose: 'opening',
-          reference: 'OPENING-2026',
-          newItems: [{ ref: 'supplier', partyId: supplier.id, dueDate: '2026-01-31' }],
-        },
-      ),
+    const input = journal(
+      evidenceId,
+      [
+        { account: '5121', side: 'D', amount: '10000.00' },
+        { account: '401', side: 'C', amount: '1500.00', newItem: 'supplier' },
+        { account: '1012', side: 'C', amount: '8500.00' },
+      ],
+      {
+        date: '2026-01-01',
+        purpose: 'opening',
+        reference: 'OPENING-2026',
+        newItems: [{ ref: 'supplier', partyId: supplier.id, dueDate: '2026-01-31' }],
+      },
     );
+    const proposal = await s.propose('ledger.general', input);
     expect(proposal.issues).toEqual([]);
     expect(proposal.effectHash).toBe(
       '3c5a57e86783d7138f1f915f93a58bcd81e354970ba66bb7211e194a09bdf9b5',
     );
+    // Exact bytes from the same deterministic fixture at HEAD.
+    const storedEffect =
+      '{"date":"2026-01-01","description":"Notă contabilă","explanation":{"details":{"evidenceId":"00000000-0000-4000-8000-000000000009","purpose":"opening","reference":"OPENING-2026"},"summary":"Notă contabilă"},"journalClass":"general","journalCode":"DESCHIDERE","lines":[{"account":"5121","bani":"1000000","side":"D"},{"account":"401","bani":"150000","openItem":"5950dcec-7238-8b6d-8416-5a4011104de9","partyId":"00000000-0000-4000-8000-000000000010","side":"C"},{"account":"1012","bani":"850000","side":"C"}],"openItems":[{"controlAccount":"401","currency":"RON","dueDate":"2026-01-31","kind":"payable","mayReverse":false,"normalSide":"C","partyId":"00000000-0000-4000-8000-000000000010","ref":"5950dcec-7238-8b6d-8416-5a4011104de9"}],"schedules":[],"schema":"effect@1","taxEntries":[]}';
+    const readVersion = () =>
+      s.db.read(async (tx) => {
+        const [version] = await tx
+          .select({ effect: proposalVersions.effect, effectHash: proposalVersions.effectHash })
+          .from(proposalVersions)
+          .where(
+            and(
+              eq(proposalVersions.companyId, s.company.id),
+              eq(proposalVersions.proposalId, proposal.id),
+            ),
+          );
+        return version;
+      });
+    const pinned = { effect: storedEffect, effectHash: proposal.effectHash };
+    expect(await readVersion()).toEqual(pinned);
+    const read = await s.invoke<ProposalRead>(s.owner, 'proposals.get', { id: proposal.id });
+    const listed = await s.list<ProposalRead>(s.owner, 'proposals.list');
+    const preview = await s.invoke<{ effect: ProposalRead['effect'] }>(
+      s.owner,
+      'proposals.preview',
+      { treatment: 'ledger.general', input },
+    );
+    const { positions, ...effect } = read.effect!;
+    const id = proposal.effect!.openItems[0]!.id;
+    expect(JSON.stringify(effect)).toBe(JSON.stringify(proposal.effect));
+    expect(read.effectHash).toBe(proposal.effectHash);
+    expect(listed[0]!.effect).toEqual(read.effect);
+    expect(preview.effect).toEqual(read.effect);
+    expect(positions[id]).toMatchObject({
+      created: true,
+      ref: 'supplier',
+      document: null,
+      origin: null,
+    });
+    expect(await readVersion()).toEqual(pinned);
+
+    const posted = await s.post(await s.approve(proposal));
+    const booked = await s.invoke<BookedPosition>(s.owner, 'openItems.get', { id });
+    expect(booked).toMatchObject({
+      id,
+      balance: '-1500.00',
+      balanceCurrency: '-1500.00',
+      document: null,
+      origin: {
+        entryId: posted.entry!.id,
+        journal: 'DESCHIDERE',
+        number: posted.entry!.number,
+        date: '2026-01-01',
+        reference: 'OPENING-2026',
+      },
+    });
+    const postedRead = await s.invoke<ProposalRead>(s.owner, 'proposals.get', { id: proposal.id });
+    expect(postedRead.effect?.positions).toEqual({
+      [id]: { ...booked, created: true, ref: 'supplier' },
+    });
   });
 
   test('carries two receivables and a payable, settles one and credits another', async () => {
     const s = await fresh();
     const docs = await invoices(s);
     expect(await unbooked(s)).toEqual(docs.map((doc) => doc.id).sort());
-    const opening = await s.book('ledger.general', await openingInput(s, docs));
+    const proposal = await s.propose('ledger.general', await openingInput(s, docs));
+    const read = await s.invoke<ProposalRead>(s.owner, 'proposals.get', { id: proposal.id });
+    // The shown lines tie each ref, party and document to its own derived position id.
+    for (const [index, doc] of docs.entries()) {
+      const id = proposal.effect!.lines[index + 1]!.openItem!;
+      expect(read.effect?.positions[id]).toMatchObject({
+        id,
+        created: true,
+        ref: ['customer-1', 'customer-2', 'supplier'][index],
+        party: { id: doc.partyId },
+        document: {
+          id: doc.id,
+          kind: index === 2 ? 'invoice.received' : 'invoice.issued',
+          number: ['AR-1', 'AR-2', 'AP-1'][index],
+          date: '2025-12-15',
+        },
+        origin: null,
+      });
+    }
+    const opening = await s.post(await s.approve(proposal));
     expect(opening.effect?.openItems.map((item) => item.documentId).sort()).toEqual(
       docs.map((doc) => doc.id).sort(),
     );
@@ -200,11 +281,22 @@ describe('opening items and their documents', () => {
       credit: '60.50',
     });
     expect(await unbooked(s)).toEqual([]);
-    for (const doc of docs) {
+    for (const [index, doc] of docs.entries()) {
       const items = await itemsFor(s, doc.id);
       expect(items).toHaveLength(1);
       expect(items[0]?.documentId).toBe(doc.id);
       expect(items[0]?.originEntryId).toBe(opening.entry!.id);
+      expect(
+        await s.invoke<BookedPosition>(s.owner, 'openItems.get', { id: items[0]!.id }),
+      ).toMatchObject({
+        document: {
+          id: doc.id,
+          kind: index === 2 ? 'invoice.received' : 'invoice.issued',
+          number: ['AR-1', 'AR-2', 'AP-1'][index],
+          date: '2025-12-15',
+        },
+        origin: { entryId: opening.entry!.id, date: '2026-01-01', reference: 'OPENING-2026' },
+      });
     }
 
     await s.invoke(s.owner, 'treasury.createAccount', {
@@ -288,6 +380,120 @@ describe('opening items and their documents', () => {
       ],
     ] as const)
       expect((await s.refused(s.propose(treatment, input)))?.code).toBe('DOCUMENT_IN_OPENING');
+  });
+
+  test('a recognized sale has a new standing origin after reversal and recognition again', async () => {
+    const s = await fresh();
+    const document = await imported(s, {
+      date: '2026-01-01',
+      direction: 'sale',
+      number: 'AR-RECOGNIZE',
+      counterparty: '87654321',
+    });
+    const input = { documentId: document.id, account: '704' };
+    const first = await s.propose('invoices.recognize', input);
+    const firstId = first.effect!.openItems[0]!.id;
+    const read = await s.invoke<ProposalRead>(s.owner, 'proposals.get', { id: first.id });
+    expect(read.effect?.positions[firstId]).toMatchObject({
+      created: true,
+      ref: null,
+      origin: null,
+    });
+    const posted = await s.post(await s.approve(first));
+    await s.book('ledger.reverse', {
+      entryId: posted.entry!.id,
+      date: '2026-02-01',
+      method: 'red',
+      reason: 'Corectarea facturii recunoscute',
+      evidenceId: (await s.evidence()).id,
+    });
+    const again = await s.book('invoices.recognize', input);
+    const newId = again.effect!.openItems[0]!.id;
+    expect(newId).not.toBe(firstId);
+    const old = await s.invoke<BookedPosition>(s.owner, 'openItems.get', { id: firstId });
+    expect(old).toMatchObject({ origin: null, balance: '0.00' });
+    const current = await s.invoke<BookedPosition>(s.owner, 'openItems.get', { id: newId });
+    expect(current).toMatchObject({
+      document: { id: document.id, number: 'AR-RECOGNIZE', date: '2026-01-01' },
+      origin: { entryId: again.entry!.id },
+    });
+  });
+
+  test('position joins use the company when two companies share record ids', async () => {
+    const ids: string[] = [];
+    const s = await scenario({ ids: () => ids.shift() ?? randomUUID() });
+    open.push(s);
+    const copy = await s.engine.companies.create(s.owner.actorId, randomUUID(), {
+      name: 'Other Synthetic SRL',
+      cui: '98765432',
+      year: 2026,
+    });
+    const partyId = randomUUID();
+    const documentId = randomUUID();
+    const proposalId = randomUUID();
+    const records = [
+      [s.owner, s.company.cui, '87654321', 'AR-ONE', '100.00', '21.00', '121.00'],
+      [
+        { ...s.owner, companyId: copy.id },
+        copy.cui,
+        '14399840',
+        'AR-TWO',
+        '200.00',
+        '42.00',
+        '242.00',
+      ],
+    ] as const;
+    for (const [actor, company, counterparty, number, net, tax, gross] of records) {
+      const { id: evidenceId } = await s.invoke<{ id: string }>(actor, 'evidence.record', {
+        filename: `${number}.xml`,
+        mediaType: 'application/xml',
+        base64: Buffer.from(
+          invoiceXml({
+            company,
+            counterparty,
+            direction: 'sale',
+            number,
+            date: '2025-12-15',
+            net,
+            tax,
+            gross,
+          }),
+        ).toString('base64'),
+      });
+      ids.push(partyId, documentId);
+      const document = await s.invoke<Document>(actor, 'invoices.import', { evidenceId });
+      expect(document).toMatchObject({ id: documentId, partyId });
+      ids.push(proposalId);
+      const proposal = await s.propose(
+        'ledger.general',
+        journal(
+          evidenceId,
+          [
+            { account: '4111', side: 'D', amount: gross, newItem: 'sale' },
+            { account: '1012', side: 'C', amount: gross },
+          ],
+          {
+            date: '2026-01-01',
+            purpose: 'opening',
+            reference: number,
+            newItems: [{ ref: 'sale', partyId, documentId }],
+          },
+        ),
+        actor,
+      );
+      expect(proposal.id).toBe(proposalId);
+      await s.post(await s.approve(proposal, actor), actor);
+    }
+    for (const [actor, , counterparty, number, , , gross] of records) {
+      const positions = await s.list<{ position: BookedPosition }>(actor, 'openItems.list');
+      expect(positions).toHaveLength(1);
+      expect(positions[0]!.position).toMatchObject({
+        balance: gross,
+        party: { id: partyId, taxId: counterparty },
+        document: { id: documentId, number },
+        origin: { reference: number },
+      });
+    }
   });
 
   test('opening, reversal, recognition, reversal and a new opening reclaim the documents', async () => {

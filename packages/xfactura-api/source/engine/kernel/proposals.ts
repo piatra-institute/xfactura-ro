@@ -1,5 +1,5 @@
 import { and, asc, desc, eq, gte, inArray, isNull, notExists, sql } from 'drizzle-orm';
-import { ZodError } from 'zod';
+import { z, ZodError } from 'zod';
 import { DomainError, requireCondition } from 'xfactura-core/errors';
 import { canonical, derivedId, hashOf } from 'xfactura-core/hash';
 import {
@@ -16,6 +16,7 @@ import {
 } from 'xfactura-core/kernel';
 import { questionKind } from 'xfactura-core/questions/kinds';
 import { booksSystemOf, singleEntryExcluded } from 'xfactura-core/ro/entity';
+import type { GeneralJournalInput } from 'xfactura-core/ro/treatments/ledger';
 import {
   RuleContext,
   RuleGapError,
@@ -43,6 +44,7 @@ import {
 import { appendAudit, type Access, type Actor, type Commands } from './commands';
 import {
   healthClasses,
+  maskCnpText,
   maskCnps,
   openAnswer,
   payClasses,
@@ -69,6 +71,7 @@ import {
   writeEntry,
 } from './ledger';
 import { closedMonths } from './periods';
+import { bookedPositionsById, createdPositions, unavailablePosition } from './position-reads';
 import { loadAccounts, loadState, mergeStates } from './state';
 import { auditHead } from './events';
 import { rootOf, sourceReview } from './sources';
@@ -76,7 +79,9 @@ import {
   viewEffect,
   type PreviewEffect,
   type ProposalChange,
+  type ProposalRead,
   type ProposalView,
+  type ReadEffect,
   type StoredEffect,
 } from './views';
 import type { PostingPolicies } from './policies';
@@ -86,6 +91,8 @@ const assurance: Record<string, UseMode> = {
   shadow: 'shadow',
   live: 'posting',
 };
+
+const positionId = z.uuid();
 
 /** What a proposal relies on beyond the books: the questions whose answers it cites, and the
  * template that made its input (by id; the version kept is the template's current one). */
@@ -277,7 +284,7 @@ const marked = <T extends object>(item: T, ...ids: (string | undefined)[]) =>
 /** A preview's effect with what it would create marked `provisional: true`: the open items,
  * stock layers and schedules it names by a provisional reference, and the lines and moves that
  * name one. */
-export function markProvisional(effect: ProposalView['effect'] & object): PreviewEffect {
+export function markProvisional(effect: ReadEffect): PreviewEffect {
   return {
     ...effect,
     lines: effect.lines.map((line) => marked(line, line.openItem)),
@@ -976,7 +983,7 @@ export class Proposals {
         // Proposing the holder's own input returns the holder as it stands, before any basis is
         // checked or anything evaluated: so does its preview, the stored effect and issues as
         // `proposals.get` shows them, with their totals.
-        const [held] = await this.disclosed(
+        const [held] = await this.readViews(
           tx,
           actor,
           [await this.view(tx, actor.companyId, existing.id)],
@@ -1009,7 +1016,7 @@ export class Proposals {
       const evaluated = await this.evaluate(tx, actor.companyId, null, treatment, input, basis);
       await this.requirePayEffect(pay, subjectKey, evaluated);
       // Shown through the reads' own disclosure, as a version with this effect would be.
-      const [shown] = await this.disclosed(
+      const [shown] = await this.readViews(
         tx,
         actor,
         [
@@ -1036,6 +1043,7 @@ export class Proposals {
         ],
         false,
         access.role,
+        input,
       );
       return {
         treatment: treatment.id,
@@ -1711,7 +1719,7 @@ export class Proposals {
       if (check) await this.commands.db.write((tx) => saveCheck(tx, actor.companyId, check));
     }
     return this.commands.read(actor, 'proposals.get', async (tx, access) => {
-      const [view] = await this.disclosed(
+      const [view] = await this.readViews(
         tx,
         actor,
         [await this.view(tx, actor.companyId, proposalId)],
@@ -1745,10 +1753,129 @@ export class Proposals {
       );
       const page = views.slice(0, input.limit);
       return {
-        items: await this.disclosed(tx, actor, page, input.withInput ?? false, access.role),
+        items: await this.readViews(tx, actor, page, input.withInput ?? false, access.role),
         next: views.length > input.limit ? page.at(-1)!.id : null,
       };
     });
+  }
+
+  /** Enrich only reads, after applying the same disclosure as the original effect. */
+  private async readViews(
+    tx: Transaction,
+    actor: Actor,
+    views: ProposalView[],
+    withInput: boolean,
+    role: Role,
+    previewInput?: unknown,
+  ): Promise<ProposalRead[]> {
+    const shown = await this.disclosed(tx, actor, views, withInput, role);
+    const journalInputs = await this.positionJournalInputs(tx, actor.companyId, shown);
+    const named = shown.map((view) => {
+      const { effect } = view;
+      const created = new Map((effect?.openItems ?? []).map((item) => [item.id, item]));
+      const input =
+        view.treatment === 'ledger.general' && view.version === 0
+          ? (previewInput as GeneralJournalInput)
+          : journalInputs.get(view.id);
+      // A blocked journal line may still have its raw new-item ref, even one shaped like a UUID.
+      const newRefs = new Set(input?.lines?.flatMap((line) => line.newItem ?? []));
+      const existingIds = new Set(input?.lines?.flatMap((line) => line.openItem ?? []));
+      const touched = [
+        ...(effect?.lines.flatMap((line) => line.openItem ?? []) ?? []),
+        ...(effect?.schedules.map((schedule) => schedule.openItem) ?? []),
+      ];
+      const ids = new Set([
+        ...created.keys(),
+        ...touched.filter(
+          (id) => positionId.safeParse(id).success && (!newRefs.has(id) || existingIds.has(id)),
+        ),
+      ]);
+      const refs = new Map(
+        (journalInputs.get(view.id)?.newItems ?? []).map(({ ref }) => [
+          derivedId(view.id, 'openItem', ref),
+          ref,
+        ]),
+      );
+      return { view, created, ids, refs };
+    });
+    const canReadPositions =
+      named.some(({ ids }) => ids.size > 0) &&
+      (await this.commands.usable(tx, actor, role))('openItems.get');
+    const disclosable = canReadPositions
+      ? await this.commands.disclosable(tx, actor, role)
+      : undefined;
+    const access = disclosable && {
+      pay: disclosable(payClasses),
+      personal: disclosable(['personal']),
+    };
+    const booked =
+      access &&
+      (await bookedPositionsById(
+        tx,
+        actor,
+        access,
+        named.flatMap(({ view, created, ids }) =>
+          [...ids].filter((id) => view.entry || !created.has(id)),
+        ),
+      ));
+    const pending =
+      access &&
+      (await createdPositions(
+        tx,
+        actor,
+        access,
+        named.flatMap(({ view, created }) => (view.entry ? [] : [...created.values()])),
+      ));
+    const previewPrefix = `${provisionalPrefix}openItem:`;
+    return named.map(({ view, created, ids, refs }) => {
+      const { effect } = view;
+      if (!effect) return { ...view, effect: null };
+      const positions = Object.fromEntries(
+        [...ids].map((id) => {
+          const isCreated = created.has(id);
+          const position = (isCreated && !view.entry ? pending : booked)?.get(id);
+          if (!position) return [id, unavailablePosition(id)];
+          if (!isCreated) return [id, position];
+          const rawRef = id.startsWith(previewPrefix)
+            ? id.slice(previewPrefix.length)
+            : (refs.get(id) ?? null);
+          const ref = rawRef === null || access?.personal ? rawRef : maskCnpText(rawRef);
+          return [id, { ...position, created: true as const, ref }];
+        }),
+      );
+      return { ...view, effect: { ...effect, positions } };
+    });
+  }
+
+  /** General entries keep their treatment refs in the version's input. */
+  private async positionJournalInputs(tx: Transaction, companyId: string, views: ProposalView[]) {
+    const general = views.filter(
+      (view) =>
+        view.version > 0 &&
+        view.treatment === 'ledger.general' &&
+        view.effect &&
+        (view.effect.openItems.length || view.issues.some((issue) => issue.severity === 'block')),
+    );
+    const inputs = new Map<string, GeneralJournalInput>();
+    if (!general.length) return inputs;
+    const versions = await tx
+      .select({
+        proposalId: proposalVersions.proposalId,
+        input: proposalVersions.input,
+      })
+      .from(proposalVersions)
+      .where(
+        and(
+          eq(proposalVersions.companyId, companyId),
+          sql`(${proposalVersions.proposalId}, ${proposalVersions.version}) in (values ${sql.join(
+            general.map(({ id, version }) => sql`(${id}, ${version})`),
+            sql`, `,
+          )})`,
+        ),
+      );
+    for (const row of versions)
+      inputs.set(row.proposalId, JSON.parse(row.input) as GeneralJournalInput);
+    return inputs;
   }
 
   /**

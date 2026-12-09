@@ -1,5 +1,10 @@
 import { afterAll, describe, expect, test } from 'bun:test';
-import type { ProposalView } from '../../source/engine/kernel/views';
+import type {
+  BookedPosition,
+  ProposalRead,
+  ProposalView,
+  TouchedPosition,
+} from '../../source/engine/kernel/views';
 import { camt, camtEntry, iban, mt940 } from './fixtures/bank';
 import { invoiceXml, type XmlInput } from './fixtures/invoice';
 import { journal, scenario, type Scenario } from './scenario';
@@ -76,6 +81,7 @@ async function books(openingAmount = '1000.00') {
     s,
     payable,
     receivable,
+    invoice,
     imported,
     statement,
     payment: find('-100.00'),
@@ -374,6 +380,77 @@ describe('statements in sequence', () => {
 });
 
 describe('settlement', () => {
+  test('names three receivables of two parties on the proposal and posted entry', async () => {
+    const { s, receivable, receipt, invoice } = await books();
+    const second = await invoice({ number: 'SALE-2', direction: 'sale' }, '704');
+    const third = await invoice(
+      { number: 'SALE_3', date: '2026-10-02', direction: 'sale', counterparty: '98765432' },
+      '704',
+    );
+    const ids = [receivable, second, third];
+    const positions = await Promise.all(
+      ids.map((id) => s.invoke<BookedPosition>(s.owner, 'openItems.get', { id })),
+    );
+    expect(positions.map((position) => position.document)).toEqual([
+      expect.objectContaining({ kind: 'invoice.issued', number: 'SALE-1', date: '2026-10-01' }),
+      expect.objectContaining({ kind: 'invoice.issued', number: 'SALE-2', date: '2026-10-01' }),
+      expect.objectContaining({ kind: 'invoice.issued', number: 'SALE_3', date: '2026-10-02' }),
+    ]);
+    expect(positions.map((position) => position.party.taxId)).toEqual([
+      '87654321',
+      '87654321',
+      '98765432',
+    ]);
+    expect(positions[0]!.party.name).toBe('Companie 87654321');
+    const filtered = (documentNumberPrefix: string, partyId?: string) =>
+      s.list<{ id: string; position: BookedPosition }>(s.owner, 'openItems.list', {
+        documentNumberPrefix,
+        ...(partyId ? { partyId } : {}),
+      });
+    const matching = await filtered('SALE-', positions[0]!.party.id);
+    expect(matching.map((row) => row.id).sort()).toEqual([receivable, second].sort());
+    expect(matching.find((row) => row.id === receivable)?.position).toEqual(positions[0]!);
+    expect((await filtered('SALE_')).map((row) => row.id)).toEqual([third]);
+    expect(await filtered('SALE-', positions[2]!.party.id)).toEqual([]);
+
+    const input = {
+      movementId: receipt.id,
+      allocations: [
+        { openItem: receivable, amount: '20.00' },
+        { openItem: second, amount: '20.00' },
+        { openItem: third, amount: '10.00' },
+      ],
+    };
+    const expected = Object.fromEntries(positions.map((position) => [position.id, position]));
+    const preview = await s.invoke<{ effect: ProposalRead['effect'] }>(
+      s.owner,
+      'proposals.preview',
+      {
+        treatment: 'bank.settle',
+        input,
+      },
+    );
+    expect(preview.effect?.positions).toEqual(expected);
+    const proposal = await s.propose('bank.settle', input);
+    const read = await s.invoke<ProposalRead>(s.reviewer, 'proposals.get', { id: proposal.id });
+    expect(read.effect?.positions).toEqual(expected);
+    const page = await s.list<ProposalRead>(s.reviewer, 'proposals.list');
+    expect(page.find((item) => item.id === proposal.id)?.effect?.positions).toEqual(expected);
+    expect(read.effect?.openItems).toEqual([]);
+
+    const posted = await s.post(await s.approve(proposal));
+    const entry = await s.invoke<{ positions: Record<string, TouchedPosition> }>(
+      s.owner,
+      'ledger.entry',
+      { entryId: posted.entry!.id },
+    );
+    expect(entry.positions).toEqual({
+      [receivable]: { ...positions[0]!, balance: '101.00', balanceCurrency: '101.00' },
+      [second]: { ...positions[1]!, balance: '101.00', balanceCurrency: '101.00' },
+      [third]: { ...positions[2]!, balance: '111.00', balanceCurrency: '111.00' },
+    });
+  });
+
   test('partial payments, fees and receipts settle their items exactly', async () => {
     const { s, payable, receivable, payment, fee, receipt } = await books();
     const paid = await s.book('bank.settle', {

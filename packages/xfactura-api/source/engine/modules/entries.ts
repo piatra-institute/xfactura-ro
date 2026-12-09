@@ -18,7 +18,9 @@ import {
 } from '../db/schema';
 import type { Actor, Commands } from '../kernel/commands';
 import { healthClasses, payClasses, salaryPayment } from '../kernel/personal';
+import { bookedPositionsById, unavailablePosition } from '../kernel/position-reads';
 import { justifyingDocuments, linesAsShown } from '../kernel/reports';
+import { positionsView } from '../kernel/views';
 import { evidenceClasses } from './evidence';
 
 /*
@@ -64,6 +66,7 @@ export const entryView = z.object({
       includes: z.array(z.string()).optional(),
     }),
   ),
+  positions: positionsView,
   /** The files the entry rests on: those its version's input names, the recognized document's,
    * the bank statement of the movement it settles. A file the reader may not read keeps its
    * place without a name. */
@@ -154,6 +157,16 @@ export async function ledgerEntry(
       pay: disclosable(payClasses),
       health: disclosable(healthClasses),
     });
+    const positionIds = [...new Set(shown.lines.flatMap((line) => line.openItem ?? []))];
+    const positions =
+      positionIds.length > 0 && (await commands.usable(tx, actor, access.role))('openItems.get')
+        ? await bookedPositionsById(
+            tx,
+            actor,
+            { pay: disclosable(payClasses), personal: disclosable(['personal']) },
+            positionIds,
+          )
+        : undefined;
     const document = (await justifyingDocuments(tx, actor.companyId, [entry])).get(entry.id);
     const documentId =
       (typeof posted.documentId === 'string' ? posted.documentId : null) ?? booked!.documentId;
@@ -308,6 +321,9 @@ export async function ledgerEntry(
             : {}),
         };
       }),
+      positions: Object.fromEntries(
+        positionIds.map((id) => [id, positions?.get(id) ?? unavailablePosition(id)]),
+      ),
       evidence: evidenceShown,
       proposalId: entry.proposalId,
       version: entry.version,

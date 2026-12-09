@@ -19,7 +19,7 @@ afterAll(async () => {
 
 type Line = MigrationJournalInput['lines'][number];
 type Tax = MigrationJournalInput['taxEntries'][number];
-type Position = Awaited<ReturnType<Scenario['engine']['positions']['list']>>[number];
+type Position = Awaited<ReturnType<Scenario['engine']['positions']['listPage']>>['items'][number];
 type VatJournal = Awaited<ReturnType<Scenario['engine']['vat']['journal']>>;
 type TrialBalance = Awaited<ReturnType<Scenario['engine']['reports']['trialBalance']>>;
 

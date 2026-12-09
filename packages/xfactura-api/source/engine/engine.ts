@@ -168,7 +168,13 @@ import {
   trialBalanceInput,
   trialBalanceView,
 } from './kernel/reports';
-import { issueView as proposalIssueView, previewEffectView, proposalView } from './kernel/views';
+import {
+  bookedPositionView,
+  issueView as proposalIssueView,
+  previewEffectView,
+  proposalReadView,
+  proposalView,
+} from './kernel/views';
 import { Agents, grantView, issueAgentInput } from './modules/agents';
 import { entryInput, entryView, ledgerEntry } from './modules/entries';
 import { companySummary, summaryInput, summaryView } from './modules/summary';
@@ -231,7 +237,7 @@ import { deferralChecks } from './modules/deferrals';
 import { Financing, financingChecks, loansInput } from './modules/financing';
 import { cashRegister, cashRegisterInput } from './modules/cash';
 import { exportJob, Exports } from './modules/exports';
-import { positionQuery, Positions } from './modules/positions';
+import { openItemInput, positionListItem, positionQuery, Positions } from './modules/positions';
 import {
   archiveInput,
   archiveView,
@@ -1286,9 +1292,9 @@ export class Engine {
       define({
         id: 'proposals.get',
         description:
-          'O propunere cu efectul, problemele, starea, datele și temeiul ei; cu `recheck`, după reevaluarea ei față de registrele curente.',
+          'O propunere cu efectul și pozițiile sale, problemele, starea, datele și temeiul ei; cu `recheck`, după reevaluarea ei față de registrele curente.',
         summary:
-          'Reads one proposal: effect, issues, rules, approval, status, and the input and basis proposals.revise starts from (redacted when the credential may not read its data classes); recheck re-evaluates it against the books first.',
+          'Reads effect, positions, issues, rules, approval and status. Input and basis are what proposals.revise starts from, redacted when the credential may not read their data classes. With recheck, evaluates against the current books first.',
         toolset: 'review',
         dataClasses: ['books'],
         reversible: true,
@@ -1298,13 +1304,13 @@ export class Engine {
         effect: 'read',
         approval: 'none',
         input: ok({ id, recheck: z.boolean().default(false) }).strict(),
-        output: proposalView,
+        output: proposalReadView,
         run: (actor, _, input) => this.proposals.get(actor, input.id, input.recheck),
       }),
       define({
         id: 'proposals.list',
         description:
-          'Propunerile companiei, în ordinea creării; cu `withInput`, fiecare cu datele versiunii ei.',
+          'Propunerile companiei, în ordinea creării, cu pozițiile din efecte; cu `withInput`, fiecare cu datele versiunii ei.',
         summary:
           "Lists the company's proposals in creation order, optionally by status (stale: the books changed since it was evaluated), a page at a time; withInput adds each version's input.",
         toolset: 'review',
@@ -1322,7 +1328,7 @@ export class Engine {
           /** Each item with its version's input, what proposals.revise starts from. */
           withInput: z.boolean().default(false),
         }).strict(),
-        output: ok({ items: z.array(proposalView), next: z.string().nullable() }),
+        output: page(proposalReadView),
         run: (actor, _, input) => this.proposals.list(actor, input),
       }),
       define({
@@ -1435,9 +1441,9 @@ export class Engine {
       define({
         id: 'proposals.preview',
         description:
-          'Ce ar propune un tratament contabil acum, fără să înregistreze nimic: efectul, problemele și totalurile debit și credit pe monede, cu diferența.',
+          'Ce ar propune un tratament contabil acum, fără să înregistreze nimic: efectul cu pozițiile sale, problemele și totalurile debit și credit pe monede, cu diferența.',
         summary:
-          "Evaluates a treatment's input against the books and records nothing: the effect and issues proposals.propose would store, with debit, credit and difference per currency in minor units.",
+          "Evaluates a treatment's input against the books and records nothing: the effect with position identities, issues, and debit, credit and difference per currency in minor units.",
         toolset: 'books',
         dataClasses: ['books'],
         reversible: true,
@@ -1616,8 +1622,9 @@ export class Engine {
       define({
         id: 'openItems.list',
         description:
-          'Pozițiile deschise (creanțe, datorii, avansuri) cu soldurile lor, pe partener.',
-        summary: 'Lists open receivables, payables and advances with their balances, by partner.',
+          'Pozițiile deschise (creanțe, datorii, avansuri) cu soldul, partenerul, documentul și nota de origine. Filtre după partener, tip și prefixul numărului de document.',
+        summary:
+          'Lists positions with balances, partner, document and originating entry, optionally paged and filtered by partner, kind or document number prefix.',
         toolset: 'bank',
         dataClasses: ['books'],
         reversible: true,
@@ -1627,8 +1634,24 @@ export class Engine {
         effect: 'read',
         approval: 'none',
         input: positionQuery,
-        output: page(z.unknown()),
-        run: (actor, _, input) => whole(this.positions.list(actor, input)),
+        output: page(positionListItem),
+        run: (actor, _, input) => this.positions.listPage(actor, input),
+      }),
+      define({
+        id: 'openItems.get',
+        description: 'O poziție cu soldul, partenerul, documentul și nota de origine.',
+        summary: 'Reads one position with its balance, partner, document and originating entry.',
+        toolset: 'bank',
+        dataClasses: ['books'],
+        reversible: true,
+        externalEffect: false,
+        permission: 'read',
+        agent: true,
+        effect: 'read',
+        approval: 'none',
+        input: openItemInput,
+        output: bookedPositionView,
+        run: (actor, _, input) => this.positions.get(actor, input.id),
       }),
       define({
         id: 'ledger.trialBalance',
@@ -1666,9 +1689,9 @@ export class Engine {
       define({
         id: 'ledger.entry',
         description:
-          'O notă contabilă înregistrată: antetul, liniile cu conturile și partenerii lor, documentele justificative, aprobarea și contabilizarea, stornările legate de ea.',
+          'O notă contabilă înregistrată: antetul, liniile cu conturile și partenerii lor, pozițiile aferente, documentele justificative, aprobarea și contabilizarea, stornările legate de ea.',
         summary:
-          'Reads one posted journal entry: header, lines with account and partner names and amounts in minor units, evidence, proposal version, who approved and posted it and when, and linked reversals.',
+          'Reads one posted journal entry: header, lines with account and partner names and amounts in minor units, position identities, evidence, proposal version, who approved and posted it and when, and linked reversals.',
         toolset: 'books',
         dataClasses: ['books', 'evidence'],
         reversible: true,

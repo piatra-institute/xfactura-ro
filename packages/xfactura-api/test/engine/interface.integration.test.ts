@@ -2,7 +2,12 @@ import { afterAll, describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import { sql } from 'drizzle-orm';
 import type { Actor } from '../../source/engine/kernel/commands';
-import type { PreviewEffect, ProposalView } from '../../source/engine/kernel/views';
+import type {
+  PreviewEffect,
+  ProposalRead,
+  ProposalView,
+  TouchedPosition,
+} from '../../source/engine/kernel/views';
 import type { WorkItem } from '../../source/engine/kernel/work';
 import { axisValueName, profileGroups } from '../../source/engine/kernel/work-names';
 import { profileAxes } from '../../source/engine/modules/company';
@@ -938,7 +943,20 @@ describe('proposals.preview, refused and provisional', () => {
           .replaceAll('"provisional:openItem:c"', JSON.stringify(real))
           .replaceAll(',"provisional":true', ''),
       ) as unknown;
-    expect(named(preview.effect)).toEqual(proposed.effect);
+    const { positions, ...effect } = preview.effect;
+    expect(named(effect)).toEqual(proposed.effect);
+    expect(positions['provisional:openItem:c']).toMatchObject({
+      created: true,
+      ref: 'c',
+      party: { id: client.id, name: 'Client Sintetic SRL', taxId: '11111111' },
+      document: null,
+      origin: null,
+    });
+    const stored = await s.invoke<ProposalRead>(s.owner, 'proposals.get', { id: proposed.id });
+    expect(stored.effect?.positions[real]).toEqual({
+      ...positions['provisional:openItem:c'],
+      id: real,
+    });
   });
 });
 
@@ -1197,6 +1215,7 @@ describe('ledger.entry, more', () => {
     type Shown = {
       description: string;
       redacted?: true;
+      positions: Record<string, TouchedPosition>;
       lines: {
         account: string;
         amount: Money | null;
@@ -1212,6 +1231,8 @@ describe('ledger.entry, more', () => {
       amount: { minor: '300000', currency: 'RON' },
       partyName: 'Angajat Sintetic',
     });
+    const id = payroll.effect!.openItems[0]!.id;
+    expect(owner.positions[id]).toMatchObject({ party: { id: employee.id } });
     // A viewer may read neither pay nor health: the payment of one person's pay without its
     // amounts or the person, and the payroll's sick pay folded into 641.
     const payment = await s.invoke<Shown>(s.viewer, 'ledger.entry', { entryId: paid.entry!.id });
@@ -1221,11 +1242,31 @@ describe('ledger.entry, more', () => {
       ['421', null, null],
       ['5121', null, null],
     ]);
+    expect(payment.positions).toEqual({});
     const run = await s.invoke<Shown>(s.viewer, 'ledger.entry', { entryId: payroll.entry!.id });
     expect(run.lines.map((line) => [line.account, line.partyName, line.includes])).toEqual([
       ['641', null, ['4382']],
       ['421', null, undefined],
     ]);
+    // The disclosed lines and effect omit personnel ids, so neither map can reveal them.
+    expect(run.positions).toEqual({});
+    const proposed = await s.invoke<ProposalRead>(s.viewer, 'proposals.get', { id: payroll.id });
+    expect(proposed.effect?.openItems).toEqual([]);
+    expect(proposed.effect?.positions).toEqual({});
+    expect((await s.refused(s.invoke(s.viewer, 'openItems.get', { id })))?.code).toBe('NOT_FOUND');
+
+    const grant = await s.invoke<{ token: string }>(s.reviewer, 'agents.issue', {
+      name: 'Position reader',
+      scopes: ['ledger.entry', 'proposals.get', 'proposals.list'],
+      expiresAt: s.expiresIn(7),
+    });
+    const agent = await s.engine.agents.authenticate(grant.token, s.company.id);
+    const agentEntry = await s.invoke<Shown>(agent, 'ledger.entry', { entryId: payroll.entry!.id });
+    expect(agentEntry.positions).toEqual({});
+    const agentProposal = await s.invoke<ProposalRead>(agent, 'proposals.get', { id: payroll.id });
+    expect(agentProposal.effect?.positions).toEqual({});
+    const listed = await s.list<ProposalRead>(agent, 'proposals.list');
+    expect(listed.find((proposal) => proposal.id === payroll.id)?.effect?.positions).toEqual({});
   });
 
   test('the files a posted input names at any depth', async () => {
