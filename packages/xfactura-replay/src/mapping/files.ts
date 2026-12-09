@@ -63,19 +63,19 @@ export async function readMappingFile(
   }
 }
 
-export async function writeMappingFile(
+export async function writePrivateJsonFile(
   path: string,
-  mapping: Mapping,
+  value: unknown,
   repository?: string,
 ): Promise<void> {
   const target = await privateMappingPath(path, repository);
-  const content = `${JSON.stringify(mappingSchema.parse(mapping), null, 2)}\n`;
+  const content = `${JSON.stringify(value, null, 2)}\n`;
   try {
     if ((await readFile(target, 'utf8')) === content) return;
   } catch (error: unknown) {
     if (!absent(error)) throw new MappingError('MAPPING_OUTPUT_READ');
   }
-  const temporary = join(dirname(target), `.mapping-${randomUUID()}.tmp`);
+  const temporary = join(dirname(target), `.private-${randomUUID()}.tmp`);
   try {
     await writeFile(temporary, content, { flag: 'wx', mode: 0o600 });
     // Atomic replacement also avoids modifying any pre-existing hardlink outside .private.
@@ -86,4 +86,12 @@ export async function writeMappingFile(
   } finally {
     await rm(temporary, { force: true });
   }
+}
+
+export async function writeMappingFile(
+  path: string,
+  mapping: Mapping,
+  repository?: string,
+): Promise<void> {
+  await writePrivateJsonFile(path, mappingSchema.parse(mapping), repository);
 }
