@@ -188,6 +188,122 @@ describe('official EN 16931 validation', () => {
   );
 
   official(
+    "the invoicer's sale, storno, advance and private-buyer shapes pass through fromInvoicer",
+    async () => {
+      const company = {
+        name: 'Exemplu Servicii SRL',
+        vatNumber: 'RO18547290',
+        vatPayer: true,
+        address: 'Str. Lungă 10',
+        city: 'Galați',
+        county: 'Galați',
+        country: 'România',
+        IBAN: 'RO49AAAA1B31007593840000',
+      };
+      const client = {
+        ...company,
+        name: 'Client Test SRL',
+        vatNumber: 'RO14399840',
+        city: 'Sector 3',
+        county: 'București',
+        IBAN: undefined,
+      };
+      const line = (name: string, quantity: number, price: number) => ({
+        name,
+        price,
+        quantity,
+        vatRate: 21,
+        vatIncluded: false,
+      });
+      const sale: InvoicerInvoice = {
+        id: 'sale',
+        seller: company,
+        buyer: client,
+        metadata: {
+          number: 'XF-10',
+          currency: 'RON',
+          issueDate: Date.parse('2026-10-01T09:00:00Z'),
+          dueDate: Date.parse('2026-10-31T09:00:00Z'),
+        },
+        products: [
+          line('Servicii', 3, 0.1),
+          {
+            ...line('Licență', 2, 150),
+            allowance: { amount: 25.5, reason: 'Discount', fixedAmount: true },
+          },
+          {
+            ...line('Mentenanță', 1, 99.99),
+            allowance: { amount: 10, reason: 'Fidelitate', fixedAmount: false },
+          },
+        ],
+      };
+      // The storno the invoicer opens from the sale: every quantity and fixed allowance negated.
+      const storno: InvoicerInvoice = {
+        ...sale,
+        id: 'storno',
+        metadata: {
+          ...sale.metadata,
+          number: 'XF-11',
+          issueDate: Date.parse('2026-11-02T09:00:00Z'),
+          dueDate: Date.parse('2026-11-02T09:00:00Z'),
+          correctedInvoices: [{ number: 'XF-10', issueDate: sale.metadata.issueDate }],
+        },
+        products: sale.products.map((item) => ({
+          ...item,
+          quantity: -item.quantity,
+          allowance: item.allowance?.fixedAmount
+            ? { ...item.allowance, amount: -item.allowance.amount }
+            : item.allowance,
+        })),
+      };
+      const advance: InvoicerInvoice = {
+        ...sale,
+        id: 'advance',
+        metadata: { ...sale.metadata, number: 'XF-12' },
+        products: [
+          {
+            ...line('Proiect', 1, 1000),
+            allowance: { amount: 300, reason: 'Avans încasat', fixedAmount: true },
+          },
+        ],
+      };
+      const advanceLine: InvoicerInvoice = {
+        ...advance,
+        id: 'advance-line',
+        metadata: { ...sale.metadata, number: 'XF-13' },
+        products: [line('Proiect', 1, 1000), line('Avans încasat', -1, 300)],
+      };
+      // The repository's synthetic CNP, typed with RO and the VAT-payer toggle on.
+      const person: InvoicerInvoice = {
+        ...sale,
+        id: 'person',
+        metadata: { ...sale.metadata, number: 'XF-14' },
+        buyer: { ...client, name: 'Ion Exemplu', vatNumber: 'RO1800101400016', vatPayer: true },
+      };
+      // A person who gives no tax code: the register's thirteen-zero code, toggle on.
+      const unidentified: InvoicerInvoice = {
+        ...sale,
+        id: 'unidentified',
+        metadata: { ...sale.metadata, number: 'XF-15' },
+        buyer: { ...client, name: 'Client fără cod', vatNumber: 'RO0000000000000', vatPayer: true },
+      };
+      const documents = Object.fromEntries(
+        [sale, storno, advance, advanceLine, person, unidentified].map((source) => [
+          `invoicer-${source.id}`,
+          writeInvoice(calculateInvoice(fromInvoicer(source).draft)),
+        ]),
+      );
+      expect(documents['invoicer-storno']).toContain('<cac:BillingReference>');
+      expect(documents['invoicer-person']).not.toContain('RO1800101400016');
+      expect(documents['invoicer-unidentified']).not.toContain('RO0000000000000');
+      const findings = await validate(documents);
+      expect(Object.keys(findings).sort()).toEqual(Object.keys(documents).sort());
+      expect(Object.entries(findings).filter(([, rules]) => rules.length)).toEqual([]);
+    },
+    120_000,
+  );
+
+  official(
     'mutations of a valid invoice are rejected',
     async () => {
       const xml = writeInvoice(calculateInvoice(base));

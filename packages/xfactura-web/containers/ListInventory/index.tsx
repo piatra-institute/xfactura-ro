@@ -7,6 +7,10 @@ import {
 import SearchableList from '@/components/SearchableList';
 import TooltipQuestion from '@/components/TooltipQuestion';
 
+import {
+    standardVatRate,
+} from '@/logic/financial';
+
 import useStore, {
     useVolatileStore,
 } from '@/store';
@@ -42,10 +46,12 @@ export default function InventoryList({
                 setMenuView('edit-inventory');
             }}
             addNewItem={() => {
+                // The standard rate in force today, or none to type.
                 const newInventory = {
                     ...emptyInventory,
                     id: uuid(),
                     name: 'stoc nou',
+                    vatRate: standardVatRate(Date.now()) ?? NaN,
                 };
 
                 addInventory(newInventory);

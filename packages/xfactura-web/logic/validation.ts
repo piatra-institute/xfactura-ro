@@ -1,11 +1,16 @@
 import {
     Company,
+    CorrectedInvoice,
     InvoiceLine,
     Metadata,
 
     countyMap,
     countryMap,
 } from '../data';
+
+import {
+    dateFieldText,
+} from './dates';
 
 
 
@@ -107,31 +112,106 @@ export const checkValidParty = (party: Company) => {
 }
 
 
+/** A storno line has a negative quantity; a rate the register did not give must be typed.
+ * Older records hold some quantities as text. */
 export const checkValidLine = (line: InvoiceLine) => {
+    const quantity = Number(line.quantity);
     const validName = line.name.length > 0;
-    const validQuantity = line.quantity > 0;
+    const validQuantity = Number.isFinite(quantity) && quantity !== 0;
     const validPrice = line.price > 0;
+    const validRate = Number.isFinite(line.vatRate) && line.vatRate >= 0;
 
     return (
         validName &&
         validQuantity &&
-        validPrice
+        validPrice &&
+        validRate
     );
 }
 
 
+/** The number and the currency are typed; the dates are checked when the PDF or the e-Factura is
+ * asked for (`checkInvoiceDates`), so that a stored date that is no date is said at its field
+ * rather than leaving the buttons disabled. */
 export const checkValidMetadata = (metadata: Metadata) => {
     const validNumber = metadata.number.length > 0;
     const validCurrency = metadata.currency.length > 0;
-    const validIssueDate = metadata.issueDate > 0;
-    const validDueDate = metadata.dueDate > 0;
 
     return (
         validNumber &&
-        validCurrency &&
-        validIssueDate &&
-        validDueDate
+        validCurrency
     );
+}
+
+
+/**
+ * The corrected invoices a stored record names, as the editor, the PDF and the e-Factura read
+ * them: the entries that are objects with a text number. A stored record may hold anything here
+ * (no list, `null` entries), which names no invoice.
+ */
+export const correctedInvoiceList = (
+    metadata: Metadata,
+): CorrectedInvoice[] => {
+    const list: unknown = metadata.correctedInvoices;
+    if (!Array.isArray(list)) {
+        return [];
+    }
+
+    return list.filter((item): item is CorrectedInvoice => (
+        typeof item === 'object'
+        && item !== null
+        && typeof (item as { number?: unknown }).number === 'string'
+    ));
+}
+
+
+/** Why a date of the invoice cannot be written, and the field it belongs to: the issue or the due
+ * date, or the date of the corrected invoice at `index` in `correctedInvoiceList`. */
+export type DateRefusal =
+    | { field: 'issueDate' | 'dueDate'; message: string }
+    | { field: 'correctedInvoices'; index: number; message: string };
+
+
+/**
+ * The first date the PDF and the e-Factura cannot write, as a calendar date in Romania: the issue
+ * date, the due date, then the date of each corrected invoice that has one (a positive invoice's
+ * reference may have none). A stored record may hold any value, which the list still shows as
+ * empty; the PDF would print it empty and the e-Factura refuses it.
+ */
+export const checkInvoiceDates = (
+    metadata: Metadata,
+): DateRefusal | undefined => {
+    if (!dateFieldText(metadata.issueDate)) {
+        return {
+            field: 'issueDate',
+            message: 'Data emiterii nu este validă: alegeți-o din calendar.',
+        };
+    }
+
+    if (!dateFieldText(metadata.dueDate)) {
+        return {
+            field: 'dueDate',
+            message: 'Data scadenței nu este validă: alegeți-o din calendar.',
+        };
+    }
+
+    for (const [index, corrected] of correctedInvoiceList(metadata).entries()) {
+        if (corrected.issueDate === undefined || corrected.issueDate === null) {
+            continue;
+        }
+
+        if (!dateFieldText(corrected.issueDate)) {
+            const name = corrected.number.trim() || String(index + 1);
+
+            return {
+                field: 'correctedInvoices',
+                index,
+                message: `Data facturii corectate ${name} nu este validă: completați-o din nou.`,
+            };
+        }
+    }
+
+    return;
 }
 
 

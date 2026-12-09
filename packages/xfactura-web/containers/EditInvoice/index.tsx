@@ -24,6 +24,10 @@ import {
     generateEinvoice,
 } from '@/logic/einvoice';
 
+import {
+    useStorno,
+} from '@/logic/storno';
+
 
 
 export default function EditInvoice({
@@ -51,6 +55,8 @@ export default function EditInvoice({
     ] = useState<Invoice | null>(
         invoices[editID] || null,
     );
+
+    const storno = useStorno();
 
 
     if (!invoiceItem) {
@@ -133,6 +139,11 @@ export default function EditInvoice({
                         addInvoice(invoiceItem);
                         setMenuView('invoices');
                     }}
+                />
+
+                <PureButton
+                    text="stornează"
+                    atClick={() => storno(invoiceItem)}
                 />
 
                 <div

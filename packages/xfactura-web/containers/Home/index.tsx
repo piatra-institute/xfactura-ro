@@ -12,6 +12,10 @@ import {
     ExtractedResponse,
 } from '@/data';
 
+import {
+    standardVatRate,
+} from '@/logic/financial';
+
 import Menu from '@/components/Menu';
 import Spinner from '@/components/Spinner';
 
@@ -187,10 +191,12 @@ export default function Home({
                 address: verifyInputUserAddress(addressBuyer) || newInvoice.buyer.address,
             });
 
+            const extractedIssueDate = verifyInputUserDate(issueDate) || newInvoice.metadata.issueDate;
             setNewInvoiceMetadata({
+                ...newInvoice.metadata,
                 number: verifyInputUserInvoiceNumber(invoiceNumber) || newInvoice.metadata.number,
                 currency: verifyInputUserCurrency(currency) || newInvoice.metadata.currency,
-                issueDate: verifyInputUserDate(issueDate) || newInvoice.metadata.issueDate,
+                issueDate: extractedIssueDate,
                 dueDate: verifyInputUserDate(dueDate) || newInvoice.metadata.dueDate,
             });
 
@@ -202,7 +208,7 @@ export default function Home({
                         name: product.description || '',
                         quantity: product.quantity || 1,
                         price: product.price || 0,
-                        vatRate: product.vat ?? 19,
+                        vatRate: product.vat ?? standardVatRate(extractedIssueDate) ?? NaN,
                     })),
                 ].filter(line => line.name !== '');
 

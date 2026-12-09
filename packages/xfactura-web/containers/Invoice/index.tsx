@@ -9,7 +9,6 @@ import { v4 as uuid } from 'uuid';
 
 import {
     company,
-    emptyInvoiceLine,
     emptyMetadata,
     Metadata as IMetadata,
 } from '@/data';
@@ -20,6 +19,10 @@ import InvoiceItem from '@/components/InvoiceItem';
 import {
     generateEinvoice,
 } from '@/logic/einvoice';
+
+import {
+    newInvoiceLine,
+} from '@/logic/financial';
 
 import {
     seriesParser,
@@ -61,7 +64,7 @@ export default function Invoice() {
     // #region handlers
     const updateMetadata = (
         type: keyof IMetadata,
-        value: string | number,
+        value: IMetadata[keyof IMetadata],
     ) => {
         setNewInvoiceMetadata({
             ...newInvoice.metadata,
@@ -111,20 +114,20 @@ export default function Invoice() {
         });
 
         const seriesData = seriesParser(lastInvoiceSeries);
-        if (seriesData) {
-            setNewInvoiceMetadata({
+        const metadata: IMetadata = seriesData
+            ? {
                 ...newInvoice.metadata,
                 number: seriesData.nextSeries,
-            });
-        } else {
-            setNewInvoiceMetadata({
+                correctedInvoices: undefined,
+            }
+            : {
                 ...emptyMetadata,
-            });
-        }
+            };
+        setNewInvoiceMetadata(metadata);
 
-        setNewInvoiceLines([{
-            ...emptyInvoiceLine,
-        }]);
+        setNewInvoiceLines([
+            newInvoiceLine(metadata.issueDate),
+        ]);
     }
     // #endregion handlers
 

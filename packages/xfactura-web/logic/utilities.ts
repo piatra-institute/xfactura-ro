@@ -49,25 +49,17 @@ export const getDateFormat = (
 }
 
 
-export function toFixed(
-    num: number,
-    fixed: number = 2,
-) {
-    var re = new RegExp('^-?\\d+(?:\.\\d{0,' + (fixed || -1) + '})?');
-    return num.toString().match(re)![0].replace('.', ',');
-}
-
-
+/** A negative amount keeps its minus sign, as a storno writes it. Decimal text from core is
+ * formatted as written, without passing through floating point. */
 export const formatNumber = (
-    value: number,
+    value: number | Intl.StringNumericLiteral,
     currency = 'RON',
 ) => {
-    if (isNaN(value)) {
+    if (typeof value === 'number' && isNaN(value)) {
         return '';
     }
 
     const properties: Intl.NumberFormatOptions = {
-        currencySign: 'accounting',
         style: 'currency',
         maximumFractionDigits: 2,
         minimumFractionDigits: 2,
@@ -93,10 +85,28 @@ export const formatNumber = (
 }
 
 
-export const financial = (
-    num: number,
+/** An amount computed by core, formatted; „–” while it cannot be computed. */
+export const formatAmount = (
+    value: string | undefined,
+    currency = 'RON',
 ) => {
-    return Math.round(num * 100) / 100;
+    if (value === undefined) {
+        return '–';
+    }
+
+    return formatNumber(value as Intl.StringNumericLiteral, currency);
+}
+
+
+/** What a number field shows for a stored value: nothing while it is not a number. */
+export const numberText = (
+    value: number | string | null | undefined,
+) => {
+    if (typeof value === 'number') {
+        return Number.isFinite(value) ? String(value) : '';
+    }
+
+    return typeof value === 'string' ? value : '';
 }
 
 

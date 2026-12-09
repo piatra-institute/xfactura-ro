@@ -1,16 +1,25 @@
 import SearchableList from '@/components/SearchableList';
 import TooltipQuestion from '@/components/TooltipQuestion';
+import LinkButton from '@/components/LinkButton';
 
 import useStore, {
     useVolatileStore,
 } from '@/store';
 
 import {
+    romanianDate,
+} from '@/logic/dates';
+
+import {
     invoiceTotal,
 } from '@/logic/einvoice';
 
 import {
-    formatNumber,
+    useStorno,
+} from '@/logic/storno';
+
+import {
+    formatAmount,
 } from '@/logic/utilities';
 
 
@@ -29,6 +38,8 @@ export default function InvoicesList({
         setEditID,
     } = useVolatileStore();
 
+    const storno = useStorno();
+
     return (
         <SearchableList
             name="facturi"
@@ -43,7 +54,7 @@ export default function InvoicesList({
                 return (
                     <>
                         <div>
-                            {new Date(invoice.metadata.dueDate).toLocaleDateString()} · {invoice.metadata.number}
+                            {romanianDate(invoice.metadata.dueDate)} · {invoice.metadata.number}
                         </div>
 
                         <TooltipQuestion
@@ -68,7 +79,7 @@ export default function InvoicesList({
                                     <div
                                         className="mt-2"
                                     >
-                                        total {formatNumber(
+                                        total {formatAmount(
                                             invoiceTotal(invoice),
                                             invoice.metadata.currency,
                                         )}
@@ -79,6 +90,12 @@ export default function InvoicesList({
                     </>
                 );
             }}
+            itemAction={(invoice) => (
+                <LinkButton
+                    text="stornează"
+                    onClick={() => storno(invoice)}
+                />
+            )}
             checkItemFilter={(invoice, search) => {
                 return (
                     invoice.buyer.name.toLowerCase().includes(search.toLowerCase()) ||

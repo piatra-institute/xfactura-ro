@@ -15,13 +15,8 @@ import {
 } from '@/data';
 
 import {
-    computeAllowance,
-} from '@/logic/financial';
-
-import {
-    toFixed,
-    financial,
-    formatNumber,
+    formatAmount,
+    numberText,
 } from '@/logic/utilities';
 
 import fuzzySearch, {
@@ -39,6 +34,7 @@ import useStore from '@/store';
 export default function Line({
     data,
     index,
+    total,
     currency,
     updateLine,
     updateLineItem,
@@ -46,6 +42,8 @@ export default function Line({
 }: {
     data: InvoiceLine;
     index: number;
+    /** The line's amount with its VAT, computed by core; undefined while the line is incomplete. */
+    total: string | undefined;
     currency: string;
     updateLine: (index: number, lineData: InvoiceLine) => void;
     updateLineItem: (index: number, type: string, value: string | boolean | any) => void;
@@ -61,46 +59,6 @@ export default function Line({
         setMultipleChoicesName,
     ] = useState<MultipleChoice[]>([]);
     // #endregion state
-
-
-    // #region handlers
-    const computeTotal = () => {
-        const {
-            price,
-            quantity,
-            vatRate,
-            vatIncluded,
-        } = data;
-
-        if (
-            !price
-            || !quantity
-            || !vatRate
-        ) {
-            return '0';
-        }
-
-        const allowance = computeAllowance(data);
-        // const priceInUnits = price * 100;
-        // const valueInUnits = priceInUnits * quantity;
-        const value = financial(price * quantity - allowance);
-
-        if (vatIncluded) {
-            return toFixed(value);
-        }
-
-        // const vatInUnits = valueInUnits * vatRate / 100;
-        // const totalInUnits = valueInUnits + vatInUnits;
-        // const total = totalInUnits / 100;
-        const vat = financial(value * vatRate / 100);
-        const total = financial(value + vat);
-
-        return formatNumber(
-            total,
-            currency,
-        );
-    }
-    // #endregion handlers
 
 
     // #region effects
@@ -201,12 +159,11 @@ export default function Line({
 
             <Input
                 text="cantitate"
-                value={data.quantity + ''}
+                value={numberText(data.quantity)}
                 setValue={(value) => updateLineItem(index, 'quantity', value)}
                 width={70}
                 type="number"
                 inputProps={{
-                    min: 0,
                     inputMode: 'decimal',
                 }}
                 asGrid={true}
@@ -214,7 +171,7 @@ export default function Line({
 
             <Input
                 text={data.vatIncluded ? 'preț cu TVA' : 'preț'}
-                value={data.price + ''}
+                value={numberText(data.price)}
                 setValue={(value) => updateLineItem(index, 'price', value)}
                 width={95}
                 type="number"
@@ -227,7 +184,7 @@ export default function Line({
 
             <Input
                 text="TVA %"
-                value={data.vatRate + ''}
+                value={numberText(data.vatRate)}
                 setValue={(value) => updateLineItem(index, 'vatRate', value)}
                 width={65}
                 type="number"
@@ -240,8 +197,8 @@ export default function Line({
 
             <Input
                 text="total"
-                value={computeTotal()}
-                forcedValue={computeTotal()}
+                value={formatAmount(total, currency)}
+                forcedValue={formatAmount(total, currency)}
                 setValue={(_value) => {}}
                 width={140}
                 disabled={true}
@@ -275,15 +232,14 @@ export default function Line({
 
                 <Input
                     text="valoare"
-                    value={data.allowance.amount + ''}
+                    value={numberText(data.allowance.amount)}
                     setValue={(value) => updateLineItem(index, 'allowance', {
                         ...data.allowance,
-                        amount: parseFloat(value),
+                        amount: parseFloat(value.replace(',', '.')),
                     })}
                     width={150}
                     type="number"
                     inputProps={{
-                        min: 0,
                         inputMode: 'decimal',
                     }}
                 />

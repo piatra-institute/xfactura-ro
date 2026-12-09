@@ -28,7 +28,8 @@ export const invoicerImportInput = z.object({ evidenceId: z.uuid() }).strict();
  * - `imported`: a sales document now exists, known only from the export (no SPV confirmation);
  * - `duplicate`: the same content as an imported record with the same number;
  * - `conflict`: records share a number but differ, so none of them is imported;
- * - `invalid`: the record cannot be an e-Factura (the code says why);
+ * - `invalid`: the record cannot be an e-Factura, or its buyer cannot be a partner of the books
+ *   (the code says why);
  * - `not_seller`: the company is not the seller;
  * - `existing`: an earlier import already holds this record.
  */
@@ -56,7 +57,9 @@ export const invoicerImportView = z.object({
   ),
 });
 
-type Converted = {
+/** An exported record as converted: its draft and body when it can be a sales document, the
+ * codes of the conversion's notes, and the refusal's code when it cannot. */
+export type Converted = {
   id: string;
   number: string;
   date: string;
@@ -66,17 +69,43 @@ type Converted = {
   code?: string;
 };
 
-function convert(record: unknown): Converted {
-  const loose = record as { id?: unknown; metadata?: { number?: unknown } };
-  const fallback = {
-    id: String(loose?.id ?? ''),
-    number: String(loose?.metadata?.number ?? ''),
-    date: '',
-    notes: [],
-  };
+/** A value the export may hold, as text only when it is a string or a finite number. */
+const plainText = (value: unknown) =>
+  typeof value === 'string'
+    ? value
+    : typeof value === 'number' && Number.isFinite(value)
+      ? String(value)
+      : '';
+
+/** A record's own outcome, whatever it holds: anything that can throw is read inside the
+ * boundary, what names a refused record is only a string or a number it holds, and its code is
+ * a refusal's (`DomainError`) or `INVALID_RECORD`, never read from whatever else was thrown. */
+export function convert(record: unknown): Converted {
+  let fallback: Converted = { id: '', number: '', date: '', notes: [] };
   try {
+    const loose = (typeof record === 'object' && record !== null ? record : {}) as {
+      id?: unknown;
+      metadata?: unknown;
+    };
+    const metadata = (
+      typeof loose.metadata === 'object' && loose.metadata !== null ? loose.metadata : {}
+    ) as { number?: unknown };
+    fallback = { ...fallback, id: plainText(loose.id), number: plainText(metadata.number) };
     const parsed = invoicerInvoiceSchema.parse(record);
     const { draft, notes } = fromInvoicer(parsed);
+    const codes = notes.map((note) => note.code);
+    // Thirteen digits are an individual's code, a CUI has at most ten: a Romanian buyer known by
+    // them is a person with that CNP or, as the conversion read the issue date's rule, one who
+    // gave no code. Any other such code names no partner the books can record (the database
+    // refuses it, `inv:party_cnp`), so the record is refused on its own.
+    const code = buyerCode(draft);
+    if (
+      draft.buyer.address.country === 'RO' &&
+      /^\d{13}$/.test(code) &&
+      !isValidCnp(code) &&
+      !codes.includes('UNIDENTIFIED_PERSON')
+    )
+      return { ...fallback, notes: codes, code: 'BUYER_INVALID_CNP' };
     const body = parseInvoiceXml(new TextEncoder().encode(writeInvoice(calculateInvoice(draft))));
     return {
       id: parsed.id,
@@ -84,24 +113,58 @@ function convert(record: unknown): Converted {
       date: String(draft.issueDate),
       draft,
       body,
-      notes: notes.map((note) => note.code),
+      notes: codes,
     };
   } catch (error) {
-    return { ...fallback, code: (error as { code?: string }).code ?? 'INVALID_RECORD' };
+    let code = 'INVALID_RECORD';
+    try {
+      // What was thrown may be anything, even an object that throws when it is inspected.
+      if (error instanceof DomainError) code = error.code;
+    } catch {
+      code = 'INVALID_RECORD';
+    }
+    return { ...fallback, code };
   }
 }
 
-/** The partner for a buyer: an individual is known by the keyed hash of the CNP, never the CNP,
- * the same identity an employee who is this person has. */
+/** The buyer's code as a partner is known by it, without the RO prefix. */
+const buyerCode = (draft: InvoiceDraft) =>
+  (draft.buyer.vatId ?? draft.buyer.legalId ?? '').replace(/^RO/i, '');
+
+/**
+ * The partner for a buyer: an individual is known by the keyed hash of the CNP, never the CNP,
+ * the same identity an employee who is this person has. An individual who gave no code (the
+ * conversion's `UNIDENTIFIED_PERSON`) is the partner the books invoice such a buyer as: an
+ * individual without an identifier (`parties.create` without a code, `sales.issue` with
+ * `b2c.identification: 'none'`). Nothing tells two of them apart, so each record has its own. Its
+ * details are its name and address, without the thirteen-zero code or any identifier: the address
+ * is what identifies a partner without a code in the D394. They are personal data, which
+ * `parties.get` gives only to callers who may read it, and the export is `personal` evidence
+ * (`evidenceClasses`).
+ */
 async function buyerParty(
   tx: Transaction,
   actor: Actor,
-  draft: InvoiceDraft,
+  item: Converted,
   ids: Ids,
   identities: PartyIdentities,
 ) {
-  const buyer = draft.buyer;
-  const code = (buyer.vatId ?? buyer.legalId ?? '').replace(/^RO/i, '');
+  const buyer = item.draft!.buyer;
+  if (item.notes.includes('UNIDENTIFIED_PERSON')) {
+    const id = ids();
+    await tx.insert(parties).values({
+      id,
+      companyId: actor.companyId,
+      kind: 'ro_individual',
+      country: buyer.address.country,
+      taxId: null,
+      name: buyer.name,
+      createdBy: actor.actorId,
+    });
+    await appendDetails(tx, actor, id, { name: buyer.name, address: buyer.address });
+    return id;
+  }
+  const code = buyerCode(item.draft!);
   const individual = buyer.address.country === 'RO' && isValidCnp(code);
   const taxId = individual ? identities.ofCnp(actor.companyId, code) : code;
   const [existing] = await tx
@@ -129,9 +192,35 @@ async function buyerParty(
       name: buyer.name,
       createdBy: actor.actorId,
     });
-  // Details carry the identifier; for individuals that is personal data, so none are kept.
+  // A CNP buyer's details would carry the CNP, so none are kept; the CNP is recorded sealed
+  // (`parties.recordCnp`). The details of a buyer who gave no code (above) hold no identifier and
+  // are kept: like any individual's, they are personal data, read only by callers who may read
+  // it (`parties.get`).
   if (!individual) await appendDetails(tx, actor, id, buyer);
   return id;
+}
+
+/**
+ * Whether the document an earlier import stored holds this record. A person buyer's CNP, or the
+ * thirteen-zero code of a person who gave none, is written as the buyer's legal identifier
+ * (BT-47); documents imported from an older conversion hold the same code as the VAT identifier,
+ * `RO` and the code, when it was typed with the prefix or the VAT-payer toggle was on. That one
+ * representation is the only difference allowed; every other field compares exactly.
+ */
+export function sameRecord(stored: string, item: Converted): boolean {
+  const body = item.body!;
+  if (stored === canonical(body)) return true;
+  const { customer } = body;
+  const buyer = item.draft!.buyer;
+  const person =
+    customer.country === 'RO' &&
+    !buyer.vatId &&
+    buyer.legalId === customer.taxId &&
+    (isValidCnp(customer.taxId) || item.notes.includes('UNIDENTIFIED_PERSON'));
+  return (
+    person &&
+    stored === canonical({ ...body, customer: { ...customer, taxId: `RO${customer.taxId}` } })
+  );
 }
 
 /**
@@ -217,7 +306,7 @@ export class InvoicerImport {
           .where(and(eq(documents.companyId, actor.companyId), eq(documents.sourceKey, sourceKey)));
         if (existing) {
           outcomes.push(
-            existing.body === content
+            sameRecord(existing.body, item)
               ? { ...base, state: 'existing', documentId: existing.id }
               : { ...base, state: 'conflict', code: 'DOCUMENT_CONFLICT', documentId: existing.id },
           );
@@ -236,7 +325,7 @@ export class InvoicerImport {
           evidenceId: source.id,
           origin: 'invoicer-export',
           docDate: item.date,
-          partyId: await buyerParty(tx, actor, item.draft, this.commands.ids, this.identities),
+          partyId: await buyerParty(tx, actor, item, this.commands.ids, this.identities),
           currency: item.body.currency,
           number: item.number,
           identityKey,

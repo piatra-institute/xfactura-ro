@@ -7,10 +7,19 @@ export type InvoiceLineAllowance = {
 export type InvoiceLine = {
     name: string;
     price: number;
+    /** NaN until typed when the register has no standard rate for the issue date. */
     vatRate: number;
     vatIncluded: boolean;
+    /** Negative on a storno. */
     quantity: number;
     allowance?: InvoiceLineAllowance;
+}
+
+
+/** An invoice this one corrects or cancels; the issue instant as the invoicer stores dates. */
+export interface CorrectedInvoice {
+    number: string;
+    issueDate?: number;
 }
 
 
@@ -19,6 +28,8 @@ export interface Metadata {
     currency: string;
     issueDate: number;
     dueDate: number;
+    /** Older stored invoices have none. */
+    correctedInvoices?: CorrectedInvoice[];
 }
 
 

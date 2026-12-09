@@ -30,6 +30,7 @@ export default function SearchableList<T extends object>({
     getItemID,
     getItemName,
     checkItemFilter,
+    itemAction,
     back,
     addNewItem,
     addNewItemText,
@@ -41,6 +42,8 @@ export default function SearchableList<T extends object>({
     getItemID: (item: T) => string;
     getItemName: (item: T) => string | React.ReactNode;
     checkItemFilter: (item: T, search: string) => boolean;
+    /** A further action on an item, shown before its edit button. */
+    itemAction?: (item: T) => React.ReactNode;
     back: () => void;
     addNewItem?: () => void;
     addNewItemText?: string;
@@ -119,12 +122,15 @@ export default function SearchableList<T extends object>({
                                         {getItemName(item)}
                                     </div>
 
+                                    {itemAction?.(item)}
+
                                     <button
                                         className={styleTrim(`
                                             cursor-pointer select-none
                                             ${focusStyle}
                                             p-1.5
                                         `)}
+                                        aria-label="editare"
                                         onClick={() => {
                                             editItem(item);
                                         }}

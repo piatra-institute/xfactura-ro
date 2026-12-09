@@ -9,6 +9,10 @@ import {
 } from 'use-debounce';
 
 import {
+    personBuyer,
+} from 'xfactura-core/einvoice';
+
+import {
     Company,
     companyText,
     companyFields,
@@ -60,6 +64,7 @@ export default function Party({
     setParty,
     styleless,
     editing,
+    issueDate,
 }: {
     kind: 'seller' | 'buyer';
     title: string;
@@ -67,6 +72,9 @@ export default function Party({
     setParty: (company: Company) => void;
     styleless?: boolean;
     editing?: boolean;
+    /** The invoice's issue date, which selects the register's code for a person who gave no CNP;
+     * today outside an invoice. */
+    issueDate?: number;
 }) {
     // #region references
     const titleRef = useRef<HTMLDivElement | null>(null);
@@ -114,6 +122,24 @@ export default function Party({
 
 
     // #region handlers
+    /** A buyer whose code is a CNP, or the code of a person who gave none, as the e-Factura
+     * writes it. */
+    const personKind = (
+        vatNumber: string,
+    ) => {
+        return kind === 'buyer'
+            ? personBuyer({ vatNumber, country: data.country }, issueDate ?? Date.now())
+            : undefined;
+    }
+
+    /** A person's code is not looked up as a company's: the lookup would send it off the device
+     * and store it back with a VAT prefix. */
+    const isPerson = (
+        vatNumber: string,
+    ) => {
+        return personKind(vatNumber) !== undefined;
+    }
+
     const checkLocalCompany = (
         value: string,
     ) => {
@@ -139,6 +165,11 @@ export default function Party({
         try {
             const now = Date.now();
             if (now - mountedTime.current < 3000) {
+                return;
+            }
+
+            if (isPerson(value)) {
+                setLoadingVatNumber(false);
                 return;
             }
 
@@ -200,7 +231,7 @@ export default function Party({
                     vatNumber: value,
                 });
 
-                setLoadingVatNumber(true);
+                setLoadingVatNumber(!isPerson(value));
                 const local = checkLocalCompany(value);
                 if (!local) {
                     checkVatNumber(value);
@@ -459,6 +490,16 @@ export default function Party({
                         placeholder: data.vatPayer ? companyPlaceholder.vatNumber : companyPlaceholder.vatNumberNonPayer,
                     }}
                 />
+
+                {(personKind(data.vatNumber) === 'cnp' || personKind(data.vatNumber) === 'unidentified') && (
+                    <div
+                        className="select-none text-sm text-gray-400 text-right -mt-1 mb-2"
+                    >
+                        {personKind(data.vatNumber) === 'cnp'
+                            ? 'CNP · cumpărător persoană fizică'
+                            : 'CNP necomunicat · cumpărător persoană fizică'}
+                    </div>
+                )}
 
                 <Input
                     text={companyText.name}

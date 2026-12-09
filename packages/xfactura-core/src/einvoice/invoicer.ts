@@ -2,6 +2,8 @@ import { z } from 'zod';
 import { DomainError } from '../errors';
 import { divRound, formatScaled, parseScaled } from '../money/decimal';
 import { isValidCnp, isValidCui } from '../ro/identifiers';
+import { retailDefinitions, retailVersions, type B2cRule } from '../ro/retail/parameters';
+import { resolveParameter, type ParameterDefinition } from '../rules';
 import { bucharestDate, utcDate } from '../time';
 import { bucharestSector, countryCode, countyCode, euVatPrefixes } from '../ro/geo';
 import { calculateAmounts } from './calculate';
@@ -9,7 +11,7 @@ import { canonicalDecimal, type InvoiceDraft, type LineDraft, type Party } from 
 
 /**
  * Documents as the browser invoicer stores and exports them (`xfactura-web/data/interfaces.ts`).
- * Older records omit `vatPayer` and hold some amounts as strings.
+ * Older records omit `vatPayer` and `correctedInvoices` and hold some amounts as strings.
  */
 const numberLike = z.union([z.number(), z.string()]);
 export const invoicerCompanySchema = z.object({
@@ -31,6 +33,16 @@ export const invoicerInvoiceSchema = z.object({
     currency: z.string(),
     issueDate: z.number(),
     dueDate: z.number(),
+    /** The invoices this one corrects or cancels (BG-3): number and, when known, the issue
+     * instant the invoicer stored for it. */
+    correctedInvoices: z
+      .array(
+        z.object({
+          number: z.union([z.string(), z.number()]).transform(String),
+          issueDate: z.number().nullish(),
+        }),
+      )
+      .optional(),
   }),
   products: z.array(
     z.object({
@@ -56,6 +68,7 @@ export type ConversionNote = {
     | 'VAT_PREFIX_ADDED'
     | 'CUI_CHECKSUM'
     | 'PERSONAL_ID'
+    | 'UNIDENTIFIED_PERSON'
     | 'GROSS_PRICE'
     | 'PAYMENT_ACCOUNT'
     | 'BUYER_VAT_ID_OMITTED';
@@ -68,7 +81,8 @@ export const DERIVED_PRICE_SCALE = 4;
 
 /**
  * Converts an invoicer document into an e-Factura draft. Unknown counties, countries or
- * Bucharest sectors are errors, never defaults. Notes record each interpretation.
+ * Bucharest sectors are errors, never defaults, and so is a negative total that names no
+ * corrected invoice. Notes record each interpretation.
  */
 export function fromInvoicer(input: InvoicerInvoice): {
   draft: InvoiceDraft;
@@ -88,7 +102,15 @@ export function fromInvoicer(input: InvoicerInvoice): {
   };
   const seller = party(source.seller, 'vânzător', notes);
   const sellerPays = seller.vatId !== undefined;
-  const buyer = party(source.buyer, 'cumpărător', notes);
+  const person = personBuyer(source.buyer, source.metadata.issueDate);
+  if (person === 'rule_gap') {
+    const [year, month, day] = bucharestDate(source.metadata.issueDate).split('-');
+    throw new DomainError(
+      'INVOICER_B2C_RULE',
+      `Codul cumpărătorului nu este un CNP valid: verificați-l. Dacă cumpărătorul nu și-a comunicat CNP-ul, factura electronică din ${day}.${month}.${year} nu poate fi generată deocamdată.`,
+    );
+  }
+  const buyer = party(source.buyer, 'cumpărător', notes, person);
   const iban = source.seller.IBAN?.replace(/\s/g, '').toUpperCase();
   if (iban)
     notes.push({
@@ -101,6 +123,24 @@ export function fromInvoicer(input: InvoicerInvoice): {
     (rate, index) => vatFor(rate, sellerPays, index),
     notes,
   );
+  // A storno is a commercial invoice (380) with negative values that names the invoice it
+  // corrects, by number and date. In the Fiscal Code (LJR/Cod-fiscal-2025; art. 330 reads the
+  // same in ANAF/Cod-fiscal-consolidat): the minus-sign invoice carries "numărul și data facturii
+  // corectate" (art. 330 alin. (1) lit. b)); a document that modifies an invoice "se referă în
+  // mod specific și fără ambiguități la factura inițială" (art. 319 alin. (2)); an invoice refers
+  // to the earlier ones "atunci când se emit mai multe facturi ori documente pentru aceeași
+  // operațiune" (art. 319 alin. (20) lit. r)). ANAF/ghid-coduri-facturi-2.9 writes the reference
+  // as BT-25 and BT-26. A positive total is not refused, even with a negative line such as an
+  // advance deducted, and its references may omit the date.
+  const negative = parseScaled(calculateAmounts({ lines }).totals.taxExclusive, 2) < 0n;
+  const precedingInvoices = corrected(source.metadata.correctedInvoices ?? [], negative);
+  if (negative && precedingInvoices.length === 0)
+    throw new DomainError(
+      'INVOICER_CORRECTED_INVOICE',
+      'Totalul facturii este negativ: completați numărul și data facturii corectate.',
+      422,
+      { field: 'correctedInvoices' },
+    );
 
   return {
     draft: {
@@ -109,6 +149,7 @@ export function fromInvoicer(input: InvoicerInvoice): {
       issueDate: date(source.metadata.issueDate, 'Data emiterii'),
       dueDate: date(source.metadata.dueDate, 'Data scadenței'),
       currency: source.metadata.currency.trim().toUpperCase(),
+      ...(precedingInvoices.length ? { precedingInvoices } : {}),
       seller,
       buyer: sellerPays ? buyer : withoutVatId(buyer, notes),
       ...(iban ? { payment: { meansCode: '30', accounts: [{ id: iban }] } } : {}),
@@ -116,6 +157,61 @@ export function fromInvoicer(input: InvoicerInvoice): {
     },
     notes,
   };
+}
+
+const b2c = retailDefinitions.find(
+  (definition) => definition.key === 'ro.efactura.b2c',
+) as ParameterDefinition<B2cRule>;
+
+/**
+ * Whether the invoicer writes a buyer as a person, whatever its RO prefix, spaces or VAT-payer
+ * toggle: `cnp` for a Romanian buyer whose code is a valid CNP; `unidentified` for the code the
+ * register gives a person who gives no tax code (`ro.efactura.b2c`, resolved in preview mode at
+ * the issue date); `rule_gap` for a 13-digit code that is no CNP on a date the register has no
+ * version for, when that code cannot be told apart. Undefined for any other buyer.
+ */
+export function personBuyer(
+  company: Pick<InvoicerCompany, 'vatNumber' | 'country'>,
+  issueDate: number,
+): 'cnp' | 'unidentified' | 'rule_gap' | undefined {
+  if (countryCode(company.country) !== 'RO') return undefined;
+  const digits = company.vatNumber.toUpperCase().replace(/\s/g, '').replace(/^RO/, '');
+  if (isValidCnp(digits)) return 'cnp';
+  if (!/^\d{13}$/.test(digits) || !Number.isFinite(issueDate)) return undefined;
+  const rule = resolveParameter(b2c, retailVersions, {
+    axis: 'invoice_issue_date',
+    date: bucharestDate(issueDate),
+    mode: 'preview',
+  });
+  if (!rule.ok) return 'rule_gap';
+  return digits === rule.value.unidentified ? 'unidentified' : undefined;
+}
+
+/** The corrected invoices as BG-3. A negative invoice names each by number and date; refusals
+ * say which field of which reference is missing (`details`). */
+function corrected(
+  items: NonNullable<z.output<typeof invoicerInvoiceSchema>['metadata']['correctedInvoices']>,
+  negative: boolean,
+): NonNullable<InvoiceDraft['precedingInvoices']> {
+  return items.map((item, index) => {
+    const number = item.number.trim();
+    if (!number)
+      throw new DomainError(
+        'INVOICER_CORRECTED_NUMBER',
+        `Completați numărul facturii corectate ${index + 1}.`,
+        422,
+        { index, field: 'number' },
+      );
+    const dated = typeof item.issueDate === 'number' && Number.isFinite(item.issueDate);
+    if (negative && !dated)
+      throw new DomainError(
+        'INVOICER_CORRECTED_DATE',
+        `Completați data facturii corectate ${number}.`,
+        422,
+        { index, field: 'issueDate' },
+      );
+    return dated ? { number, issueDate: bucharestDate(item.issueDate!) } : { number };
+  });
 }
 
 /**
@@ -170,7 +266,12 @@ function convertLines(
   });
 }
 
-function party(company: InvoicerCompany, role: string, notes: ConversionNote[]): Party {
+function party(
+  company: InvoicerCompany,
+  role: string,
+  notes: ConversionNote[],
+  person?: 'cnp' | 'unidentified',
+): Party {
   const country = countryCode(company.country);
   if (!country)
     throw new DomainError(
@@ -202,28 +303,44 @@ function party(company: InvoicerCompany, role: string, notes: ConversionNote[]):
   if (country === 'RO') {
     const digits = code.replace(/^RO/, '');
     // A CNP is personal data: notes say what it is, never repeat it.
-    if (isValidCnp(digits))
+    const cnp = isValidCnp(digits);
+    if (cnp)
       notes.push({
         code: 'PERSONAL_ID',
         message: `Identificatorul ${role}ului este un CNP: ${role}ul este o persoană fizică.`,
+      });
+    else if (person === 'unidentified')
+      notes.push({
+        code: 'UNIDENTIFIED_PERSON',
+        message: 'Cumpărătorul, persoană fizică, nu și-a comunicat CNP-ul.',
       });
     else if (!isValidCui(digits))
       notes.push({
         code: 'CUI_CHECKSUM',
         message: `Codul ${role}ului nu are cifra de control a unui CUI sau CNP.`,
       });
-    if (code.startsWith('RO')) {
+    // A person buyer is in the B2C relation (OUG nr. 120/2021 art. 10^1 alin. (3)), identified
+    // by the CNP or, without any tax code, by "un cod format din 13 cifre de zero în locul codului
+    // de identificare fiscală al beneficiarului": the register's `ro.efactura.b2c` writes either,
+    // unprefixed, as the buyer's legal identifier BT-47 (src/ro/retail/parameters.ts), never as
+    // the VAT identifier BT-48, as ANAF/ghid-coduri-facturi-2.9 distinguishes the two.
+    if (person) identity.legalId = digits;
+    else if (code.startsWith('RO')) {
       identity.vatId = code;
       if (!company.vatPayer)
         notes.push({
           code: 'VAT_ID_RECOGNIZED',
-          message: `${code} are prefixul RO, deci este cod de TVA al ${role}ului; generatorul anterior îl scria ca număr de înregistrare.`,
+          message: cnp
+            ? `Codul ${role}ului are prefixul RO și se scrie ca cod de TVA; generatorul anterior îl scria ca număr de înregistrare.`
+            : `${code} are prefixul RO, deci este cod de TVA al ${role}ului; generatorul anterior îl scria ca număr de înregistrare.`,
         });
     } else if (company.vatPayer) {
       identity.vatId = `RO${code}`;
       notes.push({
         code: 'VAT_PREFIX_ADDED',
-        message: `Codul de TVA al ${role}ului devine RO${code}.`,
+        message: cnp
+          ? `Codul ${role}ului se scrie cu prefixul RO, ca cod de TVA.`
+          : `Codul de TVA al ${role}ului devine RO${code}.`,
       });
     } else identity.legalId = code;
   } else {

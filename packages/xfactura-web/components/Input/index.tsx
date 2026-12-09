@@ -32,6 +32,8 @@ export interface MultipleChoice {
 }
 
 export interface InputProperties {
+    /** With an id, the text labels the field (`<label for>`); without one it stays as it was. */
+    id?: string;
     text: string;
     value: string | undefined;
     setValue: (value: string) => void;
@@ -48,11 +50,27 @@ export interface InputProperties {
 }
 
 
+/** Whether two number-field texts read as the same number, both empty counting as one. */
+const sameNumber = (
+    typed: string,
+    stored: string | undefined,
+) => {
+    const read = (text: string) => text.trim() === ''
+        ? ''
+        : parseFloat(text.replace(',', '.'));
+    const a = read(typed);
+    const b = read(stored ?? '');
+
+    return a === b || (Number.isNaN(a) && Number.isNaN(b));
+}
+
+
 export default function Input(
     properties: InputProperties,
 ) {
     // #region properties
     const {
+        id,
         text,
         value,
         setValue,
@@ -129,15 +147,17 @@ export default function Input(
         return choice.show === value;
     }
 
+    /**
+     * A number field shows what was typed while it reads as the stored number: a lone "-", "-0"
+     * or "1." would otherwise be replaced by the number they parse to, and lose their sign or
+     * point before the next key.
+     */
     const resolveValue = () => {
         if (type === 'number' && forcedValue) {
             return forcedValue;
         }
 
-        if (
-            type === 'number'
-            && (typedValue.endsWith('.') || typedValue.endsWith(','))
-        ) {
+        if (type === 'number' && sameNumber(typedValue, value)) {
             return typedValue;
         }
 
@@ -172,7 +192,11 @@ export default function Input(
                     }
                 }
                 if (event.key === 'Enter') {
-                    atChoice?.(multipleChoices[multipleIndex]);
+                    // Enter chooses only a highlighted suggestion; otherwise the typed text stays.
+                    const choice = multipleChoices[multipleIndex];
+                    if (choice !== undefined) {
+                        atChoice?.(choice);
+                    }
                     setShowMultiple(false);
                 }
             }
@@ -217,7 +241,16 @@ export default function Input(
                 ${asGrid ? 'lg:grid' : 'lg:flex'}
             `)}
         >
-            {text && (
+            {text && id && (
+                <label
+                    htmlFor={id}
+                    className="select-none"
+                >
+                    {text}
+                </label>
+            )}
+
+            {text && !id && (
                 <div
                     className="select-none"
                 >
@@ -239,6 +272,7 @@ export default function Input(
                         disabled:bg-gray-600
                         ${focusStyle}
                     `)}
+                    id={id}
                     name={text}
                     value={resolveValue()}
                     type={type}

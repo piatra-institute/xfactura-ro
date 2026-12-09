@@ -2,7 +2,6 @@ import {
     calculateInvoice,
     checkInvoice,
     fromInvoicer,
-    invoicerAmounts,
     writeInvoice,
 } from 'xfactura-core/einvoice';
 
@@ -11,8 +10,16 @@ import {
 } from '@/data';
 
 import {
+    previewAmounts,
+} from '@/logic/financial';
+
+import {
     downloadTextFile,
 } from '@/logic/utilities';
+
+import {
+    correctedInvoiceList,
+} from '@/logic/validation';
 
 
 
@@ -29,7 +36,14 @@ export const generateEinvoice = async (
     setLoadingEInvoice(true);
 
     try {
-        const invoice = calculateInvoice(fromInvoicer(newInvoice).draft);
+        // The corrected invoices the editor shows, so that a refusal's index names its row.
+        const invoice = calculateInvoice(fromInvoicer({
+            ...newInvoice,
+            metadata: {
+                ...newInvoice.metadata,
+                correctedInvoices: correctedInvoiceList(newInvoice.metadata),
+            },
+        }).draft);
         const [problem] = checkInvoice(invoice);
         if (problem) {
             throw new Error(problem.message);
@@ -48,13 +62,38 @@ export const generateEinvoice = async (
 }
 
 
-/** The amount payable, computed exactly as on the e-Factura; NaN while a line is incomplete. */
+/** The amount payable, computed exactly as on the e-Factura; undefined while a line is
+ * incomplete. */
 export const invoiceTotal = (
     invoice: Invoice,
 ) => {
-    try {
-        return Number(invoicerAmounts(invoice.products).totals.payable);
-    } catch {
-        return NaN;
+    return previewAmounts(invoice.products)?.totals.payable;
+}
+
+
+/**
+ * A refusal that concerns the corrected invoices (`INVOICER_CORRECTED_*` from core), to be shown
+ * at their field rather than under the button: the message, and the reference and field it names
+ * (core's `details`). Undefined for any other error.
+ */
+export const correctedInvoiceRefusal = (
+    error: unknown,
+): { message: string; index?: number; field?: 'number' | 'issueDate' } | undefined => {
+    const { code, message, details } = (error ?? {}) as {
+        code?: unknown;
+        message?: unknown;
+        details?: { index?: unknown; field?: unknown };
+    };
+    if (typeof code !== 'string' || !code.startsWith('INVOICER_CORRECTED')) {
+        return;
     }
+
+    const index = details?.index;
+    const field = details?.field;
+
+    return {
+        message: String(message),
+        ...(typeof index === 'number' ? { index } : {}),
+        ...(field === 'number' || field === 'issueDate' ? { field } : {}),
+    };
 }

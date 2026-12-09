@@ -279,6 +279,92 @@ describe('D394 from the books', () => {
     expect(JSON.parse(prepared.steps[0]!.detail!).issuedInvoices).toBe(1);
   });
 
+  test('a sale imported from the invoicer to a person who gave no CNP is listed by the address', async () => {
+    const { s } = await company();
+    // The invoicer's export: 120.00 lei and 21% VAT on 10 October 2026 to a person who gave no
+    // code, which the invoicer wrote as the thirteen zeros.
+    const place = { address: 'Str. Morii 2', city: 'Brașov', county: 'Brașov', country: 'România' };
+    const exported = [
+      {
+        id: 'unidentified',
+        seller: { name: 'Exemplu Servicii SRL', vatNumber: `RO${cui}`, vatPayer: true, ...place },
+        buyer: { name: 'Client fără cod', vatNumber: '0000000000000', vatPayer: false, ...place },
+        metadata: {
+          number: 'FV0007',
+          currency: 'RON',
+          issueDate: Date.parse('2026-10-10T09:00:00Z'),
+          dueDate: Date.parse('2026-11-10T09:00:00Z'),
+        },
+        products: [{ name: 'Servicii', price: 120, quantity: 1, vatRate: 21, vatIncluded: false }],
+      },
+    ];
+    const { id: evidenceId } = await s.invoke<{ id: string }>(s.owner, 'evidence.record', {
+      filename: 'xfactura-ro-export.json',
+      mediaType: 'application/json',
+      base64: Buffer.from(JSON.stringify(exported)).toString('base64'),
+    });
+    const report = await s.invoke<{ outcomes: { state: string; documentId?: string }[] }>(
+      s.owner,
+      'invoices.importInvoicer',
+      { evidenceId },
+    );
+    expect(report.outcomes.map((item) => item.state)).toEqual(['imported']);
+    const recognized = await s.propose('invoices.recognize', {
+      documentId: report.outcomes[0]!.documentId,
+      account: '704',
+    });
+    await s.post(
+      await s.approve(
+        recognized,
+        s.reviewer,
+        recognized.issues.filter((issue) => issue.severity === 'ack').map((issue) => issue.code),
+      ),
+    );
+    expect(
+      (await s.trialBalance()).rows
+        .filter((row) => ['4111', '704', '4427'].includes(row.account))
+        .map((row) => [row.account, row.closing]),
+    ).toEqual([
+      ['4111', { debit: '145.20', credit: '0.00' }],
+      ['4427', { debit: '0.00', credit: '25.20' }],
+      ['704', { debit: '0.00', credit: '120.00' }],
+    ]);
+
+    // Issued outside the books' series, its range is declared; the partner, without a code, is
+    // identified by the address the import kept.
+    const prepared = await prepare(s, {
+      outsideSeries: {
+        allocated: [{ series: 'FV', first: '0001' }],
+        issued: [{ series: 'FV', first: '0007', last: '0007' }],
+        invoices: 1,
+      },
+    });
+    expect(prepared.state).toBe('prepared');
+    expect(JSON.parse(prepared.steps[0]!.detail!).operations).toEqual([
+      { type: 'L', rate: '21', partner: 'Client fără cod', invoices: 1, base: 120, vat: 25 },
+    ]);
+
+    // The SAF-T cannot report the sale yet: an individual is identified there by the CNP, which
+    // this person did not give, and the export is no UBL invoice whose lines it could read. The
+    // address it has.
+    await s.invoke(s.owner, 'profile.record', {
+      axis: 'vat.period',
+      value: 'monthly',
+      effectiveFrom: '2026-01-01',
+      evidenceId: (await s.evidence('perioada-tva.pdf')).id,
+    });
+    const refused = await s.refused(
+      s.invoke(s.owner, 'declarations.prepare', {
+        kind: 'D406',
+        period: '2026-10',
+        options: { contact: { firstName: 'Ana', lastName: 'Popescu', phone: '0236000000' } },
+      }),
+    );
+    expect(
+      (refused?.details as { problems: { code: string }[] }).problems.map((item) => item.code),
+    ).toEqual(['D406_PARTY_CODE', 'D406_INVOICE_SOURCE']);
+  });
+
   test('a purchase outside the scope of VAT from a supplier abroad is not listed', async () => {
     const { s, buy } = await company();
     // A hotel night in Germany: the place of supply is not in Romania, and with partners not

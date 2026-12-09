@@ -200,7 +200,7 @@ A person approves the preview hash (`actions.approve`); segregation of duties ho
 | `invoices.importInvoicer` | write | yes | — | The browser invoicer's JSON export into sales documents, one outcome per record. |
 | `sales.seller.record` | manage | no | human | The company's invoicing details, with its CUI. |
 | `sales.series.create` | manage | no | human | An invoice series: prefix, width, first number, types, revenue account. |
-| `sales.series.list`, `sales.preview` | read | yes | — | Series with their next number; what issuing would produce, with every problem. |
+| `sales.series.list`, `sales.preview` | read | yes | — | Series with their next number; what issuing would produce, with every problem. When the buyer is an individual (`ro_individual`) and the caller may not read personal data, the buyer is only its name and country, with `xml: null` and `redacted: true`; the lines and totals stay. |
 | `sales.issue` | write | no | human | Issue an invoice or credit note with the next number and propose its recognition. |
 | `parties.recordDetails` | write | yes | — | A new version of a partner's invoicing details. |
 | `parties.get` | read | yes | — | A partner with its current invoicing details; for agents an individual's identifier and any CNP in the details are masked (`*************`), for a viewer any CNP; an individual's details (address, contact) go only to a caller who may read personal data, otherwise `details: null` and `redacted: true`. |

@@ -60,11 +60,11 @@ export const companyPlaceholder = {
 } as const;
 
 
-export const emptyInvoiceLine: InvoiceLine = {
+/** A new line without its VAT rate, which comes from the register (`newInvoiceLine`). */
+export const emptyInvoiceLine: Omit<InvoiceLine, 'vatRate'> = {
     name: '',
     price: 100,
     quantity: 1,
-    vatRate: 19,
     vatIncluded: false,
 };
 
@@ -83,7 +83,8 @@ export const emptyMetadata: Metadata = {
 };
 
 
-export const emptyInventory: Inventory = {
+/** A new inventory item without its VAT rate, which comes from the register. */
+export const emptyInventory: Omit<Inventory, 'vatRate'> = {
     id: '',
     belongsTo: '',
     name: '',
@@ -91,7 +92,6 @@ export const emptyInventory: Inventory = {
     leftInStock: 0,
     unit: 'buc',
     currency: 'RON',
-    vatRate: 19,
     vatIncluded: false,
     history: [],
 };

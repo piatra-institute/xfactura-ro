@@ -1,13 +1,16 @@
 import { and, asc, eq, inArray, isNotNull, sql, type SQL } from 'drizzle-orm';
 import { z } from 'zod';
 import { requireCondition } from 'xfactura-core/errors';
+import { hashOf } from 'xfactura-core/hash';
 import type { DataClass } from 'xfactura-core/kernel';
 import { questionKind, questionKindIds } from 'xfactura-core/questions/kinds';
 import { isValidCnp } from 'xfactura-core/ro/identifiers';
+import { retailVersions, type B2cRule } from 'xfactura-core/ro/retail';
 import type { Transaction } from '../db/database';
 import {
   artifactEvents,
   artifacts,
+  commands,
   documents,
   employmentTerms,
   enterpriseMembers,
@@ -193,13 +196,34 @@ const payrollFiles = [
   [regesRecords, regesRecords.evidenceId],
 ] as const;
 
+/** The codes the register gives, in any of its versions, a buyer who is a person without a tax
+ * code (`ro.efactura.b2c`). Any version's, whatever the document's date: they only tell what a
+ * file holds. */
+const unidentifiedCodes = new Set(
+  retailVersions
+    .filter((version) => version.key === 'ro.efactura.b2c')
+    .map((version) => (version.value as B2cRule).unidentified),
+);
+
+const invoicerImport = 'invoices.importInvoicer';
+/** The hash `Commands.run` keeps for an import of the file: of the operation and its input. */
+const importHash = (evidenceId: string) =>
+  hashOf({ operation: invoicerImport, input: { evidenceId } });
+
 /**
  * The data classes of files beyond `evidence`, from what uses them, so that files recorded before
  * classes existed have them too:
  * - a return's files (its XML, ANAF's PDF, the signed copy, ANAF's answers): the return's
  *   (`declarationClasses`): D112's `payroll` and `personal`, the CNPs of D205 and the others;
- * - a file a document reads whose counterparty is an individual known by a CNP (a B2C invoice's
- *   XML, BT-47; a purchase from an individual; the invoicer's export): `personal`;
+ * - a file a document reads whose counterparty is an individual: known by a CNP (a B2C invoice's
+ *   XML, BT-47; a purchase from an individual; the invoicer's export), or a Romanian buyer who
+ *   gave no code, written with the code `ro.efactura.b2c` gives such a person and known by name
+ *   and address (an invoice issued with `b2c.identification: 'none'`; the invoicer's export):
+ *   `personal`;
+ * - a file `invoices.importInvoicer` has read: `personal`, whatever its records' outcomes, since
+ *   an invoicer export is the seller's whole invoice history and may name individuals in any
+ *   record (one already imported, in conflict, of another seller, or refused); a file the import
+ *   refuses as a whole (`INVOICER_EXPORT`) leaves no command record and is not classed so;
  * - a file a payroll record cites, or the answer to a payroll question: `payroll`, `personal`;
  *   a run prepared before 5 November 2026 did not name its benefits' documents, so every file
  *   nothing uses, recorded by the latest such run, is taken for one (`legacyBenefits`);
@@ -299,10 +323,13 @@ export async function evidenceClasses(
     .where(and(eq(enterpriseMembers.companyId, companyId), among(enterpriseMembers.evidenceId))))
     add(row.id, ['personal']);
   const field = (path: string) => sql<string | null>`json_extract(${documents.body}, ${path})`;
+  const digits = (code: unknown) =>
+    typeof code === 'string' ? code.replace(/\s+/g, '').replace(/^RO/i, '') : '';
   for (const row of await tx
     .select({
       id: documents.evidenceId,
       customer: field('$.customer.taxId'),
+      customerCountry: field('$.customer.country'),
       supplier: field('$.supplier.taxId'),
       buyer: field('$.buyerTaxId'),
       seller: field('$.seller.taxId'),
@@ -310,12 +337,34 @@ export async function evidenceClasses(
     .from(documents)
     .where(and(eq(documents.companyId, companyId), among(documents.evidenceId))))
     if (
-      [row.customer, row.supplier, row.buyer, row.seller].some(
-        (code) =>
-          typeof code === 'string' && isValidCnp(code.replace(/\s+/g, '').replace(/^RO/i, '')),
-      )
+      [row.customer, row.supplier, row.buyer, row.seller].some((code) =>
+        isValidCnp(digits(code)),
+      ) ||
+      (row.customerCountry === 'RO' && unidentifiedCodes.has(digits(row.customer)))
     )
       add(row.id, ['personal']);
+  // Every file the invoicer's import has read, whatever became of its records: its command record
+  // keeps the hash of the operation and its input, the file (`Commands.run`).
+  const imports = new Set(
+    (
+      await tx
+        .select({ hash: commands.hash })
+        .from(commands)
+        .where(
+          and(
+            eq(commands.companyId, companyId),
+            eq(commands.operation, invoicerImport),
+            ids ? inArray(commands.hash, ids.map(importHash)) : undefined,
+          ),
+        )
+    ).map((row) => row.hash),
+  );
+  if (imports.size)
+    for (const id of ids ??
+      (
+        await tx.select({ id: evidence.id }).from(evidence).where(eq(evidence.companyId, companyId))
+      ).map((row) => row.id))
+      if (imports.has(importHash(id))) add(id, ['personal']);
   return new Map([...classes].map(([id, set]) => [id, [...set].sort()]));
 }
 

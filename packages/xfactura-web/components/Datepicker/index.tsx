@@ -1,4 +1,6 @@
 import {
+    useEffect,
+    useId,
     useRef,
 } from 'react';
 
@@ -8,6 +10,11 @@ import { Flowbite, Datepicker } from 'flowbite-react';
 import {
     focusStyle,
 } from '@/data/styles';
+
+import {
+    pickedDayInstant,
+    pickerDay,
+} from '@/logic/dates';
 
 
 
@@ -147,46 +154,92 @@ export default function CustomDatepicker({
     text,
     atSelect,
     defaultValue,
+    error,
 }: {
     text: string;
+    /** The instant stored for the day picked, the same day in Romania whatever the browser's
+     * timezone. */
     atSelect: (timestamp: number) => void;
+    /** A stored instant; the calendar opens on its Romanian calendar date. */
     defaultValue?: number;
+    /** Why the date was refused, shown under the field. */
+    error?: string;
 }) {
     const ref = useRef<HTMLDivElement | null>(null);
+    const errorID = useId();
+
+    const day = pickerDay(defaultValue);
+    // A stored value that is no date (0, null and NaN too) shows an empty field, not the day the
+    // calendar opens on; only without any value does it open on today.
+    const unplaced = defaultValue !== undefined && !day;
+
+    /** The refusal is shown at the field, above the button that was pressed. */
+    useEffect(() => {
+        if (error) {
+            document.getElementById(errorID)?.scrollIntoView({
+                behavior: 'smooth',
+                block: 'center',
+            });
+        }
+    }, [
+        error,
+        errorID,
+    ]);
 
     return (
-        <div
-            className="flex items-center justify-between my-2 gap-4"
-            ref={ref}
-        >
+        <>
             <div
-                className="select-none"
+                className="flex items-center justify-between my-2 gap-4"
+                ref={ref}
             >
-                {text}
+                <div
+                    className="select-none"
+                >
+                    {text}
+                </div>
+
+                <Flowbite theme={{ theme: customTheme }}>
+                    <Datepicker
+                        onClick={(_) => {
+                            if (ref.current && window.innerWidth < 768) {
+                                ref.current.scrollIntoView({
+                                    behavior: 'smooth',
+                                });
+                            }
+                        }}
+                        onSelectedDateChanged={(date) => {
+                            const instant = pickedDayInstant(date);
+                            if (instant !== undefined) {
+                                atSelect(instant);
+                            }
+                        }}
+                        weekStart={1}
+                        language="ro-RO"
+                        labelTodayButton='azi'
+                        labelClearButton='resetare'
+                        icon={undefined}
+                        name={text}
+                        defaultDate={day}
+                        {...(unplaced ? { value: '' } : {})}
+                        {...(error
+                            ? {
+                                'aria-invalid': true,
+                                'aria-describedby': errorID,
+                            }
+                            : {})}
+                    />
+                </Flowbite>
             </div>
 
-            <Flowbite theme={{ theme: customTheme }}>
-                <Datepicker
-                    onClick={(_) => {
-                        if (ref.current && window.innerWidth < 768) {
-                            ref.current.scrollIntoView({
-                                behavior: 'smooth',
-                            });
-                        }
-                    }}
-                    onSelectedDateChanged={(date) => {
-                        const timestamp = new Date(date).getTime();
-                        atSelect(timestamp);
-                    }}
-                    weekStart={1}
-                    language="ro-RO"
-                    labelTodayButton='azi'
-                    labelClearButton='resetare'
-                    icon={undefined}
-                    name={text}
-                    defaultDate={defaultValue ? new Date(defaultValue) : undefined}
-                />
-            </Flowbite>
-        </div>
+            {error && (
+                <p
+                    id={errorID}
+                    role="alert"
+                    className="max-w-[400px] mb-4 mx-auto text-center text-red-400"
+                >
+                    {error}
+                </p>
+            )}
+        </>
     );
 }

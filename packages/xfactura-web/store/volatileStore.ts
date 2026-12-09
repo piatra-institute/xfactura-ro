@@ -12,9 +12,12 @@ import {
     InvoiceLine,
 
     company,
-    emptyInvoiceLine,
     emptyMetadata,
 } from '@/data';
+
+import {
+    newInvoiceLine,
+} from '@/logic/financial';
 
 
 
@@ -75,7 +78,7 @@ export const initialVolatileState = {
         buyer: {...company},
         metadata: {...emptyMetadata},
         products: [
-            {...emptyInvoiceLine},
+            newInvoiceLine(emptyMetadata.issueDate),
         ],
     },
     showMenu: true,

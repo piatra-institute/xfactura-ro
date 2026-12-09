@@ -11,6 +11,7 @@ import InventoryHistoryLine from '@/components/InventoryHistoryLine';
 
 import {
     formatNumber,
+    numberText,
 } from '@/logic/utilities';
 
 
@@ -177,7 +178,7 @@ export default function InventoryItem({
 
             <Input
                 text="TVA %"
-                value={vatRate + ''}
+                value={numberText(vatRate)}
                 setValue={(vatRate) => {
                     atChange({
                         ...data,

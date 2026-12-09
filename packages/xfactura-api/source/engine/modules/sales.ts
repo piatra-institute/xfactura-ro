@@ -50,7 +50,7 @@ import {
 } from '../db/schema';
 import { sha256, type ObjectStore } from '../adapters/object-store';
 import type { Actor, Commands } from '../kernel/commands';
-import { maskCnps } from '../kernel/personal';
+import { cnpMask, maskCnps } from '../kernel/personal';
 import type { Proposals } from '../kernel/proposals';
 import { joinIdentityGroup } from '../kernel/sources';
 import { loadState } from '../kernel/state';
@@ -204,6 +204,8 @@ export const previewView = z.object({
   invoice: z.unknown(),
   problems: z.array(z.object({ code: z.string(), message: z.string() })),
   xml: z.string().nullable(),
+  /** An individual buyer shown without its details, to a caller who may not read them. */
+  redacted: z.literal(true).optional(),
 });
 
 type Problem = { code: string; message: string };
@@ -375,18 +377,41 @@ export class Sales {
     });
   }
 
-  /** What issuing would produce now: the next number, the invoice, the XML, every problem. */
+  /**
+   * What issuing would produce now: the next number, the invoice, the XML, every problem. An
+   * individual buyer's details (address, code) go only to a caller who may read personal data,
+   * as `parties.get` gives them: to any other the buyer is its name and country, without the XML
+   * that would carry them (`redacted`); the lines and totals stay. Any other buyer's CNP, in its
+   * identifiers, is masked for an agent or a caller who may not read personal data.
+   */
   preview(actor: Actor, input: IssueInput) {
-    return this.commands.read(actor, 'sales.preview', async (tx) => {
+    return this.commands.read(actor, 'sales.preview', async (tx, access) => {
       const prepared = await this.prepare(tx, actor.companyId, input);
-      // A buyer's CNP is shown only on the invoice issued: the preview masks it.
-      const invoice =
-        prepared.invoice && prepared.cnpSealed
-          ? {
-              ...prepared.invoice,
-              buyer: { ...prepared.invoice.buyer, legalId: '*************' },
-            }
-          : prepared.invoice;
+      const [buyer] = await tx
+        .select({ kind: parties.kind, country: parties.country, name: parties.name })
+        .from(parties)
+        .where(and(eq(parties.companyId, actor.companyId), eq(parties.id, input.buyerId)));
+      const personal = (await this.commands.disclosable(tx, actor, access.role))(['personal']);
+      if (buyer?.kind === 'ro_individual' && !personal)
+        return {
+          number: prepared.number,
+          invoice: prepared.invoice && {
+            ...prepared.invoice,
+            buyer: { name: buyer.name, country: buyer.country },
+          },
+          problems: prepared.problems,
+          xml: null,
+          redacted: true as const,
+        };
+      // A CNP opened from its seal is shown only on the invoice issued: the preview masks it for
+      // every caller. For an agent, or a caller who may not read personal data, every CNP in the
+      // buyer is masked as well, as `parties.get` masks the details. The XML is written from what
+      // is shown.
+      let invoice = prepared.invoice;
+      if (invoice && prepared.cnpSealed)
+        invoice = { ...invoice, buyer: { ...invoice.buyer, legalId: cnpMask } };
+      if (invoice && (actor.agentId || !personal))
+        invoice = { ...invoice, buyer: maskCnps(invoice.buyer) };
       return {
         number: prepared.number,
         invoice,

@@ -16,6 +16,19 @@ import {
     formatNumber,
 } from '@/logic/utilities';
 
+import {
+    metadataRows,
+} from './rows';
+
+
+
+/** Where the last table drawn ends (jspdf-autotable records it on the document). */
+const lastTableEnd = (
+    doc: jsPDF,
+) => {
+    return (doc as jsPDF & { lastAutoTable?: { finalY?: number } }).lastAutoTable?.finalY ?? 0;
+}
+
 
 
 function arrayBufferToBase64(
@@ -124,59 +137,24 @@ const drawMetadata = async (
     doc.setFont(font).setFontSize(10);
     autoTable(doc, {
         startY: 195,
-        margin: { left: 230 },
-        tableWidth: 130,
+        margin: { left: 210 },
+        tableWidth: 170,
         styles: {
             font,
             fontSize: 8,
         },
         head: [],
-        body: [
-            [
-                {
-                    content: `Număr`,
+        body: metadataRows(data.metadata).map(([label, value]): RowInput => [
+            {
+                content: label,
+            },
+            {
+                content: value,
+                styles: {
+                    halign: 'right',
                 },
-                {
-                    content: `${data.metadata.number}`,
-                    styles: {
-                        halign: 'right',
-                    },
-                },
-            ],
-            [
-                {
-                    content: `Emitere`,
-                },
-                {
-                    content: `${new Date(data.metadata.issueDate).toLocaleDateString()}`,
-                    styles: {
-                        halign: 'right',
-                    },
-                },
-            ],
-            [
-                {
-                    content: `Scadență`,
-                },
-                {
-                    content: `${new Date(data.metadata.dueDate).toLocaleDateString()}`,
-                    styles: {
-                        halign: 'right',
-                    },
-                },
-            ],
-            [
-                {
-                    content: `Moneda`,
-                },
-                {
-                    content: `${data.metadata.currency}`,
-                    styles: {
-                        halign: 'right',
-                    },
-                },
-            ],
-        ],
+            },
+        ]),
     });
 }
 
@@ -211,7 +189,7 @@ export const generatePdf = async (
 
     // The same amounts as the e-Factura: net prices, line allowances, VAT per rate.
     const amounts = invoicerAmounts(data.products);
-    const money = (value: string) => formatNumber(Number(value), data.metadata.currency)
+    const money = (value: string) => formatNumber(value as Intl.StringNumericLiteral, data.metadata.currency)
         .replace(data.metadata.currency, '')
         .trim();
     const headers = ['Nume', 'Cantitate', 'Preț fără TVA', 'Reducere', 'Valoare fără TVA', 'TVA'];
@@ -219,9 +197,7 @@ export const generatePdf = async (
         line.name,
         line.quantity,
         money(line.price),
-        line.adjustments.length
-            ? money(line.adjustments.reduce((total, item) => total + Number(item.amount), 0).toFixed(2))
-            : '',
+        line.adjustments.map((item) => money(item.amount)).join(', '),
         money(line.netAmount),
         line.vat.rate ? `${line.vat.rate}%` : 'neimpozabil',
     ]);
@@ -238,7 +214,7 @@ export const generatePdf = async (
         body: [
             ...body,
         ],
-        startY: 290,
+        startY: Math.max(290, lastTableEnd(doc) + 20),
         styles: {
             font: fontName,
         },

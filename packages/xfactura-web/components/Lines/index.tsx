@@ -7,12 +7,11 @@ import {
 } from '@/data';
 
 import {
-    computeAllowance,
+    previewAmounts,
 } from '@/logic/financial';
 
 import {
-    formatNumber,
-    financial,
+    formatAmount,
 } from '@/logic/utilities';
 
 
@@ -76,59 +75,15 @@ export default function Lines({
         const newLines = data.filter((_, idx) => index !== idx);
         setLines(newLines);
     }
-
-    const quantityPrice = (line: InvoiceLine) => {
-        const allowance = computeAllowance(line);
-
-        return financial(line.price * line.quantity - allowance);
-    };
-    const vatValue = (line: InvoiceLine) => financial(quantityPrice(line) / (1 + line.vatRate / 100));
-
-    const computeWithoutVAT = () => {
-        return formatNumber(
-            financial(
-                data.reduce((acc, line) => {
-                    if (line.vatIncluded) {
-                        return acc + vatValue(line);
-                    }
-
-                    return acc + quantityPrice(line);
-                }, 0),
-            ),
-            currency,
-        );
-    }
-
-    const computeVAT = () => {
-        return formatNumber(
-            financial(
-                data.reduce((acc, line) => {
-                    if (line.vatIncluded) {
-                        return acc + financial(quantityPrice(line) - vatValue(line));
-                    }
-
-                    return acc + financial(quantityPrice(line) * line.vatRate / 100);
-                }, 0),
-            ),
-            currency,
-        );
-    }
-
-    const computeTotal = () => {
-        return formatNumber(
-            financial(
-                data.reduce((acc, line) => {
-                    if (line.vatIncluded) {
-                        return acc + quantityPrice(line);
-                    }
-
-                    return acc + financial(quantityPrice(line) * (1 + line.vatRate / 100));
-                }, 0),
-            ),
-            currency,
-        );
-    }
     // #endregion handlers
+
+
+    // #region amounts
+    /** Every amount shown is computed by core as on the e-Factura: the invoice's totals, and
+     * each line's value with its VAT as if invoiced alone. */
+    const totals = previewAmounts(data)?.totals;
+    const lineTotals = data.map((line) => previewAmounts([line])?.totals.taxInclusive);
+    // #endregion amounts
 
 
     // #region render
@@ -161,6 +116,7 @@ export default function Lines({
                             key={'line' + index}
                             data={line}
                             index={index}
+                            total={lineTotals[index]}
                             updateLine={updateLine}
                             updateLineItem={updateLineItem}
                             removeLine={removeLine}
@@ -179,38 +135,39 @@ export default function Lines({
                 />
             </div>
 
-            <div
+            <dl
                 className="grid md:place-content-center p-2 md:p-8"
             >
                 <div className="flex justify-between my-2 min-w-[250px]">
-                    <div>
+                    <dt>
                         total fără TVA
-                    </div>
+                    </dt>
 
-                    <div>
-                        {computeWithoutVAT()}
-                    </div>
+                    <dd>
+                        {formatAmount(totals?.taxExclusive, currency)}
+                    </dd>
                 </div>
 
                 <div className="flex justify-between my-2 min-w-[250px]">
-                    <div>
+                    <dt>
                         total TVA
-                    </div>
+                    </dt>
 
-                    <div>
-                        {computeVAT()}
-                    </div>
+                    <dd>
+                        {formatAmount(totals?.tax, currency)}
+                    </dd>
                 </div>
 
                 <div className="flex justify-between my-2 min-w-[250px]">
-                    <div>
+                    <dt>
                         total
-                    </div>
-                    <div>
-                        {computeTotal()}
-                    </div>
+                    </dt>
+
+                    <dd>
+                        {formatAmount(totals?.payable, currency)}
+                    </dd>
                 </div>
-            </div>
+            </dl>
         </div>
     );
     // #endregion render

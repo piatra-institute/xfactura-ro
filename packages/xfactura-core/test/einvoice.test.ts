@@ -7,12 +7,14 @@ import {
   checkInvoice,
   compareInvoices,
   fromInvoicer,
+  personBuyer,
   readInvoice,
   verifyInvoice,
   writeInvoice,
   type InvoiceDraft,
   type InvoicerInvoice,
 } from '../src/einvoice';
+import { DomainError } from '../src/errors';
 import { bucharestSector, countryCode, countyCode } from '../src/ro/geo';
 import { isValidCnp, isValidCui } from '../src/ro/identifiers';
 
@@ -420,4 +422,262 @@ describe('agreement with the previous PHP generator', () => {
       expect(differences).toEqual(intended[source.id] ?? {});
       expect(verifyInvoice(readInvoice(bytes(writeInvoice(actual))))).toEqual([]);
     });
+});
+
+/** Stored invoicer documents: synthetic companies, the repository's synthetic CUIs and CNP. */
+describe('invoicer storno, corrected invoices and private buyers', () => {
+  const company = {
+    name: 'Exemplu Servicii SRL',
+    vatNumber: 'RO18547290',
+    vatPayer: true,
+    address: 'Str. Lungă 10',
+    city: 'Galați',
+    county: 'Galați',
+    country: 'România',
+  };
+  const stored = (
+    products: InvoicerInvoice['products'],
+    metadata: Partial<InvoicerInvoice['metadata']> = {},
+    buyer: Partial<InvoicerInvoice['buyer']> = {},
+  ): InvoicerInvoice => ({
+    id: 'storno',
+    seller: company,
+    buyer: { ...company, name: 'Client Test SRL', vatNumber: 'RO14399840', ...buyer },
+    metadata: {
+      number: 'XF-2',
+      currency: 'RON',
+      issueDate: Date.parse('2026-10-15T09:00:00Z'),
+      dueDate: Date.parse('2026-11-14T09:00:00Z'),
+      ...metadata,
+    },
+    products,
+  });
+  const line = (quantity: number, price = 100) => ({
+    name: 'Servicii',
+    price,
+    quantity,
+    vatRate: 21,
+    vatIncluded: false,
+  });
+  const original = { number: 'XF-1', issueDate: Date.parse('2026-09-30T22:30:00Z') };
+  const xmlOf = (source: InvoicerInvoice) =>
+    writeInvoice(calculateInvoice(fromInvoicer(source).draft));
+  const refusal = (source: InvoicerInvoice) => {
+    try {
+      fromInvoicer(source);
+    } catch (error) {
+      return error instanceof DomainError
+        ? [error.code, error.message, error.details]
+        : String(error);
+    }
+    return undefined;
+  };
+
+  test('converts the corrected invoices to BG-3 and writes them as billing references', () => {
+    const source = stored([line(-2)], {
+      correctedInvoices: [
+        original,
+        { number: ' XF-0 ', issueDate: Date.parse('2026-08-31T21:30:00Z') },
+      ],
+    });
+    // Each stored instant is the next day in Romania, as the invoicer wrote the originals' dates.
+    expect(fromInvoicer(source).draft.precedingInvoices).toEqual([
+      { number: 'XF-1', issueDate: '2026-10-01' },
+      { number: 'XF-0', issueDate: '2026-09-01' },
+    ]);
+    const xml = xmlOf(source);
+    expect(xml).toContain(
+      [
+        '  <cac:BillingReference>',
+        '    <cac:InvoiceDocumentReference>',
+        '      <cbc:ID>XF-1</cbc:ID>',
+        '      <cbc:IssueDate>2026-10-01</cbc:IssueDate>',
+        '    </cac:InvoiceDocumentReference>',
+        '  </cac:BillingReference>',
+        '  <cac:BillingReference>',
+        '    <cac:InvoiceDocumentReference>',
+        '      <cbc:ID>XF-0</cbc:ID>',
+        '      <cbc:IssueDate>2026-09-01</cbc:IssueDate>',
+        '    </cac:InvoiceDocumentReference>',
+        '  </cac:BillingReference>',
+      ].join('\n'),
+    );
+    expect(xml).toContain('<cbc:InvoiceTypeCode>380</cbc:InvoiceTypeCode>');
+    expect(xml).toContain('<cbc:InvoicedQuantity unitCode="C62">-2</cbc:InvoicedQuantity>');
+    expect(xml).toContain('<cbc:PayableAmount currencyID="RON">-242.00</cbc:PayableAmount>');
+    expect(verifyInvoice(readInvoice(bytes(xml)))).toEqual([]);
+
+    // An invoice that is not negative may name a reference without its date.
+    const positive = stored([line(1)], {
+      correctedInvoices: [{ number: 'XF-0', issueDate: null }],
+    });
+    expect(fromInvoicer(positive).draft.precedingInvoices).toEqual([{ number: 'XF-0' }]);
+    expect(xmlOf(positive)).toContain(
+      [
+        '  <cac:BillingReference>',
+        '    <cac:InvoiceDocumentReference>',
+        '      <cbc:ID>XF-0</cbc:ID>',
+        '    </cac:InvoiceDocumentReference>',
+        '  </cac:BillingReference>',
+      ].join('\n'),
+    );
+  });
+
+  test('refuses a negative invoice whose corrected invoice has no date, naming it', () => {
+    expect(refusal(stored([line(-2)], { correctedInvoices: [{ number: 'XF-1' }] }))).toEqual([
+      'INVOICER_CORRECTED_DATE',
+      'Completați data facturii corectate XF-1.',
+      { index: 0, field: 'issueDate' },
+    ]);
+    expect(
+      refusal(
+        stored([line(-2)], {
+          correctedInvoices: [original, { number: 'XF-0', issueDate: null }],
+        }),
+      ),
+    ).toEqual([
+      'INVOICER_CORRECTED_DATE',
+      'Completați data facturii corectate XF-0.',
+      { index: 1, field: 'issueDate' },
+    ]);
+  });
+
+  test('refuses a negative invoice that names no corrected invoice, with what to fill', () => {
+    const none = [
+      'INVOICER_CORRECTED_INVOICE',
+      'Totalul facturii este negativ: completați numărul și data facturii corectate.',
+      { field: 'correctedInvoices' },
+    ];
+    expect(refusal(stored([line(-2)]))).toEqual(none);
+    expect(refusal(stored([line(-2)], { correctedInvoices: [] }))).toEqual(none);
+    // A negative total after a line allowance is negative as well.
+    expect(
+      refusal(
+        stored([{ ...line(1, 10), allowance: { amount: 20, reason: 'Retur', fixedAmount: true } }]),
+      ),
+    ).toEqual(none);
+    expect(refusal(stored([line(-2)], { correctedInvoices: [original] }))).toBeUndefined();
+    expect(refusal(stored([line(-2)], { correctedInvoices: [{ number: ' ' }] }))).toEqual([
+      'INVOICER_CORRECTED_NUMBER',
+      'Completați numărul facturii corectate 1.',
+      { index: 0, field: 'number' },
+    ]);
+  });
+
+  test('accepts a positive invoice with a negative line, such as an advance deducted', () => {
+    const source = stored([line(1, 1000), { ...line(-1, 300), name: 'Avans încasat' }]);
+    expect(refusal(source)).toBeUndefined();
+    const xml = xmlOf(source);
+    expect(xml).not.toContain('BillingReference');
+    expect(xml).toContain(
+      '<cbc:TaxExclusiveAmount currencyID="RON">700.00</cbc:TaxExclusiveAmount>',
+    );
+    // A total of zero is not negative either.
+    expect(refusal(stored([line(1), line(-1)]))).toBeUndefined();
+  });
+
+  test('writes a CNP buyer as the legal identifier BT-47, never as a VAT identifier', () => {
+    const cnp = '1800101400016';
+    for (const vatNumber of [`RO${cnp}`, cnp, `ro ${cnp}`])
+      for (const vatPayer of [true, false]) {
+        const source = stored([line(1)], {}, { name: 'Ion Exemplu', vatNumber, vatPayer });
+        const { draft, notes } = fromInvoicer(source);
+        expect(draft.buyer.legalId).toBe(cnp);
+        expect(draft.buyer.vatId).toBeUndefined();
+        const xml = xmlOf(source);
+        const customer = xml.slice(
+          xml.indexOf('<cac:AccountingCustomerParty>'),
+          xml.indexOf('</cac:AccountingCustomerParty>'),
+        );
+        expect(customer).not.toContain('PartyTaxScheme');
+        expect(customer).toContain(`<cbc:CompanyID>${cnp}</cbc:CompanyID>`);
+        expect(xml).not.toContain(`RO${cnp}`);
+        expect(xml.match(/<cac:PartyTaxScheme>/g)).toHaveLength(1);
+        expect(notes.map((note) => note.code)).toContain('PERSONAL_ID');
+        expect(notes.filter((note) => note.message.includes(cnp))).toEqual([]);
+        // The stored code is not rewritten.
+        expect(source.buyer.vatNumber).toBe(vatNumber);
+      }
+    const issued = Date.parse('2026-10-15T09:00:00Z');
+    expect(
+      [`RO${cnp}`, cnp, ' 1800101400016 ', '1800101400013', 'RO14399840', '14399840'].map(
+        (vatNumber) => personBuyer({ vatNumber, country: 'România' }, issued),
+      ),
+    ).toEqual(['cnp', 'cnp', 'cnp', undefined, undefined, undefined]);
+    expect(personBuyer({ vatNumber: cnp, country: 'Germania' }, issued)).toBeUndefined();
+  });
+
+  test('writes the thirteen-zero code of a person who gave no CNP as BT-47, never called a CNP', () => {
+    const zeros = '0000000000000';
+    for (const vatNumber of [zeros, `RO${zeros}`, '000 000 000 0000', `ro ${zeros}`])
+      for (const vatPayer of [true, false]) {
+        const source = stored([line(1)], {}, { name: 'Client Exemplu', vatNumber, vatPayer });
+        const { draft, notes } = fromInvoicer(source);
+        expect(draft.buyer.legalId).toBe(zeros);
+        expect(draft.buyer.vatId).toBeUndefined();
+        const xml = xmlOf(source);
+        const customer = xml.slice(
+          xml.indexOf('<cac:AccountingCustomerParty>'),
+          xml.indexOf('</cac:AccountingCustomerParty>'),
+        );
+        expect(customer).not.toContain('PartyTaxScheme');
+        expect(customer).toContain(`<cbc:CompanyID>${zeros}</cbc:CompanyID>`);
+        expect(xml).not.toContain(`RO${zeros}`);
+        // The note says what the code means, that the buyer did not give a CNP; it never calls
+        // the code one.
+        expect(notes.map((note) => [note.code, note.message])).toEqual([
+          ['UNIDENTIFIED_PERSON', 'Cumpărătorul, persoană fizică, nu și-a comunicat CNP-ul.'],
+        ]);
+      }
+    const issued = Date.parse('2026-10-15T09:00:00Z');
+    expect(personBuyer({ vatNumber: `RO${zeros}`, country: 'România' }, issued)).toBe(
+      'unidentified',
+    );
+    // Thirteen digits that are neither a CNP nor the register's code: a company's code, as before.
+    expect(personBuyer({ vatNumber: '1234567890123', country: 'România' }, issued)).toBeUndefined();
+    // Before the register's version the code cannot be told apart: refused, not guessed.
+    const early = Date.parse('2026-03-10T09:00:00Z');
+    expect(personBuyer({ vatNumber: zeros, country: 'România' }, early)).toBe('rule_gap');
+    expect(
+      refusal(stored([line(1)], { issueDate: early }, { vatNumber: zeros, vatPayer: true })),
+    ).toEqual([
+      'INVOICER_B2C_RULE',
+      'Codul cumpărătorului nu este un CNP valid: verificați-l. Dacă cumpărătorul nu și-a comunicat CNP-ul, factura electronică din 10.03.2026 nu poate fi generată deocamdată.',
+      undefined,
+    ]);
+    // Nor after the horizon its review reaches (31 December 2026), until a review extends it.
+    const late = Date.parse('2027-01-02T09:00:00Z');
+    expect(personBuyer({ vatNumber: zeros, country: 'România' }, late)).toBe('rule_gap');
+    expect(refusal(stored([line(1)], { issueDate: late }, { vatNumber: zeros }))?.[0]).toBe(
+      'INVOICER_B2C_RULE',
+    );
+  });
+
+  test("keeps the seller's identifiers, and no note repeats a seller's CNP", () => {
+    const cnp = '1800101400016';
+    const seller = (vatNumber: string, vatPayer: boolean) =>
+      fromInvoicer({
+        ...stored([line(1)]),
+        seller: { ...company, vatNumber, vatPayer },
+      });
+    expect(seller(`RO${cnp}`, false).draft.seller.vatId).toBe(`RO${cnp}`);
+    expect(seller(cnp, true).draft.seller.vatId).toBe(`RO${cnp}`);
+    for (const { notes } of [seller(`RO${cnp}`, false), seller(cnp, true)])
+      expect(notes.filter((note) => note.message.includes(cnp))).toEqual([]);
+    expect(seller('18547290', true).notes.map((note) => note.message)).toContain(
+      'Codul de TVA al vânzătorului devine RO18547290.',
+    );
+  });
+
+  test('converts an older stored invoice, without the new fields, byte for byte as before', () => {
+    const sources = JSON.parse(
+      readFileSync(path.join(fixtures, 'invoicer.json'), 'utf8'),
+    ) as InvoicerInvoice[];
+    const source = sources.find((item) => item.id === 'string-amounts')!;
+    expect(source.metadata).not.toHaveProperty('correctedInvoices');
+    expect(typeof source.products[0]!.price).toBe('string');
+    expect(xmlOf(source)).toBe(
+      readFileSync(path.join(fixtures, 'pinned/string-amounts.xml'), 'utf8'),
+    );
+  });
 });
