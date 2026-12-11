@@ -404,12 +404,13 @@ describe('margin.purchase and margin.sale: a second-hand dealer', () => {
       expect(summary(d300).rows).toMatchObject({ R9_1: 413, R9_2: 87, R26_1: 3000 });
       expect(validated(d300)).toEqual(['validated_official', null]);
       const d394 = await c.prepare('D394');
+      // The person is named without the CNP the e-Factura's name prints (`Companie <code>`).
       expect(summary(d394).operations).toEqual([
         { type: 'LS', rate: '0', partner: '14399840', invoices: 2, base: 3300, vat: 0 },
         {
           type: 'N',
           rate: '0',
-          partner: 'Companie 1800101400016',
+          partner: 'Companie',
           invoices: 2,
           base: 3000,
           vat: 0,

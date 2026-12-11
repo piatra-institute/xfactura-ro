@@ -45,6 +45,7 @@ import {
 } from '../db/schema';
 import { appendAudit, type Access, type Actor, type Commands } from './commands';
 import {
+  cnpsIn,
   healthClasses,
   maskCnpText,
   maskCnps,
@@ -2099,7 +2100,13 @@ export class Proposals {
       const basis = basisOf(view.basis);
       return cnps
         ? { ...view, effect, basis }
-        : { ...view, effect: maskCnps(effect), issues: maskCnps(view.issues), basis };
+        : {
+            ...view,
+            effect: maskCnps(effect),
+            // The CNPs the effect's codes are read as, however an issue prints them.
+            issues: maskCnps(view.issues, cnpsIn(effect)),
+            basis,
+          };
     };
     const inputs = new Map<string, string>();
     if (withInput)

@@ -1,6 +1,6 @@
 import type { DataClass } from 'xfactura-core/kernel';
 import { formatMoney, parseMoney } from 'xfactura-core/money';
-import { cnpOfCode, isValidCnp } from 'xfactura-core/ro/identifiers';
+import { cnpOfCode, cnpSeparator, isValidCnp } from 'xfactura-core/ro/identifiers';
 
 /*
  * Personal data in what a caller reads. CNPs are sealed at rest and opened only into the files
@@ -31,22 +31,90 @@ const identifierKeys = new Set([
 
 const isCnp = (text: string) => cnpOfCode(text) !== null;
 const thirteen = /(?<!\d)[1-9]\d{12}(?!\d)/g;
-/** Thirteen digits as a CNP is printed: together, or in groups that spaces (one or more, on one
- * line), a dot or a hyphen separate (`1800 1014 00016`, `1800  1014  00016`, `1800-1014-00016`).
- * Numbers on two lines are two numbers. */
-const printedRun = String.raw`(?<!\d)[1-9](?:(?:[^\S\n]+|[.-])?\d){12}(?!\d)`;
-const printed = new RegExp(printedRun, 'g');
 const digitsOf = (run: string) => run.replace(/\D/g, '');
 
+/** What ends a line (U+2028 and U+2029 are Unicode's line and paragraph separators). */
+const lineBreak = String.raw`[\n\r\v\f\u2028\u2029]`;
 /**
- * A text with its CNPs masked: each run of 13 digits, together or in groups, that passes a CNP's
- * check digit or, with `digits`, every run of 13 digits together (a validator's message may quote
- * one that fails it).
+ * What a text may print between two digits of a CNP: what a code may write between them and
+ * `cnpOfCode` reads past (`cnpSeparator`: spaces, tabs, no-break spaces, dots, hyphens, in any
+ * number), on one line. Numbers on two lines are two numbers.
  */
-export function maskCnpText(text: string, digits = false) {
-  return text
-    .replace(thirteen, (run) => (digits || isValidCnp(run) ? cnpMask : run))
-    .replace(printed, (run) => (isValidCnp(digitsOf(run)) ? cnpMask : run));
+const gap = `(?:(?!${lineBreak})${cnpSeparator})*`;
+/**
+ * Thirteen digits as a CNP is printed, together or in groups (`1800 1014 00016`,
+ * `1800 - 1014 - 00016`, `1800..1014..00016`), that no digit touches on either side: a zero-width
+ * match where each starts, its digits captured, so that every start is tried, even one inside
+ * thirteen digits that failed the check digit.
+ */
+const windows = new RegExp(String.raw`(?<!\d)(?=([1-9](?:${gap}\d){12})(?!\d))`, 'g');
+
+type Span = [start: number, end: number];
+
+/** Whether thirteen digits are written as one number: every separator between them the same
+ * (`1800 - 1014 - 00016`), not two numbers a different one joins (`0721 123 456 - 0744 987 654`). */
+const oneSeparator = (run: string) =>
+  new Set(run.split(/\d/).filter((separator) => separator !== '')).size <= 1;
+
+/**
+ * Where a text prints thirteen digits that pass a CNP's check digit (`windows`), each apart. In a
+ * text, only those written as one number (`oneSeparator`): a name or a citation may print two
+ * numbers side by side. A code is one number, whatever separates its groups (`mixed`).
+ */
+function validWindows(text: string, mixed = false): Span[] {
+  return [...text.matchAll(windows)]
+    .filter((match) => isValidCnp(digitsOf(match[1]!)) && (mixed || oneSeparator(match[1]!)))
+    .map((match) => [match.index, match.index + match[1]!.length]);
+}
+
+/** Where a text prints these CNPs, known to be its record's: the digits, with anything a code may
+ * write between them (`cnpSeparator`, line breaks included), wherever they stand. */
+function knownSpans(text: string, known: readonly string[]): Span[] {
+  return known.flatMap((cnp) =>
+    [...text.matchAll(new RegExp([...cnp].join(`${cnpSeparator}*`), 'g'))].map((match): Span => [
+      match.index,
+      match.index + match[0].length,
+    ]),
+  );
+}
+
+/** Spans in order, those that overlap joined. */
+function joined(spans: Span[]): Span[] {
+  const sorted = [...spans].sort((a, b) => a[0] - b[0]);
+  const result: Span[] = [];
+  for (const [start, end] of sorted) {
+    const last = result.at(-1);
+    if (last && start <= last[1]) last[1] = Math.max(last[1], end);
+    else result.push([start, end]);
+  }
+  return result;
+}
+
+/** Where a text prints a CNP: known, or passing the check digit. */
+const cnpSpans = (text: string, known: readonly string[] = []) =>
+  joined([...validWindows(text), ...knownSpans(text, known)]);
+
+/** A text with these spans written as `by`. */
+function replaced(text: string, spans: Span[], by: string) {
+  let shown = '';
+  let at = 0;
+  for (const [start, end] of spans) {
+    shown += text.slice(at, start) + by;
+    at = end;
+  }
+  return shown + text.slice(at);
+}
+
+/**
+ * A text with its CNPs masked: thirteen digits, together or in groups on one line, that pass a
+ * CNP's check digit, and the `known` CNPs of its record however written; with `digits`, every run
+ * of 13 digits together too (a validator's message may quote one that fails it). Thirteen digits
+ * inside a longer number are left: an IBAN, an invoice's number or a 15-digit identifier is no
+ * CNP, and one in eleven of its windows would pass the check digit by chance.
+ */
+export function maskCnpText(text: string, digits = false, known: readonly string[] = []) {
+  const shown = digits ? text.replace(thirteen, cnpMask) : text;
+  return replaced(shown, cnpSpans(shown, known), cnpMask);
 }
 
 /** A code is one word: its spaces, line breaks included, separate groups of one number. */
@@ -54,15 +122,19 @@ const oneWord = (code: string) => code.replace(/\s+/g, ' ');
 
 /** The CNPs a code holds among its characters, each once: printed together or in groups. */
 export function cnpsInCode(code: string) {
-  const runs = [...oneWord(code).matchAll(printed)].map(([run]) => digitsOf(run));
-  return [...new Set(runs.filter((run) => isValidCnp(run)))];
+  const word = oneWord(code);
+  return [
+    ...new Set(validWindows(word, true).map(([start, end]) => digitsOf(word.slice(start, end)))),
+  ];
 }
 
-/** A code with the CNPs it holds masked (`cnpsInCode`); one that holds none, as it is. */
-function maskCode(code: string) {
+/** A code masked whole when it is a CNP (`cnpOfCode`), else with the CNPs it holds or its record
+ * is known by masked; one that holds none, as it is. */
+function maskCode(code: string, known: readonly string[]) {
+  if (isCnp(code)) return cnpMask;
   const word = oneWord(code);
-  const masked = maskCnpText(word);
-  return masked === word ? code : masked;
+  const spans = cnpSpans(word, known);
+  return spans.length ? replaced(word, spans, cnpMask) : code;
 }
 
 /** Whether a code holds a CNP among its characters. */
@@ -78,53 +150,78 @@ export function cnpNamedBy(code: string): string | null {
   return cnpOfCode(code) ?? (held.length === 1 ? held[0]! : null);
 }
 
+/** The CNPs a code names or holds (`cnpOfCode`, `cnpsInCode`): what its record is known by. */
+export const cnpsOfCode = (code: string) =>
+  [...new Set([cnpOfCode(code), ...cnpsInCode(code)])].filter((cnp) => cnp !== null);
+
+/** A code as a reader without personal data reads it: masked whole when it is a CNP, else with
+ * the CNPs it names or holds masked. */
+export const maskedCode = (code: string) => maskCode(code, cnpsOfCode(code));
+
 /** What may separate a CNP from the name around it. */
 const separators = String.raw`[\s,;:|/–-]*`;
-const run = `(${printedRun})`;
-/** A CNP in a name: in parentheses, or after a separator, each with an optional `CNP` label. */
+/** A label before a CNP: `CNP`, `CNP:`, `C.N.P.`, any case. */
+const label = String.raw`(?:C\.?\s*N\.?\s*P\.?\s*:?\s*)?`;
+/** What stands for a CNP found in a name while its label and separators are taken out: a
+ * private-use character (U+E000), which no name holds. */
+const found = '\uE000';
+/** A CNP in a name: in parentheses, or after a separator, each with an optional label. */
 const cnpsInName = [
-  new RegExp(String.raw`${separators}\(\s*(?:CNP\s*:?\s*)?${run}\s*\)`, 'gi'),
-  new RegExp(String.raw`${separators}(?:CNP\s*:?\s*)?${run}`, 'gi'),
+  new RegExp(String.raw`${separators}\(\s*${label}${found}\s*\)`, 'gi'),
+  new RegExp(String.raw`${separators}${label}${found}`, 'gi'),
 ];
 
 /**
- * A partner's name without the CNPs an invoice may print in it: each run of 13 digits, together
- * or in groups, that passes a CNP's check digit, with its `CNP` label and the separator before
- * them, so that `Ion Exemplu, CNP 1800 1014 00016` is `Ion Exemplu`. A name without one is
- * returned as it is.
+ * A partner's name without the CNPs an invoice may print in it: thirteen digits, together or in
+ * groups, that pass a CNP's check digit, and the `known` CNPs of its code however written, with
+ * their label and the separator before them, so that `Ion Exemplu, CNP 1800 - 1014 - 00016` is
+ * `Ion Exemplu` and `Ion Sintetic ap 2 1800101400016` is `Ion Sintetic ap 2`. A name without one
+ * is returned as it is.
  */
-export function nameWithoutCnps(name: string) {
-  let removed = false;
-  let rest = name;
-  for (const pattern of cnpsInName)
-    rest = rest.replace(pattern, (match: string, cnp: string) => {
-      if (!isValidCnp(digitsOf(cnp))) return match;
-      removed = true;
-      return '';
-    });
-  return removed ? rest.replace(/^[\s,;:|/–-]+|[\s,;:|/–-]+$/g, '').replace(/\s{2,}/g, ' ') : name;
+export function nameWithoutCnps(name: string, known: readonly string[] = []) {
+  const spans = cnpSpans(name, known);
+  if (!spans.length) return name;
+  let rest = replaced(name, spans, found);
+  for (const pattern of cnpsInName) rest = rest.replace(pattern, '');
+  return rest.replace(/^[\s,;:|/–-]+|[\s,;:|/–-]+$/g, '').replace(/\s{2,}/g, ' ');
 }
 
 /** The name a partner is recorded under when its source names it by nothing but a CNP and cannot
  * be corrected (an e-Factura's XML, the invoicer's export). */
 export const unnamedPerson = 'Persoană fizică';
 
+/** The CNPs a JSON value's identifier fields (`taxId`, `legalId`, `vatId`, …) name or hold. */
+export function cnpsIn(value: unknown): string[] {
+  const held = new Set<string>();
+  const walk = (item: unknown, key?: string) => {
+    if (typeof item === 'string') {
+      if (key && identifierKeys.has(key)) for (const cnp of cnpsOfCode(item)) held.add(cnp);
+    } else if (Array.isArray(item)) for (const element of item) walk(element, key);
+    else if (item && typeof item === 'object')
+      for (const [name, child] of Object.entries(item as Record<string, unknown>))
+        walk(child, name);
+  };
+  walk(value);
+  return [...held];
+}
+
 /**
- * A JSON value with every CNP masked: an identifier field (`taxId`, `legalId`, `vatId`, …) that
- * holds one, with or without RO, and a CNP inside a citation's or a message's text or a party's
- * name (an invoice may print it beside the name). Codes that merely have 13 digits elsewhere (an
- * article's EAN) are left as they are.
+ * A JSON value with every CNP masked. The CNPs its identifier fields name or hold, and the
+ * `known` ones of its record (a document's body for its citations and checks), are masked
+ * however written wherever they stand: an identifier field that is one is masked whole. Any
+ * other CNP is masked in an identifier field, a citation's or a message's text or a party's name
+ * (an invoice may print it beside the name), when its digits pass the check digit. Thirteen
+ * digits elsewhere (an article's EAN) are left as they are.
  */
-export function maskCnps<T>(value: T): T {
+export function maskCnps<T>(value: T, known: readonly string[] = []): T {
+  const cnps = [...new Set([...known, ...cnpsIn(value)])];
   const walk = (item: unknown, key?: string): unknown => {
     if (typeof item === 'string')
       return key && identifierKeys.has(key)
-        ? isCnp(item)
-          ? cnpMask
-          : maskCode(item)
+        ? maskCode(item, cnps)
         : key === 'text' || key === 'message' || key === 'detail' || key === 'name'
-          ? maskCnpText(item)
-          : item;
+          ? maskCnpText(item, false, cnps)
+          : replaced(item, joined(knownSpans(item, cnps)), cnpMask);
     if (Array.isArray(item)) return item.map((element) => walk(element, key));
     if (item && typeof item === 'object')
       return Object.fromEntries(

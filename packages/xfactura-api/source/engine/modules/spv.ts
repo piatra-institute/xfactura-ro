@@ -21,7 +21,7 @@ import { EFacturaUnavailable, type EFacturaPort, type SpvMessage } from '../adap
 import { sha256, type ObjectStore } from '../adapters/object-store';
 import { appendAudit, type Actor, type Commands } from '../kernel/commands';
 import type { CloseCheck } from '../kernel/periods';
-import { maskCnpText } from '../kernel/personal';
+import { cnpNamedBy, maskCnpText, maskedCode } from '../kernel/personal';
 import { recordInvoice } from './invoices';
 
 type State = (typeof submissionStates)[number];
@@ -773,21 +773,19 @@ export class Spv {
 /** Where an SPV copy of a sale differs from the document in the books. */
 function compareSale(books: InvoiceDocument, spv: InvoiceDocument) {
   const differences: string[] = [];
-  const same = (label: string, a: unknown, b: unknown, shown = (value: string) => value) => {
+  const same = <T>(label: string, a: T, b: T, shown = (value: T): unknown => value) => {
     if (canonical(a) !== canonical(b))
       differences.push(
-        `${label}: ${shown(canonical(a))} în registre, ${shown(canonical(b))} în SPV`,
+        `${label}: ${canonical(shown(a))} în registre, ${canonical(shown(b))} în SPV`,
       );
   };
   same('tip', books.documentType, spv.documentType);
   same('monedă', books.currency, spv.currency);
-  // A B2C buyer's CNP is compared, never written into the message (`maskCnpText`).
-  same(
-    'client',
-    books.customer.taxId.replace(/^RO/i, ''),
-    spv.customer.taxId.replace(/^RO/i, ''),
-    (value) => maskCnpText(value),
-  );
+  // The buyer is who the code names: a person's CNP, however either copy writes it, is the same
+  // buyer. A code is masked before it is written into the message, which every reader sees, as a
+  // JSON string would write a tab or a line break inside it as `\t` or `\n`.
+  const buyer = (code: string) => cnpNamedBy(code) ?? code.replace(/^RO/i, '');
+  same('client', buyer(books.customer.taxId), buyer(spv.customer.taxId), maskedCode);
   same('totaluri', books.totals, spv.totals);
   same('TVA', books.taxes, spv.taxes);
   return differences;

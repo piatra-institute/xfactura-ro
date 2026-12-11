@@ -27,13 +27,21 @@ export function isValidCnp(text: string): boolean {
 }
 
 /**
+ * What a code may write between a CNP's digits, any number of times, and `cnpOfCode` reads past:
+ * whitespace (line breaks and no-break spaces included), dots and hyphens. A pattern's source, so
+ * that what masks a CNP reads the same groups (`maskCnps` in the API's `kernel/personal.ts`).
+ */
+export const cnpSeparator = String.raw`[\s.-]`;
+const cnpSeparators = new RegExp(`${cnpSeparator}+`, 'g');
+
+/**
  * The CNP a Romanian partner's code is, however a document writes it: with RO, with a `CNP`
  * label (any case, with or without a colon, `C.N.P.`) or in groups (`CNP: 1800101400016`,
- * `RO 1800 1014 00016`, `1800-1014-00016`). Null when the code is no CNP.
+ * `RO 1800 1014 00016`, `1800-1014-00016`, `1800 - 1014 - 00016`). Null when the code is no CNP.
  */
 export function cnpOfCode(code: string): string | null {
   const read = code
-    .replace(/[\s.-]+/g, '')
+    .replace(cnpSeparators, '')
     .replace(/^RO/i, '')
     .replace(/^CNP:?/i, '');
   return isValidCnp(read) ? read : null;

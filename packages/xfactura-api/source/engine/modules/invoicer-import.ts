@@ -18,7 +18,13 @@ import { companies, documents, evidence, parties } from '../db/schema';
 import type { ObjectStore } from '../adapters/object-store';
 import type { PartyIdentities } from '../db/identity';
 import type { Actor, Commands, Ids } from '../kernel/commands';
-import { cnpNamedBy, holdsCnp, nameWithoutCnps, unnamedPerson } from '../kernel/personal';
+import {
+  cnpNamedBy,
+  cnpsOfCode,
+  holdsCnp,
+  nameWithoutCnps,
+  unnamedPerson,
+} from '../kernel/personal';
 import { joinIdentityGroup } from '../kernel/sources';
 import { appendDetails } from './sales';
 
@@ -156,9 +162,9 @@ async function buyerParty(
   identities: PartyIdentities,
 ): Promise<string> {
   const buyer = item.draft!.buyer;
-  const name = nameWithoutCnps(buyer.name) || unnamedPerson;
   const code = buyerCode(item.draft!);
   const romanian = buyer.address.country === 'RO';
+  const name = nameWithoutCnps(buyer.name, romanian ? cnpsOfCode(code) : []) || unnamedPerson;
   const cnp = romanian ? cnpNamedBy(code) : null;
   const individual = cnp !== null;
   if (item.notes.includes('UNIDENTIFIED_PERSON') || (romanian && !individual && holdsCnp(code))) {

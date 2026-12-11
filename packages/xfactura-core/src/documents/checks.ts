@@ -1,5 +1,5 @@
 import type { JsonValue } from '../kernel';
-import { cnpOfCode, isValidCui, isValidIban } from '../ro/identifiers';
+import { cnpOfCode, cnpSeparator, isValidCnp, isValidCui, isValidIban } from '../ro/identifiers';
 import { addDays, isLocalDate, type LocalDate } from '../time';
 import type { InvoiceDocument } from '../ubl/invoice-document';
 import { taxPointOf } from '../ro/treatments/invoices';
@@ -495,21 +495,25 @@ function rateCheck(rates: RatesAt, date: string, stated: string[], zeroAllowed =
     : passed('VAT_RATE', `Cotele sunt în vigoare la ${date}.`, { date });
 }
 
+/** Thirteen digits, together or in groups, as a code may write a CNP. */
+const thirteenDigits = new RegExp(String.raw`(?<!\d)\d(?:${cnpSeparator}*\d){12}(?!\d)`, 'g');
+
 function taxIdCheck(parties: { taxId: string; country: string }[]) {
   const romanian = parties.filter((party) => party.country === 'RO');
   if (!romanian.length)
     return skipped('TAX_IDS', 'Nu există coduri fiscale românești de verificat.');
   // An individual's CNP is valid too, however the document writes it (with a label, in groups); a
-  // code is reported only as invalid, and no thirteen digits of it, together or in groups, are
-  // echoed whole: their first six stand for them.
+  // code is reported only as invalid, and no thirteen digits of it, together or in groups however
+  // separated (`cnpSeparator`), are echoed whole: their first six stand for them, and nothing for
+  // a CNP the code holds among other characters (`1800101400016/2026`).
   const invalid = romanian.filter(
     (party) => !isValidCui(party.taxId) && cnpOfCode(party.taxId) === null,
   );
   const quoted = (code: string) =>
-    normalizedTaxId(code).replace(
-      /(?<!\d)\d(?:[.-]?\d){12}(?!\d)/g,
-      (run) => `${run.replace(/\D/g, '').slice(0, 6)}*******`,
-    );
+    normalizedTaxId(code).replace(thirteenDigits, (run) => {
+      const digits = run.replace(/\D/g, '');
+      return isValidCnp(digits) ? '*'.repeat(13) : `${digits.slice(0, 6)}*******`;
+    });
   return invalid.length
     ? failed(
         'TAX_IDS',

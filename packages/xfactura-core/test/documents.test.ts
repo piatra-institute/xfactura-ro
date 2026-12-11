@@ -214,15 +214,20 @@ describe('document checks', () => {
       'RO 1800101400016',
       '1800-1014-00016',
       'C.N.P. 1800 1014 00016',
+      '1800 - 1014 - 00016',
+      '1800..1014..00016',
     ])
       expect(taxIds(taxId)?.status).toBe('passed');
-    // Together or in groups, a run of thirteen digits shows its first six only, a CNP's among
-    // other characters as well.
+    // Together or in groups however separated, a run of thirteen digits shows its first six only;
+    // a CNP among other characters, nothing.
     for (const [taxId, quoted] of [
       ['1800101400017', '180010*******'],
       ['1800-1014-00017', '180010*******'],
       ['1800 1014 00017', '180010*******'],
-      ['J40/1800.1014.00016', 'J40/180010*******'],
+      ['1800 - 1014 - 00017', '180010*******'],
+      ['1800..1014..00017', '180010*******'],
+      ['J40/1800.1014.00016', 'J40/*************'],
+      ['J40/1800 - 1014 - 00016', 'J40/*************'],
     ])
       expect(taxIds(taxId!)).toMatchObject({
         status: 'failed',

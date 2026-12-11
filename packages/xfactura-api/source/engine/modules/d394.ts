@@ -48,7 +48,7 @@ import {
   series,
 } from '../db/schema';
 import { entryStands } from '../kernel/ledger';
-import { cnpNamedBy } from '../kernel/personal';
+import { cnpNamedBy, cnpsOfCode, nameWithoutCnps, unnamedPerson } from '../kernel/personal';
 import { loadState } from '../kernel/state';
 import { periodStart, rounding, sellerDetails } from './d300';
 import { receiptEntries, receiptSections, reverseChargeOperations } from './receipts';
@@ -378,6 +378,13 @@ async function inputsOf(tx: Transaction, companyId: string, period: string) {
  * the invoices are listed with their full amounts in the period they were issued or received,
  * and the VAT collected or deducted on payment goes to tvaCol, tvaDed and tvaDedAI.
  */
+/** A party's name as the declaration and its problems write it: without the CNPs a Romanian
+ * party's code is read as, however the document prints them, nor any other a name may print
+ * (`nameWithoutCnps`); `Persoană fizică` when nothing else is left of it. */
+const partyName = (party: { name: string; taxId: string; country: string }) =>
+  nameWithoutCnps(party.name, party.country === 'RO' ? cnpsOfCode(party.taxId) : []) ||
+  unnamedPerson;
+
 export function d394Declaration(
   rules: (tx: Transaction, companyId: string) => Promise<RuleContext>,
   secret: string,
@@ -484,7 +491,7 @@ export function d394Declaration(
             entry.documentId ? documents.get(entry.documentId)?.body : undefined,
           );
           return body.success
-            ? (entry.direction === 'output' ? body.data.customer : body.data.supplier).name
+            ? partyName(entry.direction === 'output' ? body.data.customer : body.data.supplier)
             : (entry.attributes.number ?? '');
         },
         (entry) => {
@@ -507,6 +514,7 @@ export function d394Declaration(
         }
         const sale = entry.direction === 'output';
         const counterparty = sale ? body.data.customer : body.data.supplier;
+        const counterpartyName = partyName(counterparty);
         // A person's CNP as the document writes it, with RO, a label, in groups or beside other
         // characters, is the CNP: the person the partner is (`partyFor`).
         const taxId =
@@ -515,16 +523,16 @@ export function d394Declaration(
         let partner: D394Partner;
         let key: string;
         if (counterparty.country === 'RO' && /^RO\d+$/.test(taxId) && isValidCui(taxId)) {
-          partner = { kind: 'registered', cui: taxId.slice(2), name: counterparty.name };
+          partner = { kind: 'registered', cui: taxId.slice(2), name: counterpartyName };
           key = `1|${partner.cui}`;
         } else if (!sale) {
           problems.push({
             code: 'D394_SUPPLIER',
-            message: `Furnizorul ${counterparty.name} a facturat TVA fără cod de înregistrare în scopuri de TVA.`,
+            message: `Furnizorul ${counterpartyName} a facturat TVA fără cod de înregistrare în scopuri de TVA.`,
           });
           continue;
         } else if (isValidCnp(taxId) || (counterparty.country === 'RO' && isValidCui(taxId))) {
-          partner = { kind: 'unregistered', code: taxId, name: counterparty.name };
+          partner = { kind: 'unregistered', code: taxId, name: counterpartyName };
           key = `2|${taxId}`;
         } else if (counterparty.country !== 'RO' && taxId) {
           // A taxable person established abroad, not registered in Romania, by its code there
@@ -532,7 +540,7 @@ export function d394Declaration(
           const abroadPartner = d394PartnerAbroad(
             counterparty.country,
             taxId,
-            counterparty.name,
+            counterpartyName,
             euVatPrefixes,
           )!;
           partner = abroadPartner;
@@ -544,13 +552,13 @@ export function d394Declaration(
           if (!address || (address.country === 'RO' && !address.subdivision)) {
             problems.push({
               code: 'D394_ADDRESS',
-              message: `Beneficiarul ${counterparty.name} nu are cod de identificare sau adresă cu județ.`,
+              message: `Beneficiarul ${counterpartyName} nu are cod de identificare sau adresă cu județ.`,
             });
             continue;
           }
           partner = {
             kind: 'unregistered',
-            name: counterparty.name,
+            name: counterpartyName,
             address: {
               country: address.country,
               ...(address.country === 'RO' && address.subdivision
@@ -603,13 +611,13 @@ export function d394Declaration(
         const partner = d394PartnerAbroad(
           entry.attributes.counterpartyCountry ?? supplier.country,
           entry.attributes.counterpartyTaxId ?? supplier.taxId,
-          supplier.name,
+          partyName(supplier),
           euVatPrefixes,
         );
         if (!partner || partner.region !== 'nonEu') {
           problems.push({
             code: 'D394_PARTNER_CODE',
-            message: `Prestatorul ${supplier.name}, stabilit în afara Uniunii, se declară cu codul din registrul companiilor din țara lui (tip partener 4): factura ${number} nu îl are.`,
+            message: `Prestatorul ${partyName(supplier)}, stabilit în afara Uniunii, se declară cu codul din registrul companiilor din țara lui (tip partener 4): factura ${number} nu îl are.`,
           });
           continue;
         }
@@ -709,6 +717,7 @@ export function d394Declaration(
           continue;
         }
         const supplier = body.data.supplier;
+        const supplierName = partyName(supplier);
         const taxId =
           (supplier.country === 'RO' ? cnpNamedBy(supplier.taxId) : null) ??
           supplier.taxId.toUpperCase().replace(/\s+/g, '');
@@ -722,7 +731,7 @@ export function d394Declaration(
           if (!isValidCui(taxId))
             problems.push({
               code: 'D394_SUPPLIER',
-              message: `Codul de TVA ${taxId} al furnizorului ${supplier.name} nu este valid.`,
+              message: `Codul de TVA ${taxId} al furnizorului ${supplierName} nu este valid.`,
             });
           continue;
         }
@@ -733,18 +742,18 @@ export function d394Declaration(
         let partner: D394Partner;
         let key: string;
         if (isValidCui(taxId) && !isValidCnp(taxId)) {
-          partner = { kind: 'unregistered', code: taxId, name: supplier.name };
+          partner = { kind: 'unregistered', code: taxId, name: supplierName };
           key = taxId;
         } else {
           if (!nature) {
             problems.push({
               code: 'D394_NATURE',
-              message: `Declarați natura achiziției ${number} de la ${supplier.name}, persoană fizică sau fără cod fiscal (opțiunea natures, după documentul ${entry.documentId}): cereale, deșeuri, masă lemnoasă, terenuri, construcții, alte bunuri sau servicii.`,
+              message: `Declarați natura achiziției ${number} de la ${supplierName}, persoană fizică sau fără cod fiscal (opțiunea natures, după documentul ${entry.documentId}): cereale, deșeuri, masă lemnoasă, terenuri, construcții, alte bunuri sau servicii.`,
             });
             continue;
           }
           if (isValidCnp(taxId)) {
-            partner = { kind: 'unregistered', code: taxId, name: supplier.name };
+            partner = { kind: 'unregistered', code: taxId, name: supplierName };
             key = taxId;
           } else {
             const row = details.get(entry.partyId);
@@ -752,13 +761,13 @@ export function d394Declaration(
             if (!address || (address.country === 'RO' && !address.subdivision)) {
               problems.push({
                 code: 'D394_ADDRESS',
-                message: `Furnizorul ${supplier.name} nu are cod de identificare sau adresă cu județ.`,
+                message: `Furnizorul ${supplierName} nu are cod de identificare sau adresă cu județ.`,
               });
               continue;
             }
             partner = {
               kind: 'unregistered',
-              name: supplier.name,
+              name: supplierName,
               address: {
                 country: address.country,
                 ...(address.country === 'RO' && address.subdivision

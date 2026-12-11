@@ -40,7 +40,15 @@ import { bucharestDate, daysBetween, type LocalDate } from 'xfactura-core/time';
 import type { InvoiceDocument } from 'xfactura-core/ubl/invoice-document';
 import type { Transaction } from '../db/database';
 import type { PartyIdentities } from '../db/identity';
-import { cnpNamedBy, holdsCnp, maskCnps, nameWithoutCnps, unnamedPerson } from '../kernel/personal';
+import {
+  cnpNamedBy,
+  cnpsIn,
+  cnpsOfCode,
+  holdsCnp,
+  maskCnps,
+  nameWithoutCnps,
+  unnamedPerson,
+} from '../kernel/personal';
 import { companies, documentLinks, documents, evidence, parties, type Role } from '../db/schema';
 import type { Actor, Commands, Ids } from '../kernel/commands';
 import { documentBooked, documentBookingRows } from '../kernel/ledger';
@@ -213,7 +221,10 @@ export async function partyFor(
     'PARTY_IDENTITY',
     'O persoană fizică se înregistrează ca partener doar după CNP-ul cheiat al instalării.',
   );
-  const name = nameWithoutCnps(party.name) || (options.structured ? unnamedPerson : '');
+  // The name is kept without the CNPs its code is read as, however the invoice prints them.
+  const name =
+    nameWithoutCnps(party.name, romanian ? cnpsOfCode(party.taxId) : []) ||
+    (options.structured ? unnamedPerson : '');
   const record = async (
     kind: 'ro_individual' | 'ro_legal_entity' | 'eu_taxable',
     taxId: string | null,
@@ -758,7 +769,9 @@ export class Documents {
           const view = viewOf(document, places.get(document.id));
           return {
             ...view,
-            checks: clear ? view.checks : maskCnps(view.checks),
+            checks: clear
+              ? view.checks
+              : maskCnps(view.checks, cnpsIn(JSON.parse(document.body) as unknown)),
             party:
               document.partyId && partyName !== null
                 ? { id: document.partyId, name: partyName }
@@ -798,14 +811,15 @@ export class Documents {
     role: Role,
     detail: Detail,
   ): Promise<Detail> {
-    return (await this.commands.disclosable(tx, actor, role))(['personal'])
-      ? detail
-      : {
-          ...detail,
-          body: maskCnps(detail.body),
-          citations: maskCnps(detail.citations),
-          checks: maskCnps(detail.checks),
-        };
+    if ((await this.commands.disclosable(tx, actor, role))(['personal'])) return detail;
+    // The CNPs its codes are read as are masked however its citations and checks print them.
+    const known = cnpsIn(detail.body);
+    return {
+      ...detail,
+      body: maskCnps(detail.body),
+      citations: maskCnps(detail.citations, known),
+      checks: maskCnps(detail.checks, known),
+    };
   }
 
   private async detail(tx: Transaction, row: DocumentRow) {

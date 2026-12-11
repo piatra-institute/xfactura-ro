@@ -298,10 +298,11 @@ describe('exempt purchases', () => {
       ...d394,
       natures: { [individual.id]: '35' },
     });
+    // The person is named without the CNP the e-Factura's name prints (`Companie <code>`).
     expect(summary(statement).operations).toEqual([
       { type: 'N', rate: '0', partner: 'Companie 10376500', invoices: 1, base: 300, vat: 0 },
       { type: 'N', rate: '0', partner: 'Companie 6859662', invoices: 1, base: 450, vat: 0 },
-      { type: 'N', rate: '0', partner: 'Companie 1900101400012', invoices: 1, base: 150, vat: 0 },
+      { type: 'N', rate: '0', partner: 'Companie', invoices: 1, base: 150, vat: 0 },
       { type: 'N', rate: '0', partner: 'Popescu Ana', invoices: 1, base: 2500, vat: 0 },
     ]);
     validated(statement);

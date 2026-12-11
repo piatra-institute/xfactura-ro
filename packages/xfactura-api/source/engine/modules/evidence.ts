@@ -26,6 +26,7 @@ import {
   type Role,
 } from '../db/schema';
 import { idSchema, type Actor, type Commands } from '../kernel/commands';
+import { maskCnpText } from '../kernel/personal';
 import { evidenceUsed, legacyBenefits, q } from '../kernel/work';
 import { answerMediaType } from '../db/invariants';
 import { declarationClasses } from './declarations';
@@ -221,7 +222,7 @@ const importHash = (evidenceId: string) =>
  *   gave no code, written with the code `ro.efactura.b2c` gives such a person and known by name
  *   and address (an invoice issued with `b2c.identification: 'none'`; the invoicer's export):
  *   `personal`; so is a file a document reads whose partner is an individual, whatever field
- *   names them (a contract's party);
+ *   names them (a contract's party), or one where a party's name prints a CNP, a company's too;
  * - a file `invoices.importInvoicer` has read: `personal`, whatever its records' outcomes, since
  *   an invoicer export is the seller's whole invoice history and may name individuals in any
  *   record (one already imported, in conflict, of another seller, or refused); a file the import
@@ -327,6 +328,17 @@ export async function evidenceClasses(
   const field = (path: string) => sql<string | null>`json_extract(${documents.body}, ${path})`;
   const digits = (code: unknown) =>
     typeof code === 'string' ? code.replace(/\s+/g, '').replace(/^RO/i, '') : '';
+  // A party's name that prints a CNP: a company's too (`Exemplu Ion PFA, CNP …`), which keeps its
+  // name without it (`nameWithoutCnps`) while the file still shows it.
+  const printsCnp = (name: unknown) => typeof name === 'string' && maskCnpText(name) !== name;
+  const contractNames = (parties: string | null) => {
+    try {
+      const list: unknown = parties === null ? [] : JSON.parse(parties);
+      return Array.isArray(list) ? list.map((party) => (party as { name?: unknown })?.name) : [];
+    } catch {
+      return [];
+    }
+  };
   for (const row of await tx
     .select({
       id: documents.evidenceId,
@@ -335,6 +347,10 @@ export async function evidenceClasses(
       supplier: field('$.supplier.taxId'),
       buyer: field('$.buyerTaxId'),
       seller: field('$.seller.taxId'),
+      customerName: field('$.customer.name'),
+      supplierName: field('$.supplier.name'),
+      sellerName: field('$.seller.name'),
+      parties: field('$.parties'),
     })
     .from(documents)
     .where(and(eq(documents.companyId, companyId), among(documents.evidenceId))))
@@ -342,7 +358,10 @@ export async function evidenceClasses(
       [row.customer, row.supplier, row.buyer, row.seller].some((code) =>
         isValidCnp(digits(code)),
       ) ||
-      (row.customerCountry === 'RO' && unidentifiedCodes.has(digits(row.customer)))
+      (row.customerCountry === 'RO' && unidentifiedCodes.has(digits(row.customer))) ||
+      [row.customerName, row.supplierName, row.sellerName, ...contractNames(row.parties)].some(
+        printsCnp,
+      )
     )
       add(row.id, ['personal']);
   // Whatever field names the person: a document whose partner is an individual (a contract's
