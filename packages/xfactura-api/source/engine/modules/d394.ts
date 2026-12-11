@@ -48,6 +48,7 @@ import {
   series,
 } from '../db/schema';
 import { entryStands } from '../kernel/ledger';
+import { cnpNamedBy } from '../kernel/personal';
 import { loadState } from '../kernel/state';
 import { periodStart, rounding, sellerDetails } from './d300';
 import { receiptEntries, receiptSections, reverseChargeOperations } from './receipts';
@@ -504,7 +505,11 @@ export function d394Declaration(
         }
         const sale = entry.direction === 'output';
         const counterparty = sale ? body.data.customer : body.data.supplier;
-        const taxId = counterparty.taxId.toUpperCase().replace(/\s+/g, '');
+        // A person's CNP as the document writes it, with RO, a label, in groups or beside other
+        // characters, is the CNP: the person the partner is (`partyFor`).
+        const taxId =
+          (counterparty.country === 'RO' ? cnpNamedBy(counterparty.taxId) : null) ??
+          counterparty.taxId.toUpperCase().replace(/\s+/g, '');
         let partner: D394Partner;
         let key: string;
         if (counterparty.country === 'RO' && /^RO\d+$/.test(taxId) && isValidCui(taxId)) {
@@ -702,7 +707,9 @@ export function d394Declaration(
           continue;
         }
         const supplier = body.data.supplier;
-        const taxId = supplier.taxId.toUpperCase().replace(/\s+/g, '');
+        const taxId =
+          (supplier.country === 'RO' ? cnpNamedBy(supplier.taxId) : null) ??
+          supplier.taxId.toUpperCase().replace(/\s+/g, '');
         const number = entry.attributes.number ?? body.data.number;
         // From a supplier established abroad: not listed. N is for persons not registered in
         // Romania (secțiunea 1 lit. D), and with non-established partners only the taxable

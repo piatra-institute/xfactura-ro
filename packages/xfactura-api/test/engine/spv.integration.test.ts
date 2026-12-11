@@ -208,6 +208,81 @@ describe('inbox', () => {
     expect(messages.find((item) => item.outcome === 'differs')?.detail).toContain('totaluri');
   });
 
+  test('a sale the invoicer issued to a person, the CNP written with a label or in groups, matches the copy it uploaded', async () => {
+    const { s } = await company();
+    // The repository's synthetic CNP, as a buyer's code may have been typed in the invoicer.
+    const record = (id: string, number: string, vatNumber: string) => ({
+      id,
+      seller: {
+        name: 'Pilot SRL',
+        vatNumber: 'RO12345678',
+        address: 'Str. Lungă 10',
+        city: 'Galați',
+        county: 'Galați',
+        country: 'România',
+      },
+      buyer: {
+        name: 'Ion Exemplu',
+        vatNumber,
+        address: 'Str. Morii 2',
+        city: 'Brașov',
+        county: 'Brașov',
+        country: 'România',
+      },
+      metadata: {
+        number,
+        currency: 'RON',
+        issueDate: Date.parse('2025-09-10T09:00:00Z'),
+        dueDate: Date.parse('2025-10-10T09:00:00Z'),
+      },
+      products: [{ name: 'Servicii', price: 100, quantity: 1, vatRate: 21, vatIncluded: false }],
+    });
+    const history = [
+      record('labelled', '20250011', 'CNP 1800101400016'),
+      record('hyphens', '20250012', '1800-1014-00016'),
+    ];
+    const recordFile = (filename: string, mediaType: string, bytes: Uint8Array | string) =>
+      s.invoke<{ id: string }>(s.owner, 'evidence.record', {
+        filename,
+        mediaType,
+        base64: Buffer.from(bytes).toString('base64'),
+      });
+    const report = await s.invoke<{ outcomes: { state: string }[] }>(
+      s.owner,
+      'invoices.importInvoicer',
+      {
+        evidenceId: (await recordFile('export.json', 'application/json', JSON.stringify(history)))
+          .id,
+      },
+    );
+    expect(report.outcomes.map((item) => item.state)).toEqual(['imported', 'imported']);
+    // The archive downloaded from the SPV holds the XML the invoicer uploaded for each record.
+    const outcomes: string[] = [];
+    for (const [index, item] of history.entries()) {
+      const uploadId = String(5101 + index);
+      const archive = zipSync({
+        [`${uploadId}.xml`]: strToU8(writeInvoice(calculateInvoice(fromInvoicer(item).draft))),
+        [`semnatura_${uploadId}.xml`]: strToU8(
+          '<Signature xmlns="http://www.w3.org/2000/09/xmldsig#"/>',
+        ),
+      });
+      const { id: evidenceId } = await recordFile(`${uploadId}.zip`, 'application/zip', archive);
+      outcomes.push(
+        (await s.invoke<{ outcome: string }>(s.owner, 'spv.importArchive', { evidenceId })).outcome,
+      );
+    }
+    expect(outcomes).toEqual(['matched', 'matched']);
+    const work = await s.invoke<{ items: unknown[] }>(s.owner, 'work.list', {
+      kinds: ['spv.message'],
+    });
+    expect(work.items).toEqual([]);
+    // Both name the one person, known by the keyed CNP.
+    const partners = await s.list<{ kind: string; taxId: string }>(s.owner, 'parties.list');
+    expect(
+      partners.filter((item) => item.kind === 'ro_individual').map((item) => item.taxId),
+    ).toEqual([expect.stringMatching(/^cnp:k1:[a-f0-9]{64}$/)]);
+  });
+
   test('archives downloaded from the SPV website are read like synced messages', async () => {
     const { s } = await company();
     const archive = (xml: string, uploadId: string) =>

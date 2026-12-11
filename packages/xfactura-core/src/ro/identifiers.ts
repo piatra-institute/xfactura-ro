@@ -27,6 +27,19 @@ export function isValidCnp(text: string): boolean {
 }
 
 /**
+ * The CNP a Romanian partner's code is, however a document writes it: with RO, with a `CNP`
+ * label (any case, with or without a colon, `C.N.P.`) or in groups (`CNP: 1800101400016`,
+ * `RO 1800 1014 00016`, `1800-1014-00016`). Null when the code is no CNP.
+ */
+export function cnpOfCode(code: string): string | null {
+  const read = code
+    .replace(/[\s.-]+/g, '')
+    .replace(/^RO/i, '')
+    .replace(/^CNP:?/i, '');
+  return isValidCnp(read) ? read : null;
+}
+
+/**
  * An IBAN (ISO 13616): country code, check digits and account, the first four characters moved
  * to the end and letters read as 10–35, is 1 modulo 97. A Romanian IBAN has 24 characters.
  */

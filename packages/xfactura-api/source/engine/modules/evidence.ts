@@ -17,6 +17,7 @@ import {
   evidence,
   garnishmentReleases,
   garnishments,
+  parties,
   payrollLines,
   payrollRuns,
   questionAnswers,
@@ -219,7 +220,8 @@ const importHash = (evidenceId: string) =>
  *   XML, BT-47; a purchase from an individual; the invoicer's export), or a Romanian buyer who
  *   gave no code, written with the code `ro.efactura.b2c` gives such a person and known by name
  *   and address (an invoice issued with `b2c.identification: 'none'`; the invoicer's export):
- *   `personal`;
+ *   `personal`; so is a file a document reads whose partner is an individual, whatever field
+ *   names them (a contract's party);
  * - a file `invoices.importInvoicer` has read: `personal`, whatever its records' outcomes, since
  *   an invoicer export is the seller's whole invoice history and may name individuals in any
  *   record (one already imported, in conflict, of another seller, or refused); a file the import
@@ -343,6 +345,23 @@ export async function evidenceClasses(
       (row.customerCountry === 'RO' && unidentifiedCodes.has(digits(row.customer)))
     )
       add(row.id, ['personal']);
+  // Whatever field names the person: a document whose partner is an individual (a contract's
+  // party, a code written with a label, a buyer who gave no code).
+  for (const row of await tx
+    .select({ id: documents.evidenceId })
+    .from(documents)
+    .innerJoin(
+      parties,
+      and(eq(parties.companyId, documents.companyId), eq(parties.id, documents.partyId)),
+    )
+    .where(
+      and(
+        eq(documents.companyId, companyId),
+        eq(parties.kind, 'ro_individual'),
+        among(documents.evidenceId),
+      ),
+    ))
+    add(row.id, ['personal']);
   // Every file the invoicer's import has read, whatever became of its records: its command record
   // keeps the hash of the operation and its input, the file (`Commands.run`).
   const imports = new Set(

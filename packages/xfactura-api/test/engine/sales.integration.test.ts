@@ -485,6 +485,50 @@ describe('invoicer export import', () => {
     });
   });
 
+  test('a buyer’s CNP written with a label imports as the person, and the document keeps the code as the invoicer wrote it', async () => {
+    const { s } = await company();
+    const labelled = (id: string, number: string, code: string) =>
+      inOctober(id, number, 100, party(code, { name: 'Ion Exemplu' }));
+    const spaced = labelled('spaced', '20260131', 'CNP 1800101400016');
+    const colon = labelled('colon', '20260132', 'CNP: 1800101400016');
+    const evidenceId = await exportOf(s, [spaced, colon]);
+    expect(await imported(s, evidenceId)).toEqual({
+      spaced: ['imported', undefined],
+      colon: ['imported', undefined],
+    });
+    // The document is the conversion's, the XML the invoicer uploaded: the code as it wrote it.
+    const stored = await s.db.read((tx) =>
+      tx
+        .select()
+        .from(documents)
+        .where(and(eq(documents.companyId, s.company.id), eq(documents.origin, 'invoicer-export'))),
+    );
+    const bodies = Object.fromEntries(stored.map((row) => [row.number, row.body]));
+    expect(bodies).toEqual({
+      '20260131': canonical(converted(spaced).body!),
+      '20260132': canonical(converted(colon).body!),
+    });
+    expect([converted(spaced), converted(colon)].map((item) => item.body!.customer.taxId)).toEqual([
+      'CNP1800101400016',
+      'CNP:1800101400016',
+    ]);
+    // Only the partner reads the code: both records name the one person, by the keyed CNP.
+    const partners = await s.list<{ kind: string; taxId: string }>(s.owner, 'parties.list');
+    expect(
+      partners.filter((item) => item.kind === 'ro_individual').map((item) => item.taxId),
+    ).toEqual([expect.stringMatching(/^cnp:k1:[a-f0-9]{64}$/)]);
+    expect(new Set(stored.map((row) => row.partyId)).size).toBe(1);
+    // Imported again, the records are existing; any other difference is still a conflict.
+    expect(await imported(s, evidenceId)).toEqual({
+      spaced: ['existing', undefined],
+      colon: ['existing', undefined],
+    });
+    const changed = await exportOf(s, [
+      { ...spaced, products: [{ ...spaced.products[0]!, price: 101 }] },
+    ]);
+    expect(await imported(s, changed)).toEqual({ spaced: ['conflict', 'DOCUMENT_CONFLICT'] });
+  });
+
   test('only a person buyer’s code may differ by its RO prefix from the stored document', async () => {
     const { s } = await company();
     // A foreign buyer whose code passes the CNP check, and an ordinary company without its VAT

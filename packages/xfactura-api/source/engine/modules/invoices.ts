@@ -66,7 +66,11 @@ export async function recordInvoice(
     );
     return { row: existing, body, created: false };
   }
-  const partyId = await partyFor(tx, actor, sale ? body.customer : body.supplier, ids, identities);
+  // The XML is the invoice as ANAF holds it, which nobody can correct: a CNP it carries where no
+  // CNP goes is kept out of its partner, never a reason to refuse it.
+  const partyId = await partyFor(tx, actor, sale ? body.customer : body.supplier, ids, identities, {
+    structured: true,
+  });
   const [row] = await tx
     .insert(documents)
     .values({

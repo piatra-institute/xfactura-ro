@@ -34,13 +34,13 @@ import {
   type CustomsDeclaration,
   type ViesCheck,
 } from 'xfactura-core/ro/trade';
-import { isValidCnp } from 'xfactura-core/ro/identifiers';
+import { cnpOfCode } from 'xfactura-core/ro/identifiers';
 import { RuleGapError, type RuleContext } from 'xfactura-core/rules';
 import { bucharestDate, daysBetween, type LocalDate } from 'xfactura-core/time';
 import type { InvoiceDocument } from 'xfactura-core/ubl/invoice-document';
 import type { Transaction } from '../db/database';
 import type { PartyIdentities } from '../db/identity';
-import { maskCnps } from '../kernel/personal';
+import { cnpNamedBy, holdsCnp, maskCnps, nameWithoutCnps, unnamedPerson } from '../kernel/personal';
 import { companies, documentLinks, documents, evidence, parties, type Role } from '../db/schema';
 import type { Actor, Commands, Ids } from '../kernel/commands';
 import { documentBooked, documentBookingRows } from '../kernel/ledger';
@@ -173,8 +173,18 @@ type EvidenceRow = typeof evidence.$inferSelect;
 /**
  * Finds the partner by country and tax identifier, or records it from the document. A Romanian
  * partner the document names by a CNP (an individual selling to the company, a B2C buyer of an
- * SPV copy) is the individual, known by the keyed hash of the CNP (`PartyIdentities`), never by
- * the CNP: the database refuses one (`inv:party_cnp`).
+ * SPV copy), written bare or with RO, a `CNP` label or in groups, is the individual, known by the
+ * keyed hash of the CNP (`PartyIdentities`), never by the CNP: the database refuses one
+ * (`inv:party_cnp`). A new partner's name is kept without the CNP an invoice may print in it
+ * (`nameWithoutCnps`), as every read that names the partner shows it.
+ *
+ * What was read from a file (`documents.record`, `documents.supersede`) can be read again, so a
+ * Romanian code holding a CNP among other characters (`COUNTERPARTY_CODE`) and a new partner's
+ * name that is nothing but a CNP (`COUNTERPARTY_NAME`) are refused rather than kept. A
+ * `structured` source (an e-Factura's XML) is what it is, and nobody can correct it: its partner
+ * is recorded without the CNP instead, as the individual of the one CNP its code holds, as an
+ * individual without an identifier when the code holds several, and named `Persoană fizică` when
+ * its name is only a CNP.
  */
 export async function partyFor(
   tx: Transaction,
@@ -182,15 +192,57 @@ export async function partyFor(
   party: { name: string; taxId: string; country: string },
   ids: Ids,
   identities?: PartyIdentities,
+  options: { structured?: boolean } = {},
 ) {
-  const normalized = party.country === 'RO' ? normalizedTaxId(party.taxId) : party.taxId;
-  const individual = party.country === 'RO' && isValidCnp(normalized);
+  const romanian = party.country === 'RO';
+  const cnp = !romanian
+    ? null
+    : options.structured
+      ? cnpNamedBy(party.taxId)
+      : cnpOfCode(party.taxId);
+  // A code that holds a CNP and names no one person by it: what was read is to be read again; in
+  // a structured source, several people, so no one partner.
+  const unidentified = romanian && cnp === null && holdsCnp(party.taxId);
   requireCondition(
-    !individual || identities,
+    !unidentified || options.structured,
+    'COUNTERPARTY_CODE',
+    'Codul partenerului conține un CNP alături de alte caractere: treceți doar cele 13 cifre ale CNP-ului.',
+  );
+  requireCondition(
+    cnp === null || identities,
     'PARTY_IDENTITY',
     'O persoană fizică se înregistrează ca partener doar după CNP-ul cheiat al instalării.',
   );
-  const taxId = individual ? identities!.ofCnp(actor.companyId, normalized) : normalized;
+  const name = nameWithoutCnps(party.name) || (options.structured ? unnamedPerson : '');
+  const record = async (
+    kind: 'ro_individual' | 'ro_legal_entity' | 'eu_taxable',
+    taxId: string | null,
+  ) => {
+    requireCondition(
+      name,
+      'COUNTERPARTY_NAME',
+      'Numele partenerului este doar un CNP: treceți numele persoanei.',
+    );
+    const id = ids();
+    await tx.insert(parties).values({
+      id,
+      companyId: actor.companyId,
+      kind,
+      country: party.country,
+      taxId,
+      name,
+      createdBy: actor.actorId,
+    });
+    return id;
+  };
+  // As a buyer who gave no code: nothing tells two of them apart, so each has its own partner.
+  if (unidentified) return record('ro_individual', null);
+  const taxId =
+    cnp !== null
+      ? identities!.ofCnp(actor.companyId, cnp)
+      : romanian
+        ? normalizedTaxId(party.taxId)
+        : party.taxId;
   const [existing] = await tx
     .select({ id: parties.id })
     .from(parties)
@@ -202,17 +254,10 @@ export async function partyFor(
       ),
     );
   if (existing) return existing.id;
-  const id = ids();
-  await tx.insert(parties).values({
-    id,
-    companyId: actor.companyId,
-    kind: individual ? 'ro_individual' : party.country === 'RO' ? 'ro_legal_entity' : 'eu_taxable',
-    country: party.country,
+  return record(
+    cnp !== null ? 'ro_individual' : romanian ? 'ro_legal_entity' : 'eu_taxable',
     taxId,
-    name: party.name,
-    createdBy: actor.actorId,
-  });
-  return id;
+  );
 }
 
 /** The lines a citation may point to; null when the file has no text layer at all. */
@@ -261,8 +306,9 @@ function ratesFrom(rules: RuleContext): RatesAt {
   };
 }
 
-/** The document's counterparty, as a party of the company; null for an individual, whose CNP is
- * never a party's identifier, or a party without one. */
+/** The document's counterparty, as a party of the company, found or recorded as `partyFor` does
+ * it for an imported invoice: an individual named by a valid CNP is the party known by the keyed
+ * hash of that CNP (`identities`). Null for a document without a counterparty. */
 async function counterpartyOf(
   tx: Transaction,
   actor: Actor,
@@ -270,6 +316,7 @@ async function counterpartyOf(
   body: ExtractedBody,
   companyTaxId: string,
   ids: Ids,
+  identities: PartyIdentities | undefined,
 ) {
   let party: { name: string; taxId: string; country: string } | undefined;
   // ANAF's documents are the authority's, whose party the booking names (`authorityId`); the
@@ -293,8 +340,8 @@ async function counterpartyOf(
     );
     if (other?.taxId) party = { name: other.name, taxId: other.taxId, country: other.country };
   }
-  if (!party || (party.country === 'RO' && isValidCnp(normalizedTaxId(party.taxId)))) return null;
-  return partyFor(tx, actor, party, ids);
+  if (!party) return null;
+  return partyFor(tx, actor, party, ids, identities);
 }
 
 const docDateOf = (kind: string, body: ExtractedBody) =>
@@ -543,7 +590,15 @@ export class Documents {
         evidenceId: input.source.id,
         origin: 'extracted',
         docDate: docDateOf(input.kind, body),
-        partyId: await counterpartyOf(tx, actor, input.kind, body, company!.cui, this.commands.ids),
+        partyId: await counterpartyOf(
+          tx,
+          actor,
+          input.kind,
+          body,
+          company!.cui,
+          this.commands.ids,
+          this.commands.identities,
+        ),
         currency: 'currency' in body ? body.currency : 'RON',
         number:
           'number' in body
@@ -650,10 +705,12 @@ export class Documents {
   /**
    * Documents by date, then id: by kind, source, date range and booking, a page at a time with
    * `limit` (`next` is the last one's `<date>|<id>`), else all at once. Each with its partner's
-   * name and the posted entry that books its group, if any.
+   * name and the posted entry that books its group, if any; its checks as `documents.get` shows
+   * them to this caller.
    */
   list(actor: Actor, input: z.infer<typeof listInput>) {
-    return this.commands.read(actor, 'documents.list', async (tx) => {
+    return this.commands.read(actor, 'documents.list', async (tx, access) => {
+      const clear = (await this.commands.disclosable(tx, actor, access.role))(['personal']);
       const booking = sql<string | null>`(select entryId from (${documentBookingRows(
         q(documents.companyId),
         q(documents.id),
@@ -697,15 +754,19 @@ export class Documents {
       );
       const last = page.at(-1)?.document;
       return {
-        items: page.map(({ document, entryId, partyName }) => ({
-          ...viewOf(document, places.get(document.id)),
-          party:
-            document.partyId && partyName !== null
-              ? { id: document.partyId, name: partyName }
-              : null,
-          booked: entryId !== null,
-          entryId,
-        })),
+        items: page.map(({ document, entryId, partyName }) => {
+          const view = viewOf(document, places.get(document.id));
+          return {
+            ...view,
+            checks: clear ? view.checks : maskCnps(view.checks),
+            party:
+              document.partyId && partyName !== null
+                ? { id: document.partyId, name: partyName }
+                : null,
+            booked: entryId !== null,
+            entryId,
+          };
+        }),
         next:
           input.limit !== undefined && rows.length > input.limit && last
             ? `${last.docDate}|${last.id}`
@@ -728,9 +789,10 @@ export class Documents {
   }
 
   /** A document as this caller reads it, wherever it leaves the engine (`documents.get`, and
-   * what `.record` and `.supersede` return, stored or new): a CNP the body or a citation holds
-   * is masked for a caller who may not read personal data. */
-  private async shown<Detail extends { body: unknown; citations: unknown }>(
+   * what `.record` and `.supersede` return, stored or new): a CNP the body, a citation or a check
+   * holds is masked for a caller who may not read personal data. A check quotes no CNP now
+   * (`TAX_IDS`), but one recorded before quoted a code with a label as it was written. */
+  private async shown<Detail extends { body: unknown; citations: unknown; checks: unknown }>(
     tx: Transaction,
     actor: Actor,
     role: Role,
@@ -738,7 +800,12 @@ export class Documents {
   ): Promise<Detail> {
     return (await this.commands.disclosable(tx, actor, role))(['personal'])
       ? detail
-      : { ...detail, body: maskCnps(detail.body), citations: maskCnps(detail.citations) };
+      : {
+          ...detail,
+          body: maskCnps(detail.body),
+          citations: maskCnps(detail.citations),
+          checks: maskCnps(detail.checks),
+        };
   }
 
   private async detail(tx: Transaction, row: DocumentRow) {

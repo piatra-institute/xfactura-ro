@@ -197,6 +197,39 @@ describe('document checks', () => {
     ).toBe('unverified');
   });
 
+  test('a CNP written with a label or in groups is a valid code; a code failing the check quotes no thirteen digits whole', () => {
+    // The repository's synthetic CNP, and the same with its control digit off.
+    const taxIds = (taxId: string) =>
+      checkDocument(
+        context({
+          body: extractedBody(
+            'invoice.received',
+            invoiceInput({ supplier: { name: 'Ion Exemplu', taxId, country: 'RO' } }),
+          ),
+          citations: {},
+        }),
+      ).checks.find((check) => check.code === 'TAX_IDS');
+    for (const taxId of [
+      'CNP: 1800101400016',
+      'RO 1800101400016',
+      '1800-1014-00016',
+      'C.N.P. 1800 1014 00016',
+    ])
+      expect(taxIds(taxId)?.status).toBe('passed');
+    // Together or in groups, a run of thirteen digits shows its first six only, a CNP's among
+    // other characters as well.
+    for (const [taxId, quoted] of [
+      ['1800101400017', '180010*******'],
+      ['1800-1014-00017', '180010*******'],
+      ['1800 1014 00017', '180010*******'],
+      ['J40/1800.1014.00016', 'J40/180010*******'],
+    ])
+      expect(taxIds(taxId!)).toMatchObject({
+        status: 'failed',
+        message: `Cifra de control nu corespunde pentru ${quoted}.`,
+      });
+  });
+
   test('each citation is checked against its line and the value it should show', () => {
     const verify = (
       citation: Parameters<typeof verifyCitation>[1],

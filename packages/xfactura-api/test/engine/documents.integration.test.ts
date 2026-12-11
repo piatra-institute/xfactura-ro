@@ -1,7 +1,16 @@
 import { afterAll, describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import { strToU8, zipSync } from 'fflate';
+import { eq } from 'drizzle-orm';
+import { documents as documentRows } from '../../source/engine/db/schema';
 import type { Actor } from '../../source/engine/kernel/commands';
+import {
+  cnpMask,
+  cnpsInCode,
+  maskCnps,
+  maskCnpText,
+  nameWithoutCnps,
+} from '../../source/engine/kernel/personal';
 import type { ProposalView } from '../../source/engine/kernel/views';
 import type { DocumentView } from '../../source/engine/modules/documents';
 import { invoiceXml } from './fixtures/invoice';
@@ -685,5 +694,977 @@ describe('receipts and corrections', () => {
         )
       )?.code,
     ).toBe('DOCUMENT_AUTHORITY');
+  });
+});
+
+describe('a counterparty known by CNP', () => {
+  // A sale to a person who gave a valid CNP, recorded from a PDF, had no partner, so
+  // invoices.recognize refused it (PARTY). The person is now the partner known by the keyed hash
+  // of the CNP, the one invoices.import, the invoicer's export and parties.create name. The
+  // repository's synthetic CNP and others with valid control digits; no assertion prints one.
+  const person = '1800101400016';
+  /** A synthetic CNP with a valid control digit. */
+  const cnp = (body: string) => {
+    const weights = [2, 7, 9, 1, 4, 6, 3, 5, 8, 2, 7, 9];
+    const control =
+      weights.reduce((sum, weight, index) => sum + weight * Number(body[index]), 0) % 11;
+    return `${body}${control === 10 ? 1 : control}`;
+  };
+  /** Whether what a call returns holds a text (a boolean, so that no failure prints it). */
+  const holds = async (text: string, read: Promise<unknown>) =>
+    JSON.stringify(await read).includes(text);
+  /** A CNP in groups of 4, 4 and 5 digits, as an invoice may print it. */
+  const grouped = (code: string, separator: string) =>
+    [code.slice(0, 4), code.slice(4, 8), code.slice(8)].join(separator);
+  /** The places, among these CNPs, of those that what a call returns shows, together or with
+   * spaces, line breaks, dots or hyphens between its digits (places, so that no failure prints a
+   * CNP). */
+  const shows = async (codes: string[], read: Promise<unknown>) => {
+    const text = JSON.stringify(await read);
+    return codes.flatMap((code, place) =>
+      new RegExp([...code].join(String.raw`(?:\s|\\[nrt]|[.-])*`)).test(text) ? [place] : [],
+    );
+  };
+  const individuals = async (s: Scenario) =>
+    (
+      await s.list<{
+        id: string;
+        kind: string;
+        country: string;
+        taxId: string | null;
+        name: string;
+      }>(s.owner, 'parties.list')
+    ).filter((item) => item.kind === 'ro_individual');
+  const lines = (proposal: ProposalView) =>
+    proposal.effect?.lines.map((line) => `${line.side} ${line.account} ${line.amount}`);
+
+  /** Amounts written by hand: as the body states them, and as the invoice prints them. */
+  type Amounts = { net: string; tax: string; gross: string; printed: [string, string, string] };
+  /** A sale of 1,000.00 lei at 21%. */
+  const repairs: Amounts = {
+    net: '1000.00',
+    tax: '210.00',
+    gross: '1210.00',
+    printed: ['1.000,00', '210,00', '1.210,00'],
+  };
+  /** A person's sale to the company, without VAT, as read and as corrected. */
+  const furniture: Amounts = {
+    net: '500.00',
+    tax: '0.00',
+    gross: '500.00',
+    printed: ['500,00', '0,00', '500,00'],
+  };
+  const furnitureCorrected: Amounts = {
+    net: '900.00',
+    tax: '0.00',
+    gross: '900.00',
+    printed: ['900,00', '0,00', '900,00'],
+  };
+
+  /** The company's printed invoice to a person (Ion Exemplu, at 21%), or a person's to the company
+   * (Maria Exemplu, without VAT), and what was read from it: the person's code, and name unless
+   * another, as printed. */
+  const printed = (
+    direction: 'sale' | 'purchase',
+    code: string,
+    number: string,
+    options: { amounts?: Amounts; name?: string } = {},
+  ) => {
+    const sale = direction === 'sale';
+    const amounts = options.amounts ?? (sale ? repairs : furniture);
+    const own = { name: 'Pilot SRL', taxId: `RO${company}`, country: 'RO' };
+    const other = {
+      name: options.name ?? (sale ? 'Ion Exemplu' : 'Maria Exemplu'),
+      taxId: code,
+      country: 'RO',
+    };
+    const description = sale ? 'Reparații electrocasnice' : 'Mobilier second-hand';
+    const [net, tax, gross] = amounts.printed;
+    const pdf = pdfDocument([
+      {
+        content: [
+          show(72, 780, 'FACTURĂ', 14),
+          show(72, 750, `Seria EX nr. ${number} din 05.10.2026`),
+          show(
+            72,
+            730,
+            `Furnizor: ${sale ? 'Pilot SRL, CUI: RO12345674' : `${other.name}, CNP ${code}`}`,
+          ),
+          show(
+            72,
+            710,
+            `Client: ${sale ? `${other.name}, CNP ${code}` : 'Pilot SRL, CUI: RO12345674'}`,
+          ),
+          show(72, 680, description),
+          show(72, 650, `Total fără TVA: ${net} lei`),
+          show(72, 630, `TVA: ${tax} lei`),
+          show(72, 610, `Total de plată: ${gross} lei`),
+        ].join('\n'),
+      },
+    ]);
+    const category = sale ? 'S' : 'O';
+    const rate = sale ? '21' : '0';
+    return {
+      pdf,
+      kind: sale ? 'invoice.issued' : 'invoice.received',
+      body: {
+        number: `EX ${number}`,
+        issueDate: '2026-10-05',
+        currency: 'RON',
+        supplier: sale ? own : other,
+        customer: sale ? other : own,
+        lines: [{ description, net: amounts.net, vatCategory: category, vatRate: rate }],
+        taxes: [{ base: amounts.net, tax: amounts.tax, category, rate }],
+        totals: { net: amounts.net, tax: amounts.tax, gross: amounts.gross },
+      },
+      citations: {
+        number: { page: 1, line: 2, text: `EX nr. ${number}` },
+        issueDate: { page: 1, line: 2, text: '05.10.2026' },
+        'supplier.taxId': { page: 1, line: 3, text: sale ? 'RO12345674' : code },
+        'customer.taxId': { page: 1, line: 4, text: sale ? code : 'RO12345674' },
+        'totals.net': { page: 1, line: 6, text: net },
+        'totals.tax': { page: 1, line: 7, text: tax },
+        'totals.gross': { page: 1, line: 8, text: gross },
+      },
+    };
+  };
+  /** Records what was read from the printed invoice, as the actor (the owner unless another) did:
+   * its file and document. */
+  async function read(
+    s: Scenario,
+    direction: 'sale' | 'purchase',
+    code: string,
+    number: string,
+    options: { actor?: Actor; name?: string } = {},
+  ) {
+    const actor = options.actor ?? s.owner;
+    const invoice = printed(direction, code, number, options);
+    const { id: evidenceId } = await s.invoke<{ id: string }>(actor, 'evidence.record', {
+      filename: `EX-${number}.pdf`,
+      mediaType: 'application/pdf',
+      base64: Buffer.from(invoice.pdf).toString('base64'),
+    });
+    return s.invoke<Detail>(actor, 'documents.record', {
+      evidenceId,
+      kind: invoice.kind,
+      body: invoice.body,
+      citations: invoice.citations,
+    });
+  }
+  const place = { address: 'Str. Morii 2', city: 'Brașov', county: 'Brașov', country: 'România' };
+  /** A record of the invoicer's export: one sale, 100 lei and 21% VAT on 10 October 2026, to a
+   * person named and known by this code. */
+  const invoicerSale = (id: string, number: string, name: string, code: string) => ({
+    id,
+    seller: { name: 'Pilot SRL', vatNumber: `RO${company}`, vatPayer: true, ...place },
+    buyer: { name, vatNumber: code, vatPayer: false, ...place },
+    metadata: {
+      number,
+      currency: 'RON',
+      issueDate: Date.parse('2026-10-10T09:00:00Z'),
+      dueDate: Date.parse('2026-11-10T09:00:00Z'),
+    },
+    products: [{ name: 'Servicii', price: 100, quantity: 1, vatRate: 21 }],
+  });
+  /** Imports an export of these records: each record's outcome, by its id. */
+  async function importInvoicer(s: Scenario, records: ReturnType<typeof invoicerSale>[]) {
+    const { id: evidenceId } = await s.invoke<{ id: string }>(s.owner, 'evidence.record', {
+      filename: `xfactura-ro-export-${records.map((item) => item.id).join('-')}.json`,
+      mediaType: 'application/json',
+      base64: Buffer.from(JSON.stringify(records)).toString('base64'),
+    });
+    const report = await s.invoke<{
+      outcomes: { id: string; state: string; code?: string; documentId?: string }[];
+    }>(s.owner, 'invoices.importInvoicer', { evidenceId });
+    return new Map(report.outcomes.map((item) => [item.id, item]));
+  }
+  /** Imports one sale of the invoicer's to a person: the document it became. */
+  async function exported(s: Scenario, number: string, name: string, code: string) {
+    const outcome = (await importInvoicer(s, [invoicerSale(number, number, name, code)])).get(
+      number,
+    )!;
+    expect(outcome.state).toBe('imported');
+    return s.invoke<Detail>(s.owner, 'documents.get', { id: outcome.documentId });
+  }
+  /** Records an e-Factura sale's XML to a counterparty known by this code (`Companie <code>`, as
+   * the fixture names it) and imports it: the document. */
+  async function efactura(s: Scenario, number: string, counterparty: string, amounts = repairs) {
+    const { id: evidenceId } = await s.invoke<{ id: string }>(s.owner, 'evidence.record', {
+      filename: `${number}.xml`,
+      mediaType: 'application/xml',
+      base64: Buffer.from(
+        invoiceXml({
+          company,
+          direction: 'sale',
+          counterparty,
+          number,
+          date: '2026-10-05',
+          net: amounts.net,
+          tax: amounts.tax,
+          gross: amounts.gross,
+        }),
+      ).toString('base64'),
+    });
+    return s.invoke<DocumentView>(s.owner, 'invoices.import', { evidenceId });
+  }
+  /** Proposes a document's recognition, and approves and posts it with its acknowledgements. */
+  async function recognize(s: Scenario, documentId: string, account: string) {
+    const proposal = await s.propose('invoices.recognize', { documentId, account });
+    const acknowledged = proposal.issues
+      .filter((issue) => issue.severity === 'ack')
+      .map((issue) => issue.code);
+    return { proposal, posted: await s.post(await s.approve(proposal, s.reviewer, acknowledged)) };
+  }
+  type Return = { state: string; xmlHash: string; steps: { detail: string | null }[] };
+  /** Prepares the D394 of October 2026, with the invoices issued outside the engine's series. */
+  async function d394Of(
+    s: Scenario,
+    issued: { series: string; first: string; last: string }[],
+    extra: Record<string, unknown> = {},
+  ) {
+    await s.invoke(s.owner, 'sales.seller.record', {
+      details: {
+        name: 'Pilot SRL',
+        vatId: `RO${company}`,
+        address: { lines: ['Str. Lungă 10'], city: 'Galați', subdivision: 'RO-GL', country: 'RO' },
+      },
+    });
+    return s.invoke<Return>(s.owner, 'declarations.prepare', {
+      kind: 'D394',
+      period: '2026-10',
+      options: {
+        caen: '6201',
+        phone: '0236123456',
+        representative: { name: 'Popescu Ana', role: 'Administrator', address: 'Galați' },
+        preparer: {
+          kind: 'company',
+          cui: '14399840',
+          name: 'Contabil Exemplu SRL',
+          capacity: 'Împuternicit',
+        },
+        consultation: true,
+        affiliates: false,
+        outsideSeries: {
+          allocated: issued.map(({ series }) => ({ series, first: '0001' })),
+          issued,
+          invoices: issued.length,
+        },
+        ...extra,
+      },
+    });
+  }
+  /** A return's operations with their partners as its XML lists them: type, partner type, code. */
+  const partnersOf = async (s: Scenario, prepared: Return) =>
+    [
+      ...(await s.objects.get(s.company.id, prepared.xmlHash)).toString().matchAll(/<op1 [^>]*>/g),
+    ].map(([element]) =>
+      ['tip', 'tip_partener', 'cuiP'].map(
+        (name) => new RegExp(`\\b${name}="([^"]*)"`).exec(element)?.[1],
+      ),
+    );
+  /** An agent of the reviewer's whose reads cover no personal data. */
+  const reader = async (
+    s: Scenario,
+    scopes = [
+      'documents.get',
+      'documents.list',
+      'parties.get',
+      'parties.list',
+      'proposals.get',
+      'proposals.list',
+    ],
+  ) =>
+    s.engine.agents.authenticate(
+      (
+        await s.invoke<{ token: string }>(s.reviewer, 'agents.issue', {
+          name: 'Asistent',
+          scopes,
+          expiresAt: s.expiresIn(1),
+        })
+      ).token,
+      s.company.id,
+    );
+
+  test('a sale to a person with a valid CNP has its partner, is booked, and is declared as an imported one', async () => {
+    const { s } = await setup();
+    const sale = await read(s, 'sale', person, '0007');
+    // One partner, the individual, known by the keyed hash of the CNP.
+    const [partner, ...others] = await individuals(s);
+    expect(others).toEqual([]);
+    expect(partner).toMatchObject({ id: sale.partyId, country: 'RO', name: 'Ion Exemplu' });
+    expect(partner!.taxId).toMatch(/^cnp:k1:[0-9a-f]{64}$/);
+    // The same reading again is the same document, with the same partner.
+    expect((await read(s, 'sale', person, '0007')).partyId).toBe(partner!.id);
+
+    const { proposal, posted } = await recognize(s, sale.id, '704');
+    expect(codes(proposal)).toEqual(['SOURCE_EXTRACTED/ack']);
+    expect(lines(proposal)).toEqual(['D 4111 1210.00', 'C 704 1000.00', 'C 4427 210.00']);
+    expect(posted.status).toBe('posted');
+    expect(
+      (await s.trialBalance()).rows
+        .filter((row) => ['4111', '704', '4427'].includes(row.account))
+        .map((row) => [row.account, row.closing]),
+    ).toEqual([
+      ['4111', { debit: '1210.00', credit: '0.00' }],
+      ['4427', { debit: '0.00', credit: '210.00' }],
+      ['704', { debit: '0.00', credit: '1000.00' }],
+    ]);
+    expect(await individuals(s)).toHaveLength(1);
+
+    // The D394 and the D406 take it as a sale imported from the invoicer to a person with a CNP:
+    // a partner not registered for VAT, by name, and an individual the SAF-T identifies by the CNP
+    // recorded with parties.recordCnp.
+    const imported = await exported(s, 'FV0008', 'Maria Exemplu', cnp('290050117002'));
+    await recognize(s, imported.id, '704');
+    const d394 = await d394Of(s, [
+      { series: 'EX', first: '0007', last: '0007' },
+      { series: 'FV', first: '0008', last: '0008' },
+    ]);
+    expect(d394.state).toBe('prepared');
+    expect(JSON.parse(d394.steps[0]!.detail!).operations).toEqual([
+      { type: 'L', rate: '21', partner: 'Ion Exemplu', invoices: 1, base: 1000, vat: 210 },
+      { type: 'L', rate: '21', partner: 'Maria Exemplu', invoices: 1, base: 100, vat: 21 },
+    ]);
+    await s.invoke(s.owner, 'profile.record', {
+      axis: 'vat.period',
+      value: 'monthly',
+      effectiveFrom: '2026-01-01',
+      evidenceId: (await s.evidence('perioada-tva.pdf')).id,
+    });
+    const d406 = await s.refused(
+      s.invoke(s.owner, 'declarations.prepare', {
+        kind: 'D406',
+        period: '2026-10',
+        options: { contact: { firstName: 'Ana', lastName: 'Popescu', phone: '0236000000' } },
+      }),
+    );
+    const problems = (d406?.details as { problems: { code: string; message: string }[] }).problems;
+    for (const name of ['Ion Exemplu', 'Maria Exemplu'])
+      expect(
+        problems.filter((item) => item.code === 'D406_PARTY_CODE' && item.message.includes(name)),
+      ).toHaveLength(1);
+  });
+
+  test('a person recorded with parties.create, the CNP given as its code, is the partner a document and the invoicer’s export name', async () => {
+    const { s } = await setup();
+    const known = await s.invoke<{ id: string }>(s.owner, 'parties.create', {
+      kind: 'ro_individual',
+      country: 'RO',
+      taxId: person,
+      name: 'Ion Exemplu',
+    });
+    await s.invoke(s.owner, 'parties.recordCnp', { partyId: known.id, cnp: person });
+    const sale = await read(s, 'sale', person, '0007');
+    expect(sale.partyId).toBe(known.id);
+    const imported = await exported(s, 'FV0008', 'Ion Exemplu', person);
+    expect(imported.partyId).toBe(known.id);
+    expect((await individuals(s)).map((item) => item.id)).toEqual([known.id]);
+  });
+
+  test('a purchase from a person with a valid CNP names the supplier the same way, read by an agent, corrected or imported', async () => {
+    const { s, agent } = await setup();
+    const code = cnp('290050117002');
+    const bought = await read(s, 'purchase', code, '0003', { actor: agent });
+    const [supplier, ...others] = await individuals(s);
+    expect(others).toEqual([]);
+    expect(supplier).toMatchObject({ id: bought.partyId, country: 'RO', name: 'Maria Exemplu' });
+    expect(supplier!.taxId).toMatch(/^cnp:k1:[0-9a-f]{64}$/);
+    // A correction of the extraction (the file is personal now: a person corrects it) names the
+    // same partner, and so does the person's e-Factura invoice imported from its XML.
+    const correction = printed('purchase', code, '0003', { amounts: furnitureCorrected });
+    const corrected = await s.invoke<Detail>(s.owner, 'documents.supersede', {
+      documentId: bought.id,
+      body: correction.body,
+      citations: {},
+    });
+    expect(corrected).toMatchObject({ supersedes: bought.id, partyId: supplier!.id });
+    const { id: evidenceId } = await s.invoke<{ id: string }>(s.owner, 'evidence.record', {
+      filename: 'EX-0004.xml',
+      mediaType: 'application/xml',
+      base64: Buffer.from(
+        invoiceXml({
+          company,
+          counterparty: code,
+          number: 'EX 0004',
+          date: '2026-10-06',
+          category: 'O',
+          net: '300.00',
+          tax: '0.00',
+          gross: '300.00',
+        }),
+      ).toString('base64'),
+    });
+    expect((await s.invoke<DocumentView>(s.owner, 'invoices.import', { evidenceId })).partyId).toBe(
+      supplier!.id,
+    );
+    expect(await individuals(s)).toHaveLength(1);
+
+    const { proposal, posted } = await recognize(s, corrected.id, '628');
+    expect(proposal.issues.filter((issue) => issue.severity === 'block')).toEqual([]);
+    expect(lines(proposal)).toEqual(['D 628 900.00', 'C 401 900.00']);
+    expect(posted.status).toBe('posted');
+  });
+
+  test('a viewer and an agent without personal data see the person as they see an imported individual', async () => {
+    const { s } = await setup();
+    const second = cnp('290050117002');
+    const sale = await read(s, 'sale', person, '0007');
+    const imported = await exported(s, 'FV0008', 'Maria Exemplu', second);
+    const agent = await reader(s);
+    for (const [document, code] of [
+      [sale, person],
+      [imported, second],
+    ] as const) {
+      const { proposal } = await recognize(s, document.id, '704');
+      const partyId = document.partyId!;
+      for (const actor of [s.viewer, agent]) {
+        const shown = await s.invoke<Detail>(actor, 'documents.get', { id: document.id });
+        expect((shown.body.customer as { taxId: string }).taxId).toBe('*************');
+        for (const [operation, input] of [
+          ['documents.get', { id: document.id }],
+          ['documents.list', {}],
+          ['parties.get', { partyId }],
+          ['parties.list', {}],
+          ['proposals.get', { id: proposal.id }],
+          ['proposals.list', {}],
+        ] as const)
+          expect(await holds(code, s.invoke(actor, operation, input))).toBe(false);
+        const party = await s.invoke<{ kind: string; taxId: string; details: unknown }>(
+          actor,
+          'parties.get',
+          { partyId },
+        );
+        expect(party).toMatchObject({ kind: 'ro_individual', details: null });
+        // Agents see the identifier masked; a viewer the keyed hash, never the CNP.
+        if (actor === agent) expect(party.taxId).toBe('*************');
+        else expect(party.taxId).toMatch(/^cnp:k1:[0-9a-f]{64}$/);
+      }
+      // The owner reads the CNP in the document and the proposal, and the keyed hash as the
+      // partner's identifier.
+      expect(await holds(code, s.invoke(s.owner, 'documents.get', { id: document.id }))).toBe(true);
+      expect(await holds(code, s.invoke(s.owner, 'proposals.get', { id: proposal.id }))).toBe(true);
+      const party = await s.invoke<{ taxId: string; details: unknown }>(s.owner, 'parties.get', {
+        partyId,
+      });
+      expect(party.taxId).toMatch(/^cnp:k1:[0-9a-f]{64}$/);
+      expect(party.details).toBeNull();
+    }
+  });
+
+  test('thirteen digits that are no CNP, and the thirteen zeros, are refused as before', async () => {
+    const { s } = await setup();
+    const before = await s.list(s.owner, 'parties.list');
+    // A control digit that fails (as typed, and with RO), and the code of a person who gave none:
+    // the database refuses a Romanian partner known by thirteen digits, so nothing is recorded.
+    let number = 0;
+    for (const code of ['1234567890123', 'RO1234567890123', '0000000000000'])
+      for (const direction of ['sale', 'purchase'] as const)
+        expect(
+          await s.refused(read(s, direction, code, String(++number).padStart(4, '0'))),
+        ).toMatchObject({ code: 'ACCOUNTING_INVARIANT', details: { invariant: 'party_cnp' } });
+    expect(await s.list(s.owner, 'documents.list')).toEqual([]);
+    expect(await s.list(s.owner, 'parties.list')).toEqual(before);
+  });
+
+  // A partner's name is kept as read and append-only: a CNP printed beside a person's name or a
+  // sole trader's firm, together or in groups, reached every read naming the partner.
+  test('a CNP printed in a partner’s name, together or in groups, stays out of its name and reaches no one who may not read it', async () => {
+    const { s } = await setup();
+    const second = cnp('290050117002');
+    const third = cnp('190030512345');
+    const trader = cnp('280111804567');
+    const fourth = cnp('170061512345');
+    // In groups with spaces; in parentheses, labelled, with hyphens; with dots beside a sole
+    // trader's firm, a company partner; together in the XML's `Companie <code>`; in groups with
+    // two spaces, as a PDF's text layer may give them.
+    const named = [
+      await read(s, 'sale', person, '0007', { name: `Ion Exemplu, CNP ${grouped(person, ' ')}` }),
+      await read(s, 'sale', third, '0008', { name: `Ana Exemplu (CNP: ${grouped(third, '-')})` }),
+      await read(s, 'sale', '14399840', '0009', {
+        name: `Exemplu Ion PFA, CNP ${grouped(trader, '.')}`,
+      }),
+      await efactura(s, 'EX0010', second),
+      await read(s, 'sale', fourth, '0012', { name: `Radu Exemplu, CNP ${grouped(fourth, '  ')}` }),
+    ];
+    const entries: string[] = [];
+    for (const document of named)
+      entries.push((await recognize(s, document.id, '704')).posted.entry!.id);
+    // The owner sees each partner by its name without the CNP, and the document as it was read.
+    const names = new Map(
+      (await s.list<{ id: string; name: string }>(s.owner, 'parties.list')).map((item) => [
+        item.id,
+        item.name,
+      ]),
+    );
+    expect(named.map((document) => names.get(document.partyId!))).toEqual([
+      'Ion Exemplu',
+      'Ana Exemplu',
+      'Exemplu Ion PFA',
+      'Companie',
+      'Radu Exemplu',
+    ]);
+    expect(await shows([person], s.invoke(s.owner, 'documents.get', { id: named[0]!.id }))).toEqual(
+      [0],
+    );
+    const agent = await reader(s, [
+      'documents.get',
+      'documents.list',
+      'parties.get',
+      'parties.list',
+      'ledger.entry',
+    ]);
+    for (const actor of [s.viewer, agent])
+      for (const [operation, input] of [
+        ['parties.list', {}],
+        ['documents.list', {}],
+        ...named.flatMap(
+          (document) =>
+            [
+              ['parties.get', { partyId: document.partyId }],
+              ['documents.get', { id: document.id }],
+            ] as const,
+        ),
+        ...entries.map((entryId) => ['ledger.entry', { entryId }] as const),
+      ] as const)
+        expect(
+          await shows([person, third, trader, second, fourth], s.invoke(actor, operation, input)),
+        ).toEqual([]);
+    // A name that is nothing but a CNP names no one: what was read is read again; nothing recorded.
+    const only = cnp('180010112345');
+    expect(
+      (await s.refused(read(s, 'sale', only, '0011', { name: `CNP: ${grouped(only, ' ')}` })))
+        ?.code,
+    ).toBe('COUNTERPARTY_NAME');
+    expect(await individuals(s)).toHaveLength(4);
+  });
+
+  // `1800  1014  00016` stayed in a name and was shown, and two numbers on two lines of a text
+  // were masked as one.
+  test('a CNP is printed on one line, in groups however many spaces apart; a code is one word', () => {
+    const name = `Ion Exemplu, CNP ${grouped(person, '  ')}`;
+    const text = `Client: ${name}`;
+    // Two numbers on two lines (a table's column) whose digits together would pass a CNP's check.
+    const split = `${person.slice(0, 6)}\n${person.slice(6)}`;
+    const code = `J40/${grouped(person, '\n')}`;
+    // Booleans, so that no failure prints a CNP.
+    expect([
+      nameWithoutCnps(name) === 'Ion Exemplu',
+      maskCnpText(text) === `Client: Ion Exemplu, CNP ${cnpMask}`,
+      nameWithoutCnps(split) === split,
+      maskCnpText(split) === split,
+      cnpsInCode(code).join() === person,
+      cnpsInCode(`J40/${grouped(person, '  ')}`).join() === person,
+      maskCnps({ taxId: code }).taxId === `J40/${cnpMask}`,
+    ]).toEqual([true, true, true, true, true, true, true]);
+  });
+
+  // A code written with a label or spaces was kept in clear as a company's code, shown by
+  // parties.list to any caller; an identifier with a leading space was refused by the database.
+  test('a CNP written with RO, a label or in groups is the same person; one among other characters is read again', async () => {
+    const { s } = await setup();
+    const sale = await read(s, 'sale', person, '0001');
+    const forms = [
+      `CNP ${person}`,
+      `CNP: ${person}`,
+      `cnp:${person}`,
+      `RO ${grouped(person, ' ')}`,
+      ` RO${person}`,
+      `ro ${person}`,
+      grouped(person, '-'),
+      grouped(person, '.'),
+      `C.N.P. ${person}`,
+      `CNP ${grouped(person, '  ')}`,
+    ];
+    let number = 1;
+    const recorded: Detail[] = [];
+    for (const form of forms)
+      recorded.push(await read(s, 'sale', form, String(++number).padStart(4, '0')));
+    expect(recorded.map((document) => document.partyId)).toEqual(forms.map(() => sale.partyId));
+    // The documents' checks take each for a valid code; they failed it, quoting the code whole.
+    expect(
+      recorded.map(
+        (document) => document.checks?.find((check) => check.code === 'TAX_IDS')?.status,
+      ),
+    ).toEqual(forms.map(() => 'passed'));
+    // An e-Factura's XML, the same.
+    expect((await efactura(s, 'EX0020', `CNP: ${person}`)).partyId).toBe(sale.partyId);
+    // A code read with a CNP among other characters is to be read again: refused.
+    for (const form of [
+      `${person}/2026`,
+      `CNP ${person}, Ion Exemplu`,
+      `J40/${person}`,
+      `J40/${grouped(person, '-')}`,
+      `J40/${grouped(person, '  ')}`,
+      `J40/${grouped(person, '\n')}`,
+    ])
+      expect(
+        (await s.refused(read(s, 'sale', form, String(++number).padStart(4, '0'))))?.code,
+      ).toBe('COUNTERPARTY_CODE');
+    expect((await individuals(s)).map((item) => item.id)).toEqual([sale.partyId!]);
+    // The owner's partners hold no CNP; a viewer reads none in a document, its code or citations.
+    expect(await shows([person], s.list(s.owner, 'parties.list'))).toEqual([]);
+    for (const document of recorded)
+      expect(
+        await shows([person], s.invoke(s.viewer, 'documents.get', { id: document.id })),
+      ).toEqual([]);
+  });
+
+  // The invoicer's conversion takes a labelled code for a company's, and an SPV copy of the same
+  // invoice was the person: the export now reads the buyer's code as an e-Factura's partner is.
+  test('the invoicer’s export reads a buyer’s CNP as an e-Factura does, and keeps it out of the partner’s name', async () => {
+    const { s } = await setup();
+    const second = cnp('290050117002');
+    const only = cnp('180010112345');
+    const outcomes = await importInvoicer(s, [
+      invoicerSale('spaced', 'FV0001', 'Ion Exemplu', `RO ${grouped(person, ' ')}`),
+      invoicerSale('labelled', 'FV0002', 'Ion Exemplu', `CNP ${person}`),
+      invoicerSale('hyphens', 'FV0003', 'Ion Exemplu', grouped(person, '-')),
+      invoicerSale('beside', 'FV0004', 'Ion Exemplu', `${person}/2026`),
+      invoicerSale('named', 'FV0005', `Maria Exemplu, CNP ${grouped(second, ' ')}`, second),
+      invoicerSale('only', 'FV0006', `CNP: ${only}`, only),
+      invoicerSale('several', 'FV0007', 'Familia Exemplu', `${person}, ${second}`),
+    ]);
+    expect(
+      Object.fromEntries([...outcomes].map(([id, item]) => [id, [item.state, item.code]])),
+    ).toEqual(
+      Object.fromEntries(
+        ['spaced', 'labelled', 'hyphens', 'beside', 'named', 'only', 'several'].map((id) => [
+          id,
+          ['imported', undefined],
+        ]),
+      ),
+    );
+    const partyOf = async (id: string) =>
+      (await s.invoke<Detail>(s.owner, 'documents.get', { id: outcomes.get(id)!.documentId }))
+        .partyId;
+    const sale = await read(s, 'sale', person, '0001');
+    for (const id of ['spaced', 'labelled', 'hyphens', 'beside'])
+      expect(await partyOf(id)).toBe(sale.partyId);
+    // A code naming two people is an individual without an identifier, as a buyer without one.
+    const partners = new Map((await individuals(s)).map((item) => [item.id, item]));
+    expect(
+      [sale.partyId!, ...(await Promise.all(['named', 'only', 'several'].map(partyOf)))].map(
+        (id) => [partners.get(id!)?.name, partners.get(id!)?.taxId?.slice(0, 7) ?? null],
+      ),
+    ).toEqual([
+      ['Ion Exemplu', 'cnp:k1:'],
+      ['Maria Exemplu', 'cnp:k1:'],
+      ['Persoană fizică', 'cnp:k1:'],
+      ['Familia Exemplu', null],
+    ]);
+    expect(await shows([person, second, only], s.list(s.owner, 'parties.list'))).toEqual([]);
+  });
+
+  // An e-Factura's XML is the invoice as ANAF holds it, which nobody can correct: refusing its
+  // partner kept it out of the books for good, since the SPV keeps each archive's outcome.
+  test('an e-Factura naming a person by nothing but the CNP, or by a code holding it, is recorded and booked, from the SPV or uploaded', async () => {
+    const { s } = await setup();
+    const second = cnp('290050117002');
+    /** A person's invoice to the company, 300 lei outside the scope of VAT, named `name`. */
+    const xml = (number: string, counterparty: string, name: string) =>
+      invoiceXml({
+        company,
+        counterparty,
+        number,
+        date: '2026-10-05',
+        category: 'O',
+        net: '300.00',
+        tax: '0.00',
+        gross: '300.00',
+      }).replaceAll(`Companie ${counterparty}`, name);
+    const archive = async (number: string, content: string) => {
+      const zip = zipSync({
+        [`${number}.xml`]: strToU8(content),
+        [`semnatura_${number}.xml`]: strToU8(
+          '<Signature xmlns="http://www.w3.org/2000/09/xmldsig#"/>',
+        ),
+      });
+      const { id: evidenceId } = await s.invoke<{ id: string }>(s.owner, 'evidence.record', {
+        filename: `${number}.zip`,
+        mediaType: 'application/zip',
+        base64: Buffer.from(zip).toString('base64'),
+      });
+      return s.invoke<{ outcome: string; documentId: string | null }>(
+        s.owner,
+        'spv.importArchive',
+        { evidenceId },
+      );
+    };
+    const upload = async (number: string, content: string) => {
+      const { id: evidenceId } = await s.invoke<{ id: string }>(s.owner, 'evidence.record', {
+        filename: `${number}.xml`,
+        mediaType: 'application/xml',
+        base64: Buffer.from(content).toString('base64'),
+      });
+      return s.invoke<DocumentView>(s.owner, 'invoices.import', { evidenceId });
+    };
+    const fromSpv = [
+      await archive('5101', xml('P1', person, person)),
+      await archive('5102', xml('P2', `${second}/2026`, 'Maria Exemplu')),
+    ];
+    expect(fromSpv.map((item) => item.outcome)).toEqual(['created', 'created']);
+    const documents = [
+      ...(await Promise.all(
+        fromSpv.map((item) => s.invoke<Detail>(s.owner, 'documents.get', { id: item.documentId })),
+      )),
+      await upload('P3', xml('P3', person, person)),
+      await upload('P4', xml('P4', `${second}/2026`, 'Maria Exemplu')),
+      await upload('P5', xml('P5', `${person}/${second}`, 'Familia Exemplu')),
+      // The CNP in groups two spaces apart, or across a line break of the code.
+      await upload('P6', xml('P6', `J40/${grouped(second, '  ')}`, 'Maria Exemplu')),
+      await upload('P7', xml('P7', `J40/${grouped(second, '\n')}`, 'Maria Exemplu')),
+    ];
+    // The person named by the CNP, under a neutral name; the person whose CNP the code holds,
+    // the individual a document naming that CNP has, however the code separates its groups; a
+    // code holding two, an individual without an identifier.
+    const bought = await read(s, 'purchase', second, '0001');
+    const partners = new Map((await individuals(s)).map((item) => [item.id, item]));
+    expect(
+      documents.map((document) => [
+        partners.get(document.partyId!)?.name,
+        partners.get(document.partyId!)?.taxId?.slice(0, 7) ?? null,
+      ]),
+    ).toEqual([
+      ['Persoană fizică', 'cnp:k1:'],
+      ['Maria Exemplu', 'cnp:k1:'],
+      ['Persoană fizică', 'cnp:k1:'],
+      ['Maria Exemplu', 'cnp:k1:'],
+      ['Familia Exemplu', null],
+      ['Maria Exemplu', 'cnp:k1:'],
+      ['Maria Exemplu', 'cnp:k1:'],
+    ]);
+    expect(documents.map((document) => document.partyId)).toEqual([
+      documents[0]!.partyId,
+      bought.partyId,
+      documents[0]!.partyId,
+      bought.partyId,
+      documents[4]!.partyId,
+      bought.partyId,
+      bought.partyId,
+    ]);
+    const entries: string[] = [];
+    for (const document of documents) {
+      const { posted } = await recognize(s, document.id, '628');
+      expect(posted.status).toBe('posted');
+      entries.push(posted.entry!.id);
+    }
+    const agent = await reader(s, [
+      'documents.get',
+      'documents.list',
+      'parties.get',
+      'parties.list',
+      'ledger.entry',
+    ]);
+    for (const actor of [s.viewer, agent])
+      for (const [operation, input] of [
+        ['parties.list', {}],
+        ['documents.list', {}],
+        ...documents.flatMap(
+          (document) =>
+            [
+              ['parties.get', { partyId: document.partyId }],
+              ['documents.get', { id: document.id }],
+            ] as const,
+        ),
+        ...entries.map((entryId) => ['ledger.entry', { entryId }] as const),
+      ] as const)
+        expect(await shows([person, second], s.invoke(actor, operation, input))).toEqual([]);
+  });
+
+  // The D394 read the code as the document wrote it: a person's CNP with a label was no code, and
+  // the person, whose details hold no address, could not be declared (D394_ADDRESS).
+  test('the D394 declares a person by the CNP however the document writes it: a sale as L, a purchase as N', async () => {
+    const { s } = await setup();
+    const seller = cnp('290050117002');
+    const sale = await read(s, 'sale', `CNP: ${person}`, '0007');
+    const bought = await read(s, 'purchase', `CNP ${grouped(seller, ' ')}`, '0003');
+    await recognize(s, sale.id, '704');
+    await recognize(s, bought.id, '603');
+    const d394 = await d394Of(s, [{ series: 'EX', first: '0007', last: '0007' }], {
+      // Second-hand furniture: other goods.
+      natures: { [bought.id]: '34' },
+    });
+    expect(d394.state).toBe('prepared');
+    expect(JSON.parse(d394.steps[0]!.detail!).operations).toEqual([
+      { type: 'L', rate: '21', partner: 'Ion Exemplu', invoices: 1, base: 1000, vat: 210 },
+      { type: 'N', rate: '0', partner: 'Maria Exemplu', invoices: 1, base: 500, vat: 0 },
+    ]);
+    // Each a partner not registered for VAT (type 2), by the CNP.
+    expect(await partnersOf(s, d394)).toEqual([
+      ['L', '2', person],
+      ['N', '2', seller],
+    ]);
+  });
+
+  // An e-Factura's code holding one CNP among other characters names that person (`partyFor`),
+  // and the D394 read it as no code: the person, whose details hold no address, could not be
+  // declared (D394_ADDRESS), and the XML cannot be corrected.
+  test('the D394 declares by the CNP a person an e-Factura or the invoicer names by a code holding it', async () => {
+    const { s } = await setup();
+    const seller = cnp('290050117002');
+    const sale = await efactura(s, 'EX 0007', `${person}/2026`);
+    const { id: evidenceId } = await s.invoke<{ id: string }>(s.owner, 'evidence.record', {
+      filename: 'P9.xml',
+      mediaType: 'application/xml',
+      base64: Buffer.from(
+        invoiceXml({
+          company,
+          counterparty: `${seller}/2026`,
+          number: 'P9',
+          date: '2026-10-05',
+          category: 'O',
+          net: '300.00',
+          tax: '0.00',
+          gross: '300.00',
+        }),
+      ).toString('base64'),
+    });
+    const bought = await s.invoke<DocumentView>(s.owner, 'invoices.import', { evidenceId });
+    // The invoicer's sale keeps the code as it wrote it, the label without its space.
+    const labelled = await exported(s, 'FV0008', 'Ion Exemplu', `CNP ${person}`);
+    expect(labelled.partyId).toBe(sale.partyId);
+    // A code holding two CNPs names no one person: an individual without an identifier or details.
+    const family = await efactura(s, 'EX 0008', `${person}/${seller}`);
+    for (const document of [sale, labelled, family]) await recognize(s, document.id, '704');
+    await recognize(s, bought.id, '603');
+    const issued = [
+      { series: 'EX', first: '0007', last: '0008' },
+      { series: 'FV', first: '0008', last: '0008' },
+    ];
+    const prepare = () =>
+      d394Of(s, issued, {
+        natures: { [bought.id]: '34' },
+        outsideSeries: {
+          allocated: issued.map(({ series }) => ({ series, first: '0001' })),
+          issued,
+          invoices: 3,
+        },
+      });
+    // The D394 asks for its address, which a person records.
+    expect((await s.refused(prepare()))?.code).toBe('D394_ADDRESS');
+    await s.invoke(s.owner, 'parties.recordDetails', {
+      partyId: family.partyId,
+      details: {
+        name: 'Familia Exemplu',
+        address: { lines: ['Str. Morii 2'], city: 'Brașov', subdivision: 'RO-BV', country: 'RO' },
+      },
+    });
+    const d394 = await prepare();
+    expect(d394.state).toBe('prepared');
+    expect(await partnersOf(s, d394)).toEqual([
+      ['L', '2', person],
+      ['L', '2', undefined],
+      ['N', '2', seller],
+    ]);
+  });
+
+  // A contract's party is no field the file's classes read: a contract naming a person by CNP
+  // stayed a file any agent could read.
+  test('a contract naming the person is theirs, and its file is personal: an agent without personal data no longer reads it', async () => {
+    const { s } = await setup();
+    const sale = await read(s, 'sale', person, '0007');
+    const inbox = await reader(s, ['toolset:inbox']);
+    const pdf = pdfDocument([
+      {
+        content: [
+          show(72, 780, 'CONTRACT DE ÎNCHIRIERE', 14),
+          show(72, 750, `Locator: Ion Exemplu, CNP ${person}`),
+          show(72, 730, 'Chiriaș: Pilot SRL, CUI: RO12345674'),
+          show(72, 710, 'Chirie lunară: 2.000,00 lei'),
+        ].join('\n'),
+      },
+    ]);
+    const { id: evidenceId } = await s.invoke<{ id: string }>(inbox, 'evidence.record', {
+      filename: 'contract-inchiriere.pdf',
+      mediaType: 'application/pdf',
+      base64: Buffer.from(pdf).toString('base64'),
+    });
+    const readText = () => s.invoke(inbox, 'evidence.read', { id: evidenceId, mode: 'text' });
+    expect(await holds(person, readText())).toBe(true);
+    const contract = await s.invoke<Detail>(inbox, 'documents.record', {
+      evidenceId,
+      kind: 'contract',
+      body: {
+        title: 'Contract de închiriere',
+        date: '2026-10-01',
+        parties: [
+          { name: 'Pilot SRL', taxId: `RO${company}`, country: 'RO', role: 'chiriaș' },
+          { name: 'Ion Exemplu', taxId: person, country: 'RO', role: 'locator' },
+        ],
+        effectiveFrom: '2026-10-01',
+        currency: 'RON',
+        recurring: { amount: '2000.00', period: 'month' },
+      },
+    });
+    expect(contract.partyId).toBe(sale.partyId);
+    expect(
+      (await s.list<{ id: string; dataClasses: string[] }>(s.owner, 'evidence.list')).find(
+        (item) => item.id === evidenceId,
+      )?.dataClasses,
+    ).toEqual(['evidence', 'personal']);
+    const refusal = await s.refused(readText());
+    expect(refusal).toMatchObject({
+      code: 'EVIDENCE_CLASS',
+      details: { missing: ['personal'], reason: 'grant' },
+    });
+    expect(await holds(person, Promise.resolve(refusal))).toBe(false);
+    expect(
+      await holds(person, s.invoke(s.owner, 'evidence.read', { id: evidenceId, mode: 'text' })),
+    ).toBe(true);
+  });
+
+  // The PDF copy of a sale to a person had no partner and its e-Factura copy had one: the
+  // worklist flagged them as differing, and documents.link refused to join a near copy.
+  test('the PDF and the e-Factura copies of a sale to the person name one partner, and a near copy is joined', async () => {
+    const { s } = await setup();
+    const original = await efactura(s, 'EX0007', person);
+    const copy = await read(s, 'sale', person, '0007');
+    expect(copy).toMatchObject({ partyId: original.partyId, groupId: original.id });
+    expect(await s.list(s.owner, 'work.list', { kinds: ['document.originsDiffer'] })).toEqual([]);
+    // Its number misread, another copy has another identity and joins only by a person.
+    const misread = await read(s, 'sale', person, '0001');
+    expect(misread).toMatchObject({ partyId: original.partyId, groupId: null });
+    expect(
+      await s.invoke(s.reviewer, 'documents.link', {
+        documentId: misread.id,
+        targetId: original.id,
+      }),
+    ).toEqual({ documentId: misread.id, rootId: original.id, kind: 'same_as_confirmed' });
+  });
+
+  // A check recorded before quoted a code with a label whole (`TAX_IDS`), and no step rewrites
+  // it: it is masked when read, as the body is.
+  test('a check recorded before, quoting a CNP, reaches no one who may not read it', async () => {
+    const { s } = await setup();
+    const sale = await read(s, 'sale', person, '0007');
+    const [row] = await s.db.read((tx) =>
+      tx.select().from(documentRows).where(eq(documentRows.id, sale.id)),
+    );
+    const id = randomUUID();
+    await s.db.write((tx) =>
+      tx.insert(documentRows).values({
+        ...row!,
+        id,
+        sourceKey: `${row!.sourceKey}:before`,
+        identityKey: null,
+        checks: JSON.stringify([
+          {
+            code: 'TAX_IDS',
+            status: 'failed',
+            blocking: false,
+            message: `Cifra de control nu corespunde pentru CNP${person}.`,
+            details: 1,
+          },
+        ]),
+      }),
+    );
+    expect(await shows([person], s.invoke(s.owner, 'documents.list', {}))).toEqual([0]);
+    const agent = await reader(s);
+    for (const actor of [s.viewer, agent])
+      for (const [operation, input] of [
+        ['documents.get', { id }],
+        ['documents.list', {}],
+      ] as const)
+        expect(await shows([person], s.invoke(actor, operation, input))).toEqual([]);
   });
 });

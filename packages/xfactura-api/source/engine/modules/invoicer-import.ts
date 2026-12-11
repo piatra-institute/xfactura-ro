@@ -18,6 +18,7 @@ import { companies, documents, evidence, parties } from '../db/schema';
 import type { ObjectStore } from '../adapters/object-store';
 import type { PartyIdentities } from '../db/identity';
 import type { Actor, Commands, Ids } from '../kernel/commands';
+import { cnpNamedBy, holdsCnp, nameWithoutCnps, unnamedPerson } from '../kernel/personal';
 import { joinIdentityGroup } from '../kernel/sources';
 import { appendDetails } from './sales';
 
@@ -140,7 +141,12 @@ const buyerCode = (draft: InvoiceDraft) =>
  * details are its name and address, without the thirteen-zero code or any identifier: the address
  * is what identifies a partner without a code in the D394. They are personal data, which
  * `parties.get` gives only to callers who may read it, and the export is `personal` evidence
- * (`evidenceClasses`).
+ * (`evidenceClasses`). The buyer's code is read as an e-Factura's partner's is (`partyFor`): the
+ * document keeps it as the conversion writes it, the XML the invoicer uploaded, and a CNP written
+ * with a label, in groups or beside other characters (`CNP1800101400016`, `1800-1014-00016`) is
+ * that person; a code holding several CNPs names no one person, and is an individual without an
+ * identifier too. A new partner's name is kept without a CNP the buyer's name holds
+ * (`nameWithoutCnps`), `Persoană fizică` when nothing else is left of it.
  */
 async function buyerParty(
   tx: Transaction,
@@ -148,9 +154,14 @@ async function buyerParty(
   item: Converted,
   ids: Ids,
   identities: PartyIdentities,
-) {
+): Promise<string> {
   const buyer = item.draft!.buyer;
-  if (item.notes.includes('UNIDENTIFIED_PERSON')) {
+  const name = nameWithoutCnps(buyer.name) || unnamedPerson;
+  const code = buyerCode(item.draft!);
+  const romanian = buyer.address.country === 'RO';
+  const cnp = romanian ? cnpNamedBy(code) : null;
+  const individual = cnp !== null;
+  if (item.notes.includes('UNIDENTIFIED_PERSON') || (romanian && !individual && holdsCnp(code))) {
     const id = ids();
     await tx.insert(parties).values({
       id,
@@ -158,15 +169,13 @@ async function buyerParty(
       kind: 'ro_individual',
       country: buyer.address.country,
       taxId: null,
-      name: buyer.name,
+      name,
       createdBy: actor.actorId,
     });
-    await appendDetails(tx, actor, id, { name: buyer.name, address: buyer.address });
+    await appendDetails(tx, actor, id, { name, address: buyer.address });
     return id;
   }
-  const code = buyerCode(item.draft!);
-  const individual = buyer.address.country === 'RO' && isValidCnp(code);
-  const taxId = individual ? identities.ofCnp(actor.companyId, code) : code;
+  const taxId = individual ? identities.ofCnp(actor.companyId, cnp) : code;
   const [existing] = await tx
     .select()
     .from(parties)
@@ -189,14 +198,14 @@ async function buyerParty(
           : 'eu_taxable',
       country: buyer.address.country,
       taxId,
-      name: buyer.name,
+      name,
       createdBy: actor.actorId,
     });
   // A CNP buyer's details would carry the CNP, so none are kept; the CNP is recorded sealed
   // (`parties.recordCnp`). The details of a buyer who gave no code (above) hold no identifier and
   // are kept: like any individual's, they are personal data, read only by callers who may read
   // it (`parties.get`).
-  if (!individual) await appendDetails(tx, actor, id, buyer);
+  if (!individual) await appendDetails(tx, actor, id, { ...buyer, name });
   return id;
 }
 
