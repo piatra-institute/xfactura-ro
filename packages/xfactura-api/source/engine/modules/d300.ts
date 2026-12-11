@@ -218,6 +218,17 @@ const adjustments: readonly string[] = [
 /** Input entries declared on their own rows, not in the deducted subtotal (row 31). */
 const regularizations: readonly string[] = [regimeCodes.late, ...adjustments];
 
+/**
+ * The row of rd. 30's total (R27_2) whose VAT an input entry deducts, as the key its deduction is
+ * summed under: the VAT element the entry is declared on or, for VAT the buyer self-assesses (no
+ * input row), the collected one the return repeats as deductible (R5_2 on R18_2, R7_2 on R20_2,
+ * R12_2 on R25_2). The first VAT element of a code is its row; the later ones are subsets (5.1,
+ * 7.1, 12.1–12.5) outside the total. An entry without a VAT row deducts on a key of its own.
+ */
+function deductedRow(code: string, rows: [string | null, string | null][] | null) {
+  return (rows ?? rowsByCode.output[code] ?? []).find(([, vat]) => vat)?.[1] ?? `code:${code}`;
+}
+
 function returnPeriod(period: string): D300['period'] {
   const quarter = /^(\d{4})-Q([1-4])$/.exec(period);
   if (quarter) return { year: Number(quarter[1]), month: Number(quarter[2]) * 3 };
@@ -709,7 +720,8 @@ export function d300Declaration(
       const totals = new Map<string, bigint>();
       const add = (element: string, bani: bigint) =>
         totals.set(element, (totals.get(element) ?? 0n) + bani);
-      let deducted = 0n;
+      // The VAT deducted (rd. 31), by the row of rd. 30 it is deducted on.
+      const deducted = new Map<string, bigint>();
       for (const entry of loaded.taxLedger.get(`VAT|${period}`)?.entries ?? []) {
         // VAT on collection: the invoice's VAT is declared when collected or paid.
         if (entry.exigibility === null) continue;
@@ -745,9 +757,19 @@ export function d300Declaration(
           if (base) add(base, entry.baseBani);
           if (vat) add(vat, entry.taxBani);
         }
-        if (entry.direction === 'input' && !regularization) deducted += entry.deductibleBani;
+        if (entry.direction === 'input' && !regularization) {
+          const row = deductedRow(entry.code, rows);
+          deducted.set(row, (deducted.get(row) ?? 0n) + entry.deductibleBani);
+        }
       }
-      if (deducted !== 0n) add('R28_2', deducted);
+      // rd. 31, in bani of whole lei: each row's deduction rounded as the return rounds that row
+      // (rd. 20 to 28, each on its own in rd. 30), so that rounding alone never takes rd. 31 above
+      // rd. 30 (structure V_6, D300_DEDUCTED); an entry deducting more than its VAT still does.
+      if (roundToLeu && [...deducted.values()].some((bani) => bani !== 0n))
+        add(
+          'R28_2',
+          [...deducted.values()].reduce((sum, bani) => sum + roundToLeu(bani) * 100n, 0n),
+        );
       if (distance.problem) problems.push(distance.problem);
       if (distance.values) {
         add('total_precedent', distance.values.previous);
