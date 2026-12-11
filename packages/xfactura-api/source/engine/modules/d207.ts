@@ -16,7 +16,8 @@ import { companies, entries, parties, proposals, proposalVersions } from '../db/
 import { entryStands } from '../kernel/ledger';
 import { loadState } from '../kernel/state';
 import { sellerDetails } from './d300';
-import type { DeclarationKind, DeclarationProblem } from './declarations';
+import { returnFormats, type ReturnFormats } from 'xfactura-core/ro/declarations/formats';
+import { verifiedFormat, type DeclarationKind, type DeclarationProblem } from './declarations';
 
 export const d207Options = z
   .object({
@@ -105,20 +106,15 @@ const lei = (bani: bigint) => Number((bani + 50n) / 100n);
  * record per beneficiary and income type, from the year's `nonresidents.withhold` postings, under
  * the Codul fiscal or a treaty (Act_N), the exempt ones by a treaty included.
  */
-export function d207Declaration(): DeclarationKind {
+export function d207Declaration(formats: ReturnFormats = returnFormats): DeclarationKind {
   return {
     kind: 'D207',
     description:
       'Declarație informativă privind impozitul reținut la sursă/veniturile scutite, pe beneficiari de venit nerezidenți (D207)',
     tax: null,
     period: z.string().regex(/^\d{4}$/),
-    format(year) {
-      try {
-        return `D207 ${d207Namespace(Number(year))}`;
-      } catch {
-        return null;
-      }
-    },
+    format: (year) =>
+      verifiedFormat(formats, 'D207', year, () => `D207 ${d207Namespace(Number(year))}`),
     options: d207Options,
     inputs: async (tx, companyId, year) => (await inputsOf(tx, companyId, year)).inputs,
     async prepare(tx, companyId, year, raw) {

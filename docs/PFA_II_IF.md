@@ -872,7 +872,7 @@ Also downloaded and read, not registered (no parameter cites them): OPANAF 1783/
 **6. D212 for 2026 income: `FORMAT_GAP`.**
 - On 4 November 2026, ANAF's D212 page is unchanged: SHA-256 `4b9849d2…`, the same as on 30 October, and the newest package is still `D212Validator_01082025.zip`.
 - The web form is still V-1.8.10 / 15.05.2026.
-- `d212Format(2026)` is null, so `declarations.prepare` reports `FORMAT_GAP`. Everything else is ready:
+- `d212Format(2026)` is null and the format registry's D212 layouts end at the income of 2025, so `declarations.prepare` reports `FORMAT_GAP`, naming 2025 as the last year verified. Everything else is ready:
   - the 2026 register, CAS and CASS run on the 2026 values;
   - the CASS cap is 72 wages: the integration test's 400,000 lei give a base of 291,600 and CASS of 29,160.
 

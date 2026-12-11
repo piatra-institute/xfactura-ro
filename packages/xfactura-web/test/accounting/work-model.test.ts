@@ -4,6 +4,7 @@ import {
   arrangeWork,
   isFactItem,
   itemTitle,
+  obligationGap,
   periodCount,
   refusal,
   returnChips,
@@ -341,5 +342,22 @@ describe('refusals', () => {
       'Lipsește accesul la: date salariale, date de sănătate.',
     );
     expect(refusal(step)).toBe('Lipsește permisiunea pentru „Înregistrează faptul despre firmă”.');
+  });
+});
+
+describe('a calendar row’s gap', () => {
+  const format =
+    'Formatul ANAF al declarației D300 pentru ianuarie 2027 nu a fost încă verificat în xFactura; ultimul format verificat acoperă perioadele până la decembrie 2026 inclusiv.';
+  test('a FORMAT_GAP reads without its code, apart from what a question settles', () => {
+    expect(obligationGap(`FORMAT_GAP: ${format}`)).toEqual({ blocking: null, format });
+    expect(obligationGap(`Lipsește regula. FORMAT_GAP: ${format}`)).toEqual({
+      blocking: 'Lipsește regula.',
+      format,
+    });
+    expect(obligationGap('Lipsește regula.')).toEqual({
+      blocking: 'Lipsește regula.',
+      format: null,
+    });
+    expect(obligationGap(null)).toEqual({ blocking: null, format: null });
   });
 });

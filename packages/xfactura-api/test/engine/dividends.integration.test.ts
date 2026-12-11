@@ -3,6 +3,8 @@ import path from 'node:path';
 import { DukIntegrator } from '../../source/engine/adapters/declaration-validator';
 import type { ProposalView } from '../../source/engine/kernel/views';
 import { journal, scenario, type Scenario } from './scenario';
+import { formatsThrough2026 } from './fixtures/formats';
+import type { ReturnFormats } from 'xfactura-core/ro/declarations/formats';
 
 const open: Scenario[] = [];
 afterAll(async () => {
@@ -12,10 +14,12 @@ afterAll(async () => {
 const dist = path.join(import.meta.dir, '../../../..', '.validators/anaf/dist');
 const official = DukIntegrator.available(dist) && Bun.which('java') ? test : test.skip;
 
-/** A company with 100,000 lei of retained profit, an individual and a company as shareholders. */
-async function company(validator?: DukIntegrator) {
+/** A company with 100,000 lei of retained profit, an individual and a company as shareholders;
+ * on the registry's layouts unless given (the D205 of 2026 has none verified). */
+async function company(validator?: DukIntegrator, formats?: ReturnFormats) {
   const s = await scenario({
     cui: '18547290',
+    ...(formats ? { formats } : {}),
     ...(validator ? { declarationValidator: validator } : {}),
   });
   open.push(s);
@@ -135,7 +139,11 @@ describe('D205 from the books', () => {
   official(
     "the D100 of the month paid and the D205 of the year pass ANAF's validator; companies are left out of D205",
     async () => {
-      const { s, anaf, person, holding, decision } = await company(new DukIntegrator(dist));
+      // The D205 of 2026, in the layout of 2025: the engine refuses it until someone verifies one.
+      const { s, anaf, person, holding, decision } = await company(
+        new DukIntegrator(dist),
+        formatsThrough2026,
+      );
       await s.invoke(s.owner, 'sales.seller.record', {
         details: {
           name: 'Exemplu Servicii SRL',

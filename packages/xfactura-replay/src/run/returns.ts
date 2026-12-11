@@ -62,7 +62,7 @@ import {
 
 /** Why a return was not compared. */
 export const blockedReasons = [
-  /** The engine pins no ANAF format for the period (its FORMAT_GAP). */
+  /** The engine has no ANAF layout verified for the period (its FORMAT_GAP): unsupported. */
   'FORMAT_GAP',
   /** The period holds the lab's opening, whose VAT balances the journal carried as CARRIED. */
   'LAB_OPENING',

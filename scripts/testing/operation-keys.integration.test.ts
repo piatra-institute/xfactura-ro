@@ -24,6 +24,7 @@ const excluded: Record<string, string> = {};
  * no operation the harness can name: each must still be in a row of the table. */
 const direct: Record<string, string> = {
   exit: 'calls operations through the HTTP and MCP app (createApp), not the scenario',
+  formats: 'invokes engines it opens over the same books (engine.invoke), not the scenario',
   'personal-registers': 'calls operations through the HTTP app (createApp), not the scenario',
   'opening-items': 'runs templates.predict and proposals.sweepOne by hand, outside the worker',
 };

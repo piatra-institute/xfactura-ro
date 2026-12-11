@@ -17,6 +17,8 @@ import type { ProposalView } from '../../source/engine/kernel/views';
 import { invoiceXml, type XmlInput } from './fixtures/invoice';
 import { service, type Issued } from './fixtures/sales';
 import { journal, scenario, type Scenario } from './scenario';
+import { formatsThrough2026 } from './fixtures/formats';
+import type { ReturnFormats } from 'xfactura-core/ro/declarations/formats';
 
 const open: Scenario[] = [];
 afterAll(async () => {
@@ -71,8 +73,14 @@ async function company(
   validator?: DeclarationValidator,
   status: 'normal_vat' | 'non_vat' = 'normal_vat',
   openingAssets: Parameters<typeof journal>[1] = [],
+  /** The registry's layouts unless given: the assets file of FY2026 has none verified. */
+  formats?: ReturnFormats,
 ) {
-  const s = await scenario({ cui, ...(validator ? { declarationValidator: validator } : {}) });
+  const s = await scenario({
+    cui,
+    ...(formats ? { formats } : {}),
+    ...(validator ? { declarationValidator: validator } : {}),
+  });
   open.push(s);
   const fact = async (axis: string, value: string) =>
     s.invoke(s.owner, 'profile.record', {
@@ -361,7 +369,9 @@ describe('D406 from the books', () => {
     const { s, prepare } = await september();
     const prepared = await prepare('2026-09', { contact, accounts: { '623': '6231' } });
     expect(prepared.state).toBe('prepared');
-    expect(prepared.format).toBe('D406 mfp:anaf:dgti:d406:declaratie:v1');
+    expect(prepared.format).toBe(
+      'D406 mfp:anaf:dgti:d406:declaratie:v1 (Ro_SAFT_Schema_v249_2025, RO_SAFT_SchemaDefCod_16.02.2026)',
+    );
     const file = await fileOf(s, prepared);
     expect(value(children(file, 'Header')[0]!, 'HeaderComment')).toBe('L');
     expect(children(file, 'SelectionStartDate')[0]!.text).toBe('2026-09-01');
@@ -967,8 +977,8 @@ async function leaseApril(validator?: DeclarationValidator) {
 /** The year 2026's register: a laptop bought in March (6,000.00 over 36 months, depreciated
  * from April) and a machine bought in January (12,000.00 over 48 months, 250.00 a month from
  * February) scrapped on 15 June, its June depreciated by the company's policy. */
-async function assetsYear(validator?: DeclarationValidator) {
-  const books = await company('monthly', validator);
+async function assetsYear(validator?: DeclarationValidator, formats?: ReturnFormats) {
+  const books = await company('monthly', validator, 'normal_vat', [], formats);
   const { s, buy, sell } = books;
   await s.invoke(s.owner, 'profile.record', {
     axis: 'entity.form',
@@ -1116,7 +1126,9 @@ describe('D406 for a finance lease and the annual assets file', () => {
   );
 
   test('writes the year’s register as the annual assets file, asks how a disposal left, and waits on the periodic files', async () => {
-    const { s, prepare } = await assetsYear();
+    // The assets file of FY2026, in the layout of 2025: the engine refuses it until someone
+    // verifies one.
+    const { s, prepare } = await assetsYear(undefined, formatsThrough2026);
     const refused = await s.refused(prepare('2026', { contact }));
     expect(
       (refused?.details as { problems: { code: string }[] }).problems.map((item) => item.code),
@@ -1128,7 +1140,7 @@ describe('D406 for a finance lease and the annual assets file', () => {
     });
     expect([prepared.state, prepared.format]).toEqual([
       'prepared',
-      'D406 A mfp:anaf:dgti:d406:declaratie:v1',
+      'D406 A mfp:anaf:dgti:d406:declaratie:v1 (Ro_SAFT_Schema_v249_2025, RO_SAFT_SchemaDefCod_16.02.2026)',
     ]);
     const file = await fileOf(s, prepared);
     expect([
@@ -1200,7 +1212,7 @@ describe('D406 for a finance lease and the annual assets file', () => {
   });
 
   test('computes annual asset AccountIDs without accountIds overrides and refuses AccountID collisions', async () => {
-    const { s, buy, prepare } = await assetsYear();
+    const { s, buy, prepare } = await assetsYear(undefined, formatsThrough2026);
     await s.invoke(s.owner, 'accounts.create', {
       code: '2131.01',
       name: 'Echipamente tehnologice — linie A',
@@ -1323,7 +1335,7 @@ describe('D406 for a finance lease and the annual assets file', () => {
   official(
     "the annual assets file passes ANAF's SAF-T validator",
     async () => {
-      const { prepare } = await assetsYear(kits());
+      const { prepare } = await assetsYear(kits(), formatsThrough2026);
       const prepared = await prepare('2026', {
         contact,
         disposals: { 'MF-002': { kind: 'scrap' } },
@@ -1340,11 +1352,17 @@ describe('D406 for a finance lease and the annual assets file', () => {
   official(
     "the annual file reports a taken-over asset as opening balances and passes ANAF's SAF-T validator",
     async () => {
-      const { s, prepare } = await company('monthly', kits(), 'normal_vat', [
-        { account: '214', side: 'D', amount: '3600.00' },
-        { account: '2814', side: 'C', amount: '1400.00' },
-        { account: '1012', side: 'C', amount: '2200.00' },
-      ]);
+      const { s, prepare } = await company(
+        'monthly',
+        kits(),
+        'normal_vat',
+        [
+          { account: '214', side: 'D', amount: '3600.00' },
+          { account: '2814', side: 'C', amount: '1400.00' },
+          { account: '1012', side: 'C', amount: '2200.00' },
+        ],
+        formatsThrough2026,
+      );
       const { id: assetId } = await s.invoke<{ id: string }>(s.owner, 'assets.register', {
         number: 'MF-PRELUAT',
         name: 'Echipament',

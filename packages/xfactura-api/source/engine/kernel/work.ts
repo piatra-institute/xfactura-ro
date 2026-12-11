@@ -1010,6 +1010,12 @@ export type Obligation = {
   waiting?: number | null;
   /** Structured causes for why the return is blocked, deduplicated by cause id. */
   causes?: WorkCause[];
+  /** For a return the engine prepares: why it cannot be written for its period, or filed as
+   * written (a FORMAT_GAP: no layout verified for the period, or not the one it was written in). */
+  formatGap?: string;
+  /** With a FORMAT_GAP on a prepared or authorized return: its period has a verified format, so
+   * a rectification is written in it. */
+  formatRewrite?: true;
 };
 export type ObligationsOf = (
   tx: Transaction,
@@ -1100,38 +1106,55 @@ function obligationsDetector(calendar: ObligationsOf): Detector {
             : filedOutsideSteps(item);
         // A return the company files outside the engine: a person records the filing. Any other
         // overdue or rejected return may have been filed outside it too, recorded the same way.
+        // While a FORMAT_GAP stands the engine writes nothing for the period (preparing is
+        // refused) and files nothing written in a format no longer verified for it: the filing
+        // outside the engine is recorded, or, when the period has a verified format, the return
+        // is rewritten in it.
         const external = externalReturns.includes(item.kind);
         const next: WorkStep[] =
           item.status === 'blocked'
             ? ask
-            : external && (item.status === 'due' || item.status === 'overdue')
-              ? filedOutsideSteps(item)
-              : item.status === 'due' || item.status === 'overdue'
-                ? [
-                    agent('declarations.prepare', { kind: item.kind, period: item.period }),
-                    ...(item.status === 'overdue' ? filedOutsideSteps(item) : []),
-                  ]
-                : item.status === 'rejected'
-                  ? [
-                      agent('declarations.prepare', {
-                        kind: item.kind,
-                        period: item.period,
-                        supersedesId: artifactId,
-                      }),
-                      ...filedOutsideSteps(item),
-                    ]
-                  : item.status === 'prepared'
+            : item.formatGap
+              ? [
+                  ...(item.formatRewrite && artifactId
                     ? [
-                        agent('declarations.validate', { artifactId }),
-                        human('declarations.authorize.request', { artifactId }),
+                        agent('declarations.prepare', {
+                          kind: item.kind,
+                          period: item.period,
+                          supersedesId: artifactId,
+                        }),
                       ]
-                    : item.status === 'authorized'
+                    : []),
+                  ...filedOutsideSteps(item),
+                ]
+              : external && (item.status === 'due' || item.status === 'overdue')
+                ? filedOutsideSteps(item)
+                : item.status === 'due' || item.status === 'overdue'
+                  ? [
+                      agent('declarations.prepare', { kind: item.kind, period: item.period }),
+                      ...(item.status === 'overdue' ? filedOutsideSteps(item) : []),
+                    ]
+                  : item.status === 'rejected'
+                    ? [
+                        agent('declarations.prepare', {
+                          kind: item.kind,
+                          period: item.period,
+                          supersedesId: artifactId,
+                        }),
+                        ...filedOutsideSteps(item),
+                      ]
+                    : item.status === 'prepared'
                       ? [
-                          agent('declarations.pdf', { artifactId }),
-                          agent('declarations.importSigned', { artifactId }),
-                          human('declarations.recordSubmission', { artifactId }),
+                          agent('declarations.validate', { artifactId }),
+                          human('declarations.authorize.request', { artifactId }),
                         ]
-                      : [];
+                      : item.status === 'authorized'
+                        ? [
+                            agent('declarations.pdf', { artifactId }),
+                            agent('declarations.importSigned', { artifactId }),
+                            human('declarations.recordSubmission', { artifactId }),
+                          ]
+                        : [];
         const causes = item.causes?.length
           ? dedupeCauses(
               item.causes.map((cause) => ({
@@ -1144,6 +1167,7 @@ function obligationsDetector(calendar: ObligationsOf): Detector {
         const periodLabelText = periodName(item.period);
         const causesText = causes?.map((cause) => cause.message).join(' ');
         const cleanGap = item.gap ? cleanIdentifierText(item.gap) : null;
+        const formatText = item.formatGap ? ` ${item.formatGap}` : '';
         const draft: Draft = {
           kind: 'obligation.due',
           subject: { kind: 'obligation', id: `${item.kind}|${item.period}` },
@@ -1151,13 +1175,14 @@ function obligationsDetector(calendar: ObligationsOf): Detector {
           due: item.due,
           period: item.period,
           message:
-            item.status === 'blocked'
+            (item.status === 'blocked'
               ? item.waiting
                 ? `${returnLabel} pentru ${periodLabelText} așteaptă regulile pentru ${item.waiting}${cleanGap ? `: ${cleanGap.replace(/\.+$/, '')}` : ''}.`
                 : item.question
-                  ? `${returnLabel} pentru ${periodLabelText} depinde de: ${causesText || cleanGap || 'lipsește un fapt'}`
+                  ? `${returnLabel} pentru ${periodLabelText} depinde de: ${causesText || cleanGap || 'lipsește un fapt.'}`
                   : `${returnLabel} pentru ${periodLabelText} este blocată: ${causesText || cleanGap || 'lipsește regula.'}`
-              : `${returnLabel} pentru ${periodLabelText}${item.due ? `, cu termen la ${item.due}` : ''}: ${obligationStatusName(item.status)}.`,
+              : `${returnLabel} pentru ${periodLabelText}${item.due ? `, cu termen la ${item.due}` : ''}: ${obligationStatusName(item.status)}.`) +
+            formatText,
           ...(causes?.length ? { causes } : {}),
           details: {
             kind: item.kind,
@@ -1166,7 +1191,9 @@ function obligationsDetector(calendar: ObligationsOf): Detector {
             due: item.due,
             status: item.status,
             artifactId,
-            gap: item.gap,
+            gap: item.formatGap
+              ? [item.gap, `FORMAT_GAP: ${item.formatGap}`].filter(Boolean).join(' ')
+              : item.gap,
             ...(item.question ? { question: item.question as unknown as JsonValue } : {}),
             ...(item.waiting ? { waiting: item.waiting } : {}),
           },

@@ -16,6 +16,8 @@ import { camt, camtEntry, iban } from './fixtures/bank';
 import { invoiceXml, type XmlInput } from './fixtures/invoice';
 import type { Issued } from './fixtures/sales';
 import { scenario, type Scenario } from './scenario';
+import { formatsThrough2026 } from './fixtures/formats';
+import type { ReturnFormats } from 'xfactura-core/ro/declarations/formats';
 
 /*
  * Three goods companies kept for the whole of FY2026, module beside module, before the product
@@ -216,6 +218,8 @@ type Setup = {
   vies?: boolean;
   /** The bank's balance at the year's start, the opening entry's. */
   bank?: string;
+  /** The registry's layouts unless given: the D101 of FY2026 has none verified. */
+  formats?: ReturnFormats;
 };
 
 /**
@@ -253,6 +257,7 @@ async function books(setup: Setup) {
     clock: () => now,
     efactura,
     declarationValidator: validator,
+    ...(setup.formats ? { formats: setup.formats } : {}),
     ...(vies ? { vies } : {}),
   });
   open.push(s);
@@ -1145,6 +1150,9 @@ describe('FY2026: a shop SRL on FIFO with its cash register (G1, G2)', () => {
 
   test('setup: the owner configures the shop, the people settle 2026’s determinations', async () => {
     b = await books({
+      // The D101 of FY2026, in the layout of 2025: the engine refuses it until someone verifies
+      // one.
+      formats: formatsThrough2026,
       cui: SHOP,
       name: 'Magazin Exemplu SRL',
       caen: '4711',
@@ -2084,6 +2092,9 @@ describe('FY2026: a joinery SRL at the standard cost, on profit tax (G4)', () =>
 
   test('setup: the joinery, its BOMs, its joiner, 2026’s determinations', async () => {
     b = await books({
+      // The D101 of FY2026, in the layout of 2025: the engine refuses it until someone verifies
+      // one.
+      formats: formatsThrough2026,
       cui: JOINERY,
       name: 'Tâmplăria Exemplu SRL',
       caen: '3109',
@@ -2709,6 +2720,9 @@ describe('FY2026: an EU goods trader (G3)', () => {
 
   test('setup: the trader, its goods, the customs authority, 2026’s determinations', async () => {
     b = await books({
+      // The D101 of FY2026, in the layout of 2025: the engine refuses it until someone verifies
+      // one.
+      formats: formatsThrough2026,
       cui: TRADER,
       name: 'Exemplu Comerț SRL',
       caen: '4637',

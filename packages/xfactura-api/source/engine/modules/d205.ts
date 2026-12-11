@@ -24,7 +24,8 @@ import {
 } from '../db/schema';
 import { loadState } from '../kernel/state';
 import { sellerDetails } from './d300';
-import type { DeclarationKind, DeclarationProblem } from './declarations';
+import { returnFormats, type ReturnFormats } from 'xfactura-core/ro/declarations/formats';
+import { verifiedFormat, type DeclarationKind, type DeclarationProblem } from './declarations';
 import { Sealer } from './payroll';
 
 export const d205Options = z
@@ -232,7 +233,10 @@ async function inputsOf(tx: Transaction, companyId: string, year: string) {
  * the rent paid in a year: per individual, a record of each, their CNP opened from its seal for
  * the declaration only. Companies are not declared in it.
  */
-export function d205Declaration(secret: string): DeclarationKind {
+export function d205Declaration(
+  secret: string,
+  formats: ReturnFormats = returnFormats,
+): DeclarationKind {
   const sealer = new Sealer(secret);
   return {
     kind: 'D205',
@@ -240,13 +244,8 @@ export function d205Declaration(secret: string): DeclarationKind {
       'Declarație informativă privind impozitul reținut la sursă, pe beneficiari de venit (D205)',
     tax: null,
     period: z.string().regex(/^\d{4}$/),
-    format(year) {
-      try {
-        return `D205 ${d205Namespace(Number(year))}`;
-      } catch {
-        return null;
-      }
-    },
+    format: (year) =>
+      verifiedFormat(formats, 'D205', year, () => `D205 ${d205Namespace(Number(year))}`),
     options: d205Options,
     inputs: async (tx, companyId, year) => (await inputsOf(tx, companyId, year)).inputs,
     async prepare(tx, companyId, year, raw) {

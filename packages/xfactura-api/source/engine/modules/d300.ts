@@ -30,7 +30,8 @@ import {
   taxEntries,
 } from '../db/schema';
 import { loadState } from '../kernel/state';
-import type { DeclarationKind, DeclarationProblem } from './declarations';
+import { returnFormats, type ReturnFormats } from 'xfactura-core/ro/declarations/formats';
+import { verifiedFormat, type DeclarationKind, type DeclarationProblem } from './declarations';
 import { standing } from './questions';
 import { reverseChargeFlags } from './receipts';
 import { schemeCodes } from 'xfactura-core/ro/schemes';
@@ -638,19 +639,15 @@ function payerIn(
 /** The VAT return (D300) from the VAT ledger of a tax period. */
 export function d300Declaration(
   rules: (tx: Transaction, companyId: string) => Promise<RuleContext>,
+  formats: ReturnFormats = returnFormats,
 ): DeclarationKind {
   return {
     kind: 'D300',
     description: 'Decont de taxă pe valoarea adăugată (D300)',
     tax: 'VAT',
     period: vatPeriod,
-    format(period) {
-      try {
-        return `D300 ${d300Namespace(returnPeriod(period))}`;
-      } catch {
-        return null;
-      }
-    },
+    format: (period) =>
+      verifiedFormat(formats, 'D300', period, () => `D300 ${d300Namespace(returnPeriod(period))}`),
     options: d300Options,
     inputs: async (tx, companyId, period) => (await inputsOf(tx, companyId, period)).inputs,
     async prepare(tx, companyId, period, raw) {

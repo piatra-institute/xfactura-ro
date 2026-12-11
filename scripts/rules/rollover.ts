@@ -274,20 +274,25 @@ export function renderTable(
   return records.map((record) => `| ${record.map(escape).join(' | ')} |`).join('\n') + '\n';
 }
 
-/** Replace only the generated region; missing or duplicate markers must never erase prose. */
-export function replaceTable(document: string, table: string): string {
-  const start = document.indexOf(startMarker);
-  const end = document.indexOf(endMarker);
+/** Replace only the generated region between a pair of markers (the rollover table's by
+ * default); missing or duplicate markers must never erase prose. */
+export function replaceTable(
+  document: string,
+  table: string,
+  markers: { start: string; end: string } = { start: startMarker, end: endMarker },
+): string {
+  const start = document.indexOf(markers.start);
+  const end = document.indexOf(markers.end);
   if (
     start < 0 ||
     end < start ||
-    document.indexOf(startMarker, start + startMarker.length) !== -1 ||
-    document.indexOf(endMarker, end + endMarker.length) !== -1
+    document.indexOf(markers.start, start + markers.start.length) !== -1 ||
+    document.indexOf(markers.end, end + markers.end.length) !== -1
   ) {
-    throw new Error(`Expected exactly one ordered pair of ${startMarker} and ${endMarker}.`);
+    throw new Error(`Expected exactly one ordered pair of ${markers.start} and ${markers.end}.`);
   }
   return (
-    document.slice(0, start + startMarker.length) +
+    document.slice(0, start + markers.start.length) +
     '\n\n' +
     table.trimEnd() +
     '\n\n' +

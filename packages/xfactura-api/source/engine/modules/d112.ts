@@ -5,6 +5,7 @@ import type { ReadSetEntry } from 'xfactura-core/kernel';
 import {
   checkD112,
   d112Namespace,
+  d112Structure,
   writeD112,
   type D112,
   type D112HealthFund,
@@ -30,7 +31,8 @@ import {
 } from '../db/schema';
 import { loadState } from '../kernel/state';
 import { sellerDetails } from './d300';
-import type { DeclarationKind, DeclarationProblem } from './declarations';
+import { returnFormats, type ReturnFormats } from 'xfactura-core/ro/declarations/formats';
+import { verifiedFormat, type DeclarationKind, type DeclarationProblem } from './declarations';
 import {
   openSick,
   postedRun,
@@ -168,6 +170,7 @@ function structureParameters(rules: RuleContext, month: string) {
 export function d112Declaration(
   secret: string,
   rulesOf: (tx: Transaction, companyId: string) => Promise<RuleContext>,
+  formats: ReturnFormats = returnFormats,
 ): DeclarationKind {
   const sealer = new Sealer(secret);
   return {
@@ -176,13 +179,12 @@ export function d112Declaration(
       'Declarația privind obligațiile de plată a contribuțiilor sociale, impozitului pe venit și evidența nominală a persoanelor asigurate (D112)',
     tax: null,
     period: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/),
-    format(month) {
-      try {
-        return `D112 ${d112Namespace({ year: Number(month.slice(0, 4)), month: Number(month.slice(5, 7)) })}`;
-      } catch {
-        return null;
-      }
-    },
+    // The namespace and the structure: the months of 2026 share the namespace, not the layout.
+    format: (month) =>
+      verifiedFormat(formats, 'D112', month, () => {
+        const period = { year: Number(month.slice(0, 4)), month: Number(month.slice(5, 7)) };
+        return `D112 ${d112Namespace(period)} (${d112Structure(period)})`;
+      }),
     options: d112Options,
     inputs: async (tx, companyId, month) => (await inputsOf(tx, companyId, month)).inputs,
     async prepare(tx, companyId, month, raw) {

@@ -349,7 +349,8 @@ async function books(options: {
       return s.invoke<Artifact>(agent, 'declarations.prepare', { kind, period, options: extra });
     },
     /** The returns the worklist says are due for periods that ended, each prepared by the agent
-     * from its step (`declarations.prepare`) with the options it knows; what each came to. */
+     * from its step (`declarations.prepare`) with the options it knows; what each came to. One
+     * the engine cannot write for its period has no such step: its FORMAT_GAP, as the item says. */
     async returns(
       options: Record<
         string,
@@ -363,7 +364,14 @@ async function books(options: {
             next.operation === 'declarations.prepare' && next.by === 'agent' && next.allowed,
         );
         const period = String(item.details.period);
-        if (!step || periodEnd(period) >= as.today()) continue;
+        if (periodEnd(period) >= as.today()) continue;
+        const gap = String(item.details.gap ?? '');
+        if (!step && gap.includes('FORMAT_GAP: ')) {
+          const message = gap.slice(gap.indexOf('FORMAT_GAP: ') + 'FORMAT_GAP: '.length);
+          results.push({ key: `${item.details.kind} ${period}`, code: 'FORMAT_GAP', message });
+          continue;
+        }
+        if (!step) continue;
         const kind = String(step.inputHint.kind);
         try {
           const given = options[kind] ?? {};

@@ -61,6 +61,10 @@ export const obligationView = z.object({
   artifactId: z.string().nullable(),
   /** The parameter versions the deadline was read from, or why it could not be. */
   versions: z.array(z.string()),
+  /** What is missing: why a blocked return is blocked; for a return the engine prepares that it
+   * cannot write or file as written (not prepared yet, or rejected, while its period has no layout
+   * verified; prepared or authorized in a format no longer verified for its period), also
+   * `FORMAT_GAP: ` and why. */
   gap: z.string().nullable(),
   /** Official texts that disagree on the deadline: each reading with its date and clauses. The
    * due date is the earliest, until an expert contabil settles it. */
@@ -249,14 +253,34 @@ export async function closureNeeds(
   });
 }
 
+/** Why a return the engine prepares cannot be written for a period (its FORMAT_GAP, as
+ * `declarations.prepare` refuses it), or, with the format a return was written in, why it cannot
+ * be filed as written; null otherwise (`Declarations.formatGap`). */
+export type FormatGaps = (kind: string, period: string, written?: string) => string | null;
+
+/** A calendar row as the worklist reads it: with the causes of a blocked return, and the
+ * FORMAT_GAP of one the engine cannot write or file as written; `formatRewrite` when the period
+ * has a verified format, only not the one its return was written in, so a rectification is
+ * written in it. */
+export type WorkObligation = ObligationView & {
+  causes?: WorkCause[];
+  formatGap?: string;
+  formatRewrite?: true;
+};
+
 /** Where a return stands: its latest version not superseded. */
 async function standing(tx: Transaction, companyId: string, kinds: string[]) {
   const rows = await tx
-    .select({ id: artifacts.id, kind: artifacts.kind, period: artifacts.period })
+    .select({
+      id: artifacts.id,
+      kind: artifacts.kind,
+      period: artifacts.period,
+      format: artifacts.format,
+    })
     .from(artifacts)
     .where(and(eq(artifacts.companyId, companyId), inArray(artifacts.kind, kinds)))
     .orderBy(asc(artifacts.createdAt));
-  const result = new Map<string, { artifactId: string; state: string }>();
+  const result = new Map<string, { artifactId: string; state: string; format?: string }>();
   for (const row of rows) {
     const steps = await tx
       .select({ state: artifactEvents.state })
@@ -265,7 +289,11 @@ async function standing(tx: Transaction, companyId: string, kinds: string[]) {
       .orderBy(asc(artifactEvents.seq));
     const states = steps.map((step) => step.state);
     if (states.includes('superseded')) continue;
-    result.set(`${row.kind}|${row.period}`, { artifactId: row.id, state: states.at(-1)! });
+    result.set(`${row.kind}|${row.period}`, {
+      artifactId: row.id,
+      state: states.at(-1)!,
+      format: row.format,
+    });
   }
   return result;
 }
@@ -287,8 +315,10 @@ const statusOf = (state: string): ObligationView['status'] =>
  * `ro/determinations/closure.ts`), from the recorded facts, the yearly determinations and the
  * books: a return whose applicability depends on a fact nobody recorded is `blocked`, naming the
  * question to ask; one the engine does not cover is `blocked` with the case (UNSUPPORTED). A
- * deadline the rule register does not source is `blocked` too, never guessed. The months before
- * the company's first financial year list nothing.
+ * deadline the rule register does not source is `blocked` too, never guessed. A return not
+ * prepared yet (or rejected) whose period has no layout verified (`formatGaps`) keeps its deadline
+ * and status, and its `gap` says so; so does one prepared or authorized in a format no longer
+ * verified for its period. The months before the company's first financial year list nothing.
  */
 export async function obligationsCalendar(
   tx: Transaction,
@@ -296,21 +326,27 @@ export async function obligationsCalendar(
   input: z.infer<typeof calendarInput>,
   rules: RuleContext,
   today: string,
+  formatGaps?: FormatGaps,
 ): Promise<ObligationView[]> {
-  return (await computeObligations(tx, companyId, input, rules, today)).map(
-    ({ causes: _causes, ...view }) => view,
+  return (await computeObligations(tx, companyId, input, rules, today, formatGaps)).map(
+    ({ causes: _causes, formatGap, formatRewrite: _rewrite, ...view }) =>
+      formatGap
+        ? { ...view, gap: [view.gap, `FORMAT_GAP: ${formatGap}`].filter(Boolean).join(' ') }
+        : view,
   );
 }
 
-/** Obligations for the worklist, carrying structured causes for blocked returns. */
+/** Obligations for the worklist, carrying structured causes for blocked returns and the
+ * FORMAT_GAP of those the engine cannot write. */
 export async function workObligations(
   tx: Transaction,
   companyId: string,
   input: { from: string; to: string },
   rules: RuleContext,
   today: string,
-): Promise<(ObligationView & { causes?: WorkCause[] })[]> {
-  return computeObligations(tx, companyId, input, rules, today);
+  formatGaps?: FormatGaps,
+): Promise<WorkObligation[]> {
+  return computeObligations(tx, companyId, input, rules, today, formatGaps);
 }
 
 async function computeObligations(
@@ -319,7 +355,8 @@ async function computeObligations(
   input: { from: string; to: string },
   rules: RuleContext,
   today: string,
-): Promise<(ObligationView & { causes?: WorkCause[] })[]> {
+  formatGaps?: FormatGaps,
+): Promise<WorkObligation[]> {
   const closure = await closureOf(
     tx,
     companyId,
@@ -469,6 +506,24 @@ async function computeObligations(
             deadline: item.deadline,
           };
         }
+      })
+      // A return the engine cannot write without a layout verified for its period stays due (or
+      // blocked, or rejected) with its FORMAT_GAP, never skipped; one prepared or authorized in a
+      // format no longer verified for its period carries it until it is rewritten or filed
+      // outside the engine.
+      .map((view): WorkObligation => {
+        if (!formatGaps) return view;
+        const written = ['prepared', 'authorized'].includes(view.status)
+          ? filed.get(`${view.kind}|${view.period}`)?.format
+          : undefined;
+        const formatGap = written
+          ? formatGaps(view.kind, view.period, written)
+          : ['due', 'overdue', 'blocked', 'rejected'].includes(view.status)
+            ? formatGaps(view.kind, view.period)
+            : null;
+        if (!formatGap) return view;
+        const rewrite = written !== undefined && formatGaps(view.kind, view.period) === null;
+        return { ...view, formatGap, ...(rewrite ? { formatRewrite: true as const } : {}) };
       })
       // By due date, the blocked ones (without a deadline) last; then by period and return.
       .sort(

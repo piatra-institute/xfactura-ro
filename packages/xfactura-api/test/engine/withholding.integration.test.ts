@@ -13,6 +13,8 @@ import { ensureInvariants } from '../../source/engine/db/invariants';
 import { workKinds } from '../../source/engine/kernel/work';
 import type { ProposalView } from '../../source/engine/kernel/views';
 import { journal, scenario, type Scenario } from './scenario';
+import { formatsThrough2026 } from './fixtures/formats';
+import type { ReturnFormats } from 'xfactura-core/ro/declarations/formats';
 
 const open: Scenario[] = [];
 afterAll(async () => {
@@ -51,10 +53,16 @@ const withheldOf = (proposal: ProposalView) =>
   (proposal.effect!.explanation.details as { withholding: Record<string, unknown> }).withholding;
 
 /** A company outside VAT with 100,000 lei of retained profit, its details, a bank account, the
- * tax authority, an individual (landlord, author and shareholder) and a Romanian company. */
-async function company(validator?: DukIntegrator, migrate?: (db: Database) => Promise<void>) {
+ * tax authority, an individual (landlord, author and shareholder) and a Romanian company; on the
+ * registry's layouts unless given (the D205 and D207 of 2026 have none verified). */
+async function company(
+  validator?: DukIntegrator,
+  migrate?: (db: Database) => Promise<void>,
+  formats?: ReturnFormats,
+) {
   const s = await scenario({
     cui,
+    ...(formats ? { formats } : {}),
     ...(validator ? { declarationValidator: validator } : {}),
     ...(migrate ? { migrate } : {}),
   });
@@ -223,7 +231,8 @@ describe('rent paid to an individual', () => {
   official(
     "the month's D100 (628) and the year's D205 (tip 29) pass ANAF's validator; the calendar lists both",
     async () => {
-      const books = await company(new DukIntegrator(general));
+      // The D205 of 2026, in the layout of 2025: the engine refuses it until someone verifies one.
+      const books = await company(new DukIntegrator(general), undefined, formatsThrough2026);
       const { s, prepare, summary, fileOf } = books;
       await rent(books, '2026-03', '2500.00', '2026-04-05');
       await rent(books, '2026-04', '2500.00', '2026-05-05');
@@ -722,7 +731,8 @@ describe('a software licence from a non-resident', () => {
   official(
     "D100 (633) and D207 pass ANAF's validator, with the treaty's rate under Act_N 2",
     async () => {
-      const books = await company(new DukIntegrator(general));
+      // The D207 of 2026, in the layout of 2025: the engine refuses it until someone verifies one.
+      const books = await company(new DukIntegrator(general), undefined, formatsThrough2026);
       const { s, anaf, prepare, summary, fileOf } = books;
       const pay = async (
         amount: string,

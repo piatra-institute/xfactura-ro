@@ -10,7 +10,8 @@ import { companies, entries, lines } from '../db/schema';
 import { loadState } from '../kernel/state';
 import { activitySince, financialYear } from './annual';
 import { sellerDetails } from './d300';
-import type { DeclarationKind, DeclarationProblem } from './declarations';
+import { returnFormats, type ReturnFormats } from 'xfactura-core/ro/declarations/formats';
+import { verifiedFormat, type DeclarationKind, type DeclarationProblem } from './declarations';
 import { addressOf, countyCode } from './s1005';
 
 const text = (max: number) => z.string().trim().min(1).max(max);
@@ -53,7 +54,7 @@ async function capitalAt(tx: Transaction, companyId: string, end: string) {
  * (`activity.none`), the books must agree (no revenue or expense since they began), and the
  * capital is read from 1011 and 1012. A company the books show active files its statements.
  */
-export function s1046Declaration(): DeclarationKind {
+export function s1046Declaration(formats: ReturnFormats = returnFormats): DeclarationKind {
   const inputs = async (tx: Transaction, companyId: string, year: string) => {
     const { readSet } = await loadState(tx, companyId, {
       profile: true,
@@ -77,13 +78,8 @@ export function s1046Declaration(): DeclarationKind {
     description: 'Declarație de inactivitate (S1046)',
     tax: null,
     period: z.string().regex(/^\d{4}$/),
-    format(year) {
-      try {
-        return `S1046 ${s1046Format(Number(year)).namespace}`;
-      } catch {
-        return null;
-      }
-    },
+    format: (year) =>
+      verifiedFormat(formats, 'S1046', year, () => `S1046 ${s1046Format(Number(year)).namespace}`),
     options: s1046Options,
     inputs: async (tx, companyId, year) => (await inputs(tx, companyId, year)).inputs,
     async prepare(tx, companyId, year, raw) {

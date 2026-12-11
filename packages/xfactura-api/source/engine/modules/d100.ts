@@ -18,7 +18,8 @@ import { companies, entries, lines, proposals, proposalVersions } from '../db/sc
 import { entryStands } from '../kernel/ledger';
 import { loadState } from '../kernel/state';
 import { sellerDetails } from './d300';
-import type { DeclarationKind, DeclarationProblem } from './declarations';
+import { returnFormats, type ReturnFormats } from 'xfactura-core/ro/declarations/formats';
+import { verifiedFormat, type DeclarationKind, type DeclarationProblem } from './declarations';
 
 export const d100Options = z
   .object({
@@ -180,19 +181,20 @@ async function obligationsOf(tx: Transaction, companyId: string, month: string) 
  * left unpaid at year end, the tax withheld on interest paid to individuals (605), on rent paid to
  * individuals (628) and on non-residents' income (631–634, 636).
  */
-export function d100Declaration(): DeclarationKind {
+export function d100Declaration(formats: ReturnFormats = returnFormats): DeclarationKind {
   return {
     kind: 'D100',
     description: 'Declarație privind obligațiile de plată la bugetul de stat (D100)',
     tax: null,
     period: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/),
-    format(month) {
-      try {
-        return `D100 ${d100Namespace({ year: Number(month.slice(0, 4)), month: Number(month.slice(5, 7)) })}`;
-      } catch {
-        return null;
-      }
-    },
+    format: (month) =>
+      verifiedFormat(
+        formats,
+        'D100',
+        month,
+        () =>
+          `D100 ${d100Namespace({ year: Number(month.slice(0, 4)), month: Number(month.slice(5, 7)) })}`,
+      ),
     options: d100Options,
     async inputs(tx, companyId, month) {
       const { micro, dividends, interest, others, profit } = await obligationsOf(

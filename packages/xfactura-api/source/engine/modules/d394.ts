@@ -54,7 +54,8 @@ import { periodStart, rounding, sellerDetails } from './d300';
 import { receiptEntries, receiptSections, reverseChargeOperations } from './receipts';
 import { cashRegisterSections } from './retail';
 import { isD394SchemeEntry, schemeSections } from './schemes';
-import type { DeclarationKind, DeclarationProblem } from './declarations';
+import { returnFormats, type ReturnFormats } from 'xfactura-core/ro/declarations/formats';
+import { verifiedFormat, type DeclarationKind, type DeclarationProblem } from './declarations';
 import { Sealer } from './payroll';
 
 const text = (max: number) => z.string().trim().min(1).max(max);
@@ -380,6 +381,7 @@ async function inputsOf(tx: Transaction, companyId: string, period: string) {
 export function d394Declaration(
   rules: (tx: Transaction, companyId: string) => Promise<RuleContext>,
   secret: string,
+  formats: ReturnFormats = returnFormats,
 ): DeclarationKind {
   const sealer = new Sealer(secret);
   return {
@@ -388,13 +390,13 @@ export function d394Declaration(
       'Declarație informativă privind livrările și achizițiile pe teritoriul național (D394)',
     tax: null,
     period: z.string().regex(/^\d{4}-(0[1-9]|1[0-2]|Q[1-4])$/),
-    format(period) {
-      try {
-        return `D394 ${d394Namespace(statementPeriod(period))}`;
-      } catch {
-        return null;
-      }
-    },
+    format: (period) =>
+      verifiedFormat(
+        formats,
+        'D394',
+        period,
+        () => `D394 ${d394Namespace(statementPeriod(period))}`,
+      ),
     options: d394Options,
     inputs: async (tx, companyId, period) => (await inputsOf(tx, companyId, period)).inputs,
     async prepare(tx, companyId, period, raw) {

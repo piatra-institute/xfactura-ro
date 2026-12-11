@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
+import type { ReturnFormats } from 'xfactura-core/ro/declarations/formats';
 import { ParameterRegister } from 'xfactura-core/rules';
 import type { DeclarationValidator } from '../../../xfactura-api/source/engine/adapters/declaration-validator';
 import { Database } from '../../../xfactura-api/source/engine/db/database';
@@ -47,6 +48,8 @@ export async function openReplayEngine(
     clock: number;
     register?: ParameterRegister;
     declarationValidator?: DeclarationValidator;
+    /** ANAF's layouts other than the registry's: for a test of a period none is verified for. */
+    formats?: ReturnFormats;
   },
 ): Promise<ReplayEngine> {
   const db = new Database(`file:${join(directory, 'books.db')}`);
@@ -57,6 +60,7 @@ export async function openReplayEngine(
     treatments: [migrationJournal],
     register: options.register ?? new ParameterRegister([], []),
     ...(options.declarationValidator ? { declarationValidator: options.declarationValidator } : {}),
+    ...(options.formats ? { formats: options.formats } : {}),
     clock: () => options.clock,
     ids,
   });

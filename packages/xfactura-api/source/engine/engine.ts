@@ -106,6 +106,7 @@ import {
   yearEndVersions,
 } from 'xfactura-core/ro/yearend';
 import { ParameterRegister } from 'xfactura-core/rules';
+import { returnFormats, type ReturnFormats } from 'xfactura-core/ro/declarations/formats';
 import { clause, sourceOf } from 'xfactura-core/ro/sources';
 import { addDays, bucharestDate } from 'xfactura-core/time';
 import type { Database, Transaction } from './db/database';
@@ -356,6 +357,7 @@ import { s1003Declaration, s1005Declaration } from './modules/s1005';
 import { s1046Declaration } from './modules/s1046';
 import { annualAskView, annualInput } from './modules/annual';
 import { annualAsk, annualWork } from './modules/annual-work';
+import { FormatGaps } from './modules/format-gaps';
 import {
   artifactInput,
   artifactView,
@@ -651,6 +653,8 @@ export class Engine {
   readonly invoicerImport: InvoicerImport;
   readonly spv: Spv;
   readonly declarations: Declarations;
+  /** The returns' FORMAT_GAPs, which the calendar and the worklist read. */
+  readonly formatGaps: FormatGaps;
   readonly payroll: Payroll;
   /** The engine's time, for what depends on today (overdue returns, expiries). */
   private readonly clock: () => number;
@@ -721,6 +725,10 @@ export class Engine {
       /** ANAF's declaration validator; without it, returns stay prepared until validated. */
       declarationValidator?: DeclarationValidator;
       declarations?: DeclarationKind[];
+      /** ANAF's layouts the returns are written in, the pinned registry by default (core
+       * `ro/declarations/formats.ts`); another one for a test that exercises a writer on a period
+       * whose layout nobody has verified yet, as `register` does for rules. */
+      formats?: ReturnFormats;
       /** ANAF's OAuth application: with it, companies connect to ANAF and, unless `efactura` is
        * given, the SPV uses the live e-Factura API. */
       anaf?: { client: AnafClient; environment: AnafEnvironment; fetch?: typeof fetch };
@@ -911,29 +919,59 @@ export class Engine {
       options.taxpayers,
       options.clock,
     );
-    this.declarations = new Declarations(this.commands, objects, options.declarationValidator);
+    const formats = options.formats ?? returnFormats;
+    // The returns' FORMAT_GAPs, apart from their writers: the calendar and the worklist read
+    // them, and a return's format reads no rule.
+    this.formatGaps = new FormatGaps(formats);
+    this.declarations = new Declarations(
+      this.commands,
+      objects,
+      options.declarationValidator,
+      this.formatGaps,
+    );
     this.declarations.add(
-      d300Declaration((tx, companyId) => this.proposals.ruleContext(tx, companyId)),
-      d390Declaration((tx, companyId) => this.proposals.ruleContext(tx, companyId)),
-      d301Declaration((tx, companyId) => this.proposals.ruleContext(tx, companyId)),
-      d394Declaration((tx, companyId) => this.proposals.ruleContext(tx, companyId), secret),
+      d300Declaration((tx, companyId) => this.proposals.ruleContext(tx, companyId), formats),
+      d390Declaration((tx, companyId) => this.proposals.ruleContext(tx, companyId), formats),
+      d301Declaration((tx, companyId) => this.proposals.ruleContext(tx, companyId), formats),
+      d394Declaration(
+        (tx, companyId) => this.proposals.ruleContext(tx, companyId),
+        secret,
+        formats,
+      ),
       d406Declaration(
         objects,
         (tx, companyId) => this.proposals.ruleContext(tx, companyId),
         secret,
         this.clock,
+        formats,
       ),
-      d112Declaration(secret, (tx, companyId) => this.proposals.ruleContext(tx, companyId)),
-      d205Declaration(secret),
-      d207Declaration(),
-      d100Declaration(),
-      d101Declaration(),
-      s1005Declaration(),
-      s1003Declaration(),
-      s1046Declaration(),
-      d212Declaration(secret, (tx, companyId) => this.proposals.ruleContext(tx, companyId)),
-      d204Declaration(secret, (tx, companyId) => this.proposals.ruleContext(tx, companyId)),
-      d398Declaration(objects, (tx, companyId) => this.proposals.ruleContext(tx, companyId)),
+      d112Declaration(
+        secret,
+        (tx, companyId) => this.proposals.ruleContext(tx, companyId),
+        formats,
+      ),
+      d205Declaration(secret, formats),
+      d207Declaration(formats),
+      d100Declaration(formats),
+      d101Declaration(formats),
+      s1005Declaration(formats),
+      s1003Declaration(formats),
+      s1046Declaration(formats),
+      d212Declaration(
+        secret,
+        (tx, companyId) => this.proposals.ruleContext(tx, companyId),
+        formats,
+      ),
+      d204Declaration(
+        secret,
+        (tx, companyId) => this.proposals.ruleContext(tx, companyId),
+        formats,
+      ),
+      d398Declaration(
+        objects,
+        (tx, companyId) => this.proposals.ruleContext(tx, companyId),
+        formats,
+      ),
       ...(options.declarations ?? []),
     );
     this.actions.add(this.declarations.authorizeHandler());
@@ -995,6 +1033,7 @@ export class Engine {
             range,
             await this.proposals.ruleContext(tx, companyId),
             today,
+            (kind, period, written) => this.formatGaps.gap(kind, period, written),
           ),
         needs: async (tx, companyId, range, today) =>
           closureNeeds(
@@ -1026,7 +1065,13 @@ export class Engine {
         determinations: async (tx, companyId, today) =>
           determinationItems(tx, companyId, await this.proposals.ruleContext(tx, companyId), today),
         annual: async (tx, companyId, today) =>
-          annualWork(tx, companyId, today, await this.proposals.ruleContext(tx, companyId)),
+          annualWork(
+            tx,
+            companyId,
+            today,
+            await this.proposals.ruleContext(tx, companyId),
+            (kind, period, written) => this.formatGaps.gap(kind, period, written),
+          ),
         profit: (tx, companyId, today) => profitWork(tx, companyId, today),
         vatAdjustments: async (tx, companyId, today) =>
           vatAdjustmentWork(tx, companyId, today, await this.proposals.ruleContext(tx, companyId)),
@@ -3043,6 +3088,7 @@ export class Engine {
               input,
               await this.proposals.ruleContext(tx, actor.companyId),
               input.today ?? new Date(this.clock()).toISOString().slice(0, 10),
+              (kind, period, written) => this.formatGaps.gap(kind, period, written),
             );
             return { items: health ? items : items.map(d112WithoutHealth), next: null };
           }),

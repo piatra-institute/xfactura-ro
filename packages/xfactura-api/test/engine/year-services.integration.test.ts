@@ -12,6 +12,7 @@ import { FakeTaxpayers } from './fakes/anaf-taxpayers';
 import { camtEntry } from './fixtures/bank';
 import { invoiceXml, type XmlInput } from './fixtures/invoice';
 import { scenario, type Scenario } from './scenario';
+import { formatsThrough2026 } from './fixtures/formats';
 
 /*
  * Two services SRLs kept for the whole of FY2026, January to December, before the product phase:
@@ -272,11 +273,14 @@ class Books {
   readonly taxpayers = new FakeTaxpayers();
 
   async start(cui: string, name: string) {
+    // The D101, D205 and D406 assets file of FY2026, in the layouts of 2025: the engine refuses
+    // them until someone verifies one.
     this.s = await scenario({
       cui,
       name,
       clock: () => this.clock.now,
       taxpayers: this.taxpayers,
+      formats: formatsThrough2026,
       ...(installed ? { declarationValidator: kits() } : {}),
     });
     open.push(this.s);

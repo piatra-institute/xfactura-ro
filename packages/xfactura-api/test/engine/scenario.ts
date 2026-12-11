@@ -21,6 +21,7 @@ import type { DeclarationValidator } from '../../source/engine/adapters/declarat
 import type { DeclarationKind } from '../../source/engine/modules/declarations';
 import type { Treatment } from 'xfactura-core/kernel';
 import type { ParameterRegister } from 'xfactura-core/rules';
+import type { ReturnFormats } from 'xfactura-core/ro/declarations/formats';
 
 export const secret = 'synthetic-engine-secret-at-least-32-characters';
 
@@ -62,6 +63,9 @@ export async function scenario(
     declarationValidator?: DeclarationValidator;
     /** A rule register other than the engine's, for a year the engine's does not cover yet. */
     register?: ParameterRegister;
+    /** ANAF's layouts other than the registry's, for a writer exercised on a period whose layout
+     * nobody has verified yet (`fixtures/formats.ts`). */
+    formats?: ReturnFormats;
     /** Treatments beyond the engine's, for kernel behaviour no real treatment exercises. */
     treatments?: Treatment[];
     /** How the new database gets its schema: every migration, unless a test of a migration starts
@@ -90,6 +94,7 @@ export async function scenario(
     ...(options.declarationValidator ? { declarationValidator: options.declarationValidator } : {}),
     ...(options.anaf ? { anaf: options.anaf } : {}),
     ...(options.register ? { register: options.register } : {}),
+    ...(options.formats ? { formats: options.formats } : {}),
     ...(options.treatments ? { treatments: options.treatments } : {}),
     ...(options.summaryWorkBudget !== undefined
       ? { summaryWorkBudget: options.summaryWorkBudget }

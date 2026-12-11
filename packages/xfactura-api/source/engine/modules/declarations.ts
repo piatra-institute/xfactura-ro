@@ -2,6 +2,7 @@ import { and, asc, desc, eq } from 'drizzle-orm';
 import { z } from 'zod';
 import { requireCondition } from 'xfactura-core/errors';
 import { hashOf } from 'xfactura-core/hash';
+import type { ReturnFormats } from 'xfactura-core/ro/declarations/formats';
 import type { DataClass, JsonValue, ReadSetEntry } from 'xfactura-core/kernel';
 import { vatPeriodEnd } from 'xfactura-core/ro/treatments/vat-settlement';
 import type { Transaction } from '../db/database';
@@ -20,6 +21,7 @@ import { sha256, type ObjectStore } from '../adapters/object-store';
 import type { ActionHandler } from '../kernel/actions';
 import { appendAudit, commandKey, type Actor, type Commands } from '../kernel/commands';
 import { maskCnpText } from '../kernel/personal';
+import { FormatGaps } from './format-gaps';
 
 type State = (typeof artifactStates)[number];
 /** A return's problem; `health` when it names a medical certificate or quotes its codes (D112's
@@ -98,7 +100,9 @@ export interface DeclarationKind {
   /** The tax ledger an authorized return locks for its period; null for informative returns. */
   tax: string | null;
   period: z.ZodType<string>;
-  /** ANAF's format for the reporting period, or null when none is pinned (a FORMAT_GAP). */
+  /** ANAF's format for the reporting period, or null (a FORMAT_GAP) when no layout is verified
+   * for it: the registry of layouts (core `ro/declarations/formats.ts`) pins each with the last
+   * period someone verified it for, and a later period is not written in it. */
   format(period: string): string | null;
   prepare(
     tx: Transaction,
@@ -128,6 +132,24 @@ export interface DeclarationKind {
     companyId: string,
     artifact: { period: string; summary: JsonValue },
   ): Promise<DeclarationProblem[]>;
+}
+
+/**
+ * A kind's format for a period: what `write` names, when the registry has a layout verified for
+ * the period; null (a FORMAT_GAP) otherwise, or when the writer refuses the period.
+ */
+export function verifiedFormat(
+  formats: ReturnFormats,
+  kind: string,
+  period: string,
+  write: () => string | null,
+): string | null {
+  if (!formats.layout(kind, period)) return null;
+  try {
+    return write();
+  } catch {
+    return null;
+  }
 }
 
 export const prepareInput = z
@@ -230,16 +252,37 @@ export class Declarations {
     private readonly commands: Commands,
     private readonly objects: ObjectStore,
     private readonly validator?: DeclarationValidator,
+    /** Each return's FORMAT_GAP, from the registry of layouts and the returns' formats, which
+     * `add` gives it. */
+    private readonly gaps: FormatGaps = new FormatGaps(),
   ) {}
 
   add(...kinds: DeclarationKind[]) {
     for (const kind of kinds) this.kinds.set(kind.kind, kind);
+    this.gaps.add(...kinds);
   }
 
   private kind(kind: string) {
     const found = this.kinds.get(kind);
     requireCondition(found, 'DECLARATION_KIND', `Declarația ${kind} nu este disponibilă.`, 404);
     return found;
+  }
+
+  /** A return's format for a period, as `prepare` would write it; null for a kind the engine
+   * does not prepare, a period not in the kind's notation, or a FORMAT_GAP. */
+  formatOf(kind: string, period: string): string | null {
+    return this.gaps.formatOf(kind, period);
+  }
+
+  /** Why a return cannot be written for a period, or filed as `written` (`FormatGaps.gap`). */
+  formatGap(kind: string, period: string, written?: string): string | null {
+    return this.gaps.gap(kind, period, written);
+  }
+
+  /** Refuses a prepared return whose format is no longer the one verified for its period. */
+  private requireVerifiedFormat(row: { kind: string; period: string; format: string }) {
+    const gap = this.formatGap(row.kind, row.period, row.format);
+    requireCondition(!gap, 'FORMAT_GAP', gap ?? '');
   }
 
   /** The validator that runs a kind: with ANAF's two kits, the SAF-T kit for D406 and the
@@ -259,11 +302,12 @@ export class Declarations {
     return validator;
   }
 
-  /** Prepares a return; when ANAF's validator is installed, validates it at once. */
+  /** Prepares a return; when ANAF's validator is installed, validates it at once. A period
+   * before the books or without a verified layout is refused before the options are read: no
+   * option makes it writable. */
   async prepare(actor: Actor, key: string, input: z.infer<typeof prepareInput>) {
     const kind = this.kind(input.kind);
     const period = kind.period.parse(input.period);
-    const options = kind.options ? kind.options.parse(input.options) : {};
     const prepared = await this.commands.run(
       actor,
       key,
@@ -286,11 +330,8 @@ export class Declarations {
           `Perioada ${period} precedă primul exercițiu financiar, deschis la ${firstYear?.from}.`,
         );
         const format = kind.format(period);
-        requireCondition(
-          format,
-          'FORMAT_GAP',
-          `Formatul ANAF al declarației ${kind.kind} pentru ${period} nu este disponibil.`,
-        );
+        requireCondition(format, 'FORMAT_GAP', this.gaps.gap(kind.kind, period) ?? '');
+        const options = kind.options ? kind.options.parse(input.options) : {};
         if (input.supersedesId) {
           const [original] = await tx
             .select()
@@ -399,6 +440,7 @@ export class Declarations {
       requireCondition(row, 'NOT_FOUND', 'Declarația nu există.', 404);
       return row;
     });
+    this.requireVerifiedFormat(target);
     requireCondition(
       this.kind(target.kind).officialValidation?.(target.period) !== false,
       'NO_OFFICIAL_VALIDATOR',
@@ -443,6 +485,9 @@ export class Declarations {
         .from(artifacts)
         .where(and(eq(artifacts.companyId, actor.companyId), eq(artifacts.id, input.artifactId)));
       requireCondition(row, 'NOT_FOUND', 'Declarația nu există.', 404);
+      // Before the authorization: a return in a format no longer verified for its period is
+      // refused for that, whatever its state.
+      this.requireVerifiedFormat(row);
       const step = await latestStep(tx, actor.companyId, row.id);
       requireCondition(
         step?.state === 'authorized' || step?.state === 'exported_for_signing',
@@ -530,7 +575,9 @@ export class Declarations {
               summary: prepared?.detail ? (JSON.parse(prepared.detail) as JsonValue) : null,
             })
           : [];
+        const formatGap = this.formatGap(row.kind, row.period, row.format);
         const findings = [
+          ...(formatGap ? [{ code: 'FORMAT_GAP', message: formatGap }] : []),
           ...(step?.state === 'validated_official'
             ? []
             : [{ code: 'NOT_VALIDATED', message: 'Declarația nu a trecut validarea ANAF.' }]),

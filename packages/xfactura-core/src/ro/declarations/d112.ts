@@ -505,6 +505,8 @@ const periodIndex = (year: number, month: number) => year * 12 + month - 1;
  * the bases (Suma300, Suma200) and the NZL of its months, as the structure and the validator
  * count them. */
 type Structure = {
+  /** ANAF's structure, as its document is named: two structures may share a namespace. */
+  name: string;
   first: number;
   last: number;
   /** Months, for the messages. */
@@ -521,6 +523,7 @@ type Structure = {
 const structures: readonly Structure[] = [
   // structura_D112_0126_300326: salMin 4050, Suma300 (OUG 156/2024 as OUG 89/2025 kept it).
   {
+    name: 'structura_D112_0126_300326',
     first: periodIndex(2026, 1),
     last: periodIndex(2026, 6),
     label: 'ianuarie–iunie 2026',
@@ -532,6 +535,7 @@ const structures: readonly Structure[] = [
   },
   // structura_D112_0726_070926: salMin 4325, Suma200 (OUG 89/2025).
   {
+    name: 'structura_D112_0726_070926',
     first: periodIndex(2026, 7),
     last: periodIndex(2026, 12),
     label: 'iulie–decembrie 2026',
@@ -558,6 +562,14 @@ const periodMessage =
 export function d112Namespace(period: D112['period']): string {
   if (!structureOf(period)) throw new DomainError('D112_PERIOD', periodMessage);
   return 'mfp:anaf:dgti:declaratie_unica:declaratie:v7';
+}
+
+/** The structure a reporting month of 01/2026–12/2026 is written in, by its document's name:
+ * the months of 2026 share a namespace across two structures. */
+export function d112Structure(period: D112['period']): string {
+  const structure = structureOf(period);
+  if (!structure) throw new DomainError('D112_PERIOD', periodMessage);
+  return structure.name;
 }
 
 /** casaAng/casaSn for a health fund, or undefined when it is not in Nomenclator 2. */

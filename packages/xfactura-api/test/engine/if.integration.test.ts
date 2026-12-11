@@ -11,6 +11,8 @@ import {
 import { iban } from './fixtures/bank';
 import { invoiceXml, type XmlInput } from './fixtures/invoice';
 import { scenario, type Scenario } from './scenario';
+import { formatsThrough2026 } from './fixtures/formats';
+import type { ReturnFormats } from 'xfactura-core/ro/declarations/formats';
 
 const open: Scenario[] = [];
 afterAll(async () => {
@@ -51,6 +53,8 @@ async function enterprise(
     agreement?: boolean;
     method?: 'sistem_real' | 'norma';
     declarationValidator?: DeclarationValidator;
+    /** The registry's layouts unless given: the D204 of 2026 has none verified. */
+    formats?: ReturnFormats;
   } = {},
 ) {
   const y = options.year ?? 2025;
@@ -59,6 +63,7 @@ async function enterprise(
     year: y,
     cui: '12345674',
     ...(options.declarationValidator ? { declarationValidator: options.declarationValidator } : {}),
+    ...(options.formats ? { formats: options.formats } : {}),
   });
   open.push(s);
   const { id: certificate } = await s.evidence('certificat-inregistrare.pdf');
@@ -545,7 +550,14 @@ describe('D204 and the members’ D212 from the books', () => {
   });
 
   test('an enterprise on a norm files no D204: nothing is distributed', async () => {
-    const { s } = await enterprise({ year: 2026, method: 'norma', declarationValidator: unused });
+    // The D204 of 2026 in the layout of 2025 (none is verified for 2026, a FORMAT_GAP otherwise),
+    // so that the refusal read is the norm's.
+    const { s } = await enterprise({
+      year: 2026,
+      method: 'norma',
+      declarationValidator: unused,
+      formats: formatsThrough2026,
+    });
     const register = await s.invoke<Register>(s.owner, 'pfa.fiscalRegister', { year: 2026 });
     expect(register.issues.map((issue) => issue.code)).toEqual(
       expect.arrayContaining(['PIT_NORM_MISSING', 'PIT_IF_NORMA']),

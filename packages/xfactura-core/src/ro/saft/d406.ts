@@ -333,6 +333,11 @@ export type D406 = {
 
 export const d406Namespace = 'mfp:anaf:dgti:d406:declaratie:v1';
 
+/** The layout every D406 file (L, T, A, C) is written in: ANAF's schema and the definitions
+ * workbook pinned with its validator. The files keep the namespace from one layout to the next,
+ * so a new schema or workbook is named here. */
+export const d406Layout = 'Ro_SAFT_Schema_v249_2025, RO_SAFT_SchemaDefCod_16.02.2026';
+
 /** The structure's partner code for an identity (S.C.1). */
 export function d406PartyId(identity: D406PartyIdentity): string {
   switch (identity.kind) {

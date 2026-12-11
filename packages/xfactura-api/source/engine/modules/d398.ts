@@ -5,6 +5,7 @@ import type { ReadSetEntry } from 'xfactura-core/kernel';
 import { divRound, parseScaled } from 'xfactura-core/money';
 import {
   checkD398,
+  d398Namespace,
   writeD398,
   type D398,
   type D398Correction,
@@ -29,7 +30,8 @@ import {
   taxEntries,
 } from '../db/schema';
 import { sellerDetails } from './d300';
-import type { DeclarationKind, DeclarationProblem } from './declarations';
+import { returnFormats, type ReturnFormats } from 'xfactura-core/ro/declarations/formats';
+import { verifiedFormat, type DeclarationKind, type DeclarationProblem } from './declarations';
 
 /*
  * The Union scheme's special VAT return (form 398, Codul fiscal art. 315 alin. (6)–(13)) of a
@@ -217,6 +219,7 @@ async function inputsOf(tx: Transaction, companyId: string, period: string) {
 export function d398Declaration(
   objects: ObjectStore,
   rules: (tx: Transaction, companyId: string) => Promise<RuleContext>,
+  formats: ReturnFormats = returnFormats,
 ): DeclarationKind {
   return {
     kind: 'D398',
@@ -224,7 +227,8 @@ export function d398Declaration(
     // Corrections go into a later return (art. 315 alin. (11)): nothing is locked.
     tax: null,
     period: z.string().regex(quarterPattern),
-    format: (period) => (period >= '2026-Q1' ? 'D398 A1.0.10' : null),
+    format: (period) =>
+      verifiedFormat(formats, 'D398', period, () => `D398 ${d398Namespace} (A1.0.10)`),
     options: d398Options,
     inputs: async (tx, companyId, period) => (await inputsOf(tx, companyId, period)).inputs,
     async prepare(tx, companyId, period, raw) {

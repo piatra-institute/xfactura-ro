@@ -20,7 +20,8 @@ import type { LocalDate } from 'xfactura-core/time';
 import type { Transaction } from '../db/database';
 import { enterpriseMembers, incomeSources, parties, partyCnps } from '../db/schema';
 import { loadState } from '../kernel/state';
-import type { DeclarationKind, DeclarationProblem } from './declarations';
+import { returnFormats, type ReturnFormats } from 'xfactura-core/ro/declarations/formats';
+import { verifiedFormat, type DeclarationKind, type DeclarationProblem } from './declarations';
 import { Sealer } from './payroll';
 import { fiscalRegisterInput, fiscalRegister, memberStatusInput, memberYear } from './pit';
 
@@ -134,11 +135,13 @@ const statusIssues = new Set(['CAS_STATUS_UNSTATED', 'CASS_EXCEPTION_UNSTATED'])
  * The income of 2024 is written in ANAF's structure D212_A1.0.3 and validated by DUKIntegrator
  * (J13.0.1); the income of 2025 in the web form's structure, for which ANAF publishes no
  * validator (`officialValidation` false): such a return stops at `prepared`. The income of 2026
- * has no structure yet (`FORMAT_GAP`): ANAF had published none on 4 November 2026.
+ * has no structure yet (`FORMAT_GAP`): ANAF had published none on 4 November 2026, and the
+ * format registry verifies D212 through the income of 2025.
  */
 export function d212Declaration(
   secret: string,
   rules: (tx: Transaction, companyId: string) => Promise<RuleContext>,
+  formats: ReturnFormats = returnFormats,
 ): DeclarationKind {
   const sealer = new Sealer(secret);
   return {
@@ -147,10 +150,11 @@ export function d212Declaration(
       'Declarație unică privind impozitul pe venit și contribuțiile sociale datorate de persoanele fizice (D212)',
     tax: null,
     period: z.string().regex(/^\d{4}$/),
-    format(year) {
-      const format = d212Format(Number(year));
-      return format ? `D212 ${format.namespace} an_r ${format.anR} (${format.structure})` : null;
-    },
+    format: (year) =>
+      verifiedFormat(formats, 'D212', year, () => {
+        const format = d212Format(Number(year));
+        return format ? `D212 ${format.namespace} an_r ${format.anR} (${format.structure})` : null;
+      }),
     officialValidation: (year) => d212Format(Number(year))?.validator !== null,
     options: d212Options,
     inputs: (tx, companyId, year) => inputsOf(tx, companyId, year),

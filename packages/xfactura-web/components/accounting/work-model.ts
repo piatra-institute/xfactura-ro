@@ -63,6 +63,23 @@ export const kindFamilies: Record<WorkItem['kind'], Family> = {
 
 export const severities = { block: 'Blocant', warn: 'Avertisment', info: 'Informare' };
 
+/** A calendar row's `gap` in two parts: what blocks the return, which a question or a rule
+ * settles, and its FORMAT_GAP (no ANAF layout verified for the period, after `FORMAT_GAP: `),
+ * which no question settles and which reads without the code. */
+export function obligationGap(gap: string | null): {
+  blocking: string | null;
+  format: string | null;
+} {
+  if (!gap) return { blocking: null, format: null };
+  const marker = 'FORMAT_GAP: ';
+  const at = gap.indexOf(marker);
+  if (at < 0) return { blocking: gap, format: null };
+  return {
+    blocking: gap.slice(0, at).trim() || null,
+    format: gap.slice(at + marker.length).trim(),
+  };
+}
+
 /** Who acts on an item, as the engine counts it (`company.summary`'s `work.by`): a step a person
  * may take, else one an agent may; `access` when every step is refused to the caller and
  * `waiting` when the item has no step at all (a rule to review, a year not begun). */

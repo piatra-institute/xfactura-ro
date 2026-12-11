@@ -13,6 +13,7 @@ import { AccountingTime, useOpenedHeading } from './presentation';
 import { D300Summary } from './d300-summary';
 import { formatMonth } from './format';
 import { DateField, MonthField } from './ui';
+import { ObligationGapNote } from './obligation-gap';
 
 type Obligation = {
   kind: string;
@@ -319,16 +320,7 @@ function ObligationBasis({ item }: { item: Obligation }) {
           </ul>
         </div>
       ))}
-      {item.gap ? (
-        <div className="acc-filing-note">
-          <h4>Ce blochează declarația</h4>
-          <p className="acc-error">{item.gap}</p>
-          {item.waiting ? (
-            <p>Regulile pentru {item.waiting} așteaptă verificarea expertului contabil.</p>
-          ) : null}
-          <SectionLink section="questions">Deschide Întrebări</SectionLink>
-        </div>
-      ) : null}
+      <ObligationGapNote gap={item.gap} waiting={item.waiting} />
       <WorkDetails value={{ versions: item.versions, blockers: item.blockers }} />
     </>
   );

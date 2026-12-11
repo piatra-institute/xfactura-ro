@@ -2,6 +2,7 @@ import { afterAll, describe, expect, test } from 'bun:test';
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { ReturnFormats, returnLayouts } from 'xfactura-core/ro/declarations/formats';
 import { defaultRegister } from '../../xfactura-api/source/engine/engine';
 import { loadCauses } from '../src/compare/causes';
 import { DifferenceStore } from '../src/compare/store';
@@ -39,7 +40,7 @@ afterAll(async () => {
 async function replay(
   filings: CompanyFiling[],
   returns: FiledReturn[],
-  options: { forms?: ReturnForm[]; store?: DifferenceStore } = {},
+  options: { forms?: ReturnForm[]; store?: DifferenceStore; formats?: ReturnFormats } = {},
 ) {
   const root = await mkdtemp(join(tmpdir(), 'xfactura-returns-'));
   directories.push(root);
@@ -58,6 +59,7 @@ async function replay(
         seed: 'test',
         clock,
         register: defaultRegister(),
+        ...(options.formats ? { formats: options.formats } : {}),
       }),
     store,
     causes: await loadCauses(),
@@ -199,6 +201,26 @@ describe('rebuilding the filed returns from the replayed journal', () => {
       ['return-blocked', 'missing-evidence', 'FACT_MISSING'],
       ['return-blocked', 'missing-evidence', 'FACT_MISSING'],
     ]);
+  });
+
+  test('a return the engine has no layout verified for is a FORMAT_GAP: unsupported, not compared', async () => {
+    // The registry without D300's layout of 2026: its months are past the last one verified.
+    const formats = new ReturnFormats(
+      returnLayouts.filter((layout) => !(layout.kind === 'D300' && layout.from === '2026-01')),
+    );
+    const filings = returnFilings();
+    const returns = readFiledReturns([d300Payload(filedD300(1))], companyCui);
+    const { summary, open } = await replay(filings, returns, { forms: ['D300'], formats });
+    const entry = listed(summary, 'D300', '2026-01');
+    expect(entry).toMatchObject({
+      status: 'blocked',
+      blocked: { reason: 'FORMAT_GAP', codes: ['FORMAT_GAP'] },
+    });
+    expect(
+      open
+        .filter((item) => item.kind === 'return-blocked')
+        .map((item) => [item.class, item.context?.cause?.reason]),
+    ).toEqual([['unsupported', 'FORMAT_GAP']]);
   });
 
   test('a D300 difference resting on a refused transaction carries that refusal', async () => {

@@ -6,6 +6,7 @@ import { formatMoney } from 'xfactura-core/money';
 import {
   checkD301,
   d301Currencies,
+  d301Namespace,
   writeD301,
   type D301,
   type D301Line,
@@ -18,7 +19,8 @@ import type { Transaction } from '../db/database';
 import { companies, documents, taxEntries } from '../db/schema';
 import { loadState } from '../kernel/state';
 import { rounding, sellerDetails } from './d300';
-import type { DeclarationKind, DeclarationProblem } from './declarations';
+import { returnFormats, type ReturnFormats } from 'xfactura-core/ro/declarations/formats';
+import { verifiedFormat, type DeclarationKind, type DeclarationProblem } from './declarations';
 
 export const d301Options = z
   .object({
@@ -103,13 +105,14 @@ async function inputsOf(tx: Transaction, companyId: string, month: string) {
  */
 export function d301Declaration(
   rules: (tx: Transaction, companyId: string) => Promise<RuleContext>,
+  formats: ReturnFormats = returnFormats,
 ): DeclarationKind {
   return {
     kind: 'D301',
     description: 'Decont special de taxă pe valoarea adăugată (D301)',
     tax: 'VAT',
     period: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/),
-    format: (month) => (month >= '2016-01' ? 'D301 v1' : null),
+    format: (month) => verifiedFormat(formats, 'D301', month, () => `D301 ${d301Namespace}`),
     options: d301Options,
     inputs: async (tx, companyId, month) => (await inputsOf(tx, companyId, month)).inputs,
     async prepare(tx, companyId, month, raw) {

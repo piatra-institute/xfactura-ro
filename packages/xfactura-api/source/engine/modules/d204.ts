@@ -11,7 +11,8 @@ import type { LocalDate } from 'xfactura-core/time';
 import type { Transaction } from '../db/database';
 import { companies, enterpriseMembers, incomeSources, partyCnps } from '../db/schema';
 import { loadState } from '../kernel/state';
-import type { DeclarationKind, DeclarationProblem } from './declarations';
+import { returnFormats, type ReturnFormats } from 'xfactura-core/ro/declarations/formats';
+import { verifiedFormat, type DeclarationKind, type DeclarationProblem } from './declarations';
 import { Sealer } from './payroll';
 import { fiscalRegister, fiscalRegisterInput } from './pit';
 
@@ -94,6 +95,7 @@ async function inputsOf(tx: Transaction, companyId: string, year: string) {
 export function d204Declaration(
   secret: string,
   rules: (tx: Transaction, companyId: string) => Promise<RuleContext>,
+  formats: ReturnFormats = returnFormats,
 ): DeclarationKind {
   const sealer = new Sealer(secret);
   return {
@@ -102,10 +104,11 @@ export function d204Declaration(
       'Declarație anuală de venit pentru asocieri fără personalitate juridică (D204): întreprinderea familială',
     tax: null,
     period: z.string().regex(/^\d{4}$/),
-    format(year) {
-      const format = d204Format(Number(year));
-      return format ? `D204 ${format.namespace} an ${format.year} (${format.structure})` : null;
-    },
+    format: (year) =>
+      verifiedFormat(formats, 'D204', year, () => {
+        const format = d204Format(Number(year));
+        return format ? `D204 ${format.namespace} an ${format.year} (${format.structure})` : null;
+      }),
     officialValidation: (year) => d204Format(Number(year)) !== null,
     options: d204Options,
     inputs: (tx, companyId, year) => inputsOf(tx, companyId, year),

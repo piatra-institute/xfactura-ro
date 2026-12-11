@@ -7,6 +7,8 @@ import { workKinds } from '../../source/engine/kernel/work';
 import type { Actor } from '../../source/engine/kernel/commands';
 import type { ProposalView } from '../../source/engine/kernel/views';
 import { journal, scenario, type Scenario } from './scenario';
+import { formatsThrough2026 } from './fixtures/formats';
+import type { ReturnFormats } from 'xfactura-core/ro/declarations/formats';
 
 /*
  * The profit tax end to end (P1) and the micro ↔ profit transitions (P2), synthetic: amounts by
@@ -32,11 +34,13 @@ type Question = { id: string; status: string };
 type Declaration = { id: string; state: string; steps: { detail: string | null }[] };
 const declarant = { lastName: 'Popescu', firstName: 'Ana', role: 'Administrator' };
 
-async function company(facts: Record<string, [string, string][]>) {
+/** On the registry's layouts unless given: the D101 of FY2026 has none verified. */
+async function company(facts: Record<string, [string, string][]>, formats?: ReturnFormats) {
   // The engine's day: mid-December 2026, so the worklist reads the year under profit tax.
   const s = await scenario({
     cui: '18547290',
     clock: () => Date.parse('2026-12-15T10:00:00Z'),
+    ...(formats ? { formats } : {}),
     ...(available ? { declarationValidator: new DukIntegrator(dist) } : {}),
   });
   open.push(s);
@@ -250,12 +254,16 @@ describe('profit tax (P1)', () => {
   });
 
   test('a year under the quarterly system: questions, fiscal depreciation, D100 and D101', async () => {
-    const { s, anaf, note, post, answerIssue, prepare } = await company({
-      'entity.form': [['srl', '2020-01-01']],
-      'vat.status': [['non_vat', '2020-01-01']],
-      income_tax: [['profit', '2026-01-01']],
-      'profit.system': [['quarterly', '2026-01-01']],
-    });
+    // The D101 of FY2026, in the layout of 2025: the engine refuses it until someone verifies one.
+    const { s, anaf, note, post, answerIssue, prepare } = await company(
+      {
+        'entity.form': [['srl', '2020-01-01']],
+        'vat.status': [['non_vat', '2020-01-01']],
+        income_tax: [['profit', '2026-01-01']],
+        'profit.system': [['quarterly', '2026-01-01']],
+      },
+      formatsThrough2026,
+    );
     await note('2026-02-10', '704', '50000.00');
     await note('2026-02-15', '628', '20000.00');
     await note('2026-03-05', '623', '1000.00');
@@ -395,15 +403,19 @@ describe('profit tax (P1)', () => {
 
 describe('micro ↔ profit (P2)', () => {
   test('leaving micro in Q3: micro D100 for Q1–Q2, profit tax from 1 July, a partial D101 and its D700', async () => {
-    const { s, anaf, note, post, answerIssue, prepare } = await company({
-      'entity.form': [['srl', '2020-01-01']],
-      'vat.status': [['non_vat', '2020-01-01']],
-      employer: [['yes', '2020-01-01']],
-      income_tax: [
-        ['micro', '2026-01-01'],
-        ['profit', '2026-07-01'],
-      ],
-    });
+    // The D101 of FY2026, in the layout of 2025: the engine refuses it until someone verifies one.
+    const { s, anaf, note, post, answerIssue, prepare } = await company(
+      {
+        'entity.form': [['srl', '2020-01-01']],
+        'vat.status': [['non_vat', '2020-01-01']],
+        employer: [['yes', '2020-01-01']],
+        income_tax: [
+          ['micro', '2026-01-01'],
+          ['profit', '2026-07-01'],
+        ],
+      },
+      formatsThrough2026,
+    );
     await note('2026-02-10', '704', '120000.00');
     await note('2026-05-10', '704', '200000.00');
     await note('2026-08-10', '704', '300000.00');
@@ -586,12 +598,16 @@ describe('micro ↔ profit (P2)', () => {
   }, 120_000);
 
   test('FP-03: a 2026 error corrected in 2027 on 1174, the year rectified and its D101 too', async () => {
-    const { s, anaf, note, post, answerIssue, prepare } = await company({
-      'entity.form': [['srl', '2020-01-01']],
-      'vat.status': [['non_vat', '2020-01-01']],
-      income_tax: [['profit', '2026-01-01']],
-      'profit.system': [['quarterly', '2026-01-01']],
-    });
+    // The D101 of FY2026, in the layout of 2025: the engine refuses it until someone verifies one.
+    const { s, anaf, note, post, answerIssue, prepare } = await company(
+      {
+        'entity.form': [['srl', '2020-01-01']],
+        'vat.status': [['non_vat', '2020-01-01']],
+        income_tax: [['profit', '2026-01-01']],
+        'profit.system': [['quarterly', '2026-01-01']],
+      },
+      formatsThrough2026,
+    );
     await note('2026-04-10', '704', '100000.00');
     await note('2026-05-10', '628', '40000.00');
     let year = await s.propose('tax.profit', {

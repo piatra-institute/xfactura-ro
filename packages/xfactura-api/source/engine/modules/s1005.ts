@@ -57,7 +57,8 @@ import {
   type SignatureRole,
 } from './annual';
 import { sellerDetails } from './d300';
-import type { DeclarationKind, DeclarationProblem } from './declarations';
+import { returnFormats, type ReturnFormats } from 'xfactura-core/ro/declarations/formats';
+import { verifiedFormat, type DeclarationKind, type DeclarationProblem } from './declarations';
 
 const text = (max: number) => z.string().trim().min(1).max(max);
 const account = z.string().regex(/^[1-9]\d{2}[0-9.]*$/);
@@ -424,20 +425,20 @@ const lei = (cells: Cells | undefined, column: number) => cells?.[column - 1] ??
  * no register holds are the preparer's. The summary keeps the signatures and the facts the
  * accompanying documents are drafted from, which authorization checks.
  */
-function statementDeclaration(config: StatementConfig): DeclarationKind {
+function statementDeclaration(config: StatementConfig, formats: ReturnFormats): DeclarationKind {
   const accountRows = new Set(config.formulas.map((formula) => `${formula.form}.${formula.row}`));
   return {
     kind: config.kind,
     description: config.description,
     tax: null,
     period: z.string().regex(/^\d{4}$/),
-    format(year) {
-      try {
-        return `${config.kind} ${config.format(Number(year)).namespace}`;
-      } catch {
-        return null;
-      }
-    },
+    format: (year) =>
+      verifiedFormat(
+        formats,
+        config.kind,
+        year,
+        () => `${config.kind} ${config.format(Number(year)).namespace}`,
+      ),
     options: s1005Options,
     inputs: async (tx, companyId, year) => (await inputsOf(tx, companyId, config, year)).inputs,
     async prepare(tx, companyId, year, raw) {
@@ -738,6 +739,8 @@ function statementDeclaration(config: StatementConfig): DeclarationKind {
   };
 }
 
-export const s1005Declaration = () => statementDeclaration(s1005Config);
-export const s1003Declaration = () => statementDeclaration(s1003Config);
+export const s1005Declaration = (formats: ReturnFormats = returnFormats) =>
+  statementDeclaration(s1005Config, formats);
+export const s1003Declaration = (formats: ReturnFormats = returnFormats) =>
+  statementDeclaration(s1003Config, formats);
 export const statementConfigs = { S1005: s1005Config, S1003: s1003Config };

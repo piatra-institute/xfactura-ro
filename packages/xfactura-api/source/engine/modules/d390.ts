@@ -5,6 +5,7 @@ import { profileAt, vatPeriodOf, type ReadSetEntry } from 'xfactura-core/kernel'
 import {
   checkD390,
   d390Countries,
+  d390Namespace,
   writeD390,
   type D390,
   type D390Operation,
@@ -19,7 +20,8 @@ import type { Transaction } from '../db/database';
 import { companies } from '../db/schema';
 import { loadState } from '../kernel/state';
 import { rounding, sellerDetails } from './d300';
-import type { DeclarationKind, DeclarationProblem } from './declarations';
+import { returnFormats, type ReturnFormats } from 'xfactura-core/ro/declarations/formats';
+import { verifiedFormat, type DeclarationKind, type DeclarationProblem } from './declarations';
 
 export const d390Options = z
   .object({
@@ -78,13 +80,14 @@ async function inputsOf(tx: Transaction, companyId: string, month: string) {
 /** The recapitulative statement (D390 VIES) of a month's intra-Community operations. */
 export function d390Declaration(
   rules: (tx: Transaction, companyId: string) => Promise<RuleContext>,
+  formats: ReturnFormats = returnFormats,
 ): DeclarationKind {
   return {
     kind: 'D390',
     description: 'Declarație recapitulativă privind operațiunile intracomunitare (D390 VIES)',
     tax: null,
     period: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/),
-    format: (month) => (month >= '2020-03' ? 'D390 v3' : null),
+    format: (month) => verifiedFormat(formats, 'D390', month, () => `D390 ${d390Namespace}`),
     options: d390Options,
     inputs: async (tx, companyId, month) => (await inputsOf(tx, companyId, month)).inputs,
     async prepare(tx, companyId, month, raw) {

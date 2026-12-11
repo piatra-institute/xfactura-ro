@@ -25,6 +25,7 @@ import {
   d406ConvertedAmount,
   d406InvoiceTaxBase,
   d406LineParts,
+  d406Layout,
   d406Namespace,
   d406PartyId,
   writeD406,
@@ -85,7 +86,8 @@ import { loadState, mergeStates } from '../kernel/state';
 import { assetsAuthorization, assetsInputs, disposalsOption, prepareAssets } from './d406-assets';
 import { prepareStock, stockInputs, stockPeriod } from './d406-stock';
 import { lateCoverage, periodStart, sellerDetails } from './d300';
-import type { DeclarationKind, DeclarationProblem } from './declarations';
+import { returnFormats, type ReturnFormats } from 'xfactura-core/ro/declarations/formats';
+import { verifiedFormat, type DeclarationKind, type DeclarationProblem } from './declarations';
 import { Sealer } from './payroll';
 
 const text = (max: number) => z.string().trim().min(1).max(max);
@@ -121,13 +123,12 @@ export const d406Options = z
   })
   .strict();
 
-/** ANAF's validator parameters with the 21% and 11% codes apply from the 2025-07 periods;
- * earlier periods are not pinned. */
-const firstPeriod = '2025-07';
-/** The annual assets file is pinned from the financial year 2025: the kit's validator (J2.2.8)
- * takes it, and it is the first year small taxpayers report whole (OPANAF nr. 1.783/2021 anexa
- * nr. 5 pct. 1.1 lit. d), as OPANAF nr. 407/2025 restates it). */
-const firstAssetsYear = 2025;
+/** The financial year of the annual assets file (A). Its layouts, the periodic files' (from the
+ * 2025-07 periods, where ANAF's validator parameters with the 21% and 11% codes apply) and the
+ * stock file's are the registry's (core `ro/declarations/formats.ts`). The assets file is pinned
+ * from the financial year 2025: the kit's validator takes it, and it is the first year small
+ * taxpayers report whole (OPANAF nr. 1.783/2021 anexa nr. 5 pct. 1.1 lit. d), as OPANAF nr.
+ * 407/2025 restates it). */
 const annual = (period: string) => /^\d{4}$/.test(period);
 
 /**
@@ -826,6 +827,7 @@ export function d406Declaration(
   secret: string,
   /** The engine's time: the file's creation date. */
   clock: () => number = Date.now,
+  formats: ReturnFormats = returnFormats,
 ): DeclarationKind {
   const sealer = new Sealer(secret);
   return {
@@ -834,17 +836,17 @@ export function d406Declaration(
       'Fișierul standard de control fiscal (D406, SAF-T): lunar sau trimestrial, și anual pentru active',
     tax: null,
     // A month or a quarter (L, T), the financial year of the assets file (A), or the month or
-    // quarter ANAF asks the stock file for (C, `2026-03-C`).
-    period: z.string().regex(/^\d{4}(-(0[1-9]|1[0-2]|Q[1-4]))?(?:-C)?$/),
-    format(period) {
-      if (stockPeriod(period))
-        return periodStart(period.slice(0, -2)).slice(0, 7) >= firstPeriod
-          ? `D406 C ${d406Namespace}`
-          : null;
-      if (annual(period))
-        return Number(period) >= firstAssetsYear ? `D406 A ${d406Namespace}` : null;
-      return periodStart(period).slice(0, 7) >= firstPeriod ? `D406 ${d406Namespace}` : null;
-    },
+    // quarter ANAF asks the stock file for (C, `2026-03-C`; never a year).
+    period: z.string().regex(/^\d{4}(?:-(?:0[1-9]|1[0-2]|Q[1-4])(?:-C)?)?$/),
+    // The file, the namespace and the layout: the files share the namespace across layouts.
+    format: (period) =>
+      verifiedFormat(formats, 'D406', period, () =>
+        stockPeriod(period)
+          ? `D406 C ${d406Namespace} (${d406Layout})`
+          : annual(period)
+            ? `D406 A ${d406Namespace} (${d406Layout})`
+            : `D406 ${d406Namespace} (${d406Layout})`,
+      ),
     options: d406Options,
     inputs: async (tx, companyId, period) =>
       stockPeriod(period)

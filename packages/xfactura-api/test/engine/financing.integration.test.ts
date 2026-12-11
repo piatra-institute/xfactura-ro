@@ -5,6 +5,8 @@ import type { ProposalView } from '../../source/engine/kernel/views';
 import { iban as ronIban } from './fixtures/bank';
 import { invoiceXml, type XmlInput } from './fixtures/invoice';
 import { scenario, type Scenario } from './scenario';
+import { formatsThrough2026 } from './fixtures/formats';
+import type { ReturnFormats } from 'xfactura-core/ro/declarations/formats';
 
 // Synthetic contracts, statements, rates and invoices. Every expected amount below is computed by
 // hand from them, independently of the engine.
@@ -71,9 +73,11 @@ async function usedPrivately(s: Scenario, plate: string) {
   return { answers: [asked.id] };
 }
 
-async function company(validator?: DukIntegrator) {
+/** On the registry's layouts unless given: the D205 of 2026 has none verified. */
+async function company(validator?: DukIntegrator, formats?: ReturnFormats) {
   const s = await scenario({
     cui: '18547290',
+    ...(formats ? { formats } : {}),
     ...(validator ? { declarationValidator: validator } : {}),
   });
   open.push(s);
@@ -350,7 +354,8 @@ describe('an associate’s loan', () => {
   official(
     'bears interest, taxed at 10% when paid, declared in D100 (605) and D205 (09)',
     async () => {
-      const { s, bank, party } = await company(new DukIntegrator(dist));
+      // The D205 of 2026, in the layout of 2025: the engine refuses it until someone verifies one.
+      const { s, bank, party } = await company(new DukIntegrator(dist), formatsThrough2026);
       const anaf = await s.invoke<{ id: string }>(s.owner, 'parties.create', {
         kind: 'ro_public_institution',
         country: 'RO',

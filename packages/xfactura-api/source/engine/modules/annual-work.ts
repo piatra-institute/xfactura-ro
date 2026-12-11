@@ -24,6 +24,7 @@ import {
   type WorkCause,
 } from '../kernel/work-names';
 import { annualInput, disclosuresOf, documentsOf, informativeOf, openQuestions } from './annual';
+import type { FormatGaps } from './obligations';
 import { statementConfigs } from './s1005';
 
 /** The latest prepared statement of a kind and year not superseded, with its summary. */
@@ -128,17 +129,19 @@ const blockingDays = 30;
 
 /**
  * The annual statements' worklist (core `ro/annual/agent.ts`): for each financial year ended in
- * the last fifteen months, the statement its size category gives and what it waits on. While
- * ANAF has published no format for the year (a FORMAT_GAP), the answers are information: the
- * statement cannot be prepared yet. With the format, they warn, and block from 30 days before
- * the deadline (`ro.deadline.S1005`, `ro.deadline.S1003`), or when the deadline is not sourced.
- * The half-year report is the obligation closure's (`SF.halfyear`), on the calendar.
+ * the last fifteen months, the statement its size category gives and what it waits on. While no
+ * layout of ANAF's is verified for the year (a FORMAT_GAP, `formatGaps`, as preparing refuses
+ * it), the answers are information: the statement cannot be prepared yet. With the format, they
+ * warn, and block from 30 days before the deadline (`ro.deadline.S1005`, `ro.deadline.S1003`), or
+ * when the deadline is not sourced. The half-year report is the obligation closure's
+ * (`SF.halfyear`), on the calendar.
  */
 export async function annualWork(
   tx: Transaction,
   companyId: string,
   today: LocalDate,
   rules: RuleContext,
+  formatGaps: FormatGaps,
 ): Promise<AnnualWork[]> {
   const items: AnnualWork[] = [];
   const since = `${Number(today.slice(0, 4)) - 2}-01-01`;
@@ -179,12 +182,7 @@ export async function annualWork(
     const { wanted, prepared } = await wantedOf(tx, companyId, kind, year);
     if (prepared && ['submitted', 'accepted'].includes(prepared.state)) continue;
     if (!wanted.length) continue;
-    let format = true;
-    try {
-      statementConfigs[kind].format(year);
-    } catch {
-      format = false;
-    }
+    const format = formatGaps(kind, String(year)) === null;
     let due: string | null = null;
     let dueGap: { key: string; reason: string } | null = null;
     try {
@@ -228,7 +226,7 @@ export async function annualWork(
         .map((request) => questionKindName(request.kind))
         .join(', ')}.${
         !format
-          ? ` ANAF nu a publicat formatul situațiilor pentru ${year}: ele se întocmesc după publicarea lui.`
+          ? ` Formatul ANAF al situațiilor financiare pentru ${year} nu a fost încă verificat în xFactura; ele se pot întocmi după verificare.`
           : due
             ? ` Termenul de depunere: ${due}.`
             : ''

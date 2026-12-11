@@ -38,6 +38,7 @@
     "./ro/treatments/vat-settlement": "./src/ro/treatments/vat-settlement.ts",
     "./ro/treatments/vat-carry": "./src/ro/treatments/vat-carry.ts",
     "./ro/vat-carry/agent": "./src/ro/vat-carry/agent.ts",
+    "./ro/declarations/formats": "./src/ro/declarations/formats.ts",
     "./ro/declarations/d300": "./src/ro/declarations/d300.ts",
     "./ro/declarations/read": "./src/ro/declarations/read.ts",
     "./ro/procedure": "./src/ro/procedure.ts",

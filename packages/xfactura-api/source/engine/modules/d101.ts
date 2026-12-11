@@ -10,7 +10,8 @@ import type { Transaction } from '../db/database';
 import { companies } from '../db/schema';
 import { loadState } from '../kernel/state';
 import { sellerDetails } from './d300';
-import type { DeclarationKind, DeclarationProblem } from './declarations';
+import { returnFormats, type ReturnFormats } from 'xfactura-core/ro/declarations/formats';
+import { verifiedFormat, type DeclarationKind, type DeclarationProblem } from './declarations';
 import { profitPostings } from './profit';
 
 export const d101Options = z
@@ -52,19 +53,19 @@ async function positionOf(tx: Transaction, companyId: string, year: string) {
  * which makes the return rectifying), never computed again here. For a company that left the
  * micro-enterprise regime during the year, the period starts with the quarter it left in.
  */
-export function d101Declaration(): DeclarationKind {
+export function d101Declaration(formats: ReturnFormats = returnFormats): DeclarationKind {
   return {
     kind: 'D101',
     description: 'Declarație privind impozitul pe profit (D101)',
     tax: null,
     period: z.string().regex(/^\d{4}$/),
-    format(year) {
-      try {
-        return `D101 ${d101Namespace({ from: `${year}-01-01`, to: `${year}-12-31` })}`;
-      } catch {
-        return null;
-      }
-    },
+    format: (year) =>
+      verifiedFormat(
+        formats,
+        'D101',
+        year,
+        () => `D101 ${d101Namespace({ from: `${year}-01-01`, to: `${year}-12-31` })}`,
+      ),
     options: d101Options,
     async inputs(tx, companyId, year) {
       const found = await positionOf(tx, companyId, year);
