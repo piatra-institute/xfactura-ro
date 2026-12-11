@@ -7,6 +7,7 @@ import { ApiError, companyPath } from './api';
 import { formatDate, formatMoney } from './format';
 import { followLink, useAccountingNavigation } from './navigation';
 import { accountOptions, isVatAccount, useAccounts, type Account } from './reference-data';
+import type { ProposalRead } from './effect-view';
 import { ProposalCard } from './review';
 import {
   Button,
@@ -664,7 +665,7 @@ function DocumentBooking({
 /** The proposal a booking became, with its approval and posting, in place. */
 export function BookingProposal({ id }: { id: string }) {
   const { can } = useWorkspace();
-  const read = useAccountingData<ProposalView>('proposals.get', { id }, can('proposals.get'));
+  const read = useAccountingData<ProposalRead>('proposals.get', { id }, can('proposals.get'));
   if (read.error)
     return (
       <p role="alert" className="acc-error">

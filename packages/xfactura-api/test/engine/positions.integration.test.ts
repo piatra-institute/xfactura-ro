@@ -215,7 +215,10 @@ test('the same sealed party identity appears in positions and a schedule-only ef
     const read = await s.invoke<ProposalRead>(actor, 'proposals.get', { id: schedule.id });
     expect(read.effect?.lines).toEqual([]);
     expect(read.effect?.schedules.map((item) => item.openItem)).toEqual([id]);
-    expect(read.effect?.positions).toEqual({ [id]: position });
+    // A position the effect only schedules carries the ref its opening entry typed for it.
+    expect(read.effect?.positions).toEqual({
+      [id]: { ...position, ref: actor === agent ? 'client-*************' : ref },
+    });
     const entry = await s.invoke<{ positions: Record<string, BookedPosition> }>(
       actor,
       'ledger.entry',
@@ -315,6 +318,118 @@ test('the origin of a position opened alongside a salary payment hides the payme
   const viewer = await s.invoke<BookedPosition>(s.viewer, 'openItems.get', { id });
   expect(owner.origin).toMatchObject({ entryId: payment.entry!.id, reference });
   expect(viewer).toEqual({ ...owner, origin: { ...owner.origin!, reference: null } });
+  // Nor does a proposal settling it; the ref typed for the client's position is given, as it
+  // names no pay.
+  const receipt = await s.propose(
+    'ledger.general',
+    journal(evidenceId, [
+      { account: '5121', side: 'D', amount: '1.00' },
+      { account: '4111', side: 'C', amount: '1.00', openItem: id },
+    ]),
+  );
+  const settled = async (actor: typeof s.owner) =>
+    (await s.invoke<ProposalRead>(actor, 'proposals.get', { id: receipt.id })).effect?.positions[
+      id
+    ];
+  expect(await settled(s.owner)).toMatchObject({ ref: 'sale' });
+  expect(await settled(s.viewer)).toEqual({ ...viewer, ref: 'sale' });
+});
+
+test('a payment of either of two items one opening entry opened names its own ref, masked for a viewer, beside salaries owed', async () => {
+  const s = await scenario();
+  open.push(s);
+  const party = await s.party('Client Sintetic SRL', '87654321');
+  const cnp = '2850722170021';
+  const refs = ['fc-12', `fc-17-${cnp}`];
+  const evidenceId = (await s.evidence('balanta-deschidere.pdf')).id;
+  // An opening balance of the bank, two client invoices and salaries owed: by its lines, a
+  // salary payment, whose reference a reader without pay access does not get.
+  const opening = await s.book(
+    'ledger.general',
+    journal(
+      evidenceId,
+      [
+        { account: '5121', side: 'D', amount: '1000.00' },
+        ...refs.map((newItem) => ({
+          account: '4111',
+          side: 'D' as const,
+          amount: '100.00',
+          newItem,
+        })),
+        { account: '421', side: 'C', amount: '300.00', newItem: 'sal-1' },
+        { account: '1012', side: 'C', amount: '900.00' },
+      ],
+      {
+        date: '2026-01-01',
+        purpose: 'opening',
+        reference: 'SOLD-INITIAL',
+        newItems: [...refs, 'sal-1'].map((ref) => ({ ref, partyId: party.id })),
+      },
+    ),
+  );
+  const opened = (account: string) =>
+    opening.effect!.lines.filter((line) => line.account === account).map((line) => line.openItem!);
+  const ids = opened('4111');
+  expect(ids).toHaveLength(2);
+  const read = async (actor: typeof s.owner, id: string) =>
+    (await s.invoke<ProposalRead>(actor, 'proposals.get', { id })).effect!.positions;
+  for (const [index, id] of ids.entries()) {
+    const payment = await s.propose(
+      'ledger.general',
+      journal(evidenceId, [
+        { account: '5121', side: 'D', amount: '100.00' },
+        { account: '4111', side: 'C', amount: '100.00', openItem: id },
+      ]),
+    );
+    expect(payment.status).toBe('proposed');
+    // The ref is read with the entry's reference, in the same statement.
+    const statements: string[] = [];
+    const observed = observeStatements(s, (statement) => {
+      const sql = typeof statement === 'string' ? statement : statement.sql;
+      if (sql.includes("'$.newItems'")) statements.push(sql);
+    });
+    let owner: NonNullable<ProposalRead['effect']>['positions'];
+    let viewer: typeof owner;
+    try {
+      owner = await read(s.owner, payment.id);
+      viewer = await read(s.viewer, payment.id);
+    } finally {
+      observed.mockRestore();
+    }
+    expect(statements).toHaveLength(2);
+    for (const sql of statements) expect(sql).toContain("'$.reference'");
+    expect(Object.keys(owner)).toEqual([id]);
+    // Both positions share the entry, its reference and the absence of a document: the ref
+    // typed for each is what tells them apart.
+    expect(owner[id]).toMatchObject({
+      document: null,
+      origin: { entryId: opening.entry!.id, reference: 'SOLD-INITIAL' },
+      ref: refs[index],
+    });
+    // The viewer gets the client's ref, masked, though not the salary entry's reference.
+    const position = owner[id] as BookedPosition;
+    expect(viewer).toEqual({
+      [id]: {
+        ...position,
+        origin: { ...position.origin!, reference: null },
+        ref: ['fc-12', 'fc-17-*************'][index],
+      },
+    });
+    const listed = await s.list<ProposalRead>(s.owner, 'proposals.list');
+    expect(listed.find((item) => item.id === payment.id)?.effect?.positions).toEqual(owner);
+  }
+  // The salaries owed: their ref for the owner, and nothing of them for the viewer.
+  const [salary] = opened('421');
+  const pay = await s.propose(
+    'ledger.general',
+    journal(evidenceId, [
+      { account: '421', side: 'D', amount: '300.00', openItem: salary, partyId: party.id },
+      { account: '5121', side: 'C', amount: '300.00' },
+    ]),
+  );
+  expect((await read(s.owner, pay.id))[salary!]).toMatchObject({ ref: 'sal-1' });
+  const hidden = await s.invoke<ProposalRead>(s.viewer, 'proposals.get', { id: pay.id });
+  expect(JSON.stringify(hidden)).not.toContain('sal-1');
 });
 
 test('the open item list leaves out personnel positions for a viewer', async () => {

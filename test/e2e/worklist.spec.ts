@@ -475,20 +475,49 @@ const reviewed = (
 });
 
 const supplier = 'party-supplier';
-/** An existing position, as `openItems.list` states it. */
+const supplierParty = { id: supplier, name: 'Furnizor Sintetic SRL', taxId: 'RO10000008' };
+/** A position the effect settles, as the proposal names it in `effect.positions`. */
 const position = (id: string, document: string | null, changes: Record<string, unknown> = {}) => ({
   id,
   kind: 'payable',
-  account: '401',
-  partyId: supplier,
-  party: 'Furnizor Sintetic SRL',
-  document,
+  controlAccount: '401',
   currency: 'EUR',
-  balance: '1000.00',
-  balanceCurrency: '200.00',
+  normalSide: 'C',
   dueDate: '2026-11-30',
+  balance: '-1000.00',
+  balanceCurrency: '-200.00',
+  party: supplierParty,
+  document: document && {
+    id: `document-${document}`,
+    kind: 'invoice.received',
+    number: document,
+    date: '2026-11-01',
+  },
+  origin: {
+    entryId: `entry-${id}`,
+    journal: 'CUMPARARI',
+    number: 3,
+    date: '2026-11-02',
+    reference: document,
+  },
   ...changes,
 });
+/** A position the effect opens, as the proposal names it before posting. */
+const created = (id: string, ref: string | null) => ({
+  id,
+  kind: 'payable',
+  controlAccount: '462',
+  currency: 'RON',
+  normalSide: 'C',
+  dueDate: '2026-12-31',
+  party: supplierParty,
+  document: null,
+  origin: null,
+  created: true,
+  ref,
+});
+/** The reads that would only name a position or its partner, which the proposal already does. */
+const namingReads = ['openItems.list', 'openItems.get', 'documents.get'];
 const reviewCapabilities = {
   'capabilities.list': {
     capabilities: [
@@ -506,8 +535,8 @@ const reviewCapabilities = {
 test('a review names what the hash binds: the position each line settles or opens, its partner, the tax entry and the schedule', async ({
   page,
 }) => {
-  // The engine names a position the proposal opens by an id it derives; the person typed its
-  // reference, which the proposal's input keeps.
+  // The engine names a position the proposal opens by an id it derives, and the proposal's read
+  // gives back the reference typed for it.
   const opened = derivedId('settle', 'openItem', 'avans-31');
   const effect = (regime: string) => ({
     lines: [
@@ -574,6 +603,10 @@ test('a review names what the hash binds: the position each line settles or open
         ],
       },
     ],
+    positions: {
+      'item-fc-1': position('item-fc-1', 'FC-1'),
+      [opened]: created(opened, 'avans-31'),
+    },
   });
   const input = { newItems: [{ ref: 'avans-31', partyId: supplier, dueDate: '2026-12-31' }] };
   const proposals: Record<string, unknown> = {
@@ -581,23 +614,13 @@ test('a review names what the hash binds: the position each line settles or open
     // The same effect but for one attribute of its tax entry, which no section names.
     special: reviewed('settle', effect('special'), { input }),
   };
-  const positions = held();
   const approved: unknown[] = [];
+  const calls: string[] = [];
   await mockWorklist(
     page,
-    async (operation, input) => {
+    (operation, input) => {
+      calls.push(operation);
       if (operation === 'proposals.get') return { body: proposals[String(input.id)] };
-      if (operation === 'parties.get')
-        return { body: { id: supplier, name: 'Furnizor Sintetic SRL' } };
-      if (operation === 'openItems.list') {
-        await positions.promise;
-        return {
-          body: {
-            items: [position('item-fc-1', 'FC-1'), position('item-fc-2', 'FC-2')],
-            next: null,
-          },
-        };
-      }
       if (operation === 'proposals.approve') approved.push(input);
       return { body: { items: [], next: null, asOfSeq: 1 } };
     },
@@ -606,15 +629,15 @@ test('a review names what the hash binds: the position each line settles or open
   await page.goto('/contabilitate?company=company&view=registers&register=jurnal&entry=settle');
   const card = page.locator('.acc-review');
   const approve = card.getByRole('button', { name: 'Aprobă această versiune', exact: true });
-  // Until the positions the lines settle are read, the version cannot be approved.
-  await expect(card.getByRole('grid', { name: 'Efectul exact' })).toBeVisible();
-  await expect(approve).toBeDisabled();
-  positions.release();
   const row = (account: string) =>
     card
       .getByRole('grid', { name: 'Efectul exact' })
       .getByRole('row', { name: new RegExp(`^${account}`) });
-  await expect(row('401')).toContainText('FC-1 · scadentă 30.11.2026');
+  // The invoice a line settles, as the proposal names it: its number and date, the entry that
+  // opened it and its due date, beside its partner.
+  await expect(row('401')).toContainText(
+    'FC-1 · 01.11.2026 · deschisă prin înregistrarea 3 din 02.11.2026 · scadentă 30.11.2026',
+  );
   await expect(row('401')).toContainText('Furnizor Sintetic SRL');
   await expect(row('401')).toContainText('200,00 EUR · curs 5.0000');
   await expect(row('4423')).toContainText('Decontare TVA · octombrie 2026');
@@ -641,6 +664,8 @@ test('a review names what the hash binds: the position each line settles or open
   await technical.getByText('Detalii tehnice', { exact: true }).click();
   await expect(technical).toContainText(opened);
   await expect(technical).toContainText('Atributeregimenormal');
+  // What the proposal says of a position beyond its name is there too.
+  await expect(technical).toContainText('Cod fiscalRO10000008');
   await expect(approve).toBeEnabled();
   await approve.click();
   await expect
@@ -654,21 +679,62 @@ test('a review names what the hash binds: the position each line settles or open
   await card.locator('.acc-technical').getByText('Detalii tehnice', { exact: true }).click();
   await expect(card.locator('.acc-technical')).toContainText('Atributeregimespecial');
   await expect(card.locator('.acc-technical')).not.toContainText('regimenormal');
+  // Every position and partner came with the proposal: the card read none of them.
+  expect(calls).toContain('proposals.get');
+  expect(calls.filter((operation) => [...namingReads, 'parties.get'].includes(operation))).toEqual(
+    [],
+  );
 });
 
-test('a review whose partner, position or document cannot be read offers no decision; a loan schedule names its lender', async ({
+test('a review offers no decision on a position the proposal marks unavailable; a loan schedule names its lender; a reference reads as the proposal gives it', async ({
   page,
 }) => {
   const loan = 'item-loan';
+  const unnamed = derivedId('unnamed', 'openItem', 'secret');
+  // A synthetic CNP in the reference typed for a position.
+  const masked = derivedId('masked', 'openItem', 'avans 1900101000008');
+  /** An effect that opens a position on 462 for the supplier, paid from the bank. */
+  const opening = (id: string) => ({
+    lines: [
+      { account: '462', side: 'C', amount: '300.00', partyId: supplier, openItem: id },
+      { account: '5121', side: 'D', amount: '300.00' },
+    ],
+    openItems: [
+      {
+        id,
+        kind: 'payable',
+        controlAccount: '462',
+        partyId: supplier,
+        currency: 'RON',
+        normalSide: 'C',
+        mayReverse: false,
+        dueDate: '2026-12-31',
+      },
+    ],
+  });
+  // A payment of a position the proposal marks unavailable to this reader.
+  const missing = {
+    lines: [
+      { account: '401', side: 'D', amount: '100.00', partyId: supplier, openItem: 'item-gone' },
+      { account: '5121', side: 'C', amount: '100.00' },
+    ],
+    positions: { 'item-gone': { id: 'item-gone', unavailable: true } },
+  };
   const proposals: Record<string, unknown> = {
-    // A payment of a position the engine no longer lists.
-    missing: reviewed('missing', {
-      lines: [
-        { account: '401', side: 'D', amount: '100.00', partyId: supplier, openItem: 'item-gone' },
-        { account: '5121', side: 'C', amount: '100.00' },
+    missing: reviewed('missing', missing),
+    // The same, blocked for it: no decision, so nothing to say why it waits.
+    blocked: reviewed('blocked', missing, {
+      status: 'blocked',
+      issues: [
+        {
+          code: 'OPEN_ITEM_ACCOUNT',
+          severity: 'block',
+          message: 'Poziția nu este pe contul liniei.',
+          path: 'lines.0',
+        },
       ],
     }),
-    // A loan's schedule alone: no line names the lender.
+    // A loan's schedule alone: no line names the lender; the proposal does.
     schedule: reviewed(
       'schedule',
       {
@@ -682,64 +748,80 @@ test('a review whose partner, position or document cannot be read offers no deci
             rows: [{ key: '2026-12', due: '2026-12-31', amount: '1200.00', counterAccount: '666' }],
           },
         ],
+        positions: {
+          [loan]: position(loan, null, {
+            kind: 'loan.payable',
+            controlAccount: '1682',
+            currency: 'RON',
+            dueDate: null,
+            party: { id: 'party-lender', name: 'Banca Sintetică SA', taxId: 'RO20000006' },
+            origin: {
+              entryId: 'entry-loan',
+              journal: 'DIVERSE',
+              number: 7,
+              date: '2026-03-01',
+              reference: null,
+            },
+          }),
+        },
       },
       { treatment: 'loans.schedule' },
     ),
-    // A position opened without a readable input: no reference to show, only its due date.
+    // A position opened whose reference the proposal cannot recover: only its due date.
     unnamed: reviewed(
       'unnamed',
-      {
-        lines: [
-          {
-            account: '462',
-            side: 'C',
-            amount: '300.00',
-            partyId: supplier,
-            openItem: derivedId('unnamed', 'openItem', 'secret'),
-          },
-          { account: '5121', side: 'D', amount: '300.00' },
-        ],
-        openItems: [
-          {
-            id: derivedId('unnamed', 'openItem', 'secret'),
-            kind: 'payable',
-            controlAccount: '462',
-            partyId: supplier,
-            currency: 'RON',
-            normalSide: 'C',
-            mayReverse: false,
-            dueDate: '2026-12-31',
-          },
-        ],
-      },
+      { ...opening(unnamed), positions: { [unnamed]: created(unnamed, null) } },
       { input: null },
     ),
+    // The proposal masks the CNP in the reference for this reader; the input keeps it whole.
+    masked: reviewed(
+      'masked',
+      { ...opening(masked), positions: { [masked]: created(masked, 'avans *************') } },
+      {
+        treatment: 'ledger.general',
+        input: {
+          newItems: [{ ref: 'avans 1900101000008', partyId: supplier, dueDate: '2026-12-31' }],
+        },
+      },
+    ),
   };
+  // Receipts of two invoices one opening balance carried without documents: the proposal names
+  // each by the ref typed for it, masked as it is for this reader.
+  const typed = ['fc-12', 'fc-17-*************'];
+  for (const [index, ref] of typed.entries()) {
+    const id = `item-opening-${index}`;
+    proposals[`opening-${index}`] = reviewed(`opening-${index}`, {
+      lines: [
+        { account: '5121', side: 'D', amount: '100.00' },
+        { account: '4111', side: 'C', amount: '100.00', partyId: supplier, openItem: id },
+      ],
+      positions: {
+        [id]: position(id, null, {
+          kind: 'receivable',
+          controlAccount: '4111',
+          currency: 'RON',
+          normalSide: 'D',
+          dueDate: null,
+          ref,
+          origin: {
+            entryId: 'entry-opening',
+            journal: 'DESCHIDERE',
+            number: 1,
+            date: '2026-01-01',
+            reference: 'SOLD-INITIAL',
+          },
+        }),
+      },
+    });
+  }
+  const calls: string[] = [];
   await mockWorklist(
     page,
     (operation, input) => {
+      calls.push(operation);
       if (operation === 'proposals.get') return { body: proposals[String(input.id)] };
-      if (operation === 'parties.get') {
-        if (input.partyId === 'party-lender')
-          return { body: { id: 'party-lender', name: 'Banca Sintetică SA' } };
+      if (operation === 'parties.get')
         return { body: { id: supplier, name: 'Furnizor Sintetic SRL' } };
-      }
-      if (operation === 'openItems.list')
-        return {
-          body: {
-            items: [
-              position(loan, null, {
-                kind: 'loan.payable',
-                account: '1682',
-                partyId: 'party-lender',
-                party: 'Banca Sintetică SA',
-                currency: 'RON',
-                dueDate: null,
-              }),
-            ],
-            next: null,
-          },
-        };
       return { body: { items: [], next: null, asOfSeq: 1 } };
     },
     reviewCapabilities,
@@ -747,25 +829,126 @@ test('a review whose partner, position or document cannot be read offers no deci
   const card = page.locator('.acc-review');
   const approve = card.getByRole('button', { name: 'Aprobă această versiune', exact: true });
   await page.goto('/contabilitate?company=company&view=registers&register=jurnal&entry=missing');
-  await expect(card.getByRole('row', { name: /^401/ })).toContainText('Nu s-a putut citi poziția.');
-  await expect(card).toContainText('Decizia așteaptă detaliile care nu s-au putut citi.');
+  const settles = card.getByRole('row', { name: /^401/ });
+  await expect(settles).toContainText('Poziție indisponibilă');
+  // The line's own partner is still named: read, as the proposal names no position for it.
+  await expect(settles).toContainText('Furnizor Sintetic SRL');
+  // No read brings the position: the card says so where the decision would be, with no retry.
+  await expect(card.locator('.acc-review-blocked')).toHaveText(
+    'Nu aveți acces la una dintre pozițiile acestei propuneri.',
+  );
+  await expect(card.getByRole('button', { name: 'Reîncearcă' })).toHaveCount(0);
   await expect(approve).toBeDisabled();
+
+  await page.goto('/contabilitate?company=company&view=registers&register=jurnal&entry=blocked');
+  await expect(card).toContainText('Poziția nu este pe contul liniei.');
+  await expect(card.getByRole('row', { name: /^401/ })).toContainText('Poziție indisponibilă');
+  await expect(card.locator('.acc-review-blocked')).toHaveCount(0);
+  await expect(approve).toHaveCount(0);
 
   await page.goto('/contabilitate?company=company&view=registers&register=jurnal&entry=schedule');
   await expect(card.locator('.acc-review-schedule-title')).toHaveText(
-    'Scadențe · Fără număr · Banca Sintetică SA',
+    'Scadențe · Deschisă prin înregistrarea 7 din 01.03.2026 · Banca Sintetică SA',
   );
   await expect(card.locator('.acc-review-schedule-facts')).toHaveText(
     'Metodă annuity · Versiune 3',
   );
+  await expect(card.locator('.acc-review-schedule tbody tr')).toHaveText([
+    'decembrie 202631.12.20261.200,00 RON666',
+  ]);
   await expect(approve).toBeEnabled();
 
   await page.goto('/contabilitate?company=company&view=registers&register=jurnal&entry=unnamed');
   await expect(card.getByRole('row', { name: /^462/ })).toContainText(
     'Poziție nouă · scadentă 31.12.2026',
   );
-  expect(await card.innerText()).not.toContain(derivedId('unnamed', 'openItem', 'secret'));
+  expect(await card.innerText()).not.toContain(unnamed);
   await expect(approve).toBeEnabled();
+
+  await page.goto('/contabilitate?company=company&view=registers&register=jurnal&entry=masked');
+  await expect(card.getByRole('row', { name: /^462/ })).toContainText(
+    'Poziție nouă avans ************* · scadentă 31.12.2026',
+  );
+  await expect(approve).toBeEnabled();
+  await card.locator('.acc-technical').getByText('Detalii tehnice', { exact: true }).click();
+  expect(await card.innerText()).not.toContain('1900101000008');
+
+  for (const [index, ref] of typed.entries()) {
+    await page.goto(
+      `/contabilitate?company=company&view=registers&register=jurnal&entry=opening-${index}`,
+    );
+    await expect(card.getByRole('row', { name: /^4111/ })).toContainText(
+      `${ref} · deschisă prin înregistrarea 1 din 01.01.2026`,
+    );
+    await expect(approve).toBeEnabled();
+  }
+  expect(calls.filter((operation) => namingReads.includes(operation))).toEqual([]);
+});
+
+test('a review offers no decision while a line partner no position names is read, nor after its read fails, until it is read again', async ({
+  page,
+}) => {
+  /** A payment of the supplier's invoice, with an exchange difference for the supplier and a
+   * line of a partner no position names. */
+  const payment = (id: string, partyId: string) =>
+    reviewed(id, {
+      lines: [
+        { account: '401', side: 'D', amount: '1000.00', partyId: supplier, openItem: 'item-fc-1' },
+        { account: '665', side: 'D', amount: '5.00', partyId: supplier },
+        { account: '4111', side: 'C', amount: '1005.00', partyId },
+      ],
+      positions: { 'item-fc-1': position('item-fc-1', 'FC-1') },
+    });
+  const proposals: Record<string, unknown> = {
+    held: payment('held', 'party-held'),
+    failing: payment('failing', 'party-failing'),
+  };
+  const hold = held();
+  let failing = true;
+  const reads: string[] = [];
+  await mockWorklist(
+    page,
+    async (operation, input) => {
+      if (operation === 'proposals.get') return { body: proposals[String(input.id)] };
+      if (operation === 'parties.get') {
+        const id = String(input.partyId);
+        reads.push(id);
+        if (id === 'party-held') await hold.promise;
+        if (id === 'party-failing' && failing)
+          return { status: 500, body: { error: { code: 'INTERNAL', message: 'Eroare internă.' } } };
+        return { body: { id, name: 'Client Sintetic SRL' } };
+      }
+      return { body: { items: [], next: null, asOfSeq: 1 } };
+    },
+    reviewCapabilities,
+  );
+  const card = page.locator('.acc-review');
+  const approve = card.getByRole('button', { name: 'Aprobă această versiune', exact: true });
+  const client = card.getByRole('row', { name: /^4111/ });
+  await page.goto('/contabilitate?company=company&view=registers&register=jurnal&entry=held');
+  await expect(card.getByRole('row', { name: /^665/ })).toContainText('Furnizor Sintetic SRL');
+  await expect.poll(() => reads.includes('party-held')).toBe(true);
+  // While the partner is read, no decision; nor any claim that something could not be read.
+  await expect(approve).toBeDisabled();
+  await expect(card.locator('.acc-review-blocked')).toHaveCount(0);
+  hold.release();
+  await expect(client).toContainText('Client Sintetic SRL');
+  await expect(approve).toBeEnabled();
+
+  await page.goto('/contabilitate?company=company&view=registers&register=jurnal&entry=failing');
+  await expect(client).toContainText('Nu s-a putut citi partenerul.');
+  await expect(approve).toBeDisabled();
+  const hint = card.locator('.acc-review-blocked');
+  await expect(hint).toHaveText('Decizia așteaptă detaliile care nu s-au putut citi. Reîncearcă');
+  const failed = reads.length;
+  failing = false;
+  await hint.getByRole('button', { name: 'Reîncearcă' }).click();
+  await expect(client).toContainText('Client Sintetic SRL');
+  await expect(approve).toBeEnabled();
+  await expect(hint).toHaveCount(0);
+  expect(reads.slice(failed)).toContain('party-failing');
+  // The supplier, whom a position names, was never read.
+  expect([...new Set(reads)].sort()).toEqual(['party-failing', 'party-held']);
 });
 
 /** A proposal read again after the books changed, its new read held. */

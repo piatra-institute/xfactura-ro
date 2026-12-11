@@ -450,6 +450,12 @@
 .acc-effect-position {
   display: block;
 }
+/* A position's label breaks anywhere, a long reference included, in a column wide enough to read
+ * it in a few lines. */
+.acc-effect-position {
+  min-width: 14rem;
+  overflow-wrap: anywhere;
+}
 /* A schedule of the effect: its position, its method and version, then its rows. */
 .acc-review-schedule {
   margin: 14px 0;

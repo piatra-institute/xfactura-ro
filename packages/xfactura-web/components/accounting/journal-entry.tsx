@@ -27,6 +27,7 @@ import {
   type OpenItem,
   type Party,
 } from './reference-data';
+import type { ProposalRead } from './effect-view';
 import { ProposalCard } from './review';
 import {
   Button,
@@ -387,7 +388,7 @@ export default function JournalEntryView({ entry }: { entry: string }) {
 function JournalProposal({ id }: { id: string }) {
   const { can } = useWorkspace();
   const { href, filter } = useAccountingNavigation();
-  const read = useAccountingData<ProposalView>('proposals.get', { id }, can('proposals.get'));
+  const read = useAccountingData<ProposalRead>('proposals.get', { id }, can('proposals.get'));
   const proposal = read.data;
   const posted = proposal?.entry ?? null;
   return (

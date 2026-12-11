@@ -1,18 +1,23 @@
 'use client';
 
 import { useEffect, useMemo, useState } from 'react';
-import type { ActionView, ProposalView } from 'xfactura-api/contracts';
-import { derivedId } from 'xfactura-core/hash';
+import type { ActionView } from 'xfactura-api/contracts';
 import { ApiError, companyPath, field } from './api';
-import { presentEffect, unrendered, type EffectView, type Fact, type Unshown } from './effect-view';
+import {
+  presentEffect,
+  unrendered,
+  type Fact,
+  type PresentedLine,
+  type ProposalRead,
+  type Unshown,
+} from './effect-view';
 import { useLoad, useWorkspace } from './workspace';
 import { treatmentLabels, type WorkStepView } from './work-model';
 export { treatmentLabels } from './work-model';
 import { SectionLink } from './navigation';
-import { documentLabel, positionName, type OpenItem } from './reference-data';
-import { readPages, useAccountingData } from './use-data';
+import { useAccountingData } from './use-data';
 import { WorkDetails } from './work-details';
-import { formatDate, formatMoney } from './format';
+import { formatAmount, formatDate, formatMoney } from './format';
 import {
   Button,
   Cell,
@@ -126,7 +131,7 @@ export function ReviewedDeclarationAction({
   );
 }
 
-const statusLabels: Record<ProposalView['status'], string> = {
+const statusLabels: Record<ProposalRead['status'], string> = {
   blocked: 'Blocată',
   proposed: 'De aprobat',
   approved: 'Aprobată',
@@ -134,7 +139,7 @@ const statusLabels: Record<ProposalView['status'], string> = {
   posted: 'Contabilizată',
   withdrawn: 'Retrasă',
 };
-const statusTones: Record<ProposalView['status'], Tone> = {
+const statusTones: Record<ProposalRead['status'], Tone> = {
   blocked: 'danger',
   proposed: 'accent',
   approved: 'info',
@@ -154,18 +159,8 @@ function AccountName({ code }: { code: string }) {
   return <>{data?.items?.find((account) => account.code === code)?.name ?? ''}</>;
 }
 
-type Named = { number: string | null; date: string };
 /** A name read for a reference the effect makes, or why it could not be read. */
 type Read<T> = { value: T } | { error: string };
-
-/** What the effect references beyond itself: every partner, position and document it names. */
-type References = {
-  parties: Map<string, Read<string>>;
-  /** The positions its lines and schedules name and it does not open. */
-  items: Map<string, Read<OpenItem>>;
-  /** The documents of the positions it opens. */
-  documents: Map<string, Read<Named>>;
-};
 
 const unique = (values: (string | null | undefined)[]) =>
   [...new Set(values.filter((value): value is string => !!value))].sort();
@@ -182,146 +177,50 @@ async function readEach<T>(ids: string[], read: (id: string) => Promise<T>, fail
 }
 
 /**
- * The partners, positions and documents an effect names, which tell two effects apart where
- * their accounts and amounts do not: the invoice a payment settles, the lender of a loan's
- * schedule. Every one is read; `ready` only once each has been, and none failed.
+ * The names of the partners the effect's lines name where the proposal does not: the partner of a
+ * line that names no position of that partner (a position's partner comes with the proposal, in
+ * `effect.positions`). Every one is read; `ready` only once each has been, at the workspace's
+ * current version, and none failed.
  */
-function useEffectReferences(effect: EffectView | null, enabled: boolean) {
+function useLinePartners(lines: readonly PresentedLine[], enabled: boolean) {
   const { invoke, version } = useWorkspace();
-  const opened = effect?.openItems ?? [];
-  const created = new Set(opened.map((item) => item.id));
-  const wanted = JSON.stringify({
-    items: unique(
-      [
-        ...(effect?.lines ?? []).map((line) => line.openItem),
-        ...(effect?.schedules ?? []).map((schedule) => schedule.openItem),
-      ].filter((id) => !created.has(id ?? '')),
-    ),
-    parties: unique([
-      ...(effect?.lines ?? []).map((line) => line.partyId),
-      ...opened.map((item) => item.partyId),
-    ]),
-    documents: unique(opened.map((item) => item.documentId)),
-  });
-  const [read, setRead] = useState<{ key: string; version: number; refs: References } | null>(null);
+  const wanted = JSON.stringify(
+    unique(lines.map((line) => (line.partner === null ? line.partyId : null))),
+  );
+  const [read, setRead] = useState<{
+    key: string;
+    version: number;
+    names: Map<string, Read<string>>;
+  } | null>(null);
   useEffect(() => {
-    if (!enabled) return;
+    const need = JSON.parse(wanted) as string[];
+    if (!enabled || !need.length) return;
     let active = true;
-    const need = JSON.parse(wanted) as { items: string[]; parties: string[]; documents: string[] };
-    (async (): Promise<References> => {
-      const items = new Map<string, Read<OpenItem>>();
-      if (need.items.length) {
-        const missing = { error: 'Nu s-a putut citi poziția.' };
-        try {
-          const list = await readPages<OpenItem>(invoke, 'openItems.list', { openOnly: false });
-          const byId = new Map(list.map((item) => [item.id, item]));
-          for (const id of need.items) {
-            const item = byId.get(id);
-            items.set(id, item ? { value: item } : missing);
-          }
-        } catch {
-          for (const id of need.items) items.set(id, missing);
-        }
-      }
-      // A position's own partner is named too: a schedule may have no line that names it.
-      const partyIds = unique([
-        ...need.parties,
-        ...[...items.values()].map((item) => ('value' in item ? item.value.partyId : null)),
-      ]);
-      const [parties, documents] = await Promise.all([
-        readEach(
-          partyIds,
-          async (id) => {
-            const party = await invoke<{ name?: string }>('parties.get', { partyId: id });
-            if (!party.name) throw new Error('unnamed');
-            return party.name;
-          },
-          'Nu s-a putut citi partenerul.',
-        ),
-        readEach(
-          need.documents,
-          async (id) => {
-            const document = await invoke<Named>('documents.get', { id });
-            return { number: document.number, date: document.date };
-          },
-          'Nu s-a putut citi documentul.',
-        ),
-      ]);
-      return { parties, items, documents };
-    })().then((refs) => {
-      if (active) setRead({ key: wanted, version, refs });
+    void readEach(
+      need,
+      async (id) => {
+        const party = await invoke<{ name?: string }>('parties.get', { partyId: id });
+        if (!party.name) throw new Error('unnamed');
+        return party.name;
+      },
+      'Nu s-a putut citi partenerul.',
+    ).then((names) => {
+      if (active) setRead({ key: wanted, version, names });
     });
     return () => {
       active = false;
     };
   }, [invoke, wanted, version, enabled]);
-  const current = read?.key === wanted && read.version === version ? read : null;
-  const refs = read?.key === wanted ? read.refs : null;
-  const failed =
-    !!refs &&
-    [...refs.parties.values(), ...refs.items.values(), ...refs.documents.values()].some(
-      (entry) => 'error' in entry,
-    );
-  return { refs, ready: !!current && !failed, failed };
-}
-
-/** The references a person typed for the positions an effect opens, by the id the engine derives
- * from each (`derivedId(proposal, 'openItem', ref)`), from the proposal's input when it is read. */
-function typedReferences(proposal: ProposalView) {
-  const typed = new Map<string, string>();
-  const visit = (value: unknown, key: string) => {
-    if (typeof value === 'string') {
-      if (key === 'ref' || key === 'newItem')
-        typed.set(derivedId(proposal.id, 'openItem', value), value);
-    } else if (Array.isArray(value)) for (const item of value) visit(item, '');
-    else if (value && typeof value === 'object')
-      for (const [name, item] of Object.entries(value)) visit(item, name);
-  };
-  visit(proposal.input ?? null, '');
-  return typed;
+  const none = wanted === '[]';
+  const names = !none && read?.key === wanted ? read.names : null;
+  const current = none || (read?.key === wanted && read.version === version);
+  const failed = !!names && [...names.values()].some((entry) => 'error' in entry);
+  return { names, ready: current && !failed, failed };
 }
 
 /** What a read says: the value, or why it could not be read; nothing while it is read. */
 const said = <T,>(read: Read<T> | undefined, show: (value: T) => string) =>
   !read ? '' : 'value' in read ? show(read.value) : read.error;
-
-const dueOn = (date: string | null | undefined) => (date ? `scadentă ${formatDate(date)}` : null);
-
-/**
- * A position as a person tells it apart. One the effect opens: the reference typed for it, its
- * document's number and date, its due date; its engine id stays under „Detalii tehnice”. One that
- * exists: its document's number and date, else its reference, and its due date.
- */
-function positionLabel(
-  id: string,
-  effect: EffectView,
-  refs: References | null,
-  typed: ReadonlyMap<string, string>,
-) {
-  const opened = effect.openItems?.find((item) => item.id === id);
-  if (opened) {
-    const reference = (opened as { ref?: string }).ref ?? typed.get(id);
-    const document = opened.documentId ? refs?.documents.get(opened.documentId) : undefined;
-    return [
-      reference ? `Poziție nouă ${reference}` : 'Poziție nouă',
-      document ? said(document, documentLabel) : null,
-      dueOn(opened.dueDate),
-    ]
-      .filter(Boolean)
-      .join(' · ');
-  }
-  return said(refs?.items.get(id), (item) =>
-    [positionName(item), dueOn(item.dueDate)].filter(Boolean).join(' · '),
-  );
-}
-
-/** The partner of a position: the one it was opened for, or the one an existing position has. */
-function positionPartner(id: string, effect: EffectView, refs: References | null) {
-  const opened = effect.openItems?.find((item) => item.id === id);
-  const read = opened ? undefined : refs?.items.get(id);
-  const partyId = opened?.partyId ?? (read && 'value' in read ? read.value.partyId : null);
-  return partyId ? said(refs?.parties.get(partyId), (name) => name) : '';
-}
 
 const technicalLabels: Record<string, string> = {
   lines: 'Linii',
@@ -354,6 +253,18 @@ const technicalLabels: Record<string, string> = {
   mayGoNegative: 'Poate scădea sub zero',
   kind: 'Tip',
   currency: 'Monedă',
+  positions: 'Poziții',
+  controlAccount: 'Cont',
+  party: 'Partener',
+  name: 'Denumire',
+  taxId: 'Cod fiscal',
+  document: 'Document',
+  origin: 'Înregistrarea care a deschis-o',
+  entryId: 'Înregistrare',
+  journal: 'Jurnal',
+  number: 'Număr',
+  date: 'Data',
+  reference: 'Referință',
 };
 /** How an entry of a list is named under its list: `Linia 2`, `Rândul 1`. */
 const technicalEntries: Record<string, string> = {
@@ -395,16 +306,18 @@ const factsText = (facts: Fact[]) => facts.map((fact) => `${fact.label} ${fact.v
  * A proposal's review: the retained evidence beside the exact effect, the warnings a person
  * confirms, and the decision on this exact version (approve, or post once approved) or its
  * withdrawal. The effect is shown whole: its named sections, then under „Detalii tehnice” every
- * field they do not show, with the hashes and rule keys. No decision is offered until the read of
- * the proposal is current (`available`) and every partner, position and document the effect names
- * has been read.
+ * field they do not show, with the hashes and rule keys. Positions and their partners are named as
+ * the proposal names them (`effect.positions`); only the partner of a line that names no position
+ * of that partner is read, with `parties.get`. No decision is offered until the read of the
+ * proposal is current (`available`), the proposal names every position the effect names, and
+ * every partner read has been.
  */
 export function ProposalCard({
   proposal,
   steps,
   available = true,
 }: {
-  proposal: ProposalView;
+  proposal: ProposalRead;
   steps?: WorkStepView[];
   /** Whether the proposal shown is the one last read: false while it is read again, or when the
    * read failed. */
@@ -434,16 +347,22 @@ export function ProposalCard({
     return done;
   };
   const open = proposal.status !== 'posted' && proposal.status !== 'withdrawn';
-  const named = useEffectReferences(effect, !!effect && !proposal.redacted);
-  const typed = useMemo(() => typedReferences(proposal), [proposal]);
   const presented = useMemo(() => (effect ? presentEffect(effect) : null), [effect]);
+  const partners = useLinePartners(presented?.lines ?? [], !!effect && !proposal.redacted);
   const technical = effect && presented ? unrendered(effect, presented.shown) : undefined;
   // A decision waits until the card shows everything that tells this effect from another, as
   // last read.
-  const decidable = available && (!effect || !!proposal.redacted || named.ready);
+  const decidable =
+    available && (!effect || !!proposal.redacted || (partners.ready && !presented?.unavailable));
+  // Whether the card offers a decision, which then says why it waits: for a partner whose read
+  // failed, until it is read again; for a position the proposal does not name for this reader,
+  // which no read brings, for good.
+  const decision =
+    (proposal.status === 'proposed' && permitted('proposals.approve')) ||
+    (proposal.status === 'approved' && permitted('ledger.post'));
   const positions = (presented?.lines ?? []).some((line) => line.openItem || line.settlement);
-  const partner = (partyId: string | null) =>
-    partyId ? said(named.refs?.parties.get(partyId), (name) => name) : '';
+  const partner = (line: PresentedLine) =>
+    line.partner ?? (line.partyId ? said(partners.names?.get(line.partyId), (name) => name) : '');
   return (
     <article
       className="acc-review acc-proposal"
@@ -526,13 +445,11 @@ export function ProposalCard({
                           <span className="acc-effect-currency">{line.currency}</span>
                         ) : null}
                       </Cell>
-                      <Cell>{partner(line.partyId)}</Cell>
+                      <Cell>{partner(line)}</Cell>
                       {positions ? (
                         <Cell>
-                          {line.openItem ? (
-                            <span className="acc-effect-position">
-                              {positionLabel(line.openItem, effect, named.refs, typed)}
-                            </span>
+                          {line.position ? (
+                            <span className="acc-effect-position">{line.position}</span>
                           ) : null}
                           {line.settlement ? (
                             <span className="acc-effect-position">{line.settlement}</span>
@@ -547,11 +464,7 @@ export function ProposalCard({
                 <dl className="acc-review-meta acc-review-positions" aria-label="Poziții noi">
                   {presented.created.map((item) => (
                     <div key={item.id}>
-                      <dt>
-                        {[positionLabel(item.id, effect, named.refs, typed), partner(item.partyId)]
-                          .filter(Boolean)
-                          .join(' · ')}
-                      </dt>
+                      <dt>{[item.label, item.partner].filter(Boolean).join(' · ')}</dt>
                       <dd>{factsText(item.facts)}</dd>
                     </div>
                   ))}
@@ -568,22 +481,13 @@ export function ProposalCard({
                 </dl>
               ) : null}
               {presented.schedules.map((schedule, index) => {
-                const currency =
-                  effect.openItems?.find((item) => item.id === schedule.openItem)?.currency ??
-                  (() => {
-                    const read = named.refs?.items.get(schedule.openItem);
-                    return read && 'value' in read ? read.value.currency : 'RON';
-                  })();
+                // Without the position, its currency is unknown: the amounts are shown bare.
+                const amount = (value: string) =>
+                  schedule.currency ? formatMoney(value, schedule.currency) : formatAmount(value);
                 return (
                   <div key={index} className="acc-review-schedule">
                     <p className="acc-review-schedule-title">
-                      {[
-                        'Scadențe',
-                        positionLabel(schedule.openItem, effect, named.refs, typed),
-                        positionPartner(schedule.openItem, effect, named.refs),
-                      ]
-                        .filter(Boolean)
-                        .join(' · ')}
+                      {['Scadențe', schedule.label, schedule.partner].filter(Boolean).join(' · ')}
                     </p>
                     <p className="acc-review-schedule-facts">{factsText(schedule.facts)}</p>
                     <table className="acc-review-rows">
@@ -602,7 +506,7 @@ export function ProposalCard({
                           <tr key={rowIndex}>
                             <td>{row.key}</td>
                             <td>{row.due}</td>
-                            <td className="acc-numeric">{formatMoney(row.amount, currency)}</td>
+                            <td className="acc-numeric">{amount(row.amount)}</td>
                             <td>{row.counterAccount}</td>
                           </tr>
                         ))}
@@ -676,12 +580,17 @@ export function ProposalCard({
         </form>
       ) : (
         <div className="acc-actions">
-          {named.failed && effect && !proposal.redacted ? (
+          {decision && partners.failed ? (
             <p className="acc-hint acc-review-blocked">
               Decizia așteaptă detaliile care nu s-au putut citi.{' '}
               <Button size="small" variant="quiet" onPress={refresh}>
                 Reîncearcă
               </Button>
+            </p>
+          ) : null}
+          {decision && presented?.unavailable ? (
+            <p className="acc-hint acc-review-blocked">
+              Nu aveți acces la una dintre pozițiile acestei propuneri.
             </p>
           ) : null}
           {open && permitted('proposals.withdraw') ? (
@@ -831,7 +740,7 @@ function MovementEvidence({ id }: { id: string }) {
   );
 }
 
-function ProposalEvidence({ proposal }: { proposal: ProposalView }) {
+function ProposalEvidence({ proposal }: { proposal: ProposalRead }) {
   const input = proposal.input ?? {};
   const documents = [
     ...new Set(

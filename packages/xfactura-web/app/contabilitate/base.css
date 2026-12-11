@@ -868,10 +868,17 @@
   white-space: nowrap;
 }
 
+/* The effect of a proposal beside its evidence needs a wide screen: below 1440 px its table, with
+ * a partner and a position, would scroll inside two thirds of the card. */
+@media (max-width: 1439px) {
+  .acc-review-columns {
+    grid-template-columns: 1fr;
+  }
+}
+
 @media (max-width: 899px) {
   .acc-form-grid,
-  .acc-source-input,
-  .acc-review-columns {
+  .acc-source-input {
     grid-template-columns: 1fr;
   }
   .acc-work-details > div {

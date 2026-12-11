@@ -48,7 +48,9 @@ export type BookedPosition = z.infer<typeof bookedPositionView>;
 export const touchedPositionView = z.union([
   z.object({ id: z.string(), unavailable: z.literal(true) }),
   positionView.extend({ created: z.literal(true), ref: z.string().nullable() }),
-  bookedPositionView,
+  /** On a proposal's read, `ref`: the ref typed for the position in the general entry that
+   * opened it, when one did. */
+  bookedPositionView.extend({ ref: z.string().optional() }),
 ]);
 export const positionsView = z.record(z.string(), touchedPositionView);
 export type TouchedPosition = z.infer<typeof touchedPositionView>;

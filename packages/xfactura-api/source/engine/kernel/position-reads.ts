@@ -1,7 +1,16 @@
 import { and, asc, eq, inArray, notLike, sql, type SQL } from 'drizzle-orm';
+import { derivedId } from 'xfactura-core/hash';
 import { formatMoney } from 'xfactura-core/money';
 import type { Transaction } from '../db/database';
-import { documents, entries, lines, openItems, parties, proposalVersions } from '../db/schema';
+import {
+  documents,
+  entries,
+  lines,
+  openItems,
+  parties,
+  proposals,
+  proposalVersions,
+} from '../db/schema';
 import { maskedTaxId } from '../modules/company';
 import type { Actor } from './commands';
 import { entryStands } from './ledger';
@@ -105,22 +114,57 @@ async function readPositionRows(
 
 type PositionRows = Awaited<ReturnType<typeof readPositionRows>>;
 
-/** Balances are debit-signed, as in the open-item state, with currency amounts beside lei. */
+/** A booked position as a proposal's read names it: with the ref typed for it when it was
+ * opened, where `bookedPositionsById` is asked for it. */
+export type NamedBookedPosition = BookedPosition & { ref?: string };
+
+/** The `ref` of each entry of a general entry's `newItems`, from its version's input. */
+function newItemRefs(json: string | null): string[] {
+  const items: unknown = json === null ? [] : JSON.parse(json);
+  return Array.isArray(items)
+    ? items.flatMap((item) => (typeof item?.ref === 'string' ? [item.ref as string] : []))
+    : [];
+}
+
+/**
+ * Balances are debit-signed, as in the open-item state, with currency amounts beside lei. For the
+ * positions in `named`, `ref` is the ref typed for it in the `newItems` of the general entry that
+ * opened it, where the id the engine derived from it (`derivedId(proposal, 'openItem', ref)`) is
+ * the position's: how a person named a position opened without a document. It is read with the
+ * entry's reference, in the same statement. As in a position a proposal creates, CNPs are masked
+ * for a reader without personal data in clear. A reader without pay access reads no position on a
+ * pay account (`readPositionRows`), nor therefore its ref; the refs of the entry's other positions
+ * are given even when the entry pays salaries and its reference is not.
+ */
 async function showBookedPositions(
   tx: Transaction,
   actor: Actor,
   access: PositionAccess,
   rows: PositionRows,
-): Promise<BookedPosition[]> {
+  named: ReadonlySet<string> = new Set(),
+): Promise<NamedBookedPosition[]> {
+  const opened = new Map<string, Set<string>>();
+  for (const { item, origin } of rows)
+    if (origin && named.has(item.id))
+      opened.set(origin.entryId, (opened.get(origin.entryId) ?? new Set()).add(item.id));
+  // Only a general entry's input has `newItems`.
+  const general = sql`exists (select 1 from ${proposals} where ${proposals.companyId} = ${entries.companyId}
+    and ${proposals.id} = ${entries.proposalId} and ${proposals.treatmentId} = 'ledger.general')`;
   // Extract the reference once per origin, even when one entry opens many positions.
   const refs = new Map<string, string>();
+  const typed = new Map<string, string>();
   const originIds = new Set(rows.flatMap(({ origin }) => origin?.entryId ?? []));
   for (const ids of chunks([...originIds]))
-    for (const { id, reference } of await tx
+    for (const { id, proposalId, reference, newItems } of await tx
       .select({
         id: entries.id,
+        proposalId: entries.proposalId,
         reference: sql<unknown>`coalesce(json_extract(${proposalVersions.input}, '$.reference'),
           json_extract(${proposalVersions.effect}, '$.explanation.details.reference'))`,
+        newItems: opened.size
+          ? sql<string | null>`case when ${general}
+              then json_extract(${proposalVersions.input}, '$.newItems') end`
+          : sql<null>`null`,
       })
       .from(entries)
       .innerJoin(
@@ -131,26 +175,37 @@ async function showBookedPositions(
           eq(proposalVersions.version, entries.version),
         ),
       )
-      .where(and(eq(entries.companyId, actor.companyId), inArray(entries.id, ids))))
+      .where(and(eq(entries.companyId, actor.companyId), inArray(entries.id, ids)))) {
       if (typeof reference === 'string') refs.set(id, reference);
+      const wanted = opened.get(id);
+      if (wanted)
+        for (const ref of newItemRefs(newItems)) {
+          const item = derivedId(proposalId, 'openItem', ref);
+          if (wanted.has(item)) typed.set(item, access.personal ? ref : maskCnpText(ref));
+        }
+    }
   if (!access.pay)
     for (const id of (await salaryEntries(tx, actor.companyId, [...refs.keys()])).keys())
       refs.delete(id);
   if (!access.personal) for (const [id, reference] of refs) refs.set(id, maskCnpText(reference));
 
-  return rows.map(({ item, party, document, origin, bani, minor }) => ({
-    id: item.id,
-    kind: item.kind,
-    controlAccount: item.controlAccount,
-    currency: item.currency,
-    normalSide: item.normalSide,
-    dueDate: item.dueDate,
-    balance: formatMoney(bani, 'RON'),
-    balanceCurrency: formatMoney(minor, item.currency),
-    party: showParty(actor, party),
-    document,
-    origin: origin && { ...origin, reference: refs.get(origin.entryId) ?? null },
-  }));
+  return rows.map(({ item, party, document, origin, bani, minor }) => {
+    const position: NamedBookedPosition = {
+      id: item.id,
+      kind: item.kind,
+      controlAccount: item.controlAccount,
+      currency: item.currency,
+      normalSide: item.normalSide,
+      dueDate: item.dueDate,
+      balance: formatMoney(bani, 'RON'),
+      balanceCurrency: formatMoney(minor, item.currency),
+      party: showParty(actor, party),
+      document,
+      origin: origin && { ...origin, reference: refs.get(origin.entryId) ?? null },
+    };
+    const ref = typed.get(item.id);
+    return ref === undefined ? position : { ...position, ref };
+  });
 }
 
 export async function readBookedPositions(
@@ -169,16 +224,18 @@ export async function readBookedPositions(
   );
 }
 
+/** The positions by id; those in `named` with their ref (`showBookedPositions`). */
 export async function bookedPositionsById(
   tx: Transaction,
   actor: Actor,
   access: PositionAccess,
   ids: readonly string[],
+  named: ReadonlySet<string> = new Set(),
 ) {
   const rows: PositionRows = [];
   for (const part of chunks([...new Set(ids)]))
     rows.push(...(await readPositionRows(tx, actor, access, [inArray(openItems.id, part)])));
-  const positions = await showBookedPositions(tx, actor, access, rows);
+  const positions = await showBookedPositions(tx, actor, access, rows, named);
   return new Map(positions.map((position) => [position.id, position]));
 }
 

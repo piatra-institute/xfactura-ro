@@ -1947,6 +1947,9 @@ export class Proposals {
         named.flatMap(({ view, created, ids }) =>
           [...ids].filter((id) => view.entry || !created.has(id)),
         ),
+        // A position the effect only settles or schedules is named by the ref typed for it in
+        // the general entry that opened it, as one the effect creates is by its own.
+        new Set(named.flatMap(({ created, ids }) => [...ids].filter((id) => !created.has(id)))),
       ));
     const pending =
       access &&

@@ -1,7 +1,8 @@
 'use client';
 
 import { useState, type ComponentType } from 'react';
-import type { ActionView, ProposalView } from 'xfactura-api/contracts';
+import type { ActionView } from 'xfactura-api/contracts';
+import type { ProposalRead } from './effect-view';
 import { SectionLink, sectionLabels, useAccountingNavigation } from './navigation';
 import { ProposalCard } from './review';
 import { Button, TextField } from './ui';
@@ -28,7 +29,7 @@ function GenericDetail({ item }: DetailProps) {
   );
 }
 function ProposalDetail({ item }: DetailProps) {
-  const { data, error } = useLoad<ProposalView>('proposals.get', {
+  const { data, error } = useLoad<ProposalRead>('proposals.get', {
     id: item.subject.id,
     recheck: true,
   });
