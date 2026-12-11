@@ -167,6 +167,11 @@ export interface RegisterProblem {
   problem: 'UNKNOWN_KEY' | 'SCOPE' | 'INTERVAL' | 'HORIZON' | 'VALUE' | 'OVERLAP';
 }
 
+/** Optional diagnostics for attempted reads, including resolutions that return a gap. */
+export interface RegisterOptions {
+  onRead?: (key: string) => void;
+}
+
 /** A set of parameter definitions and versions, checked for consistency when built. */
 export class ParameterRegister {
   private readonly definitions = new Map<string, ParameterDefinition>();
@@ -174,6 +179,7 @@ export class ParameterRegister {
   constructor(
     definitions: readonly ParameterDefinition[],
     readonly versions: readonly ParameterVersion[],
+    private readonly options: RegisterOptions = {},
   ) {
     for (const definition of definitions) this.definitions.set(definition.key, definition);
     const problems = this.check();
@@ -230,10 +236,11 @@ export class ParameterRegister {
 
   /** The same definitions over other versions: what a register would resolve after a change. */
   withVersions(versions: readonly ParameterVersion[]) {
-    return new ParameterRegister([...this.definitions.values()], versions);
+    return new ParameterRegister([...this.definitions.values()], versions, this.options);
   }
 
   resolve<T>(key: string, query: ResolveQuery, attestations: readonly Attestation[] = []) {
+    this.options.onRead?.(key);
     return resolveParameter<T>(this.definition<T>(key), this.versions, query, attestations);
   }
 

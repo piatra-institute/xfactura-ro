@@ -169,3 +169,228 @@ test('the default date advances to the next January, including on New Year’s D
   expect(nextJanuary(date('2026-12-31'))).toBe(date('2027-01-01'));
   expect(nextJanuary(date('2027-01-01'))).toBe(date('2028-01-01'));
 });
+
+test('--keys filters to listed keys (JSON or plain text), --require-covered checks coverage, and unknown keys error', () => {
+  const coveredList = join(scratch, 'covered-keys.txt');
+  writeFileSync(coveredList, '# Covered in 2027\nro.vat.cash.ceiling\n');
+  const ok = run('--date', '2027-01-01', '--keys', coveredList, '--require-covered');
+  expect(ok.exitCode).toBe(0);
+  expect(ok.stdout.toString()).toContain('ro.vat.cash.ceiling\t');
+  expect(ok.stdout.toString()).not.toContain('ro.vat.rate\t');
+
+  const mixedJson = join(scratch, 'mixed-keys.json');
+  writeFileSync(
+    mixedJson,
+    JSON.stringify({
+      keys: [{ key: 'ro.vat.cash.ceiling' }, { key: 'ro.vat.rate' }],
+    }),
+  );
+  const gap = run('--date', '2027-01-01', '--keys', mixedJson, '--require-covered');
+  expect(gap.exitCode).toBe(1);
+  expect(gap.stderr.toString()).toContain('ro.vat.rate');
+  expect(gap.stderr.toString()).toContain('Uncovered keys at 2027-01-01 (preview): ro.vat.rate');
+  expect(gap.stderr.toString()).not.toContain('ro.vat.cash.ceiling (');
+
+  const unknownList = join(scratch, 'unknown-keys.txt');
+  writeFileSync(unknownList, 'ro.vat.rate\nro.does.not.exist\n');
+  const unknown = run('--date', '2027-01-01', '--keys', unknownList, '--require-covered');
+  expect(unknown.exitCode).toBe(2);
+  expect(unknown.stderr.toString()).toContain('ro.does.not.exist');
+});
+
+// A company in shadow use resolves in shadow mode and needs `interpreted` versions; in live use,
+// posting mode needs `signed`. A version renewed as `extracted` covers preview use only.
+test('--mode checks the review status the use needs: an extracted version covers preview only', () => {
+  const list = join(scratch, 'extracted-keys.txt');
+  writeFileSync(list, 'ro.vat.cash.ceiling\n');
+  const preview = run('--date', '2027-01-01', '--keys', list, '--require-covered');
+  expect(preview.exitCode).toBe(0);
+  expect(preview.stdout.toString()).toContain('State at 2027-01-01 (preview)');
+  for (const mode of ['shadow', 'posting']) {
+    const result = run('--date', '2027-01-01', '--mode', mode, '--keys', list, '--require-covered');
+    expect(result.exitCode, mode).toBe(1);
+    expect(result.stdout.toString()).toContain(`State at 2027-01-01 (${mode})`);
+    expect(result.stderr.toString()).toContain(
+      `Uncovered keys at 2027-01-01 (${mode}): ro.vat.cash.ceiling (INSUFFICIENT_REVIEW)`,
+    );
+  }
+  const at = (mode: 'preview' | 'shadow' | 'posting') =>
+    rolloverRows(date('2027-01-01'), roRegister(), ruleFamilies, ['ro.vat.cash.ceiling'], mode);
+  expect(at('preview').map((row) => [row.state, row.versions[0]?.status])).toEqual([
+    ['COVERED', 'extracted'],
+  ]);
+  expect(at('shadow').map((row) => row.state)).toEqual(['INSUFFICIENT_REVIEW']);
+  expect(at('posting').map((row) => row.state)).toEqual(['INSUFFICIENT_REVIEW']);
+  expect(run('--date', '2027-01-01', '--mode', 'filing', '--keys', list).exitCode).toBe(2);
+  const doc = join(scratch, 'mode-doc.md');
+  writeFileSync(doc, '<!-- rollover:start -->\n<!-- rollover:end -->\n');
+  expect(run('--date', '2027-01-01', '--mode', 'shadow', '--check', doc).exitCode).toBe(2);
+  // Without --keys the mode applies to the whole register as well.
+  const register = run('--date', '2027-01-01', '--mode', 'shadow', '--require-covered');
+  expect(register.exitCode).toBe(1);
+  expect(register.stderr.toString()).toMatch(
+    /Uncovered keys at 2027-01-01 \(shadow\): [^\n]*ro\.vat\.cash\.ceiling \(INSUFFICIENT_REVIEW\)/,
+  );
+});
+
+// The reviewer's input: a report of proposals made in shadow mode, whose exact keys are covered
+// in preview only. Without --mode the check is in shadow, as the engine resolves them.
+test('a keys-used report sets the mode to its strictest proposals, and a lower --mode exits 1', () => {
+  const report = join(scratch, 'shadow-report.json');
+  const write = (modes: unknown, assurance?: Record<string, number>) =>
+    writeFileSync(
+      report,
+      JSON.stringify({
+        from: null,
+        to: null,
+        tiers: { exact: 2, table: 0, always: 0 },
+        ...(modes === undefined ? {} : { modes }),
+        ...(assurance === undefined ? {} : { assurance }),
+        keys: [
+          { key: 'ro.cas.rate', tier: 'exact' },
+          { key: 'ro.micro.rate', tier: 'exact' },
+        ],
+        gaps: [],
+      }),
+    );
+  const check = (...mode: string[]) =>
+    run('--date', '2026-06-01', '--keys', report, '--tier', 'exact', '--require-covered', ...mode);
+  const checkedIn = (...mode: string[]) =>
+    /State at 2026-06-01 \((\w+)\)/.exec(check(...mode).stdout.toString())?.[1];
+
+  write({ shadow: 4 });
+  const defaulted = check();
+  expect(defaulted.exitCode).toBe(1);
+  expect(defaulted.stdout.toString()).toContain('State at 2026-06-01 (shadow)');
+  expect(defaulted.stderr.toString()).toContain('Uncovered keys at 2026-06-01 (shadow): ro.');
+  expect(defaulted.stderr.toString()).toContain('(INSUFFICIENT_REVIEW)');
+  const lower = check('--mode', 'preview');
+  expect(lower.exitCode).toBe(1);
+  expect(lower.stdout.toString()).toBe('');
+  expect(lower.stderr.toString()).toContain(
+    "The key list's proposals or company assurance need shadow mode, which --mode preview does not check: use --mode shadow.",
+  );
+  expect(check('--mode', 'shadow').stderr.toString()).toContain(
+    'Uncovered keys at 2026-06-01 (shadow)',
+  );
+  expect(checkedIn('--mode', 'posting')).toBe('posting');
+
+  // The strictest mode wins; filing needs what posting needs; a version without a mode says nothing.
+  write({ '(none)': 3, preview: 2, shadow: 1, posting: 1 });
+  expect(checkedIn()).toBe('posting');
+  expect(check('--mode', 'shadow').stderr.toString()).toContain('need posting mode');
+  write({ filing: 1 });
+  expect(check('--mode', 'shadow').stderr.toString()).toContain('need posting mode');
+  write({ '(none)': 3, preview: 2 });
+  const preview = check();
+  expect(preview.exitCode).toBe(0);
+  expect(preview.stdout.toString()).toContain('State at 2026-06-01 (preview)');
+  write({ audit: 1 });
+  const unknown = check();
+  expect(unknown.exitCode).toBe(2);
+  expect(unknown.stderr.toString()).toContain('Unknown mode in key list: audit');
+
+  // The company's assurance as the engine reads it: the stricter of it and the proposals wins.
+  write({}, { shadow: 1 });
+  expect(checkedIn()).toBe('shadow');
+  write({ preview: 3 }, { posting: 1 });
+  expect(checkedIn()).toBe('posting');
+  expect(check('--mode', 'shadow').stderr.toString()).toContain('need posting mode');
+  write({ shadow: 2 }, { preview: 1 });
+  expect(checkedIn()).toBe('shadow');
+  write(undefined, { preview: 1, shadow: 1 });
+  expect(checkedIn()).toBe('shadow');
+  write({}, { preview: 1 });
+  expect(check().exitCode).toBe(0);
+  expect(checkedIn()).toBe('preview');
+
+  // A report that records neither, or counts that are not a record of modes, needs --mode.
+  for (const [name, modes, assurance] of [
+    ['a report from before modes', undefined, undefined],
+    ['no proposal and no assurance', {}, undefined],
+    ['proposals without a mode only', { '(none)': 5 }, undefined],
+    ['modes null', null, undefined],
+    ['modes a string', 'shadow', undefined],
+    ['modes an array', ['shadow'], undefined],
+    ['a count that is not a number', { shadow: '4' }, undefined],
+    ['assurance malformed', { shadow: 4 }, ['posting']],
+    ['empty assurance', {}, {}],
+  ] as const) {
+    write(modes, assurance as Record<string, number> | undefined);
+    const missing = check();
+    expect(missing.exitCode, name).toBe(2);
+    expect(missing.stdout.toString(), name).toBe('');
+    expect(missing.stderr.toString(), name).toContain(
+      'The key list records no use mode (no proposal mode and no company assurance; a report from before them?): give --mode preview, shadow, posting.',
+    );
+    expect(checkedIn('--mode', 'shadow'), name).toBe('shadow');
+  }
+});
+
+test('--tier takes a keys-used report up to a tier: the exact keys first, then the table', () => {
+  const report = join(scratch, 'tiered-keys.json');
+  writeFileSync(
+    report,
+    JSON.stringify({
+      tiers: { exact: 1, table: 1, always: 1 },
+      assurance: { preview: 1 },
+      keys: [
+        { key: 'ro.vat.cash.ceiling', tier: 'exact' },
+        { key: 'ro.vat.rate', tier: 'table' },
+        { key: 'ro.cash.limits', tier: 'always' },
+      ],
+    }),
+  );
+  const listed = (tier: string) => {
+    const result = run('--date', '2027-01-01', '--keys', report, '--tier', tier);
+    expect(result.exitCode).toBe(0);
+    return ['ro.vat.cash.ceiling', 'ro.vat.rate', 'ro.cash.limits'].filter((key) =>
+      result.stdout.toString().includes(`${key}\t`),
+    );
+  };
+  expect(listed('exact')).toEqual(['ro.vat.cash.ceiling']);
+  expect(listed('table')).toEqual(['ro.vat.cash.ceiling', 'ro.vat.rate']);
+  expect(listed('always')).toEqual(['ro.vat.cash.ceiling', 'ro.vat.rate', 'ro.cash.limits']);
+  const exact = run(
+    '--date',
+    '2027-01-01',
+    '--keys',
+    report,
+    '--tier',
+    'exact',
+    '--require-covered',
+  );
+  expect(exact.exitCode).toBe(0);
+
+  const noExact = join(scratch, 'no-exact-keys.json');
+  writeFileSync(noExact, JSON.stringify({ keys: [{ key: 'ro.vat.rate', tier: 'table' }] }));
+  const empty = run(
+    '--date',
+    '2027-01-01',
+    '--keys',
+    noExact,
+    '--tier',
+    'exact',
+    '--require-covered',
+  );
+  expect(empty.exitCode).toBe(1);
+  expect(empty.stderr.toString()).toContain(`Empty key list: ${noExact} (tier exact)`);
+
+  const plain = join(scratch, 'plain-for-tier.txt');
+  writeFileSync(plain, 'ro.vat.rate\n');
+  expect(run('--date', '2027-01-01', '--keys', plain, '--tier', 'exact').exitCode).toBe(2);
+  expect(run('--date', '2027-01-01', '--keys', report, '--tier', 'recorded').exitCode).toBe(2);
+  expect(run('--date', '2027-01-01', '--tier', 'exact').exitCode).toBe(2);
+});
+
+test('--require-covered refuses all empty key-list formats and names the file', () => {
+  for (const [index, content] of ['', '# no keys\n', '[]', '{"keys":[]}'].entries()) {
+    const file = join(scratch, `empty-${index}.txt`);
+    writeFileSync(file, content);
+    const result = run('--date', '2027-01-01', '--keys', file, '--require-covered');
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr.toString()).toContain(file);
+    expect(result.stderr.toString()).toContain('Empty key list');
+    expect(run('--date', '2027-01-01', '--keys', file).exitCode).toBe(0);
+  }
+});

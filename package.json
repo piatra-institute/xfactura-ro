@@ -39,6 +39,9 @@
     "validators:fetch": "bun scripts/validators/fetch.ts",
     "validate:official": "bun scripts/validators/validate.ts",
     "sources:fetch": "bun scripts/sources/fetch.ts",
+    "sources:diff": "bun scripts/sources/diff.ts",
+    "rules:keys": "bun scripts/rules/keys-used.ts",
+    "rules:at-date": "bun scripts/rules/at-date.ts",
     "docs:rollover": "bun scripts/rules/rollover.ts --date 2027-01-01 --markdown --write docs/ROLLOVER.md"
   },
   "devDependencies": {
