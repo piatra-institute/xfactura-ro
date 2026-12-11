@@ -34,7 +34,7 @@ test('an opt-in instance observer sees successful and failed reads without chang
   expect(traced.used).toEqual(plain.used);
   for (const context of [plain, traced])
     expect(() =>
-      context.param('ro.vat.rate', 'vat_chargeability_date', parseLocalDate('2027-01-05'), {
+      context.param('ro.vat.rate', 'vat_chargeability_date', parseLocalDate('2027-07-05'), {
         category: 'S',
       }),
     ).toThrow(RuleGapError);

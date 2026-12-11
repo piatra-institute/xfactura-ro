@@ -142,7 +142,7 @@ export const retailVersions: ParameterVersion[] = [
     value: { unidentified: '0000000000000', field: 'BT-47', receiptInvoices: 'transmit' },
     from: date('2026-06-01'),
     to: null,
-    reviewedThrough: date('2026-12-31'),
+    reviewedThrough: date('2027-06-30'),
     knowledgeDate: date('2026-05-29'),
     status: 'extracted',
     clauses: [

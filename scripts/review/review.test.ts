@@ -53,10 +53,20 @@ snapshots(
       (excerpt) => !excerpt.shown && located.some((source) => source.clause === excerpt.clause),
     );
     expect(unavailable).toEqual([]);
-    // Pending clauses say why, without failing the packet.
-    expect(excerpts.find((excerpt) => excerpt.clause === 'L141/2025:rates')?.text).toBe(
+    // Pending clauses say why, without failing the packet. No seed spec cites one, so one item's
+    // source is made pending, its act without a snapshot.
+    const [first] = items;
+    const pending = {
+      ...first!,
+      sources: [{ ...first!.sources[0]!, status: 'pending' as const, snapshots: [] }],
+    };
+    expect(excerptsFor([pending], mediaType)[0]?.text).toBe(
       'excerpt unavailable: the clause is pending: its source has no registered snapshot',
     );
+    // A located clause shows its excerpt from the stored copy: Legea nr. 141/2025 sets both rates.
+    const rates = excerpts.find((excerpt) => excerpt.clause === 'L141/2025:rates')?.text;
+    expect(rates).toContain('iar nivelul acesteia este 21%.');
+    expect(rates).toContain('(2) Cota redusă de 11% se aplică');
     // Every spec's excerpts are extracted from the stored PDFs, which takes longer than Bun's
     // default five seconds.
   },

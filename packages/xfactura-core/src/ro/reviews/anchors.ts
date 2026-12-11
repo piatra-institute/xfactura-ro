@@ -44,6 +44,37 @@ export const clauseAnchors: Readonly<Record<string, readonly Anchor[]>> = {
       to: 'iar nivelul acesteia este 21%',
     },
   ],
+  'L227/2015:art.291(1)(a)': [
+    {
+      from: '(1) Cota standard se aplică asupra bazei de impozitare pentru operațiunile impozabile care nu sunt scutite de taxă sau care nu sunt supuse cotelor reduse',
+      to: 'iar nivelul acesteia este:',
+    },
+    {
+      from: 'a) 20% începând cu data de 1 ianuarie 2016 și până la data de 31 decembrie 2016;',
+      to: 'a) 20% începând cu data de 1 ianuarie 2016 și până la data de 31 decembrie 2016;',
+    },
+  ],
+  'L227/2015:art.291(1)(b)': [
+    {
+      from: '(1) Cota standard se aplică asupra bazei de impozitare pentru operațiunile impozabile care nu sunt scutite de taxă sau care nu sunt supuse cotelor reduse',
+      to: 'iar nivelul acesteia este:',
+    },
+    {
+      from: 'b) 19% începând cu data de 1 ianuarie 2017.',
+      to: 'b) 19% începând cu data de 1 ianuarie 2017.',
+    },
+  ],
+  // ANAF's copy writes ş and ţ with a cedilla.
+  'L141/2025:rates': [
+    {
+      from: '42. La articolul 291, alineatele (1) şi (2) se modifică',
+      to: '(2) Cota redusă de 11% se aplică asupra bazei de impozitare pentru următoarele prestări de servicii şi/sau livrări de bunuri:',
+    },
+    {
+      from: 'Art. VII - (1) Prevederile art. II - VI intră în vigoare la data de 1 august 2025',
+      to: 'şi se aplică după cum urmează:',
+    },
+  ],
   'ANAF/Cod-fiscal-consolidat:art.291(2)': [
     {
       from: '(2) Cota redusă de 11% se aplică asupra bazei de impozitare',

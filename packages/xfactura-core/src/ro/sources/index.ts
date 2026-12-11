@@ -58,15 +58,27 @@ export type Clause = {
 };
 
 export const legalSources: readonly LegalSource[] = [
+  // The Code as published, the portal's base form (DetaliiDocument/171282 serves its latest
+  // consolidation instead). The page embeds a per-request token, so each download hashes
+  // differently: the hash is the copy kept in .sources/L227_2015/. The page sets each unit in a
+  // block span where `htmlText` breaks no line, so `clauseExtent` runs alin. (1) to Capitolul IX:
+  // `sources:diff` against another portal form reports alin. (1) changed when only later units are.
   {
     id: 'L227/2015',
     kind: 'act',
-    title: 'Legea nr. 227/2015 privind Codul fiscal',
+    title: 'Legea nr. 227/2015 privind Codul fiscal (textul inițial)',
     issuer: 'Parlamentul României',
-    publication: null,
-    urls: ['https://legislatie.just.ro/Public/DetaliiDocument/171282'],
+    publication: 'Monitorul Oficial nr. 688 din 10 septembrie 2015',
+    urls: ['https://legislatie.just.ro/Public/DetaliiDocumentAfis/171282'],
     fetch: false,
-    snapshots: [],
+    snapshots: [
+      {
+        url: 'https://legislatie.just.ro/Public/DetaliiDocumentAfis/171282',
+        sha256: '5cca49004d341c2c6dfcbb661dc42bfaf29910a484bb36fdb6bc6bc59628764d',
+        retrievedOn: '2026-12-11',
+        mediaType: 'text/html',
+      },
+    ],
   },
   {
     id: 'L207/2015',
@@ -88,15 +100,24 @@ export const legalSources: readonly LegalSource[] = [
       },
     ],
   },
+  // ANAF's copy of the act as published, with ANAF's note on its entry into force; kept in
+  // .sources/L141_2025/.
   {
     id: 'L141/2025',
     kind: 'act',
     title: 'Legea nr. 141/2025 privind unele măsuri fiscal-bugetare',
     issuer: 'Parlamentul României',
-    publication: null,
-    urls: [],
+    publication: 'Monitorul Oficial nr. 699 din 25 iulie 2025',
+    urls: ['https://static.anaf.ro/static/10/Anaf/legislatie/L_141_2025.pdf'],
     fetch: false,
-    snapshots: [],
+    snapshots: [
+      {
+        url: 'https://static.anaf.ro/static/10/Anaf/legislatie/L_141_2025.pdf',
+        sha256: 'ee46f1e5164bdd0262de8707269cb83d263dadf40366f5b273e79699bbc434ef',
+        retrievedOn: '2026-12-11',
+        mediaType: 'application/pdf',
+      },
+    ],
   },
   {
     id: 'OMFP1802/2014',
@@ -1937,16 +1958,16 @@ export const clauses: readonly Clause[] = [
   {
     id: 'L227/2015:art.291(1)(a)',
     source: 'L227/2015',
-    locator: 'art. 291 alin. (1) lit. a)',
-    status: 'pending',
-    summary: 'Cota standard de TVA.',
+    locator: 'art. 291 alin. (1) lit. a) (textul inițial)',
+    status: 'located',
+    summary: 'Cota standard de TVA este 20% de la 1 ianuarie până la 31 decembrie 2016.',
   },
   {
-    id: 'L227/2015:art.291(2)',
+    id: 'L227/2015:art.291(1)(b)',
     source: 'L227/2015',
-    locator: 'art. 291 alin. (2)',
-    status: 'pending',
-    summary: 'Cota redusă de TVA și operațiunile cărora li se aplică.',
+    locator: 'art. 291 alin. (1) lit. b) (textul inițial)',
+    status: 'located',
+    summary: 'Cota standard de TVA este 19% începând cu 1 ianuarie 2017.',
   },
   {
     id: 'L227/2015:art.290',
@@ -2273,8 +2294,8 @@ export const clauses: readonly Clause[] = [
   {
     id: 'L141/2025:rates',
     source: 'L141/2025',
-    locator: 'dispozițiile care modifică art. 291 din Codul fiscal, cu efect de la 01.08.2025',
-    status: 'pending',
+    locator: 'art. II pct. 42 (art. 291 alin. (1) și (2) din Codul fiscal) și art. VII alin. (1)',
+    status: 'located',
     summary: 'Cota standard devine 21% și cota redusă 11% de la 1 august 2025.',
   },
   {

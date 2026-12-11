@@ -1259,7 +1259,8 @@ test('carry blocks invalid facts, documents, rates, duplicates and clearing acco
   await refuses({ counterAccount: '4428' }, 'VAT_CARRY_COUNTER_ACCOUNT');
   await refuses({ counterAccount: '401' }, 'VAT_CARRY_COUNTER_ACCOUNT');
   await refuses({ openingEntryId: randomUUID() }, 'VAT_CARRY_OPENING');
-  const old = await b.doc({ number: 'V-VECHI', direction: 'sale', date: '2023-12-15' });
+  // The register has no standard rate before the Code took effect (1 January 2016).
+  const old = await b.doc({ number: 'V-VECHI', direction: 'sale', date: '2015-12-15' });
   for (const [axis, value] of [
     ['vat.status', 'normal_vat'],
     ['vat.cash', 'yes'],
@@ -1274,9 +1275,12 @@ test('carry blocks invalid facts, documents, rates, duplicates and clearing acco
       }),
     ]);
     expect(issues[0]!.message).not.toContain(axis);
-    await b.fact(axis, value, '2023-01-01');
+    await b.fact(axis, value, '2015-01-01');
   }
   await refuses({ invoices: [{ ...row, documentId: old.id }] }, 'RULE_GAP');
+  // In 2023 the standard rate was 19%: a 21% invoice of then is refused on its rate.
+  const before2024 = await b.doc({ number: 'COTĂ-2023', direction: 'sale', date: '2023-12-15' });
+  await refuses({ invoices: [{ ...row, documentId: before2024.id }] }, 'VAT_RATE');
   const wrongOldRate = await b.doc({ number: 'COTĂ-2024', direction: 'sale', date: '2024-12-15' });
   await refuses({ invoices: [{ ...row, documentId: wrongOldRate.id }] }, 'VAT_RATE');
   const supplier = await b.doc({ number: 'F-INACTIV' });

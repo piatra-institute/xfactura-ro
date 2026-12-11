@@ -247,7 +247,8 @@ describe('recognition', () => {
 
   test('a date past the reviewed rules is a visible gap, not a default', async () => {
     const s = await company();
-    const document = await importInvoice(s, { number: 'F-2027', date: '2027-01-04' });
+    // The standard rate is reviewed through 30 June 2027.
+    const document = await importInvoice(s, { number: 'F-2027', date: '2027-07-01' });
     const proposal = await s.propose('invoices.recognize', {
       documentId: document.id,
       account: '628',

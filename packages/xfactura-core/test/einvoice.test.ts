@@ -645,8 +645,8 @@ describe('invoicer storno, corrected invoices and private buyers', () => {
       'Codul cumpărătorului nu este un CNP valid: verificați-l. Dacă cumpărătorul nu și-a comunicat CNP-ul, factura electronică din 10.03.2026 nu poate fi generată deocamdată.',
       undefined,
     ]);
-    // Nor after the horizon its review reaches (31 December 2026), until a review extends it.
-    const late = Date.parse('2027-01-02T09:00:00Z');
+    // Nor after the horizon its review reaches (30 June 2027), until a review extends it.
+    const late = Date.parse('2027-07-01T09:00:00Z');
     expect(personBuyer({ vatNumber: zeros, country: 'România' }, late)).toBe('rule_gap');
     expect(refusal(stored([line(1)], { issueDate: late }, { vatNumber: zeros }))?.[0]).toBe(
       'INVOICER_B2C_RULE',

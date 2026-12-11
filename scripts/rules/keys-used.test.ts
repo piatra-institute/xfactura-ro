@@ -259,7 +259,8 @@ test('blocked proposals retain their key and use the gap date before the engine 
   const evidence = await s.invoke<{ id: string }>(s.owner, 'evidence.record', {
     filename: 'synthetic-gap.xml',
     mediaType: 'application/xml',
-    base64: Buffer.from(invoiceXml({ company: '12345678', date: '2027-01-05' })).toString('base64'),
+    // Past the standard rate's review horizon (30 June 2027).
+    base64: Buffer.from(invoiceXml({ company: '12345678', date: '2027-07-05' })).toString('base64'),
   });
   const doc = await s.invoke<{ id: string }>(s.owner, 'invoices.import', {
     evidenceId: evidence.id,
@@ -269,15 +270,15 @@ test('blocked proposals retain their key and use the gap date before the engine 
   const dbPath = join(s.directory, 'books.db');
   const report = collectKeysUsed({
     dbPath,
-    from: parseLocalDate('2027-01-01'),
-    to: parseLocalDate('2027-01-31'),
+    from: parseLocalDate('2027-07-01'),
+    to: parseLocalDate('2027-07-31'),
   });
   expect(report.gaps.find((row) => row.key === 'ro.vat.rate')).toMatchObject({
     count: 1,
     proposals: 1,
     posted: 0,
     byTreatment: { 'invoices.recognize': 1 },
-    byPeriod: { '2027-01': 1 },
+    byPeriod: { '2027-07': 1 },
   });
   expect(report.keys.find((row) => row.key === 'ro.vat.rate')).toMatchObject({
     tier: 'exact',

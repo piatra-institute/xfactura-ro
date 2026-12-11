@@ -46,6 +46,32 @@ export const vatDefinitions: ParameterDefinition[] = [
 // Every version is `extracted`: its clauses (src/ro/sources) say where the value comes from, and
 // an expert contabil reviews it before it supports posting or filing.
 export const vatVersions: ParameterVersion[] = [
+  // Art. 291 alin. (1) as the Code was published (MO nr. 688 din 10 septembrie 2015): lit. a) 20%
+  // for 2016, lit. b) 19% from 2017, unamended until Legea nr. 141/2025 replaced the paragraph.
+  {
+    id: 'ro.vat.rate/S/2016-01-01',
+    key: 'ro.vat.rate',
+    scope: { category: 'S' },
+    value: '20',
+    from: date('2016-01-01'),
+    to: date('2016-12-31'),
+    reviewedThrough: null,
+    knowledgeDate: date('2015-09-10'),
+    status: 'extracted',
+    clauses: ['L227/2015:art.291(1)(a)'],
+  },
+  {
+    id: 'ro.vat.rate/S/2017-01-01',
+    key: 'ro.vat.rate',
+    scope: { category: 'S' },
+    value: '19',
+    from: date('2017-01-01'),
+    to: date('2023-12-31'),
+    reviewedThrough: null,
+    knowledgeDate: date('2015-09-10'),
+    status: 'extracted',
+    clauses: ['L227/2015:art.291(1)(b)'],
+  },
   {
     id: 'ro.vat.rate/S/2024-01-01',
     key: 'ro.vat.rate',
@@ -54,9 +80,9 @@ export const vatVersions: ParameterVersion[] = [
     from: date('2024-01-01'),
     to: date('2025-07-31'),
     reviewedThrough: null,
-    knowledgeDate: null,
+    knowledgeDate: date('2015-09-10'),
     status: 'extracted',
-    clauses: ['L227/2015:art.291(1)(a)', 'ANAF/Ploiesti-modificari-tva:cote'],
+    clauses: ['L227/2015:art.291(1)(b)', 'ANAF/Ploiesti-modificari-tva:cote'],
   },
   {
     id: 'ro.vat.rate/S/2025-08-01',
@@ -65,11 +91,10 @@ export const vatVersions: ParameterVersion[] = [
     value: '21',
     from: date('2025-08-01'),
     to: null,
-    reviewedThrough: date('2026-12-31'),
-    knowledgeDate: null,
+    reviewedThrough: date('2027-06-30'),
+    knowledgeDate: date('2025-07-25'),
     status: 'extracted',
     clauses: [
-      'L227/2015:art.291(1)(a)',
       'ANAF/Cod-fiscal-consolidat:art.291(1)',
       'L141/2025:rates',
       'ANAF/D300-12.0.0:rd.9',
@@ -99,7 +124,6 @@ export const vatVersions: ParameterVersion[] = [
     knowledgeDate: null,
     status: 'extracted',
     clauses: [
-      'L227/2015:art.291(2)',
       'ANAF/Cod-fiscal-consolidat:art.291(2)',
       'L141/2025:rates',
       'ANAF/D300-12.0.0:rd.10',

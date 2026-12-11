@@ -112,7 +112,7 @@ describe('rule review binding', () => {
     const record = recordOf(buildPacket(base, ['ro.vat.rate']), 'signed');
     expect(
       reviewProblems(signedStandard({ reviewedThrough: '2027-12-31' as LocalDate }), [record])[0],
-    ).toContain(`${STANDARD} reviewedThrough "2026-12-31" → "2027-12-31"`);
+    ).toContain(`${STANDARD} reviewedThrough "2027-06-30" → "2027-12-31"`);
     const fewer = signedStandard({ clauses: ['ANAF/Cod-fiscal-consolidat:art.291(1)'] });
     const clauses = reviewProblems(fewer, [record])[0]!;
     expect(clauses).toContain(`${STANDARD} clauses`);

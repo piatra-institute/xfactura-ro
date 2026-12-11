@@ -122,8 +122,9 @@ describe('issuing', () => {
       }),
     ).toEqual([]);
     expect(await problems({ currency: 'EUR' })).toEqual(['VAT_CURRENCY']);
-    // The VAT rates are reviewed only until the end of 2026.
-    expect(await problems({ issueDate: '2027-01-04' })).toEqual(['RULE_GAP']);
+    // The standard rate is reviewed only through 30 June 2027.
+    expect(await problems({ issueDate: '2027-01-04' })).toEqual([]);
+    expect(await problems({ issueDate: '2027-07-01' })).toEqual(['RULE_GAP']);
     expect(await problems({ typeCode: '381' })).toEqual(['CREDIT_REFERENCE']);
     expect((await preview()).xml).toContain('<cbc:ID>XF0001</cbc:ID>');
 
@@ -821,21 +822,21 @@ describe('invoicer export import', () => {
 
   test('after the register’s horizon a buyer who gave no code is refused on its own record', async () => {
     const { s } = await company();
-    // `ro.efactura.b2c` is reviewed through 31 December 2026: on 2 January 2027 the thirteen zeros
-    // cannot be told from a mistyped CNP.
-    const inJanuary = (id: string, number: string, buyer: Record<string, unknown>) =>
+    // `ro.efactura.b2c` is reviewed through 30 June 2027: on 1 July 2027 the thirteen zeros cannot
+    // be told from a mistyped CNP.
+    const inJuly = (id: string, number: string, buyer: Record<string, unknown>) =>
       record(id, number, 100, {
         buyer,
         metadata: {
           number,
           currency: 'RON',
-          issueDate: Date.parse('2027-01-02T09:00:00Z'),
-          dueDate: Date.parse('2027-02-02T09:00:00Z'),
+          issueDate: Date.parse('2027-07-01T09:00:00Z'),
+          dueDate: Date.parse('2027-08-01T09:00:00Z'),
         },
       }) as InvoicerInvoice;
     const evidenceId = await exportOf(s, [
-      inJanuary('company', '20270001', party('RO14399840')),
-      inJanuary('unidentified', '20270002', party('0000000000000', { name: 'Client fără cod' })),
+      inJuly('company', '20270001', party('RO14399840')),
+      inJuly('unidentified', '20270002', party('0000000000000', { name: 'Client fără cod' })),
     ]);
     expect(await imported(s, evidenceId)).toEqual({
       company: ['imported', undefined],
