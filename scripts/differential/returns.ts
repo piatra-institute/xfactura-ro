@@ -13,6 +13,7 @@ import {
   readCompanyFilingDocuments,
   readCompanyReturnPayloads,
 } from '../../packages/xfactura-replay/src/mapping/corpus';
+import { SagaDocumentsError } from '../../packages/xfactura-replay/src/read/saga-documents';
 import { AssumptionError } from '../../packages/xfactura-replay/src/run/assumptions';
 import { ReplayError } from '../../packages/xfactura-replay/src/run/driver';
 import { openReplayEngine } from '../../packages/xfactura-replay/src/run/engine';
@@ -27,6 +28,7 @@ import {
   engineSecret,
   privateDirectory,
   readAssumptionsFile,
+  sagaFolder,
   writePrivate,
 } from '../../packages/xfactura-replay/src/run/private-files';
 import { replayReturns } from '../../packages/xfactura-replay/src/run/returns';
@@ -37,6 +39,7 @@ type Arguments = {
   from?: string;
   to?: string;
   assumptions?: string;
+  saga?: string;
 };
 
 export function parseReturnsArguments(args: string[]): Arguments {
@@ -47,7 +50,7 @@ export function parseReturnsArguments(args: string[]): Arguments {
     if (arg.startsWith('--')) {
       const next = args[++i];
       if (
-        !['--forms', '--from', '--to', '--lab-assumptions'].includes(arg) ||
+        !['--forms', '--from', '--to', '--lab-assumptions', '--saga'].includes(arg) ||
         !next ||
         next.startsWith('--') ||
         flags.has(arg)
@@ -80,6 +83,7 @@ export function parseReturnsArguments(args: string[]): Arguments {
     ...(from ? { from } : {}),
     ...(to ? { to } : {}),
     ...(flags.has('--lab-assumptions') ? { assumptions: flags.get('--lab-assumptions')! } : {}),
+    ...(flags.has('--saga') ? { saga: flags.get('--saga')! } : {}),
   };
 }
 
@@ -91,6 +95,7 @@ export async function runReturnsCli(args: string[]): Promise<number> {
   const assumptions = options.assumptions
     ? await readAssumptionsFile(options.assumptions, privateRoot)
     : undefined;
+  const saga = options.saga ? await sagaFolder(options.saga, privateRoot) : undefined;
   const filings = await readCompanyFilingDocuments(mapping.company);
   const company = mapping.company.replace(/^RO/i, '');
   const returns = readFiledReturns(
@@ -124,6 +129,7 @@ export async function runReturnsCli(args: string[]): Promise<number> {
     returns,
     ...(options.forms ? { forms: options.forms } : {}),
     ...(assumptions ? { assumptions } : {}),
+    ...(saga ? { saga } : {}),
     ...(options.from ? { from: options.from } : {}),
     ...(options.to ? { to: options.to } : {}),
     validators: installed,
@@ -161,7 +167,8 @@ if (import.meta.main)
         error instanceof AssumptionError ||
         error instanceof MappingError ||
         error instanceof ComparisonError ||
-        error instanceof FiledReturnError;
+        error instanceof FiledReturnError ||
+        error instanceof SagaDocumentsError;
       const path = error instanceof AssumptionError && error.path ? ` (${error.path})` : '';
       process.stderr.write(
         `${known ? `${(error as { code: string }).code}${path}` : 'RETURNS_FAILED'}\n`,

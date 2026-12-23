@@ -2,7 +2,9 @@ import { afterAll, describe, expect, test } from 'bun:test';
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { writeD300 } from 'xfactura-core/ro/declarations/d300';
 import { ReturnFormats, returnLayouts } from 'xfactura-core/ro/declarations/formats';
+import { DukIntegrator } from '../../xfactura-api/source/engine/adapters/declaration-validator';
 import { defaultRegister } from '../../xfactura-api/source/engine/engine';
 import { loadCauses } from '../src/compare/causes';
 import { DifferenceStore } from '../src/compare/store';
@@ -18,12 +20,13 @@ import {
   type FiledReturn,
   type ReturnForm,
 } from '../src/run/filed-returns';
-import { countMessages, explainingRefusals, replayReturns } from '../src/run/returns';
+import { countMessages, explainingRefusals, replayReturns, validationOf } from '../src/run/returns';
 import { parseReturnsArguments } from '../../../scripts/differential/returns';
 import { companyCui, replayBooksMapping } from './fixtures/replay-books';
 import {
   d300Payload,
   d394Payload,
+  dukLines,
   filedD300,
   filedD394,
   payload,
@@ -340,16 +343,122 @@ describe('the return replay’s parts', () => {
     });
   });
 
-  test("ANAF's validator messages are counted by kind and rule, without their text", () => {
+  test("ANAF's validator messages are counted by verdict and by the rule each rule line names, without their text", () => {
+    expect(
+      countMessages([...dukLines.r26, ...dukLines.r47, ...dukLines.r84, ...dukLines.broken]),
+    ).toEqual({ errors: 2, warnings: 2, rules: { R26: 1, R47: 1, R84: 1 } });
+    // Only a rule line names a rule: the description, the values it quotes and a line that only
+    // mentions a rule do not.
     expect(
       countMessages([
-        'E: validari globale',
-        ' eroare regula: R16: totalPlata_A (7) = capital (8)',
-        'A: atentionare',
-        ' atentionare regula: R16.1: suma (3)',
+        'A: validari globale',
+        'TVA(24) R22_2 R84',
+        'vezi regula: R12: x',
+        'eroare R16',
       ]),
-    ).toEqual({ errors: 1, warnings: 1, rules: { R16: 1, 'R16.1': 1 } });
+    ).toEqual({ errors: 0, warnings: 1, rules: {} });
+    expect(countMessages(['eroare regula: R16.1: suma (3)'])).toEqual({
+      errors: 0,
+      warnings: 0,
+      rules: { 'R16.1': 1 },
+    });
   });
+
+  test('a return ANAF finds only warnings in passes, with its warnings counted; an error or anything but its blocks fails it', () => {
+    const { r84, r47, r26, attribute, unknownAttribute, broken } = dukLines;
+    expect(validationOf('validation_failed', r84)).toEqual({
+      validation: 'passed',
+      validationCounts: { errors: 0, warnings: 1, rules: { R84: 1 } },
+    });
+    expect(validationOf('validation_failed', [...r47, ...r84])).toEqual({
+      validation: 'passed',
+      validationCounts: { errors: 0, warnings: 2, rules: { R47: 1, R84: 1 } },
+    });
+    // The kit's errors are read, and fail the return: with a rule, with an attribute alone, after
+    // ANAF's hint about the form's version, and a file it could not read (F:).
+    expect(validationOf('validation_failed', [...r26, ...r84])).toEqual({
+      validation: 'failed',
+      validationCounts: { errors: 1, warnings: 1, rules: { R26: 1, R84: 1 } },
+    });
+    for (const error of [attribute, unknownAttribute])
+      expect(validationOf('validation_failed', [...r84, ...error])).toEqual({
+        validation: 'failed',
+        validationCounts: { errors: 1, warnings: 1, rules: { R84: 1 } },
+      });
+    expect(validationOf('validation_failed', [...broken, ...r84])).toEqual({
+      validation: 'failed',
+      validationCounts: { errors: 1, warnings: 1, rules: { R84: 1 } },
+    });
+    expect(validationOf('validated_official', [])).toEqual({ validation: 'passed' });
+    expect(validationOf('prepared', [])).toEqual({ validation: 'absent' });
+    // `ok` alone is read, but finds no warning to pass a failed return with.
+    expect(validationOf('validation_failed', ['ok'])).toEqual({
+      validation: 'failed',
+      validationCounts: { errors: 0, warnings: 0, rules: {} },
+    });
+    // Anything but the kit's blocks is not read, and fails the return.
+    const unread = (messages: string[]) => validationOf('validation_failed', messages);
+    expect(unread(['Validatorul ANAF nu a produs un rezultat.'])).toEqual({
+      validation: 'failed',
+      validationCounts: { errors: 0, warnings: 0, rules: {} },
+      validationFailure: 'VALIDATION_LINE_UNREAD',
+    });
+    expect(unread([...r84, 'java.lang.IllegalStateException'])).toEqual({
+      validation: 'failed',
+      validationCounts: { errors: 0, warnings: 1, rules: { R84: 1 } },
+      validationFailure: 'VALIDATION_LINE_UNREAD',
+    });
+    for (const messages of [
+      // No line at all.
+      [],
+      // A line before the first verdict.
+      ['java.lang.IllegalStateException', ...r84],
+      [r84[2]!, ...r84],
+      // A warning without its description, without its rule line, or with two descriptions.
+      [r84[0]!, r84[2]!],
+      r84.slice(0, 2),
+      [r84[0]!, r84[1]!, r84[1]!, r84[2]!],
+      // A warning whose first line is already a rule line, or whose rule line is an error's.
+      [r84[0]!, r47[2]!, r84[2]!],
+      [r84[0]!, r84[1]!, r26[2]!],
+      // An error without an `eroare` line last, or with more than two lines.
+      ['E: validari globale'],
+      r26.slice(0, 2),
+      [r26[0]!, r26[1]!, r26[1]!, r26[2]!],
+      ['F: validari globale', 'org.xml.sax.SAXParseException'],
+      // `ok` beside a block.
+      [...r84, 'ok'],
+      // The one-line shape the kit does not print.
+      ['A: atentionare regula: R84: TVA(24) nu se incadreaza in marja'],
+    ])
+      expect(unread(messages).validationFailure).toBe('VALIDATION_LINE_UNREAD');
+    // The engine keeps 8,000 characters of the messages: at that length, an error may be past them.
+    expect(validationOf('validation_failed', r84, 8000)).toEqual({
+      validation: 'failed',
+      validationCounts: { errors: 0, warnings: 1, rules: { R84: 1 } },
+      validationFailure: 'VALIDATION_DETAIL_TRUNCATED',
+    });
+    expect(validationOf('validation_failed', r84, 7999).validation).toBe('passed');
+  });
+
+  const anafKit = join(import.meta.dir, '../../..', '.validators/anaf/dist');
+  const official =
+    Bun.which('java') !== null && DukIntegrator.available(anafKit) ? test : test.skip;
+  official(
+    "ANAF's own validator prints a D300 whose row 24 is at 15% as one warning block, which passes",
+    async () => {
+      const result = await new DukIntegrator(anafKit).validate(
+        'D300',
+        new TextEncoder().encode(writeD300(filedD300(1, { R22_1: 1000, R22_2: 150 }))),
+      );
+      expect(result).toEqual({ ok: false, messages: dukLines.r84 });
+      expect(validationOf('validation_failed', result.messages)).toEqual({
+        validation: 'passed',
+        validationCounts: { errors: 0, warnings: 1, rules: { R84: 1 } },
+      });
+    },
+    120_000,
+  );
 
   test('the command takes an alias, forms, a month range and an assumptions file', () => {
     expect(

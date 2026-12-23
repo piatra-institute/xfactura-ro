@@ -362,9 +362,12 @@ describe('D406 transactions as migration.journal inputs', () => {
         direction: 'input',
         line: 2,
         base: '0.00',
-        amount: '0.00',
+        // The VAT paid at customs is the 4426 line's: chargeable and deducted, its base unknown.
+        amount: '80.90',
         booked: '80.90',
         deductible: '80.90',
+        exigibility: '2026-01-18',
+        taxPeriod: '2026-01',
         attributes: expect.objectContaining({ role: 'marker', sourceLine: '3', attachedLine: '2' }),
       }),
     ]);
@@ -376,6 +379,37 @@ describe('D406 transactions as migration.journal inputs', () => {
     );
     expect(unplaced.input.taxEntries).toEqual([]);
     expect(unplaced.notes).toEqual([]);
+  });
+
+  test("an import's VAT paid at customs marked on the 4426 line itself is that line's VAT; another marker stays without one", () => {
+    const customs = (code: string) =>
+      posted(
+        translate(
+          filed([
+            transaction('T11', '2026-01-20', [
+              line('628', 'debit', '1050.00'),
+              line('401', 'credit', '1050.00', { customer: '0', supplier }),
+              line('4426', 'debit', '220.50', { tax: [marker(code)] }),
+              line('462', 'credit', '220.50'),
+            ]),
+          ]),
+        ),
+      );
+    expect(customs('301204').input.taxEntries).toEqual([
+      expect.objectContaining({
+        code: 'IMP-21',
+        direction: 'input',
+        line: 2,
+        base: '0.00',
+        amount: '220.50',
+        deductible: '220.50',
+        taxPeriod: '2026-01',
+      }),
+    ]);
+    // A purchase's code on the same line marks an operation reported elsewhere: no VAT of its own.
+    expect(customs('301104').input.taxEntries).toEqual([
+      expect.objectContaining({ code: 'S-21', amount: '0.00', deductible: '220.50' }),
+    ]);
   });
 
   test('VAT on collection: a deferred purchase keeps its period; a 3801xx release books both sides', () => {

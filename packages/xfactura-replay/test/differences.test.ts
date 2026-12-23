@@ -382,3 +382,59 @@ test('replay classifications append only when the observed cause changes', async
   await log.reconcile('balances', [finding('20')]);
   expect((await log.read())[0]!.class).toBe('unclassified');
 });
+
+test('a difference observed again without the cause the replay classified it by has that classification withdrawn by an event', async () => {
+  const log = await store();
+  const caused: Difference = {
+    ...finding('10'),
+    context: { cause: { class: 'unsupported', reason: 'REFUSED:ROW_REBUILT' } },
+  };
+  await log.reconcile('balances', [caused]);
+  expect((await log.read())[0]!.class).toBe('unsupported');
+  const first = await readFile(log.path, 'utf8');
+  // The next run observes it with other values and no cause.
+  await log.reconcile('balances', [finding('20')]);
+  const appended = (await readFile(log.path, 'utf8'))
+    .slice(first.length)
+    .trim()
+    .split('\n')
+    .map((line) => JSON.parse(line) as { type: string; class?: string; by?: unknown });
+  expect(appended.map((event) => event.type)).toEqual(['observed', 'classified']);
+  expect(appended[1]).toMatchObject({
+    class: 'unclassified',
+    by: { type: 'replay', reason: 'CAUSE_WITHDRAWN' },
+  });
+  expect((await log.read())[0]!.class).toBe('unclassified');
+  // A reader taking each difference's latest classification finds it unclassified too.
+  const latest = new Map<string, string>();
+  for (const line of (await readFile(log.path, 'utf8')).trim().split('\n')) {
+    const event = JSON.parse(line) as { type: string; id?: string; class?: string };
+    if (event.type === 'classified') latest.set(event.id!, event.class!);
+  }
+  expect([...latest.values()]).toEqual(['unclassified']);
+  // Observed once more without a cause: nothing left to withdraw.
+  const withdrawn = await readFile(log.path, 'utf8');
+  await log.reconcile('balances', [finding('30')]);
+  expect(
+    (await readFile(log.path, 'utf8'))
+      .slice(withdrawn.length)
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line).type),
+  ).toEqual(['observed']);
+  // A person's classification is not the replay's to withdraw.
+  const person = await store();
+  await person.reconcile('balances', [finding('10')]);
+  const id = (await person.read())[0]!.id;
+  await person.classify(id, 'comparator', { id: 'lab', reason: 'Diferență de prezentare.' });
+  const before = await readFile(person.path, 'utf8');
+  await person.reconcile('balances', [finding('20')]);
+  expect(
+    (await readFile(person.path, 'utf8'))
+      .slice(before.length)
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line).type),
+  ).toEqual(['observed']);
+  expect((await person.read())[0]!.class).toBe('comparator');
+});

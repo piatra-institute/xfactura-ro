@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { lstat, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { AssumptionError, labAssumptionsSchema, type LabAssumptions } from './assumptions';
 import { ReplayError } from './driver';
@@ -62,6 +62,25 @@ export async function readAssumptionsFile(
   if (!parsed.success)
     throw new AssumptionError('ASSUMPTION_SCHEMA', parsed.error.issues[0]!.path.join('.'));
   return parsed.data;
+}
+
+/**
+ * A SAGA dump folder, which must lie under `.private`, as itself and after every link is
+ * followed: the replay reads the company's invoices from it.
+ */
+export async function sagaFolder(path: string, privateRoot: string): Promise<string> {
+  const target = resolve(path);
+  if (!inside(privateRoot, target)) throw new ReplayError('SAGA_FOLDER_OUTSIDE_PRIVATE');
+  try {
+    const info = await lstat(target);
+    const real = await realpath(target);
+    if (!info.isDirectory() || info.isSymbolicLink() || !inside(await realpath(privateRoot), real))
+      throw new ReplayError('SAGA_FOLDER_UNSAFE');
+    return real;
+  } catch (error) {
+    if (error instanceof ReplayError) throw error;
+    throw new ReplayError('SAGA_FOLDER_UNREADABLE');
+  }
 }
 
 /** The engine secret of a company's replays, kept beside them so that reruns seal alike. */

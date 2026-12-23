@@ -18,9 +18,10 @@ const reading = {
 
 /**
  * What an operator states for one lab run, in a file under `.private/`: proposed mapping entries
- * accepted as they stand, unresolved accounts mapped to a stated target, and named transaction
- * tax readings. The driver applies them in memory; it never writes the mapping file or sets
- * `confirmedByPerson`.
+ * accepted as they stand, unresolved accounts mapped to a stated target, named transaction tax
+ * readings, and profile facts for the dates no filed file covers (the VAT status, period and
+ * system at the tax points of invoices carried at the opening). The driver applies them in
+ * memory; it never writes the mapping file or sets `confirmedByPerson`.
  */
 export const labAssumptionsSchema = z.strictObject({
   schemaVersion: z.literal(1),
@@ -70,6 +71,21 @@ export const labAssumptionsSchema = z.strictObject({
       }),
     )
     .default([]),
+  /**
+   * Profile facts the engine records before the journal, each with its own evidence (a text file
+   * stating it, its reason and who stated it); the engine checks the axis and value.
+   */
+  profile: z
+    .array(
+      z.strictObject({
+        axis: z.string().min(1).max(100),
+        value: z.string().min(1).max(100),
+        effectiveFrom: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+        reason: z.string().trim().min(1).max(500),
+        statedBy: z.string().trim().min(1).max(100),
+      }),
+    )
+    .default([]),
 });
 export type LabAssumptions = z.infer<typeof labAssumptionsSchema>;
 
@@ -82,7 +98,8 @@ export type AppliedAssumption = {
     | 'accept-placeholder'
     | 'account-target'
     | 'tax-line-unexplained'
-    | 'tax-code-ambiguous';
+    | 'tax-code-ambiguous'
+    | 'profile';
   /** The source account it concerns (accounts, placeholders). */
   sourceAccountId?: string;
   /** The partner source it concerns (partners). */
@@ -109,6 +126,26 @@ export class AssumptionError extends Error {
   ) {
     super(`${code}: Presupunerea de laborator nu poate fi aplicată.`);
   }
+}
+
+/**
+ * Refuses a lab profile fact dated on or after the first day a filed file states its axis
+ * (`ASSUMPTION_OVERRIDES_FILED`, at `profile.<i>`): from then on the filed files state the
+ * profile, and the lab's facts are for the dates before them, such as the tax points of the
+ * invoices the opening carries.
+ */
+export function checkProfileAgainstFiled(
+  profile: LabAssumptions['profile'] | undefined,
+  statements: readonly { axis: string; from: string }[],
+) {
+  (profile ?? []).forEach((fact, i) => {
+    const first = statements
+      .filter((statement) => statement.axis === fact.axis)
+      .map((statement) => statement.from)
+      .sort()[0];
+    if (first !== undefined && fact.effectiveFrom >= first)
+      throw new AssumptionError('ASSUMPTION_OVERRIDES_FILED', `profile.${i}`);
+  });
 }
 
 /** Codes an accepted entry stands in for; every other problem still blocks. */
@@ -201,6 +238,13 @@ export function applyLabAssumptions(
         sourceAccountId: item.sourceId,
         mappingPath: `accounts.${index}`,
       });
+    });
+    // One fact per axis and date: the engine records it before the journal. A caller passing
+    // assumptions not parsed by the schema may leave the profile out.
+    (assumptions.profile ?? []).forEach((item, i) => {
+      const id = `profile.${i}`;
+      once(`profile.${item.axis}.${item.effectiveFrom}`, id);
+      applied.push({ id, kind: 'profile', mappingPath: id });
     });
   }
   const blockers: MappingProblem[] = [];

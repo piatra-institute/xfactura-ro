@@ -39,6 +39,8 @@ export const kinds = [
   'replay-settlement-unallocated',
   'replay-opening-refused',
   'replay-invoice-key-reused',
+  // The opening's 4428 kept as CARRIED: the unpaid invoices of the SAGA dump did not carry it.
+  'replay-opening-carried',
   // A field of a return the engine prepared against the filed one, by the return comparator's
   // class; a return the engine could not prepare; one ANAF's validator refused.
   'return-amount',
@@ -133,6 +135,30 @@ export const observationSchema = z
           .object({
             class: z.enum(classes).exclude(['unclassified']),
             reason: z.string().min(1).max(100),
+            /** Rows 5 and 7 split by the filing (FILED_ROWS_5_7_SPLIT): the smallest size of set
+             * of moves that gives every filed value, and how many sets of that size do. */
+            sets: z
+              .object({ size: z.number().int().positive(), fitting: z.number().int().positive() })
+              .strict()
+              .optional(),
+            /** A total or control sum following inputs of different classes, or row 30 needing
+             * both its formula and refused shares (UNCODED_PURCHASE_ROW_30): each part's cause. */
+            inputs: z
+              .array(
+                z
+                  .object({
+                    element: z.string().min(1),
+                    class: z.enum(classes).exclude(['unclassified']),
+                    reason: z.string().min(1).max(100),
+                  })
+                  .strict(),
+              )
+              .optional(),
+            /** The journal's refusals the cause took, by reason: refused transactions whose lines
+             * the row's rebuilt value counts (REFUSED:ROW_REBUILT, UNCODED_PURCHASE_ROW_30). */
+            refusals: z.record(z.string().min(1).max(100), z.number().int().positive()).optional(),
+            /** The row rebuilt and rounded in two parts, the releases of VAT on collection apart. */
+            rounding: z.literal('split').optional(),
           })
           .strict()
           .optional(),

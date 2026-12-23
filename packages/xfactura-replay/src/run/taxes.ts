@@ -1,6 +1,7 @@
 import type { D406FiledTax, D406FiledTransaction } from 'xfactura-core/ro/saft/read';
 import { d406CodeReadings, type D406CodeReading } from 'xfactura-core/ro/saft/tax-code-readings';
 import { d406CollectedWithAcquisition } from 'xfactura-core/ro/saft/tax-codes';
+import { isImportPaidCode } from 'xfactura-core/ro/trade';
 import type { LocalDate } from 'xfactura-core/time';
 import { add } from '../compare/decimal';
 import type { TaxSupplement } from '../compare/journals';
@@ -134,7 +135,9 @@ type Side = { block: Located; read: Read; direction: Direction; role: SideRole; 
  * - a marker on a VAT line no operation of the transaction claims books that line alone, with a
  *   zero base and amount (the operation it marks is reported elsewhere); an import's marker off
  *   the VAT accounts books the transaction's one uncoded VAT line of its direction, if exactly
- *   one exists; any other marker off the VAT accounts posts nothing;
+ *   one exists; any other marker off the VAT accounts posts nothing. The marker of an import
+ *   whose VAT was paid at customs (IMP-<rate>) booking a 4426 line alone takes that line's
+ *   amount as its VAT, its base zero: no operation reports that VAT elsewhere;
  * - on a VAT closing note (380200) the 4426 and 4427 lines carry a settlement of the
  *   transaction's month instead;
  * - deductible (30xxxx) and non-deductible (35xxxx) operations of one acquisition, which
@@ -420,7 +423,7 @@ export function translateTaxes(input: {
     if (filedAmount === null || filedBase === null)
       return { code: 'TAX_AMOUNT_FORMAT', message: 'Suma sau baza taxei nu are două zecimale.' };
     // A release's deferred side takes back from 4428 what its released side books.
-    const [base, amount] =
+    const [base, filedVat] =
       side.role === 'deferred'
         ? [negate(filedBase), negate(filedAmount)]
         : [filedBase, filedAmount];
@@ -429,8 +432,21 @@ export function translateTaxes(input: {
       const lineAmount = money(signed(lines[side.line]!, side.direction));
       if (lineAmount === null)
         return { code: 'TAX_AMOUNT_FORMAT', message: 'Suma liniei nu are două zecimale.' };
-      booked = perLine.get(side.line) === 1 ? lineAmount : amount;
+      booked = perLine.get(side.line) === 1 ? lineAmount : filedVat;
     }
+    // An import's VAT paid at customs (IMP-<rate>, art. 326 alin. (3)) that SAGA marks without
+    // an amount, on the customs agent's line or on the 4426 line itself, with no operation of
+    // the transaction reporting it: the 4426 line it books alone is that VAT, chargeable and
+    // deducted here. Its base the marker does not state, and none is made up.
+    const paidAtCustoms =
+      side.role === 'marker' &&
+      side.direction === 'input' &&
+      isImportPaidCode(read.reading.code) &&
+      deducts(side) &&
+      side.line !== undefined &&
+      perLine.get(side.line) === 1 &&
+      familyOf(lines[side.line]!.account) === '4426';
+    const amount = paidAtCustoms ? booked : filedVat;
     const pending =
       (side.line !== undefined && familyOf(lines[side.line]!.account) === '4428') ||
       (side.line === undefined && (read.cashVat || side.role === 'deferred'));

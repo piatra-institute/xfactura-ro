@@ -25,13 +25,17 @@ export const unreadSale = { base: '737.00', tax: '154.77', gross: '891.77' };
  * replaces the standard rate's code in the read model, as SAGA's closing code is added. */
 export const unreadCode = '319999';
 
+/** A further service bought in the Union in March, its base and VAT. */
+export type UnionService = { base: string; tax: string };
+
 /**
  * March of the synthetic company: a service bought from a supplier in another Member State under
  * reverse charge, which D300 declares and D394 does not list, and February's EU invoice paid. Its
  * opening is February's closing. With `unread`, a sale under a VAT code the replay cannot read,
- * which the journal replay refuses.
+ * which the journal replay refuses; with `services`, further services bought in the Union from the
+ * same supplier (T20, T21, …), unpaid.
  */
-export function marchModel(unread = false): D406 {
+export function marchModel(unread = false, services: readonly UnionService[] = []): D406 {
   const model = replayModel(
     3,
     {
@@ -88,6 +92,19 @@ export function marchModel(unread = false): D406 {
                   },
                 ]
               : []),
+            ...services.map((item, index) => ({
+              id: `T${20 + index}`,
+              date: '2026-03-12',
+              description: `Factura UE-${index + 1}, taxare inversă`,
+              lines: [
+                line(`${40 + index * 4}`, '628', 'debit', item.base, {
+                  tax: [vat('300704', item.base, item.tax)],
+                }),
+                line(`${41 + index * 4}`, '401.02', 'credit', item.base, { supplier: euSupplier }),
+                line(`${42 + index * 4}`, '4426', 'debit', item.tax, { tax: [marker('300704')] }),
+                line(`${43 + index * 4}`, '4427', 'credit', item.tax, { tax: [marker('300704')] }),
+              ],
+            })),
           ],
         },
       ],
@@ -121,10 +138,10 @@ export function marchModel(unread = false): D406 {
 
 /** The three synthetic months as the corpus reader gives them, the regime of each header given. */
 export function returnFilings(
-  options: { vatRegime?: string; unread?: boolean } = {},
+  options: { vatRegime?: string; unread?: boolean; services?: readonly UnionService[] } = {},
 ): CompanyFiling[] {
-  const { vatRegime = '100010', unread = false } = options;
-  const models = [...replayModels(), marchModel(unread)];
+  const { vatRegime = '100010', unread = false, services = [] } = options;
+  const models = [...replayModels(), marchModel(unread, services)];
   for (const model of models) model.company.vatRegime = vatRegime;
   const filings = replayFilings(models);
   for (const transaction of filings[2]!.filed.generalLedgerEntries.journals[0]!.transactions)
@@ -165,6 +182,45 @@ export function filedD300(month: number, rows: D300['rows'] = {}): D300 {
     rows,
   };
 }
+
+/**
+ * The lines ANAF's DUKIntegrator 1.4.17.3.3 printed, through the engine's adapter, for D300s
+ * written by `writeD300(filedD300(1, rows))` (synthetic values only), copied as the kit wrote
+ * them: one block per message, its verdict first.
+ */
+export const dukLines = {
+  /** Row 24 at 15% of its base, `{ R22_1: 1000, R22_2: 150 }`: one warning. */
+  r84: [
+    'A: validari globale',
+    'TVA(24) nu se incadreaza in 21% +- marja 1%',
+    'atentionare regula: R84: 20% din abs(R22_1 (1000)) (200) <= abs(R22_2 (150)) <= 22% din abs(R22_1) (220)',
+  ],
+  /** Row 9 at 15% of its base, `{ R9_1: 1000, R9_2: 150 }` beside row 24's: its warning. */
+  r47: [
+    'A: validari globale',
+    'TVA(9) nu se incadreaza in 21% +- marja 1%',
+    'atentionare regula: R47: 20% din abs(R9_1 (1000)) (200) <= abs(R9_2 (150)) <= 22% din abs(R9_1) (220)',
+  ],
+  /** `totalPlata_A` set to 1 in the D300 of `{ R22_1: 1000, R22_2: 150 }`: an error. */
+  r26: [
+    'E: validari globale',
+    'suma de control eronata',
+    'eroare regula: R26: totalPlata_A (1) = totalPlata_A calculat conform regulii (2300)',
+  ],
+  /** `caen` set to `ABCD`: an error without a rule. */
+  attribute: ['E: validari globale', "eroare atribut: caen: valoarea 'ABCD' nu se afla in lista"],
+  /** An attribute the schema does not know. */
+  unknownAttribute: [
+    'E: validari globale',
+    'va rugam sa verificati daca folositi versiunea corecta de PDF inteligent sau daca XML-ul creat contine namespace-ul conform schemei XSD (pentru perioada de raportare)',
+    "eroare atribut: necunoscut: atribut necunoscut ('necunoscut') in namespace='mfp:anaf:dgti:d300:declaratie:v12'",
+  ],
+  /** The file cut after 300 characters; the kit's temporary folder shortened. */
+  broken: [
+    'F: validari globale',
+    "eroare: Eroare fatala de parsare: 'org.xml.sax.SAXParseException; systemId: file:///tmp/xfactura-duk/D300.xml; lineNumber: 2; columnNumber: 262; XML document structures must start and end within the same entity.'",
+  ],
+};
 
 /** A D394 for a month of 2026 listing no operation. */
 export function filedD394(month: number): D394 {

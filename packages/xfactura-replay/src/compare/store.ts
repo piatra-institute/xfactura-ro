@@ -214,6 +214,9 @@ export class DifferenceStore {
         fail('STORE_SCOPE', 'Comparația necesită un nume.');
       const history = await this.events();
       const state = fold(history);
+      // The latest classification of each difference, whoever made it.
+      const latest = new Map<string, Extract<Event, { type: 'classified' }>>();
+      for (const event of history) if (event.type === 'classified') latest.set(event.id, event);
       const next: Event[] = [];
       const seen = new Set<string>();
       for (const item of differences) {
@@ -236,6 +239,21 @@ export class DifferenceStore {
           if (status === 'open' && isDeepStrictEqual(raw, current)) continue;
         }
         next.push({ type: 'observed', scope: comparisonScope, observation: current });
+        // Observed again without the cause the replay classified it by: the classification is
+        // withdrawn by an event of its own, so that a reader taking each difference's latest
+        // classification finds it unclassified, as the fold does.
+        const classified = latest.get(current.id);
+        if (
+          !current.context?.cause &&
+          classified?.by.type === 'replay' &&
+          classified.class !== 'unclassified'
+        )
+          next.push({
+            type: 'classified',
+            id: current.id,
+            class: 'unclassified',
+            by: { type: 'replay', reason: 'CAUSE_WITHDRAWN' },
+          });
       }
       for (const item of state.values())
         if (item.scope === comparisonScope && item.status === 'open' && !seen.has(item.id))

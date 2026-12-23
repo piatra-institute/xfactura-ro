@@ -6,6 +6,8 @@ import { ComparisonError } from '../../packages/xfactura-replay/src/compare/diff
 import { DifferenceStore } from '../../packages/xfactura-replay/src/compare/store';
 import { readCompanyFilingDocuments } from '../../packages/xfactura-replay/src/mapping/corpus';
 import { MappingError, readMappingFile } from '../../packages/xfactura-replay/src/mapping';
+import { defaultRegister } from '../../packages/xfactura-api/source/engine/engine';
+import { SagaDocumentsError } from '../../packages/xfactura-replay/src/read/saga-documents';
 import {
   AssumptionError,
   labAssumptionsSchema,
@@ -13,8 +15,15 @@ import {
 } from '../../packages/xfactura-replay/src/run/assumptions';
 import { ReplayError, replayCompany } from '../../packages/xfactura-replay/src/run/driver';
 import { openReplayEngine } from '../../packages/xfactura-replay/src/run/engine';
+import { sagaFolder } from '../../packages/xfactura-replay/src/run/private-files';
 
-type Arguments = { alias: string; from?: string; to?: string; assumptions?: string };
+type Arguments = {
+  alias: string;
+  from?: string;
+  to?: string;
+  assumptions?: string;
+  saga?: string;
+};
 
 export function parseJournalArguments(args: string[]): Arguments {
   const positional: string[] = [];
@@ -24,7 +33,7 @@ export function parseJournalArguments(args: string[]): Arguments {
     if (arg.startsWith('--')) {
       const next = args[++i];
       if (
-        !['--from', '--to', '--lab-assumptions'].includes(arg) ||
+        !['--from', '--to', '--lab-assumptions', '--saga'].includes(arg) ||
         !next ||
         next.startsWith('--') ||
         flags.has(arg)
@@ -51,6 +60,7 @@ export function parseJournalArguments(args: string[]): Arguments {
     ...(from ? { from } : {}),
     ...(to ? { to } : {}),
     ...(flags.has('--lab-assumptions') ? { assumptions: flags.get('--lab-assumptions')! } : {}),
+    ...(flags.has('--saga') ? { saga: flags.get('--saga')! } : {}),
   };
 }
 
@@ -120,6 +130,7 @@ export async function runJournalCli(args: string[]): Promise<number> {
   const assumptions = options.assumptions
     ? await readAssumptions(options.assumptions, privateRoot)
     : undefined;
+  const saga = options.saga ? await sagaFolder(options.saga, privateRoot) : undefined;
   const filings = await readCompanyFilingDocuments(mapping.company);
   const directory = await privateDirectory(privateRoot, ['replay', options.alias]);
   // Each run starts from an empty database.
@@ -138,10 +149,17 @@ export async function runJournalCli(args: string[]): Promise<number> {
     filings,
     mapping,
     ...(assumptions ? { assumptions } : {}),
+    ...(saga ? { saga } : {}),
     ...(options.from ? { from: options.from } : {}),
     ...(options.to ? { to: options.to } : {}),
+    // The documents and the opening carry of a SAGA dump read the VAT rates of the register.
     open: (clock) =>
-      openReplayEngine(engineDirectory, { secret, seed: `replay:${options.alias}`, clock }),
+      openReplayEngine(engineDirectory, {
+        secret,
+        seed: `replay:${options.alias}`,
+        clock,
+        ...(saga ? { register: defaultRegister() } : {}),
+      }),
     store: new DifferenceStore(privateRoot, options.alias, 'replay'),
     causes: await loadCauses(),
   });
@@ -169,7 +187,8 @@ if (import.meta.main)
         error instanceof ReplayError ||
         error instanceof AssumptionError ||
         error instanceof MappingError ||
-        error instanceof ComparisonError;
+        error instanceof ComparisonError ||
+        error instanceof SagaDocumentsError;
       const path = error instanceof AssumptionError && error.path ? ` (${error.path})` : '';
       process.stderr.write(
         `${known ? `${(error as { code: string }).code}${path}` : 'REPLAY_FAILED'}\n`,

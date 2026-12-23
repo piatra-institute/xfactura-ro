@@ -23,6 +23,19 @@ export function money(value: string | undefined): string | null {
   return negative ? `-${text}` : text;
 }
 
+/** An amount in bani as lei with two decimals. */
+export function fromBani(value: bigint): string {
+  const absolute = value < 0n ? -value : value;
+  const text = `${absolute / 100n}.${String(absolute % 100n).padStart(2, '0')}`;
+  return value < 0n ? `-${text}` : text;
+}
+
+/** An amount in lei with at most two decimals, in bani; null otherwise. */
+export function toBani(value: string | null | undefined): bigint | null {
+  const text = money(value ?? undefined);
+  return text === null ? null : BigInt(text.replace('.', ''));
+}
+
 /** The same amount with the opposite sign; zero stays unsigned. */
 export function negate(value: string): string {
   if (/^-?0+(\.0+)?$/.test(value)) return value.replace(/^-/, '');

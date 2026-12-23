@@ -1,4 +1,7 @@
 import { derivedId } from 'xfactura-core/hash';
+import { syntheticOf } from 'xfactura-core/ro/saft/accounts';
+import type { D406FiledTransaction } from 'xfactura-core/ro/saft/read';
+import { isImportPaidCode } from 'xfactura-core/ro/trade';
 import { addDays, parseLocalDate, type LocalDate } from 'xfactura-core/time';
 import type { Actor } from '../../../xfactura-api/source/engine/kernel/commands';
 import { wireError } from '../../../xfactura-api/source/engine/kernel/errors';
@@ -25,12 +28,43 @@ import {
 } from '../compare/journals';
 import { checkSourceChain } from '../compare/source-chain';
 import type { DifferenceStore } from '../compare/store';
-import { applyLabAssumptions, type AppliedAssumption, type LabAssumptions } from './assumptions';
+import { MappingError, type PartyCreation, type PartySource } from '../mapping/schema';
+import { normalizeFiscalCode } from '../mapping/partners';
+import { readSagaDump } from '../mapping/saga';
+import type { SagaDump } from '../mapping/sources';
+import { readSagaDocuments, type SagaInvoice } from '../read/saga-documents';
+import { divRound } from 'xfactura-core/money';
+import { d406CodeReadings } from 'xfactura-core/ro/saft/tax-code-readings';
+import { fromBani, money, toBani } from './amounts';
+import {
+  applyLabAssumptions,
+  checkProfileAgainstFiled,
+  type AppliedAssumption,
+  type LabAssumptions,
+} from './assumptions';
+import { factStatements } from './facts';
+import type { FiledReturn } from './filed-returns';
+import {
+  bookingDeduction,
+  carriedOpening,
+  carryCounterAccount,
+  DeferredLinks,
+  invoiceDocument,
+  nativeAttributes,
+  releaseDeduction,
+  SagaInvoiceIndex,
+  type DeferredCause,
+  type DeferredKind,
+  type InvoiceRecorder,
+  type LeftOpen,
+  type RecordedInvoice,
+} from './deferred';
 import type { ReplayEngine } from './engine';
 import { openingBalances, openingInputs, outsideDoubleEntry } from './opening';
-import { blockRole, type ReadingTable } from './taxes';
+import { blockRole, comparedTaxes, type ReadingTable } from './taxes';
 import {
   invoiceIndex,
+  itemKey,
   ItemIndex,
   linkedDocuments,
   postingKey,
@@ -137,11 +171,8 @@ export type RefusedTransaction = {
   taxes: { type: string; code: string }[];
 };
 
-/**
- * The replayed books, still open, for work that reads them after the journal: the return replay
- * prepares the company's returns from them. The engine closes when `after` returns.
- */
-export type ReplaySession = {
+/** The new books before their opening: the company, its parties and its filings as evidence. */
+export type ReplayBooks = {
   books: ReplayEngine;
   companyId: string;
   owner: Actor;
@@ -152,11 +183,159 @@ export type ReplaySession = {
   view: ReplayMapping;
   /** The engine party of each mapping party key. */
   partyIds: ReadonlyMap<string, string>;
+};
+
+/**
+ * The replayed books, still open, for work that reads them after the journal: the return replay
+ * prepares the company's returns from them. The engine closes when `after` returns.
+ */
+export type ReplaySession = ReplayBooks & {
   /** Which treatment took the opening (`migration.journal` carries VAT balances as `CARRIED`),
    * null when it was refused. */
   opening: { date: string; treatment: string | null; carriedVatAccounts: string[] };
   refused: readonly RefusedTransaction[];
+  /**
+   * The VAT markers without a base whose code a return reports, on posted transactions, by
+   * month, with the base the filing states with them, in lei: off the VAT accounts, the line's
+   * amount (an exempt purchase's 308302 on its expense line); for an import's VAT paid at customs
+   * (`IMP-<rate>`, such as 301204), the VAT it books divided by its rate, to the ban; null when
+   * neither gives it. The engine holds no base for them.
+   */
+  baselessMarkers: readonly { month: string; code: string; base: string | null }[];
+  /**
+   * Every filed transaction as the journal replay ended it: its month, its TransactionID, the
+   * engine entry it posted (none when refused) and whether it was posted, kept as a memo or
+   * refused.
+   */
+  replayed: readonly ReplayedTransaction[];
+  /** With a SAGA dump: the deferred VAT the replayed books hold without its invoice. */
+  deferred?: DeferredVat;
 };
+
+/** An import's base from the VAT paid at customs and its code's rate (`IMP-<rate>`), to the ban;
+ * null when the code states no rate. */
+const importBase = (code: string, amount: string): string | null => {
+  const rate = /^IMP-(\d+)$/.exec(code)?.[1];
+  const vat = toBani(amount);
+  if (!rate || Number(rate) === 0 || vat === null) return null;
+  return fromBani(divRound(vat * 100n, BigInt(rate), 'halfAwayFromZero'));
+};
+
+/** A legal parameter the rules register has no version of: its key, date axis and date. */
+type RuleGapNamed = { key: string; axis: string; date: string };
+/** The same in the summary, by month: the date is an invoice's own tax point. */
+type RuleGapMonth = { key: string; axis: string; month: string };
+
+/** A filed transaction as the journal replay ended it. */
+export type ReplayedTransaction = {
+  month: string;
+  id: string;
+  entryId: string | null;
+  outcome: 'posted' | 'memo' | 'refused';
+  /** The store's subject of the transaction, as its refusal names it (`RefusedTransaction`). */
+  subject: string;
+  transaction: D406FiledTransaction;
+  /**
+   * The synthetic account of each AccountID its lines use, by the account mapping (the D406's
+   * own standard account of an analytic), whatever the AccountID's spelling: an analytic of 4428
+   * written as 4428 followed by digits is 4428. An AccountID the mapping does not resolve has
+   * none.
+   */
+  accounts: Readonly<Record<string, string>>;
+};
+
+/** The deferred VAT of the replayed books that names no invoice, and why. */
+export type DeferredVat = {
+  /**
+   * Posted transactions whose deferred VAT names no invoice, by VAT period and effect:
+   * `deferred` for a deferred entry naming no invoice (D300_DEFERRED in every later return),
+   * `deducted` for a release left as filed, whose 4426 marker deducts VAT that is no VAT of the
+   * period (D300_DEDUCTED in its own return).
+   */
+  unattributed: {
+    month: string;
+    subject: string;
+    /** The journal entry the transaction posted. */
+    entryId: string | null;
+    cause: DeferredCause;
+    effect: 'deferred' | 'deducted';
+  }[];
+  /** The journal entries of the posted transactions whose deferred VAT the replay left under a
+   * cause: a booking without its invoice, or a release left as filed. */
+  unlinked: string[];
+  /** The opening's 4428 carried as `CARRIED`, why, the directions of the invoices it holds
+   * (purchases for rows B, sales for rows A) and the last day one of them stays unpaid (null: one
+   * is still unpaid in the dump), and each invoice's direction, tax point (its date, else its
+   * booking date), the day it is paid in full (null: still unpaid in the dump), the base and VAT
+   * it defers by SAGA's lines (those with VAT) and each settlement's date and TVAINC (private);
+   * null when the carry posted or nothing was deferred. */
+  carried: {
+    reason: string;
+    directions: ('purchase' | 'sale')[];
+    openUntil: string | null;
+    invoices: {
+      direction: 'purchase' | 'sale';
+      taxPoint: string | null;
+      paidOn: string | null;
+      base: string | null;
+      vat: string | null;
+      /** Whether SAGA's lines with VAT all state one rate (TVA_ART). */
+      oneRate: boolean;
+      releases: { date: string | null; vat: string | null }[];
+    }[];
+  } | null;
+  /**
+   * Invoices whose deferral the replay booked but whose release a note left under a cause: the
+   * engine keeps deferring what SAGA released. By direction, tax point, the release's month and
+   * its cause.
+   */
+  leftOpen: (LeftOpen & { cause: DeferredCause })[];
+  /**
+   * SAGA's invoices under VAT on collection, as the dump states them (private): direction, key,
+   * booking date, VAT, each settlement's date and the VAT it releases (TVAINC), a settlement by
+   * storno with the key of the storno invoice its note books (`storno`, null when it books
+   * none), and the document the replay recorded for the invoice's deferral (null when none). The
+   * filed side of rows A and B.
+   */
+  invoices: {
+    key: string;
+    direction: 'purchase' | 'sale';
+    bookingDate: string | null;
+    vat: string | null;
+    releases: { date: string | null; vat: string | null; storno?: string | null }[];
+    documentId: string | null;
+  }[];
+};
+
+/**
+ * An invoice the opening carries as a balance, as the return replay reads what it still defers:
+ * its direction and tax point (its date, else its booking date), the day it is paid in full, the
+ * base and VAT by SAGA's lines with VAT (as the carried origin reads them; null when a line does
+ * not state one), whether those lines all state one rate, and each settlement's date and TVAINC.
+ */
+export function carriedInvoice(
+  invoice: SagaInvoice,
+  paidOn: string | null,
+): NonNullable<DeferredVat['carried']>['invoices'][number] {
+  const lines = invoice.lines.filter((line) => toBani(line.vat) !== 0n);
+  const sum = (field: 'net' | 'vat') =>
+    lines.some((line) => toBani(line[field]) === null)
+      ? null
+      : fromBani(lines.reduce((total, line) => total + toBani(line[field])!, 0n));
+  const rates = new Set(lines.map((line) => toBani(line.rate)));
+  return {
+    direction: invoice.direction,
+    taxPoint: invoice.documentDate ?? invoice.bookingDate,
+    paidOn,
+    base: sum('net'),
+    vat: sum('vat'),
+    oneRate: rates.size === 1 && !rates.has(null),
+    releases: [...invoice.settlements, ...invoice.settlementsAfterAsOf].map((settlement) => ({
+      date: settlement.date,
+      vat: settlement.tvainc,
+    })),
+  };
+}
 
 export type ReplayInput = {
   alias: string;
@@ -170,9 +349,33 @@ export type ReplayInput = {
   store: DifferenceStore;
   causes?: readonly Cause[];
   readings?: ReadingTable;
+  /**
+   * The company's SAGA dump folder: its invoices, booking notes and settlements, read with
+   * `readSagaDocuments` as of the day before the opening, link the deferred VAT of the replayed
+   * notes to the invoices' documents and carry the opening's 4428 by invoice.
+   */
+  saga?: string;
+  /** Work on the new books before their opening, such as the profile facts a person states. */
+  before?: (books: ReplayBooks) => Promise<void>;
+  /** The filed returns, whose statements a lab profile fact may not override. */
+  returns?: readonly FiledReturn[];
   /** Work on the replayed books before the engine closes, once the journal is compared. */
   after?: (session: ReplaySession) => Promise<void>;
 };
+
+/** A SAGA dump as the replay reads it: its invoices and, when the dump has them, its partners. */
+type SagaInputs = { index: SagaInvoiceIndex; partners: SagaDump['partners'] | null };
+
+async function readSaga(folder: string, asOf: string): Promise<SagaInputs> {
+  const index = new SagaInvoiceIndex(await readSagaDocuments(folder, { asOf }));
+  let partners: SagaDump['partners'] | null = null;
+  try {
+    partners = (await readSagaDump(folder)).partners;
+  } catch (error) {
+    if (!(error instanceof MappingError)) throw error;
+  }
+  return { index, partners };
+}
 
 const count = (map: Record<string, number>, key: string, by = 1) => {
   map[key] = (map[key] ?? 0) + by;
@@ -235,6 +438,17 @@ export async function replayCompany(input: ReplayInput) {
     if (filing.filed.header.defaultCurrency !== 'RON') throw new ReplayError('CURRENCY_NOT_RON');
   const filed = periods.map((item) => item.filing.filed);
   const assumed = applyLabAssumptions(input.mapping, filed, input.assumptions);
+  // A lab profile fact covers only the dates before the filed files state its axis.
+  const replayedMonths = { from: first.start.slice(0, 7), to: periods.at(-1)!.end.slice(0, 7) };
+  checkProfileAgainstFiled(
+    input.assumptions?.profile,
+    factStatements(
+      periods,
+      (input.returns ?? []).filter(
+        (item) => item.months.from >= replayedMonths.from && item.months.to <= replayedMonths.to,
+      ),
+    ),
+  );
   const transactionReadings = prepareTransactionReadings(
     filed,
     new ReplayMapping(assumed.mapping),
@@ -283,6 +497,10 @@ export async function replayCompany(input: ReplayInput) {
 
   const view = new ReplayMapping(assumed.mapping, assumed.applied);
   const last = periods.at(-1)!;
+  // The invoices as SAGA held them the day before the opening, and every settlement since.
+  const saga = input.saga
+    ? await readSaga(input.saga, addDays(parseLocalDate(first.start), -1))
+    : null;
   const books = await input.open(Date.parse(`${addDays(parseLocalDate(last.end), 1)}T12:00:00Z`));
   try {
     return await run(input, periods, collapsed, view, books, {
@@ -290,6 +508,7 @@ export async function replayCompany(input: ReplayInput) {
       transactionReadings: transactionReadings.readings,
       mapping: { blockers: {}, waived: byCode(assumed.waived) },
       labAssumptions,
+      saga,
     });
   } finally {
     await books.close();
@@ -307,6 +526,7 @@ async function run(
     transactionReadings: ReturnType<typeof prepareTransactionReadings>['readings'];
     mapping: { blockers: Record<string, number>; waived: Record<string, number> };
     labAssumptions: Record<string, unknown>;
+    saga: SagaInputs | null;
   },
 ) {
   const first = periods[0]!;
@@ -324,6 +544,15 @@ async function run(
     (await books.engine.invoke(owner, operation, books.ids(), body)) as T;
   /** Only an assumption about an account's mapping makes a finding the mapping's. */
   const accountAssumed = (ids: readonly string[]) => ids.some((id) => view.isAccountAssumption(id));
+  /** A rule gap's key, date axis and date, as the engine states it in a RULE_GAP's details. */
+  const ruleGapOf = (details: unknown): RuleGapNamed | undefined => {
+    const gap = details as { key?: unknown; axis?: unknown; date?: unknown } | undefined;
+    return typeof gap?.key === 'string' &&
+      typeof gap.axis === 'string' &&
+      typeof gap.date === 'string'
+      ? { key: gap.key, axis: gap.axis, date: gap.date }
+      : undefined;
+  };
   const refusalOf = (stage: Stage, error: unknown): Refusal => {
     const wire = wireError(error).error;
     const details = wire.details as { invariant?: unknown } | undefined;
@@ -398,6 +627,135 @@ async function run(
     evidence.set(period, recorded.id);
     setup.evidence++;
   }
+  const newBooks: ReplayBooks = {
+    books,
+    companyId: company.id,
+    owner,
+    invoke,
+    periods,
+    evidence: new Map(periods.map((item) => [item.period, evidence.get(item)!])),
+    view,
+    partyIds,
+  };
+  if (input.before) await input.before(newBooks);
+  // The profile facts the lab states, before the journal: no filed file covers the dates before
+  // the replayed months, such as the tax points of the invoices the opening carries.
+  const stated = input.assumptions?.profile ?? [];
+  if (stated.length) {
+    const profile = { recorded: 0, refused: {} as Record<string, number> };
+    for (const [i, fact] of stated.entries())
+      try {
+        const recorded = await invoke<{ id: string }>('evidence.record', {
+          filename: `presupunere-profil-${i}.txt`,
+          mediaType: 'text/plain',
+          base64: Buffer.from(
+            `Presupunere de laborator (profile.${i}): ${fact.axis} = ${fact.value}, în vigoare de la ${fact.effectiveFrom}.\nMotiv: ${fact.reason}\nDeclarată de: ${fact.statedBy}\n`,
+          ).toString('base64'),
+        });
+        await invoke('profile.record', {
+          axis: fact.axis,
+          value: fact.value,
+          effectiveFrom: fact.effectiveFrom,
+          evidenceId: recorded.id,
+        });
+        profile.recorded++;
+      } catch (error) {
+        count(profile.refused, refusalOf('propose', error).code);
+      }
+    base.labAssumptions.profile = { recorded: profile.recorded, refused: sorted(profile.refused) };
+  }
+
+  // With a SAGA dump, the invoices behind deferred VAT, each recorded once as a document of the
+  // party the replay created for its partner.
+  const saga = base.saga;
+  const cashVat = saga ? new DeferredLinks(saga.index) : null;
+  // The filed notes by their TransactionID, SAGA's ID_NOTA, across the replayed filings.
+  const filedNotes = new Map<string, D406FiledTransaction[]>();
+  if (saga)
+    for (const period of periods)
+      for (const journal of period.filing.filed.generalLedgerEntries.journals)
+        for (const transaction of journal.transactions)
+          if (transaction.id)
+            filedNotes.set(transaction.id, [
+              ...(filedNotes.get(transaction.id) ?? []),
+              transaction,
+            ]);
+  const parties = new Map<string, PartyCreation>();
+  for (const { key, party } of view.parties) {
+    const id = partyIds.get(key);
+    if (id) parties.set(id, party);
+  }
+  const recordedInvoices = new Map<string, RecordedInvoice | { code: string }>();
+  const documentsRecorded = { recorded: 0 };
+  const record: InvoiceRecorder = async (invoice, partyId) => {
+    const key = `${invoice.direction}:${invoice.id}`;
+    const known = recordedInvoices.get(key);
+    if (known) return 'code' in known || known.partyId === partyId ? known : { code: 'PARTY' };
+    const party = parties.get(partyId);
+    // The dump's own partner, when its partner table states a fiscal code, is the party's.
+    const stated = sagaPartner(invoice)?.taxId;
+    let result: RecordedInvoice | { code: string };
+    if (!party?.taxId) result = { code: 'PARTY_TAX_ID' };
+    else if (party.kind === 'ro_individual') result = { code: 'PARTY_INDIVIDUAL' };
+    else if (
+      stated &&
+      normalizeFiscalCode(stated, party.country) !== normalizeFiscalCode(party.taxId, party.country)
+    )
+      result = { code: 'PARTNER_TAX_ID' };
+    else {
+      const partner = { name: party.name, taxId: party.taxId, country: party.country };
+      const document = invoiceDocument(invoice, partner, { name, taxId: cui, country: 'RO' });
+      if ('code' in document) result = document;
+      else
+        try {
+          const file = await invoke<{ id: string }>('evidence.record', {
+            filename: document.filename,
+            mediaType: 'text/plain',
+            base64: Buffer.from(document.text).toString('base64'),
+          });
+          const recorded = await invoke<{ id: string; partyId: string | null }>(
+            'documents.record',
+            {
+              evidenceId: file.id,
+              kind: document.kind,
+              body: document.body,
+              citations: document.citations,
+            },
+          );
+          result =
+            recorded.partyId === partyId
+              ? {
+                  documentId: recorded.id,
+                  partyId,
+                  attributes: nativeAttributes(invoice, recorded.id, partner),
+                }
+              : { code: 'DOCUMENT_PARTY' };
+          documentsRecorded.recorded++;
+        } catch (error) {
+          result = { code: refusalOf('propose', error).code };
+        }
+    }
+    recordedInvoices.set(key, result);
+    return result;
+  };
+  /** A SAGA invoice's partner in the dump's partner table. */
+  function sagaPartner(invoice: SagaInvoice) {
+    const role = invoice.direction === 'purchase' ? 'supplier' : 'customer';
+    return saga?.partners?.find(
+      (item) => item.source.role === role && item.source.id === invoice.partnerCode,
+    );
+  }
+  /** The party the mapping created for a SAGA invoice's partner, through the dump's partner
+   * table: its own source, or the D406 partner its SAF-T code names. */
+  const sagaParty = (invoice: SagaInvoice) => {
+    const role = invoice.direction === 'purchase' ? 'supplier' : 'customer';
+    const partner = sagaPartner(invoice);
+    if (!partner) return undefined;
+    const d406: PartySource | undefined = partner.saftId
+      ? { origin: 'd406', role, id: partner.saftId }
+      : undefined;
+    return view.partyOf(partner.source) ?? (d406 ? view.partyOf(d406) : undefined);
+  };
 
   const items = new ItemIndex();
   const acknowledged: Record<string, number> = {};
@@ -406,12 +764,26 @@ async function run(
     treatment: string,
     body: unknown,
     newItems: { ref: string; key: string }[],
-  ): Promise<{ ok: true; proposal: ProposalView } | { ok: false; refusal: Refusal }> => {
+  ): Promise<
+    | { ok: true; proposal: ProposalView }
+    | {
+        ok: false;
+        refusal: Refusal;
+        profile?: { axis: string; from: string }[];
+        ruleGaps?: RuleGapNamed[];
+      }
+  > => {
     let proposal: ProposalView;
     try {
       proposal = await invoke<ProposalView>(`${treatment}.propose`, body);
     } catch (error) {
-      return { ok: false, refusal: refusalOf('propose', error) };
+      const wire = wireError(error).error;
+      const gap = wire.code === 'RULE_GAP' ? ruleGapOf(wire.details) : undefined;
+      return {
+        ok: false,
+        refusal: refusalOf('propose', error),
+        ...(gap ? { ruleGaps: [gap] } : {}),
+      };
     }
     if (proposal.status === 'blocked' || !proposal.effect) {
       const codes = [
@@ -419,6 +791,24 @@ async function run(
           proposal.issues.filter((issue) => issue.severity === 'block').map((i) => i.code),
         ),
       ].sort(order);
+      // The legal parameters the register has no version of, by key, axis and date.
+      const ruleGaps = proposal.issues.flatMap((issue) => {
+        const gap = issue.code === 'RULE_GAP' ? ruleGapOf(issue.details) : undefined;
+        return gap ? [gap] : [];
+      });
+      // The profile facts a blocking issue asks for, by axis and date.
+      const profile = proposal.issues.flatMap((issue) => {
+        const question = (
+          issue.details as
+            | { question?: { kind?: string; params?: { axis?: unknown; from?: unknown } } }
+            | undefined
+        )?.question;
+        return question?.kind === 'profile.fact' &&
+          typeof question.params?.axis === 'string' &&
+          typeof question.params.from === 'string'
+          ? [{ axis: question.params.axis, from: question.params.from }]
+          : [];
+      });
       return {
         ok: false,
         refusal: {
@@ -427,6 +817,8 @@ async function run(
           message: proposal.issues.map((issue) => issue.message).join(' '),
           issues: codes,
         },
+        ...(profile.length ? { profile } : {}),
+        ...(ruleGaps.length ? { ruleGaps } : {}),
       };
     }
     if (proposal.status !== 'posted') {
@@ -482,6 +874,236 @@ async function run(
         { refusal, cause: { class: 'unsupported', reason: `refused:${refusal.code}` } },
       ),
     ]);
+  /** The opening's 4428 as `CARRIED`, when the carry by invoice did not post. */
+  const carriedVat: { value: DeferredVat['carried'] } = { value: null };
+  /**
+   * The opening's deferred VAT by invoice: the invoices SAGA held unpaid the day before the
+   * opening under VAT on collection are recorded as documents, the general opening takes the
+   * balances without 4428 and without those invoices' outstanding, against the clearing account,
+   * and `vat.carryDeferred` posts each invoice's deferral and open item against it. The engine
+   * computes each invoice's remaining deferral and refuses the carry unless they close the
+   * clearing account, that is, unless they explain 4428 exactly. A refused carry reverses the
+   * general opening and leaves the opening to the journal, with 4428 as `CARRIED`.
+   */
+  const carryOpening = async (opened: Parameters<typeof carriedOpening>[0]): Promise<boolean> => {
+    const { invoices: unpaid, unknown } = saga!.index.unpaidDeferred(
+      addDays(parseLocalDate(openingDate), -1),
+    );
+    const state: Record<string, unknown> = { invoices: unpaid.length };
+    opening.deferredVat = state;
+    const keep = (reason: string, balance?: string) => {
+      state.carry = 'carried';
+      state.reason = reason;
+      cashVat!.carriedAsBalance(unpaid);
+      const until = saga!.index.openUntil(unpaid);
+      // Without an invoice unpaid at the opening, the carried balance explains no later period.
+      carriedVat.value = {
+        reason,
+        directions: [...new Set(unpaid.map((invoice) => invoice.direction))].sort(),
+        openUntil: until === undefined ? addDays(parseLocalDate(openingDate), -1) : until,
+        invoices: unpaid.map((invoice) => {
+          const paid = saga!.index.openUntil([invoice]);
+          return carriedInvoice(
+            invoice,
+            paid === undefined ? addDays(parseLocalDate(openingDate), -1) : paid,
+          );
+        }),
+      };
+      extra.set(first.period, [
+        ...(extra.get(first.period) ?? []),
+        withContext(
+          difference({
+            kind: 'replay-opening-carried',
+            period: first.period,
+            locator: { subject: `opening:${openingDate}`, account: '4428' },
+            accounts: ['4428'],
+            source: { balance: balance ?? null },
+            engine: { reason, invoices: unpaid.length },
+          }),
+          {
+            cause: {
+              class: 'unsupported',
+              reason: `OPENING_DEFERRED_CARRIED:${reason}`.slice(0, 100),
+            },
+          },
+        ),
+      ]);
+      return false;
+    };
+    const vat = opened.find((item) => item.tax);
+    if (unknown) return keep('CARRY_UNPAID_UNKNOWN', vat?.net);
+    if (!unpaid.length) return keep('CARRY_NO_INVOICES', vat?.net);
+    // A purchase's deduction: its booking note lies before the opening, outside the filings, so
+    // it is read from the notes of the filings that release it, and for a purchase no note of
+    // the filings releases yet, from its booking note in SAGA's own REGISTRU.
+    const deductions = new Map(
+      unpaid
+        .filter((invoice) => invoice.direction === 'purchase')
+        .map((invoice) => {
+          const released = releaseDeduction(
+            invoice,
+            saga!.index,
+            filedNotes,
+            (id) => view.account(id)?.code,
+          );
+          return [
+            invoice,
+            released === 'full'
+              ? ('fromRelease' as const)
+              : released === 'partial'
+                ? ('partial' as const)
+                : (() => {
+                    const booked = bookingDeduction(invoice, saga!.index);
+                    return booked === 'full' ? ('fromBooking' as const) : booked;
+                  })(),
+          ];
+        }),
+    );
+    const read = [...deductions.values()];
+    state.deduction = {
+      bookingOutsideFilings: [...deductions.keys()].filter(
+        (invoice) => !(invoice.booking && filedNotes.has(invoice.booking.noteId)),
+      ).length,
+      ...Object.fromEntries(
+        (
+          [
+            'fromRelease',
+            'fromBooking',
+            'partial',
+            'bookingNoteMissing',
+            'bookingNoteShared',
+            'bookingNoteDiffers',
+          ] as const
+        ).map((reason) => [reason, read.filter((item) => item === reason).length]),
+      ),
+    };
+    const rows = [];
+    for (const invoice of unpaid) {
+      const party = sagaParty(invoice);
+      const partyId = party ? partyIds.get(party) : undefined;
+      // The invoice's control account is its party's in the opening; SAGA's own account names
+      // it otherwise, as D406 writes it (without the analytic's dot) or as SAGA does.
+      const own = opened.filter((item) => !item.tax && item.party === party);
+      const sagaAccount = invoice.partnerAccount ?? undefined;
+      const account =
+        own.length === 1
+          ? own[0]!.account
+          : (view.account(sagaAccount?.replace(/\./g, '')) ?? view.account(sagaAccount))?.code;
+      const outstanding = money(invoice.unpaidAsOf!);
+      if (!account || !party || !partyId) return keep('CARRY_INVOICE_PARTY', vat?.net);
+      if (!outstanding || !invoice.number) return keep('CARRY_INVOICE_AMOUNT', vat?.net);
+      // A purchase is carried with a full deduction only when the filings release its whole
+      // share or its booking note defers all its VAT; any other reading stays refused.
+      const reading = deductions.get(invoice);
+      if (reading !== undefined && reading !== 'fromRelease' && reading !== 'fromBooking')
+        return keep('CARRY_INVOICE_DEDUCTION', vat?.net);
+      const deduction = reading === undefined ? undefined : ('full' as const);
+      rows.push({ invoice, account, party, partyId, outstanding, deduction });
+    }
+    const adjusted = carriedOpening(
+      opened,
+      rows.map((row) => ({
+        account: row.account,
+        party: row.party,
+        outstanding: row.outstanding,
+        sale: row.invoice.direction === 'sale',
+      })),
+    );
+    if ('code' in adjusted) return keep(adjusted.code, vat?.net);
+    const general = openingInputs(adjusted.balances, {
+      date: openingDate,
+      evidenceId: evidence.get(first)!,
+      source: view.source,
+      partyId: (key) => partyIds.get(key),
+    });
+    if ('code' in general) return keep(`CARRY_${general.code}`, vat?.net);
+    // The treatment reads the invoices' documents: they are recorded first.
+    const documents: RecordedInvoice[] = [];
+    for (const row of rows) {
+      const recorded = await record(row.invoice, row.partyId);
+      if ('code' in recorded) return keep('CARRY_INVOICE_DOCUMENT', vat?.net);
+      documents.push(recorded);
+    }
+    const posted = await book('ledger.general', general.general, []);
+    openingSubjects.add(`opening:${openingDate}`);
+    if (!posted.ok) return keep(`CARRY_GENERAL:${posted.refusal.code}`, vat?.net);
+    const entryId = posted.proposal.entry!.id;
+    const carried = await book(
+      'vat.carryDeferred',
+      {
+        date: openingDate,
+        evidenceId: evidence.get(first)!,
+        openingEntryId: entryId,
+        counterAccount: carryCounterAccount,
+        invoices: rows.map((row, index) => ({
+          documentId: documents[index]!.documentId,
+          partyId: row.partyId,
+          outstanding: row.outstanding,
+          controlAccount: row.account,
+          ...(row.deduction ? { deduction: row.deduction } : {}),
+        })),
+      },
+      [],
+    );
+    if (!carried.ok) {
+      const reversal = await book(
+        'ledger.reverse',
+        {
+          entryId,
+          date: openingDate,
+          evidenceId: evidence.get(first)!,
+          reason:
+            'Preluarea TVA neexigibile pe facturi a fost refuzată; soldurile inițiale se înregistrează din nou, cu soldul contului 4428.',
+          method: 'red',
+        },
+        [],
+      );
+      if (!reversal.ok) throw new ReplayError('OPENING_CARRY_REVERSAL');
+      // A legal parameter the register lacks: the first, by date, named by key and axis.
+      if (carried.ruleGaps?.length) {
+        const gap = [...carried.ruleGaps].sort(
+          (a, b) => order(a.date, b.date) || order(a.key, b.key),
+        )[0]!;
+        state.ruleGap = {
+          key: gap.key,
+          axis: gap.axis,
+          month: gap.date.slice(0, 7),
+        } satisfies RuleGapMonth;
+      }
+      // The profile facts the carry asks for: each axis from the earliest month it needs. The
+      // treatment asks one at a time (the opening's date first, then each invoice's tax point),
+      // so the month of the earliest invoice it carries says how far back the facts must reach.
+      if (carried.profile) {
+        const needed: Record<string, string> = {};
+        for (const { axis, from } of carried.profile)
+          if (needed[axis] === undefined || from.slice(0, 7) < needed[axis]!)
+            needed[axis] = from.slice(0, 7);
+        state.profileNeeded = sorted(needed);
+        const dates = rows.flatMap((row) =>
+          row.invoice.bookingDate ? [row.invoice.bookingDate] : [],
+        );
+        if (dates.length) state.profileFrom = dates.sort(order)[0]!.slice(0, 7);
+      }
+      return keep(`CARRY_REFUSED:${carried.refusal.code}`, vat?.net);
+    }
+    for (const { ref, key } of general.newItems)
+      items.set(key, derivedId(posted.proposal.id, 'openItem', ref));
+    for (const [index, row] of rows.entries()) {
+      const id = derivedId(carried.proposal.id, 'openItem', `vat-${index}`);
+      if (!carried.proposal.effect?.openItems.some((item) => item.id === id))
+        throw new ReplayError('OPEN_ITEM_IDENTITY');
+      items.set(itemKey(row.account, row.party, row.invoice.number!, 'RON'), id);
+      cashVat!.carriedByTreatment(
+        row.invoice,
+        documents[index]!,
+        carried.proposal.entry!.id,
+        carried.proposal.effect!.taxEntries,
+      );
+    }
+    opening.items = general.newItems.length + rows.length;
+    state.carry = 'posted';
+    return true;
+  };
   const balances = openingBalances(first.filing.filed, view);
   if ('code' in balances) {
     opening.refused = balances.code;
@@ -503,6 +1125,13 @@ async function run(
     else if ('code' in inputs) {
       opening.refused = inputs.code;
       openingRefused({ stage: 'translate', code: inputs.code, message: '' });
+    } else if (
+      saga &&
+      cashVat &&
+      balances.balances.some((item) => item.tax) &&
+      (await carryOpening(balances.balances))
+    ) {
+      opening.treatment = 'ledger.general';
     } else {
       opening.items = inputs.newItems.length;
       const general = await book('ledger.general', inputs.general, inputs.newItems);
@@ -568,6 +1197,27 @@ async function run(
   const touched = new Map<string, number>();
   const reconciled: Difference[] = [];
   const causes = input.causes ?? [];
+  const baselessMarkers: { month: string; code: string; base: string | null }[] = [];
+  const replayed: ReplayedTransaction[] = [];
+  /** Posted transactions whose deferred VAT names no invoice, or releases a carried one. */
+  const deferredTransactions: {
+    period: string;
+    subject: string;
+    cause: DeferredCause;
+    invoices: string[];
+    entryId: string | null;
+    unattributed: { effect: 'deferred' | 'deducted'; month: string }[];
+    leftOpen: LeftOpen[];
+  }[] = [];
+  /** A transaction the translation refused, as a deferred VAT candidate by its filed lines: one
+   * moving 4428 against 4426 or 4427 releases, another one on 4428 books. */
+  const refusedKind = (transaction: D406FiledTransaction): DeferredKind | null => {
+    const families = new Set(
+      transaction.lines.map((line) => view.account(line.account)?.code.split('.')[0]),
+    );
+    if (!families.has('4428')) return null;
+    return families.has('4426') || families.has('4427') ? 'release' : 'booking';
+  };
   for (const [index, period] of periods.entries()) {
     const yearId = await ensureYear(Number(period.start.slice(0, 4)));
     const filedPeriodBooks = period.filing.filed;
@@ -612,9 +1262,30 @@ async function run(
         if (references.has(translated.reference)) throw new ReplayError('REFERENCE_DUPLICATE');
         references.add(translated.reference);
         const subject = migrationSubject(view.source, translated.reference);
+        // With a SAGA dump, the deferred VAT the transaction books or releases names its invoice.
+        const linked =
+          cashVat && translated.ok
+            ? await cashVat.link(
+                transaction.id,
+                translated.input,
+                links.get(transaction.id ?? '')?.invoices.length ?? 0,
+                record,
+                {
+                  date: translated.input.date,
+                  month: transactionMonth(transaction) ?? period.period,
+                },
+              )
+            : null;
+        if (cashVat && !translated.ok) {
+          const kind = refusedKind(transaction);
+          if (kind) cashVat.refusedBeforeLink(kind);
+        }
         sources.set(subject, translated.comparison);
         assumptionsBySubject.set(subject, translated.assumptions);
-        notesBySubject.set(subject, translated.notes);
+        notesBySubject.set(
+          subject,
+          linked?.notes.length ? [...translated.notes, ...linked.notes] : translated.notes,
+        );
         for (const id of translated.assumptions) touched.set(id, (touched.get(id) ?? 0) + 1);
         for (const id of translated.assumptions.filter((id) => id.startsWith('transactions.')))
           for (const account of translated.accounts) {
@@ -624,10 +1295,74 @@ async function run(
           }
         let refusal: Refusal | undefined;
         let isMemo = false;
+        let entryId: string | null = null;
         if (!translated.ok) refusal = { stage: 'translate', ...translated.refusal };
         else {
-          const result = await book('migration.journal', translated.input, translated.newItems);
+          const result = await book(
+            'migration.journal',
+            linked?.input ?? translated.input,
+            translated.newItems,
+          );
+          if (!result.ok) linked?.refuse();
           if (result.ok) {
+            entryId = result.proposal.entry?.id ?? null;
+            const accounts = transaction.lines.map((line) => view.account(line.account)?.code);
+            const month = transactionMonth(transaction) ?? period.period;
+            // An import's VAT paid at customs booked from its marker's 4426 line: its base no
+            // block states, wherever the marker sits; the filing's is its VAT at its rate.
+            const imports = new Set<string>();
+            const importCodes = new Set<string>();
+            for (const entry of (linked?.input ?? translated.input).taxEntries)
+              if (
+                entry.attributes?.role === 'marker' &&
+                isImportPaidCode(entry.code) &&
+                money(entry.amount) !== '0.00' &&
+                entry.attributes.saftTaxCode
+              ) {
+                imports.add(`${entry.attributes.sourceLine}/${entry.attributes.sourceBlock}`);
+                importCodes.add(entry.attributes.saftTaxCode);
+                baselessMarkers.push({
+                  month,
+                  code: entry.attributes.saftTaxCode,
+                  base: importBase(entry.code, entry.amount),
+                });
+              }
+            // Off the VAT accounts, the base is the line's amount (an exempt purchase's), but
+            // not an import's, whose line is the VAT a customs agent paid: unknown when the
+            // transaction booked no import of its code, and none at all when it did, the marker
+            // repeating on the agent's line (462) the import its 4426 line books.
+            for (const [l, blocks] of comparedTaxes(
+              transaction,
+              accounts,
+              input.readings,
+            ).entries())
+              for (const [b, block] of blocks.entries())
+                if (blockRole(block) === 'marker' && block.code) {
+                  const index = (transaction.lines[l]!.tax ?? []).indexOf(block);
+                  if (imports.has(`${l}/${index < 0 ? b : index}`)) continue;
+                  const imported = d406CodeReadings(block.code).some((item) =>
+                    isImportPaidCode(item.code),
+                  );
+                  if (imported && importCodes.has(block.code)) continue;
+                  baselessMarkers.push({
+                    month,
+                    code: block.code,
+                    base: imported ? null : money(transaction.lines[l]!.amount?.amount),
+                  });
+                }
+            if (linked) {
+              linked.commit(result.proposal.entry?.id ?? '');
+              if (linked.cause)
+                deferredTransactions.push({
+                  period: period.period,
+                  subject,
+                  cause: linked.cause,
+                  entryId: result.proposal.entry?.id ?? null,
+                  invoices: linked.invoices,
+                  unattributed: linked.unattributed,
+                  leftOpen: linked.leftOpen,
+                });
+            }
             isMemo = result.proposal.effect?.journalClass === 'memo';
             if (isMemo) {
               memo++;
@@ -662,6 +1397,22 @@ async function run(
           } else refusal = result.refusal;
         }
         postings.set(postingKey(period.start, transaction.id), refusal ? 'refused' : 'posted');
+        replayed.push({
+          month: transactionMonth(transaction) ?? period.period,
+          id: transaction.id ?? '',
+          entryId,
+          outcome: refusal ? 'refused' : isMemo ? 'memo' : 'posted',
+          subject,
+          transaction,
+          accounts: Object.fromEntries(
+            transaction.lines.flatMap((line) => {
+              const code = view.account(line.account)?.code;
+              return line.account !== undefined && code !== undefined
+                ? [[line.account, syntheticOf(code)]]
+                : [];
+            }),
+          ),
+        });
         const pending = isMemo
           ? ['zero-transaction' as const]
           : refusal
@@ -916,22 +1667,57 @@ async function run(
     });
   }
 
+  // Every transaction with a line on 4428 ended linked, carried or under one cause.
+  if (cashVat && !cashVat.balanced()) throw new ReplayError('DEFERRED_ACCOUNTING');
   if (input.after)
     await input.after({
-      books,
-      companyId: company.id,
-      owner,
-      invoke,
-      periods,
-      evidence: new Map(periods.map((item) => [item.period, evidence.get(item)!])),
-      view,
-      partyIds,
+      ...newBooks,
       opening: {
         date: openingDate,
         treatment: typeof opening.treatment === 'string' ? opening.treatment : null,
         carriedVatAccounts: (opening.carriedVatAccounts as string[] | undefined) ?? [],
       },
       refused: refusedTransactions,
+      baselessMarkers,
+      replayed,
+      ...(cashVat
+        ? {
+            deferred: {
+              unattributed: deferredTransactions.flatMap(
+                ({ subject, cause, entryId, unattributed }) =>
+                  unattributed.map((item) => ({ ...item, subject, entryId, cause })),
+              ),
+              unlinked: deferredTransactions.flatMap(({ entryId }) => (entryId ? [entryId] : [])),
+              carried: carriedVat.value,
+              leftOpen: deferredTransactions.flatMap(({ cause, leftOpen }) =>
+                leftOpen.map((item) => ({ ...item, cause })),
+              ),
+              invoices: saga!.index.documents.invoices
+                .filter((invoice) => invoice.cashVat === true)
+                .map((invoice) => ({
+                  key: `${invoice.direction}:${invoice.id}`,
+                  direction: invoice.direction,
+                  bookingDate: invoice.bookingDate,
+                  vat: invoice.vat,
+                  releases: [...invoice.settlements, ...invoice.settlementsAfterAsOf].map(
+                    (settlement) => ({
+                      date: settlement.date,
+                      vat: settlement.tvainc,
+                      ...(settlement.kind === 'storno'
+                        ? {
+                            storno:
+                              settlement.stornoInvoiceId === null
+                                ? null
+                                : `${invoice.direction}:${settlement.stornoInvoiceId}`,
+                          }
+                        : {}),
+                    }),
+                  ),
+                  documentId: cashVat.documentOf(invoice),
+                })),
+            },
+          }
+        : {}),
     });
 
   const open = reconciled.filter((item) => item.status === 'open');
@@ -980,6 +1766,27 @@ async function run(
       invoiceKeysReused: settlementCounts.reusedKeys,
       importMarkersAttached: settlementCounts.importMarkersAttached,
     },
+    ...(cashVat
+      ? {
+          deferredVat: {
+            documents: documentsRecorded.recorded,
+            documentRefusals: sorted(cashVat.counts.documentRefusals),
+            // Each candidate ends linked, carried or under one cause: candidates = linked
+            // (+ carried) + the causes' sum, checked before the summary is written.
+            bookings: {
+              ...cashVat.counts.bookings,
+              causes: sorted(cashVat.counts.bookings.causes),
+            },
+            releases: {
+              ...cashVat.counts.releases,
+              causes: sorted(cashVat.counts.releases.causes),
+            },
+            unattributedTransactions: deferredTransactions.filter(
+              (item) => item.unattributed.length,
+            ).length,
+          },
+        }
+      : {}),
     refusalsAndBalances: sorted(
       Object.fromEntries(
         [...new Set(refusals.map((item) => item.reason))].map((reason) => {
@@ -1030,6 +1837,7 @@ async function run(
       transactions: privateTransactions,
       evidence: periods.map((item) => ({ period: item.period, evidenceId: evidence.get(item) })),
       assumptionsTouched: Object.fromEntries([...touched].sort(([a], [b]) => order(a, b))),
+      ...(cashVat ? { deferredVat: deferredTransactions } : {}),
     },
   };
 }
