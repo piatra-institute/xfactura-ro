@@ -197,12 +197,7 @@ describe('an e-commerce SRL selling to consumers in other Member States', () => 
     expect(lines(second.proposal)).toEqual(['D 4111 30552.50', 'C 704 25250.00', 'C 4427 5302.50']);
     await post(second.proposal);
     // The worklist warns: 45.250 of 46.337 lei (97%).
-    const watched = await s.list<{
-      kind: string;
-      subject: { id: string };
-      severity: string;
-      details: { level: number };
-    }>(s.owner, 'work.list', { kinds: ['threshold.approaching'] });
+    const watched = await s.work(s.owner, { kinds: ['threshold.approaching'] });
     expect(watched).toEqual([
       expect.objectContaining({
         subject: expect.objectContaining({ id: 'ro.vat.distance.threshold/2026' }),
@@ -586,10 +581,10 @@ describe('an e-commerce SRL selling to consumers in other Member States', () => 
         }),
       ),
     });
-    const items = await s.list<{
+    const items = await s.work<{
       kind: string;
       next: { operation: string; inputHint: { treatment?: string } }[];
-    }>(s.owner, 'work.list', { kinds: ['document.unproposed'] });
+    }>(s.owner, { kinds: ['document.unproposed'] });
     expect(items[0]!.next[0]!.inputHint.treatment).toBe('invoices.euConsumer');
   });
 

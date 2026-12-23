@@ -4,7 +4,6 @@ import * as annual from 'xfactura-core/ro/annual/agent';
 import { s1003Field } from 'xfactura-core/ro/annual/s1003';
 import { DukIntegrator } from '../../source/engine/adapters/declaration-validator';
 import type { ActionView } from '../../source/engine/kernel/actions';
-import type { WorkItem } from '../../source/engine/kernel/work';
 import { annualQuestions, answerAnnual, supplyDocuments } from './fixtures/annual';
 import { journal, scenario, type Scenario } from './scenario';
 
@@ -196,8 +195,7 @@ describe('S1003, the small entities’ statements, from the books', () => {
     expect(refused?.code).toBe('F30_CHAPTER');
     expect(new Set(codes.map((problem) => problem.code))).toEqual(new Set(['F30_CHAPTER']));
     // The agent's worklist names the statement and what it waits on.
-    const work = (await s.invoke<{ items: WorkItem[] }>(s.owner, 'work.list', { limit: 200 }))
-      .items;
+    const work = await s.work(s.owner, { limit: 200 });
     expect(work.find((item) => item.kind === 'annual.input')).toMatchObject({
       subject: { kind: 'annual', id: 'S1003|2025' },
       next: [

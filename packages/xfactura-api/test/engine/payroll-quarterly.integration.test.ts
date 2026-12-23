@@ -154,7 +154,7 @@ describe('quarterly D112 (art. 80 alin. (2), art. 147 alin. (4)–(11))', () => 
       '2026-09 2026-10-26',
     ]);
     // The worklist raises each month's D112 (module.detectors).
-    const work = await s.list<{ kind: string; subject: { id: string } }>(s.owner, 'work.list', {});
+    const work = await s.work(s.owner);
     expect(
       work.filter((item) => item.subject.id.startsWith('D112|2026-0')).map((item) => item.kind),
     ).toEqual(expect.arrayContaining(['obligation.due']));

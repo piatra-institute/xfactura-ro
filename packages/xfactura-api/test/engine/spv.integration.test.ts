@@ -272,10 +272,7 @@ describe('inbox', () => {
       );
     }
     expect(outcomes).toEqual(['matched', 'matched']);
-    const work = await s.invoke<{ items: unknown[] }>(s.owner, 'work.list', {
-      kinds: ['spv.message'],
-    });
-    expect(work.items).toEqual([]);
+    expect(await s.work(s.owner, { kinds: ['spv.message'] })).toEqual([]);
     // Both name the one person, known by the keyed CNP.
     const partners = await s.list<{ kind: string; taxId: string }>(s.owner, 'parties.list');
     expect(

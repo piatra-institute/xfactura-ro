@@ -1125,10 +1125,8 @@ describe('corrections', () => {
     };
     const reversed = await s.book('ledger.reverse', { entryId: first.entry!.id, ...reversal });
     // The document waits for a booking again, and the worklist says how to propose it.
-    const work = await s.invoke<{
-      items: { subject: { id: string }; next: { operation: string; inputHint: unknown }[] }[];
-    }>(s.owner, 'work.list', { kinds: ['document.unproposed'] });
-    expect(work.items.find((item) => item.subject.id === sale.id)?.next[0]).toEqual(
+    const work = await s.work(s.owner, { kinds: ['document.unproposed'] });
+    expect(work.find((item) => item.subject.id === sale.id)?.next[0]).toEqual(
       expect.objectContaining({
         operation: 'proposals.propose',
         inputHint: { treatment: 'invoices.recognize', input: { documentId: sale.id } },

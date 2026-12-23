@@ -7,7 +7,6 @@ import {
   saftKitId,
 } from '../../source/engine/adapters/declaration-validator';
 import type { ProposalView } from '../../source/engine/kernel/views';
-import type { WorkItem } from '../../source/engine/kernel/work';
 import { invoiceXml, type XmlInput } from './fixtures/invoice';
 import { journal, scenario, type Scenario } from './scenario';
 import type { Issued } from './fixtures/sales';
@@ -175,8 +174,7 @@ async function company(options: {
     rebook,
     prepare,
     setToday: (date: string) => (now = Date.parse(`${date}T10:00:00Z`)),
-    work: async () =>
-      (await s.invoke<{ items: WorkItem[] }>(s.owner, 'work.list', { limit: 200 })).items,
+    work: () => s.work(s.owner, { limit: 200 }),
   };
 }
 

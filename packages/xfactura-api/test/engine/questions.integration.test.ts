@@ -37,8 +37,8 @@ async function agent(s: Scenario, scopes: string[]): Promise<Actor> {
   });
   return s.engine.agents.authenticate(grant.token, s.company.id);
 }
-const work = async (s: Scenario, actor: Actor, input: Record<string, unknown> = {}) =>
-  (await s.invoke<{ items: WorkItem[] }>(actor, 'work.list', { limit: 200, ...input })).items;
+const work = (s: Scenario, actor: Actor, input: Record<string, unknown> = {}) =>
+  s.work(actor, { limit: 200, ...input });
 const about = (items: WorkItem[], id: string) => items.filter((item) => item.subject.id === id);
 type Asked = QuestionView & { reused: boolean };
 const lines = (proposal: ProposalView) =>

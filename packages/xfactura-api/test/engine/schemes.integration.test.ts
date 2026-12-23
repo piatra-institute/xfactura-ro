@@ -226,11 +226,7 @@ describe('margin.travel: a travel agency', () => {
       ).toEqual(['D 628 7580.00', 'C 401 7580.00']);
 
       // The month ended without a computation: the worklist asks for it.
-      const [due] = (
-        await c.s.invoke<{ items: WorkItem[] }>(c.s.owner, 'work.list', {
-          kinds: ['margin.travel'],
-        })
-      ).items;
+      const [due] = await c.s.work<WorkItem>(c.s.owner, { kinds: ['margin.travel'] });
       expect([due!.subject.id, due!.severity, due!.next[0]!.inputHint.treatment]).toEqual([
         '2026-10',
         'warn',
@@ -238,12 +234,11 @@ describe('margin.travel: a travel agency', () => {
       ]);
       // And October's close warns of it.
       const findings = (
-        await c.s.invoke<{ items: { details: { code: string; month: string } }[] }>(
-          c.s.owner,
-          'work.list',
-          { kinds: ['close.finding'], limit: 200 },
-        )
-      ).items.map((item) => `${item.details.month} ${item.details.code}`);
+        await c.s.work<{ details: { code: string; month: string } }>(c.s.owner, {
+          kinds: ['close.finding'],
+          limit: 200,
+        })
+      ).map((item) => `${item.details.month} ${item.details.code}`);
       expect(findings).toContain('2026-10 TRAVEL_MARGIN_UNCOMPUTED');
 
       const evidenceId = (await c.s.evidence('situatie-marja-2026-10.pdf')).id;
@@ -264,13 +259,7 @@ describe('margin.travel: a travel agency', () => {
       };
       const margin = await c.book('margin.travel', input);
       expect(lines(margin)).toEqual(['D 704 420.00', 'C 4427 420.00']);
-      expect(
-        (
-          await c.s.invoke<{ items: WorkItem[] }>(c.s.owner, 'work.list', {
-            kinds: ['margin.travel'],
-          })
-        ).items,
-      ).toEqual([]);
+      expect(await c.s.work(c.s.owner, { kinds: ['margin.travel'] })).toEqual([]);
       // A second computation cannot count the same documents again.
       const again = await c.s.invoke<ProposalView>(c.s.owner, 'proposals.propose', {
         treatment: 'margin.travel',

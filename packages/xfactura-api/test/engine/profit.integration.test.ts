@@ -134,11 +134,7 @@ const rowsOf = (proposal: ProposalView, ...names: string[]) =>
   names.map((name) => position(proposal).rows[name]);
 
 async function work(s: Scenario, actor: Actor, kinds: string[]) {
-  return s.list<{ kind: string; subject: { id: string }; next: { operation: string }[] }>(
-    actor,
-    'work.list',
-    { kinds },
-  );
+  return s.work(actor, { kinds });
 }
 
 describe('the module is agent-ready', () => {

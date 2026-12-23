@@ -148,12 +148,8 @@ describe('a close covers every earlier month', () => {
     // February is empty: nothing asks it closed before March.
     expect((await s.closeApproved('2026-03')).status).toBe('executed');
     // Nor does the worklist after: March's close covers it.
-    const work = await s.invoke<{ items: { kind: string; period: string | null }[] }>(
-      s.owner,
-      'work.list',
-      { limit: 200, kinds: ['period.unclosed', 'close.finding'] },
-    );
-    expect(work.items.filter((item) => item.period === '2026-02')).toEqual([]);
+    const work = await s.work(s.owner, { limit: 200, kinds: ['period.unclosed', 'close.finding'] });
+    expect(work.filter((item) => item.period === '2026-02')).toEqual([]);
     const stale = await s.refused(s.post(approved));
     expect(stale?.code).toBe('STALE');
     expect((stale?.details as { issues: { code: string }[] }).issues.map((i) => i.code)).toEqual([

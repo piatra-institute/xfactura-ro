@@ -9,7 +9,7 @@ import {
 } from '../../source/engine/adapters/declaration-validator';
 import type { DeclarationValidator } from '../../source/engine/adapters/declaration-validator';
 import { ViesLookupFailed, readViesAnswer, type ViesPort } from '../../source/engine/adapters/vies';
-import { workKinds, type WorkItem } from '../../source/engine/kernel/work';
+import { workKinds } from '../../source/engine/kernel/work';
 import type { ProposalView } from '../../source/engine/kernel/views';
 import { invoiceXml, type XmlInput } from './fixtures/invoice';
 import { journal, scenario, type Scenario } from './scenario';
@@ -241,9 +241,7 @@ describe('EU goods: an intra-community acquisition into stock and a supply out o
         { rate: '0', net: '20000.00', name: 'Transport' },
       ],
     });
-    const unproposed = await s.list<WorkItem>(s.owner, 'work.list', {
-      kinds: ['document.unproposed'],
-    });
+    const unproposed = await s.work(s.owner, { kinds: ['document.unproposed'] });
     expect(
       unproposed.find((item) => item.subject.id === bought.id)?.next.map((step) => step.inputHint),
     ).toContainEqual({ treatment: 'goods.euAcquisition', input: { documentId: bought.id } });
@@ -283,9 +281,7 @@ describe('EU goods: an intra-community acquisition into stock and a supply out o
     ).toMatchObject({ status: 'blocked', question: { kind: 'year.figures' } });
 
     // The Intrastat watch: arrivals at 86% of INS's 1.000.000 lei.
-    const watched = await s.list<WorkItem>(s.owner, 'work.list', {
-      kinds: ['threshold.approaching'],
-    });
+    const watched = await s.work(s.owner, { kinds: ['threshold.approaching'] });
     expect(watched.map((item) => [item.subject.id, item.severity])).toContainEqual([
       'ro.intrastat.thresholds/2026',
       'warn',
@@ -434,7 +430,7 @@ describe('EU goods: an intra-community acquisition into stock and a supply out o
       [bought.id, 'missing', '2026-10-02'],
       [sold.id, 'missing', '2026-10-05'],
     ]);
-    const uit = await s.list<WorkItem>(s.owner, 'work.list', { kinds: ['etransport.uit'] });
+    const uit = await s.work(s.owner, { kinds: ['etransport.uit'] });
     expect(uit.map((item) => item.subject.id).sort()).toEqual([bought.id, sold.id].sort());
     const question = await s.invoke<{ id: string }>(s.owner, 'questions.ask', {
       kind: 'etransport.uit',
@@ -546,7 +542,7 @@ describe('EU goods: an intra-community acquisition into stock and a supply out o
     });
     expect(codes(supply)).toContain('TRANSPORT_PENDING');
     await c.post(supply);
-    const pending = await s.list<WorkItem>(s.owner, 'work.list', { kinds: ['goods.proof'] });
+    const pending = await s.work(s.owner, { kinds: ['goods.proof'] });
     expect(pending.map((item) => [item.subject.id, item.severity, item.due])).toEqual([
       [sold.id, 'warn', '2027-01-06'],
     ]);
@@ -582,7 +578,7 @@ describe('EU goods: an intra-community acquisition into stock and a supply out o
         },
       },
     });
-    expect(await s.list<WorkItem>(s.owner, 'work.list', { kinds: ['goods.proof'] })).toEqual([]);
+    expect(await s.work(s.owner, { kinds: ['goods.proof'] })).toEqual([]);
   });
 
   test('an invalid code in VIES refuses the exemption; VIES unavailable records nothing', async () => {

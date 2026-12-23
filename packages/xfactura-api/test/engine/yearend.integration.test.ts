@@ -337,9 +337,7 @@ describe('the FY2026 close of a services SRL', () => {
     expect(new Set(before.items.map((item) => item.check))).toEqual(
       new Set(['inventory.lists', 'impairment.receivables', 'provisions', 'cutoff', 'result']),
     );
-    const work = await s.list<{ kind: string; details: { check: string } }>(s.owner, 'work.list', {
-      kinds: ['yearend.review'],
-    });
+    const work = await s.work(s.owner, { kinds: ['yearend.review'] });
     expect(work.length).toBeGreaterThan(0);
 
     // The year's depreciation and releases, month by month.
@@ -918,11 +916,7 @@ describe('the year-end on the worklist', () => {
       ),
     );
     const severities = async () =>
-      new Set(
-        (
-          await s.list<{ severity: string }>(s.owner, 'work.list', { kinds: ['yearend.review'] })
-        ).map((item) => item.severity),
-      );
+      new Set((await s.work(s.owner, { kinds: ['yearend.review'] })).map((item) => item.severity));
     // On 2 December the inventory at 31 December and the year's result cannot be done yet.
     expect(await severities()).toEqual(new Set(['warn']));
     today = '2027-01-04';

@@ -251,15 +251,9 @@ describe('a shop at cost (G1) with its cash register', () => {
       activeFrom: '2026-10-22',
       evidenceId: await file('fiscalizare.pdf', 'application/pdf', 'fiscalizare'),
     });
-    const pending = (
-      await s.invoke<{ items: { kind: string; details: { pending: string[] } }[] }>(
-        s.owner,
-        'work.list',
-        {
-          kinds: ['retail.register'],
-        },
-      )
-    ).items;
+    const pending = await s.work<{ kind: string; details: { pending: string[] } }>(s.owner, {
+      kinds: ['retail.register'],
+    });
     expect(pending[0]!.details.pending).toEqual(['anaf.registration', 'service']);
     await s.invoke(s.owner, 'retail.registers.event', {
       registerId: register.id,
@@ -560,11 +554,12 @@ describe('a shop at cost (G1) with its cash register', () => {
     );
 
     // Both B2C invoices are due to RO e-Factura within 5 working days of their issue.
-    const due = (
-      await s.invoke<{
-        items: { kind: string; severity: string; due: string; details: { number: string } }[];
-      }>(s.owner, 'work.list', { kinds: ['efactura.due'] })
-    ).items;
+    const due = await s.work<{
+      kind: string;
+      severity: string;
+      due: string;
+      details: { number: string };
+    }>(s.owner, { kinds: ['efactura.due'] });
     expect(due.map((item) => [item.details.number, item.due, item.severity]).sort()).toEqual([
       ['XF0001', addWorkingDays('2026-10-24' as LocalDate, 5), 'block'],
       ['XF0002', addWorkingDays('2026-10-28' as LocalDate, 5), 'block'],

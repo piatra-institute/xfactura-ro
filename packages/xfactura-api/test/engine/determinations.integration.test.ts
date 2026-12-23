@@ -1,7 +1,6 @@
 import { afterAll, describe, expect, test } from 'bun:test';
 import { agent as module } from 'xfactura-core/ro/determinations';
 import type { Actor } from '../../source/engine/kernel/commands';
-import type { WorkItem } from '../../source/engine/kernel/work';
 import { invoiceXml, type XmlInput } from './fixtures/invoice';
 import { scenario, type Scenario } from './scenario';
 
@@ -115,8 +114,7 @@ async function tax(s: Scenario): Promise<Actor> {
   return s.engine.agents.authenticate(grant.token, s.company.id);
 }
 const find = (items: Determination[], axis: string) => items.find((item) => item.axis === axis)!;
-const work = async (s: Scenario, actor: Actor) =>
-  (await s.invoke<{ items: WorkItem[] }>(actor, 'work.list', { limit: 200 })).items;
+const work = (s: Scenario, actor: Actor) => s.work(actor, { limit: 200 });
 
 const scope = {
   'entity.form': ['srl', '2020-01-01'],
@@ -291,12 +289,9 @@ describe('determinations', () => {
 
     // The closure needs the yearly VAT period confirmed: an agent asks, and a person who knows
     // the year's period may record it, from the day the determination starts.
-    const confirm = (
-      await s.invoke<{ items: WorkItem[] }>(s.owner, 'work.list', {
-        kinds: ['closure.need'],
-        limit: 200,
-      })
-    ).items.find((item) => item.subject.id === 'determination.confirm|profile:vat.period/2026')!;
+    const confirm = (await s.work(s.owner, { kinds: ['closure.need'], limit: 200 })).find(
+      (item) => item.subject.id === 'determination.confirm|profile:vat.period/2026',
+    )!;
     expect(confirm.next.map((step) => [step.operation, step.by, step.allowed])).toEqual([
       ['determinations.propose', 'agent', true],
       ['profile.record', 'human', true],

@@ -91,7 +91,7 @@ async function month(wall: number) {
     await file('scrisoare.pdf');
     const work = (actor: Actor) =>
       s
-        .list<WorkItem>(actor, 'work.list', { limit: 200 })
+        .work(actor, { limit: 200 })
         .then((items) => items.map((item) => ({ ...item, next: item.next })));
     const proposals = await s.list<ProposalView>(s.owner, 'proposals.list', { withInput: true });
     const ids = await s.db.client.execute(`

@@ -1889,7 +1889,7 @@ describe('a counterparty known by CNP', () => {
     const original = await efactura(s, 'EX0007', person);
     const copy = await read(s, 'sale', person, '0007');
     expect(copy).toMatchObject({ partyId: original.partyId, groupId: original.id });
-    expect(await s.list(s.owner, 'work.list', { kinds: ['document.originsDiffer'] })).toEqual([]);
+    expect(await s.work(s.owner, { kinds: ['document.originsDiffer'] })).toEqual([]);
     // Its number misread, another copy has another identity and joins only by a person.
     const misread = await read(s, 'sale', person, '0001');
     expect(misread).toMatchObject({ partyId: original.partyId, groupId: null });

@@ -11,7 +11,6 @@ import {
 import type { ActionView } from '../../source/engine/kernel/actions';
 import { loadState } from '../../source/engine/kernel/state';
 import type { BookedPosition, ProposalRead, ProposalView } from '../../source/engine/kernel/views';
-import type { WorkItem } from '../../source/engine/kernel/work';
 import { camt, camtEntry, iban } from './fixtures/bank';
 import { invoiceXml, type XmlInput } from './fixtures/invoice';
 import { journal, scenario, type Scenario } from './scenario';
@@ -98,7 +97,7 @@ async function openingInput(s: Scenario, docs: readonly [Document, Document, Doc
   );
 }
 const unbooked = async (s: Scenario) =>
-  (await s.list<WorkItem>(s.owner, 'work.list', { kinds: ['document.unproposed'], limit: 100 }))
+  (await s.work(s.owner, { kinds: ['document.unproposed'], limit: 100 }))
     .map((item) => item.subject.id)
     .sort();
 const itemsFor = async (s: Scenario, documentId: string) =>

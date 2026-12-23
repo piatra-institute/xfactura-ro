@@ -52,8 +52,12 @@ const list = async (s: Scenario, actor: Actor, input: Record<string, unknown> = 
   for (const item of page.items) expectCompleteLabels(item);
   return page;
 };
-const items = async (s: Scenario, actor: Actor, input: Record<string, unknown> = {}) =>
-  (await list(s, actor, input)).items;
+/** The whole worklist, every page of it, each item's labels checked as `list` checks a page's. */
+const items = async (s: Scenario, actor: Actor, input: Record<string, unknown> = {}) => {
+  const found = await s.work(actor, { limit: 200, ...input });
+  for (const item of found) expectCompleteLabels(item);
+  return found;
+};
 const kinds = (found: WorkItem[]) => [...new Set(found.map((item) => item.kind))].sort();
 const of = (found: WorkItem[], kind: string) => found.filter((item) => item.kind === kind);
 
@@ -234,16 +238,15 @@ describe('the worklist', () => {
   test('lists what waits on agents and people, each with who moves it on and how', async () => {
     const { s, awaiting, approved, blocked, unbooked, movements, unread } = await books();
     const bot = await agent(s, ['toolset:review']);
-    const page = await list(s, bot);
-    expect(page.next).toBeNull();
+    const all = await items(s, bot);
     const head = (await s.invoke<{ head: number }>(s.owner, 'events.since', { limit: 1 })).head;
-    expect(page.asOfSeq).toBe(head);
-    for (const item of page.items) {
+    expect((await list(s, bot)).asOfSeq).toBe(head);
+    for (const item of all) {
       expect(item.id).toBe(`${item.kind}:${item.subject.kind}:${item.subject.id}`);
       expect(item.fingerprint).toMatch(/^[a-f0-9]{64}$/);
       expect(item.asOfSeq).toBe(head);
     }
-    expect(kinds(page.items)).toEqual([
+    expect(kinds(all)).toEqual([
       'bank.unexplained',
       'close.finding',
       'closure.need',
@@ -256,12 +259,12 @@ describe('the worklist', () => {
       'proposal.blocked',
       'spv.message',
     ]);
-    for (const item of page.items) {
+    for (const item of all) {
       expectCleanMessage(item.message);
       expectCompleteLabels(item);
     }
     const find = (kind: string, id: string) =>
-      page.items.find((item) => item.kind === kind && item.subject.id === id)!;
+      all.find((item) => item.kind === kind && item.subject.id === id)!;
 
     // Proposals: a person approves; an agent posts what was approved and revises what is blocked.
     expect(find('proposal.awaitingApproval', awaiting.id).next).toEqual([
@@ -315,11 +318,11 @@ describe('the worklist', () => {
       ],
     });
     expect(
-      of(page.items, 'bank.unexplained')
+      of(all, 'bank.unexplained')
         .map((item) => item.subject.id)
         .sort(),
     ).toEqual(movements.map((movement) => movement.id).sort());
-    expect(of(page.items, 'evidence.unused').map((item) => item.subject.id)).toEqual([unread.id]);
+    expect(of(all, 'evidence.unused').map((item) => item.subject.id)).toEqual([unread.id]);
     expect(find('spv.message', '4100')).toMatchObject({ severity: 'info' });
     // Returns not filed: overdue ones block, prepared in the engine or recorded as filed
     // outside it (obligation.filed).

@@ -8,7 +8,6 @@ import { proposals } from '../../source/engine/db/schema';
 import type { ActionView } from '../../source/engine/kernel/actions';
 import type { Actor } from '../../source/engine/kernel/commands';
 import type { ProposalView } from '../../source/engine/kernel/views';
-import type { WorkItem } from '../../source/engine/kernel/work';
 import { invoiceXml } from './fixtures/invoice';
 import { journal, scenario, type Scenario } from './scenario';
 
@@ -887,7 +886,7 @@ describe('reading proposals', () => {
       [null, true],
     ]);
     const revise = async (actor: Actor) =>
-      (await s.list<WorkItem>(actor, 'work.list', { kinds: ['proposal.blocked'], limit: 200 }))
+      (await s.work(actor, { kinds: ['proposal.blocked'], limit: 200 }))
         .find((item) => item.subject.id === revised.id)!
         .next.find((step) => step.operation === 'proposals.revise')!;
     expect(await revise(narrow)).toEqual({

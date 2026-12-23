@@ -701,7 +701,7 @@ describe('what the sweep of operations found', () => {
     );
     const agent = await agentOf(s, ['spv.messages', 'work.list']);
     const messages = (actor: Actor) => s.list(actor, 'spv.messages');
-    const work = (actor: Actor) => s.list(actor, 'work.list', { kinds: ['spv.message'] });
+    const work = (actor: Actor) => s.work(actor, { kinds: ['spv.message'] });
     for (const actor of [agent, s.viewer]) {
       expect(await holds(code, messages(actor))).toBe(false);
       expect(await holds(code, work(actor))).toBe(false);

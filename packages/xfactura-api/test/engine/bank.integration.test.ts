@@ -513,11 +513,9 @@ describe('settlement', () => {
         (movement) => movement.id === payment.id,
       )!.state;
     const unexplained = async () =>
-      (
-        await s.invoke<{ items: { subject: { id: string } }[] }>(s.owner, 'work.list', {
-          kinds: ['bank.unexplained'],
-        })
-      ).items.some((item) => item.subject.id === payment.id);
+      (await s.work(s.owner, { kinds: ['bank.unexplained'] })).some(
+        (item) => item.subject.id === payment.id,
+      );
     const { id: note } = await s.evidence('nota-storno.pdf');
     const reverse = (entryId: string) =>
       s.book('ledger.reverse', {

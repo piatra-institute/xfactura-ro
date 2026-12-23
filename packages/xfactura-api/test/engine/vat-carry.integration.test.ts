@@ -10,7 +10,7 @@ import { invoiceDocumentSchema, type InvoiceDocument } from 'xfactura-core/ubl/i
 import type { Finding } from '../../source/engine/kernel/periods';
 import { loadState } from '../../source/engine/kernel/state';
 import type { ProposalView } from '../../source/engine/kernel/views';
-import { workKinds, type WorkItem } from '../../source/engine/kernel/work';
+import { workKinds } from '../../source/engine/kernel/work';
 import { axisName } from '../../source/engine/kernel/work-names';
 import { FakeTaxpayers } from './fakes/anaf-taxpayers';
 import { journal, scenario, type Scenario } from './scenario';
@@ -1111,7 +1111,7 @@ test('legacy balance requires an acknowledgement and stays outside D300, D394 an
   );
   expect(closeFinding?.message).not.toContain(evidenceId);
   expect(closeFinding).toMatchObject(finding);
-  const work = () => b.s.list(b.s.owner, 'work.list', { kinds: ['close.finding'], limit: 200 });
+  const work = () => b.s.work(b.s.owner, { kinds: ['close.finding'], limit: 200 });
   expect(await work()).toContainEqual(
     expect.objectContaining({
       kind: 'close.finding',
@@ -1393,12 +1393,9 @@ test('a standing carry takes its listed credit off the worklist until reversed',
   const b = await company();
   const { credit, carry } = await creditedOpening(b);
   const hasCredit = async () =>
-    (
-      await b.s.list<WorkItem>(b.s.owner, 'work.list', {
-        kinds: ['document.unproposed'],
-        limit: 200,
-      })
-    ).some(({ subject }) => subject.id === credit.id);
+    (await b.s.work(b.s.owner, { kinds: ['document.unproposed'], limit: 200 })).some(
+      ({ subject }) => subject.id === credit.id,
+    );
   expect(await hasCredit()).toBe(true);
   const proposed = await b.s.propose('vat.carryDeferred', {
     ...carry,
@@ -1426,12 +1423,9 @@ test('a standing carry takes its listed credit off the worklist until reversed',
 });
 
 const unproposed = async (b: VatBooks, documentId: string) =>
-  (
-    await b.s.list<WorkItem>(b.s.owner, 'work.list', {
-      kinds: ['document.unproposed'],
-      limit: 200,
-    })
-  ).some(({ subject }) => subject.id === documentId);
+  (await b.s.work(b.s.owner, { kinds: ['document.unproposed'], limit: 200 })).some(
+    ({ subject }) => subject.id === documentId,
+  );
 
 test('a credit listed only in an earlier version of the posted carry stays on the worklist', async () => {
   const b = await company();

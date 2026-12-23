@@ -10,7 +10,7 @@ import { d406Declaration } from '../../source/engine/modules/d406';
 import type { Actor } from '../../source/engine/kernel/commands';
 import type { ActionView } from '../../source/engine/kernel/actions';
 import { formatsThrough2026 } from './fixtures/formats';
-import { journal, scenario, secret, type Scenario } from './scenario';
+import { journal, scenario, secret, wholeWorklist, type Scenario, type WorkPage } from './scenario';
 
 const open: Scenario[] = [];
 afterAll(async () => {
@@ -444,12 +444,7 @@ describe('a return is written only in a layout verified for its period', () => {
         await t.refused(t.invoke(t.owner, 'declarations.prepare', { kind, period, options: {} })),
       ).toMatchObject({ code: 'FORMAT_GAP', message: text });
     }
-    const items = (
-      await t.invoke<{ items: WorkItem[] }>(t.owner, 'work.list', {
-        kinds: ['obligation.due'],
-        limit: 200,
-      })
-    ).items;
+    const items = await t.work<WorkItem>(t.owner, { kinds: ['obligation.due'], limit: 200 });
     expect(items.find((item) => item.subject.id === 'D112|2027-01')!.message).toEndWith(
       ` ${unavailable('D112', 'ianuarie 2027')}`,
     );
@@ -486,13 +481,7 @@ async function company(facts: Record<string, string>, now = Date.UTC(2026, 10, 1
     });
   const calendar = (from: string, to: string, today: string) =>
     s.list<Obligation>(s.owner, 'obligations.calendar', { from, to, today });
-  const work = async () =>
-    (
-      await s.invoke<{ items: WorkItem[] }>(s.owner, 'work.list', {
-        kinds: ['obligation.due'],
-        limit: 200,
-      })
-    ).items;
+  const work = () => s.work<WorkItem>(s.owner, { kinds: ['obligation.due'], limit: 200 });
   return { s, calendar, work };
 }
 
@@ -576,13 +565,10 @@ describe('the returns of 2027 and of FY2026 stay on the calendar and the worklis
       { 'entity.form': 'srl', 'size.category': 'micro' },
       Date.UTC(2027, 0, 5, 10),
     );
-    const items = (
-      await s.invoke<{ items: (WorkItem & { details: { format: boolean } })[] }>(
-        s.owner,
-        'work.list',
-        { kinds: ['annual.input'], limit: 200 },
-      )
-    ).items;
+    const items = await s.work<WorkItem & { details: { format: boolean } }>(s.owner, {
+      kinds: ['annual.input'],
+      limit: 200,
+    });
     const statements = items.find((item) => item.subject.id === 'S1005|2026');
     expect(statements).toMatchObject({ severity: 'info', details: { format: false } });
     expect(statements!.message).toContain(
@@ -705,11 +691,11 @@ describe('a return prepared before its period lost its verified layout', () => {
           ).items.find((row) => row.kind === 'D205' && row.period === '2026'),
         item: async () =>
           (
-            await run<{ items: WorkItem[] }>(s.owner, 'work.list', {
+            await wholeWorklist((page) => run<WorkPage<WorkItem>>(s.owner, 'work.list', page), {
               kinds: ['obligation.due'],
               limit: 200,
             })
-          ).items.find((item) => item.subject.id === 'D205|2026'),
+          ).find((item) => item.subject.id === 'D205|2026'),
       };
     };
     const now = views(later);

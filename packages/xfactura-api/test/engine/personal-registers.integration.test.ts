@@ -294,12 +294,9 @@ describe('payments of pay in the money registers', () => {
 
     // The worklist leaves it to someone who may read it, and says why.
     const unexplained = async (actor: Actor, by?: 'agent' | 'human') =>
-      (
-        await s.list<WorkItem>(actor, 'work.list', {
-          kinds: ['bank.unexplained'],
-          ...(by ? { by } : {}),
-        })
-      ).find((item) => item.subject.id === anaMove.id);
+      (await s.work<WorkItem>(actor, { kinds: ['bank.unexplained'], ...(by ? { by } : {}) })).find(
+        (item) => item.subject.id === anaMove.id,
+      );
     for (const actor of [agent, s.viewer]) {
       const item = (await unexplained(actor))!;
       expect(item.message).toContain('Plată salarii');
@@ -777,7 +774,7 @@ describe('the personnel’s balances at the year’s end', () => {
     // The worklist keeps the item actionable: it waits on a person, or an agent that may read it.
     const work = (actor: Actor, by?: 'agent' | 'human') =>
       s
-        .list<WorkItem>(actor, 'work.list', { kinds: ['yearend.review'], ...(by ? { by } : {}) })
+        .work<WorkItem>(actor, { kinds: ['yearend.review'], ...(by ? { by } : {}) })
         .then((items) => items.find((item) => item.subject.id === `2026|${ids[1]}`));
     const item = (await work(agent))!;
     expect(item.details).toEqual({
@@ -938,7 +935,7 @@ describe('what a D112’s period tells', () => {
       null,
       '2026-Q3',
     ]);
-    const obligation = (await s.list<WorkItem>(agent, 'work.list', { kinds: ['obligation.due'] }))
+    const obligation = (await s.work<WorkItem>(agent, { kinds: ['obligation.due'] }))
       .filter((item) => item.subject.id.startsWith('D112|'))
       .map((item) => item.details.deadline);
     expect(new Set(obligation)).toEqual(new Set(['D112']));
@@ -1119,7 +1116,7 @@ describe('the documents of runs prepared before 5 November 2026', () => {
     ]);
     const agent = await agentOf(s, reads);
     const unused = async (actor: Actor) =>
-      (await s.list<WorkItem>(actor, 'work.list', { kinds: ['evidence.unused'] })).find(
+      (await s.work<WorkItem>(actor, { kinds: ['evidence.unused'] })).find(
         (item) => item.subject.id === policy.id,
       );
     // A run naming them: the file is the payroll's, not a file nobody read.

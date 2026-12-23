@@ -432,7 +432,7 @@ describe('a change of method within the year, and 2026', () => {
     await bank('2026-05-10', '704', '400000.00');
     const result = await register({});
     // The worklist raises the year's D212, due by 25 May 2027 (module.detectors).
-    const work = await s.list<{ kind: string; subject: { id: string } }>(s.owner, 'work.list', {});
+    const work = await s.work(s.owner);
     expect(work.find((item) => item.subject.id === 'D212|2026')?.kind).toBe('obligation.due');
     expect(pitAgent.detectors.map((item) => `${item.kind} ${item.code}`)).toContain(
       'obligation.due D212',

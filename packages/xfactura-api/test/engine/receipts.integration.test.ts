@@ -181,12 +181,7 @@ async function company(validator?: DeclarationValidator) {
       period,
       options: kind === 'D300' ? d300Options : d394Options,
     });
-  const work = async () =>
-    (
-      await s.invoke<{ items: WorkItem[] }>(s.owner, 'work.list', {
-        kinds: ['document.unproposed'],
-      })
-    ).items;
+  const work = () => s.work<WorkItem>(s.owner, { kinds: ['document.unproposed'] });
   return { s, file, receipt, post, book, items, prepare, work };
 }
 
@@ -401,9 +396,7 @@ describe('receipts.recognize', () => {
         { answers: [question.id] },
       );
     }
-    const [candidate] = (
-      await s.invoke<{ items: WorkItem[] }>(s.owner, 'work.list', { kinds: ['template.candidate'] })
-    ).items;
+    const [candidate] = await s.work<WorkItem>(s.owner, { kinds: ['template.candidate'] });
     expect(candidate!.next[0]!.inputHint).toMatchObject({
       scope: { treatment: 'receipts.recognize', documentKind: 'receipt.received' },
       mapping: { account: '6022', vehicle: plate, payment: { method: 'card' } },

@@ -9,6 +9,7 @@ import { wireError } from '../../source/engine/kernel/errors';
 import type { ProposalView } from '../../source/engine/kernel/views';
 import type { ActionView } from '../../source/engine/kernel/actions';
 import type { Actor } from '../../source/engine/kernel/commands';
+import type { WorkItem } from '../../source/engine/kernel/work';
 import { Database } from '../../source/engine/db/database';
 import { user } from '../../source/engine/db/schema';
 import { LocalObjectStore } from '../../source/engine/adapters/object-store';
@@ -41,6 +42,34 @@ export async function checkContract(engine: Engine, operation: string, output: u
     throw new Error(
       `${operation} returned what its output schema refuses: ${result.issues.map((issue) => issue.message).join('; ')}`,
     );
+}
+
+/** One page of `work.list`. */
+export type WorkPage<T = WorkItem> = { items: T[]; next: string | null };
+
+/** The most pages `wholeWorklist` reads: a test's worklist takes far fewer, even one detector call
+ * a page, so a cursor still there after them never ends. */
+const worklistPages = 100;
+
+/**
+ * Every item `work.list` lists for `input`, in order. A page ends at the engine's call and time
+ * budgets, short or even empty on a loaded machine, with a `next` cursor for the rest: this follows
+ * `next` (as `after`) until it is null, and fails after `worklistPages` pages instead of looping.
+ * `page` reads one page the way the test calls the operation (in process, over REST or MCP).
+ */
+export async function wholeWorklist<T = WorkItem>(
+  page: (input: Record<string, unknown>) => Promise<WorkPage<T>>,
+  input: Record<string, unknown> = {},
+): Promise<T[]> {
+  const items: T[] = [];
+  let after: string | null = null;
+  for (let read = 0; read < worklistPages; read++) {
+    const result = await page(after === null ? input : { ...input, after });
+    items.push(...result.items);
+    if (result.next === null) return items;
+    after = result.next;
+  }
+  throw new Error(`work.list still had a next page after ${worklistPages} pages (next: ${after})`);
 }
 
 /** A company on a fresh engine, with an owner, a reviewer and a viewer. */
@@ -186,6 +215,9 @@ export async function scenario(
     /** The items of a list operation's `{ items, next }`, for lists a test reads whole. */
     list: async <T = unknown>(actor: Actor, operation: string, input: unknown = {}) =>
       (await invoke<{ items: T[]; next: string | null }>(actor, operation, input)).items,
+    /** The whole worklist this caller reads for `input`, every page of it (see `wholeWorklist`). */
+    work: <T = WorkItem>(actor: Actor, input: Record<string, unknown> = {}) =>
+      wholeWorklist<T>((page) => invoke<WorkPage<T>>(actor, 'work.list', page), input),
     refused,
     async evidence(filename = 'nota.pdf', content: string = randomUUID()) {
       return invoke<{ id: string }>(owner, 'evidence.record', {

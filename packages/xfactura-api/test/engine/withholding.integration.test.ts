@@ -613,12 +613,8 @@ describe('a software licence from a non-resident', () => {
     expect(unknown.issues[0]!.details).toMatchObject({
       question: { kind: 'nonresident.payee', subject: { kind: 'party', id: supplier.id } },
     });
-    const work = await s.invoke<{ items: { kind: string; details: Record<string, unknown> }[] }>(
-      s.owner,
-      'work.list',
-      {},
-    );
-    expect(work.items.map((entry) => entry.kind)).toContain('question.needed');
+    const work = await s.work(s.owner);
+    expect(work.map((entry) => entry.kind)).toContain('question.needed');
     const payee = await answer(
       s,
       'nonresident.payee',

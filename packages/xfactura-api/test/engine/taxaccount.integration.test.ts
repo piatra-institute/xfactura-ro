@@ -468,11 +468,11 @@ describe('payments to the single account', () => {
     await s.post(await s.approve(paid));
     // The return is filed later: the salary tax of November, due on 28.12 (25.12 moved).
     const salary = await owe('444', '1200.00', '2026-12-28', '2026-11-30');
-    const items = await s.list<{
+    const items = await s.work<{
       kind: string;
       subject: { id: string };
       next: { inputHint: unknown }[];
-    }>(s.owner, 'work.list', { kinds: ['taxaccount.undistributed'] });
+    }>(s.owner, { kinds: ['taxaccount.undistributed'] });
     expect(items).toEqual([
       expect.objectContaining({
         kind: 'taxaccount.undistributed',
@@ -561,7 +561,7 @@ describe("ANAF's statement of the account", () => {
       {},
     );
     expect(result).toEqual(expect.objectContaining({ matched: true, differences: 0 }));
-    expect(await s.list(s.owner, 'work.list', { kinds: ['taxaccount.differs'] })).toEqual([]);
+    expect(await s.work(s.owner, { kinds: ['taxaccount.differs'] })).toEqual([]);
   });
 
   test('a statement that differs: each difference explained, on the worklist and at the close', async () => {
@@ -596,11 +596,11 @@ describe("ANAF's statement of the account", () => {
       'profit:accessory': ['ACCESSORIES_UNBOOKED'],
       'profit:principal': ['NOT_IN_BOOKS'],
     });
-    const [item] = await s.list<{
+    const [item] = await s.work<{
       kind: string;
       subject: { id: string };
       details: { differences: unknown[] };
-    }>(s.owner, 'work.list', { kinds: ['taxaccount.differs'] });
+    }>(s.owner, { kinds: ['taxaccount.differs'] });
     expect(item).toEqual(
       expect.objectContaining({
         kind: 'taxaccount.differs',
@@ -676,11 +676,9 @@ describe('ANAF decisions', () => {
       },
     });
     // The worklist proposes the decision's booking.
-    const [unproposed] = await s.list<{ next: { inputHint: { treatment?: string } }[] }>(
-      s.owner,
-      'work.list',
-      { kinds: ['document.unproposed'] },
-    );
+    const [unproposed] = await s.work<{ next: { inputHint: { treatment?: string } }[] }>(s.owner, {
+      kinds: ['document.unproposed'],
+    });
     expect(unproposed!.next[0]!.inputHint.treatment).toBe('tax.decision');
     const proposal = await s.propose('tax.decision', {
       documentId: document.id,

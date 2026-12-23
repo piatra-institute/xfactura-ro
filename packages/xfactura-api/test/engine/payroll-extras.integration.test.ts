@@ -579,12 +579,8 @@ describe('REGES-ONLINE, an external obligation', () => {
         transmittedOn: null,
       }),
     ]);
-    const work = await s.invoke<{ items: { kind: string; next: { operation: string }[] }[] }>(
-      s.owner,
-      'work.list',
-      { kinds: ['payroll.due'] },
-    );
-    expect(work.items.map((item) => [item.kind, item.next[0]!.operation])).toEqual([
+    const work = await s.work(s.owner, { kinds: ['payroll.due'] });
+    expect(work.map((item) => [item.kind, item.next[0]!.operation])).toEqual([
       ['payroll.due', 'payroll.reges.record'],
     ]);
     await s.invoke(s.owner, 'payroll.reges.record', {
@@ -594,10 +590,7 @@ describe('REGES-ONLINE, an external obligation', () => {
       transmittedOn: '2026-11-20',
       evidenceId: (await s.evidence('recipisa-reges.pdf')).id,
     });
-    expect(
-      (await s.invoke<{ items: unknown[] }>(s.owner, 'work.list', { kinds: ['payroll.due'] }))
-        .items,
-    ).toEqual([]);
+    expect(await s.work(s.owner, { kinds: ['payroll.due'] })).toEqual([]);
   });
 
   test('a raise is due within 20 working days, a shorter working time the day before, the end on its date (HG nr. 295/2025 art. 5)', async () => {

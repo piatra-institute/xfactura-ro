@@ -155,8 +155,7 @@ async function setup(options: { cui?: string; supplier?: string } = {}) {
       executed: await s.invoke<ActionView>(agent, 'actions.execute', { id: request.id }),
     };
   };
-  const work = async (kinds: string[]) =>
-    (await s.invoke<{ items: WorkItem[] }>(agent, 'work.list', { kinds })).items;
+  const work = (kinds: string[]) => s.work<WorkItem>(agent, { kinds });
   const get = (proposal: { id: string }) =>
     s.invoke<ProposalView>(s.owner, 'proposals.get', { id: proposal.id });
   const policies = async () => s.list<Policy>(s.owner, 'policies.list');

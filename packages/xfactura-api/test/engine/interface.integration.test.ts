@@ -322,10 +322,8 @@ describe('profile.record without a file', () => {
       statedAt: new Date(now()).toISOString(),
     });
     // The statement is used: it is no unused file on the worklist.
-    const unused = await s.invoke<{ items: WorkItem[] }>(s.owner, 'work.list', {
-      kinds: ['evidence.unused'],
-    });
-    expect(unused.items.map((item) => item.subject.id)).not.toContain(recorded.evidenceId);
+    const unused = await s.work(s.owner, { kinds: ['evidence.unused'] });
+    expect(unused.map((item) => item.subject.id)).not.toContain(recorded.evidenceId);
     // Refusals: a value the axis does not take, a fact of another form, a person who may not
     // record facts, an agent; none leaves a file behind.
     const before = await rowCounts(s);
@@ -612,18 +610,7 @@ describe('company.summary', () => {
 
     // The work, counted as the worklist lists it to this caller and grouped as the interface
     // groups it.
-    const listed: WorkItem[] = [];
-    let after: string | undefined;
-    for (;;) {
-      const page = await s.invoke<{ items: WorkItem[]; next: string | null }>(
-        s.owner,
-        'work.list',
-        { limit: 200, ...(after ? { after } : {}) },
-      );
-      listed.push(...page.items);
-      if (!page.next) break;
-      after = page.next;
-    }
+    const listed = await s.work(s.owner, { limit: 200 });
     const who = (item: WorkItem) =>
       item.next.some((step) => step.by === 'human' && step.allowed)
         ? 'person'
@@ -1141,12 +1128,9 @@ describe('the person step of a missing fact', () => {
     const blocked = await s.propose('tax.distribute', { authorityId: anaf.id, date: '2026-11-10' });
     expect(blocked.issues.map((issue) => issue.code)).toContain('TAX_FACILITIES');
     const needed = async (actor: Actor = s.owner) =>
-      (
-        await s.invoke<{ items: WorkItem[] }>(actor, 'work.list', {
-          kinds: ['question.needed'],
-          limit: 200,
-        })
-      ).items.find((item) => item.subject.id === blocked.id)!;
+      (await s.work(actor, { kinds: ['question.needed'], limit: 200 })).find(
+        (item) => item.subject.id === blocked.id,
+      )!;
     const asking = await needed();
     expect(asking.next.map((step) => [step.operation, step.by])).toEqual([
       ['questions.ask', 'agent'],
@@ -1406,12 +1390,9 @@ describe('second review', () => {
     );
     expect(asked).toBeDefined();
     const needed = async () =>
-      (
-        await s.invoke<{ items: WorkItem[] }>(s.owner, 'work.list', {
-          kinds: ['question.needed'],
-          limit: 200,
-        })
-      ).items.find((item) => item.subject.id === proposal.id)!;
+      (await s.work(s.owner, { kinds: ['question.needed'], limit: 200 })).find(
+        (item) => item.subject.id === proposal.id,
+      )!;
     const steps = async () => (await needed()).next.map((step) => step.operation);
     expect(await steps()).toEqual(['questions.ask', 'profile.record']);
     // Another axis recorded: the 2026 pro-rata is still to be stated.

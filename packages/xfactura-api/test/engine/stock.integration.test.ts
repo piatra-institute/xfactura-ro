@@ -1,7 +1,6 @@
 import { afterAll, describe, expect, test } from 'bun:test';
 import * as stockAgent from 'xfactura-core/ro/stock/agent';
 import type { ProposalView } from '../../source/engine/kernel/views';
-import type { WorkItem } from '../../source/engine/kernel/work';
 import { invoiceXml, type XmlInput } from './fixtures/invoice';
 import { scenario, type Scenario } from './scenario';
 
@@ -656,12 +655,7 @@ describe('a company at retail price keeping a warehouse at cost', () => {
       'profile.fact|profile:policy.stock.negative',
     ]);
     expect(asked[0]!.message).toContain('o gestiune este ținută la cost');
-    const work = (
-      await s.invoke<{ items: WorkItem[] }>(s.owner, 'work.list', {
-        kinds: ['closure.need'],
-        limit: 200,
-      })
-    ).items;
+    const work = await s.work(s.owner, { kinds: ['closure.need'], limit: 200 });
     expect(
       work.find((item) => item.subject.id === 'profile.fact|profile:policy.stock.valuation'),
     ).toMatchObject({

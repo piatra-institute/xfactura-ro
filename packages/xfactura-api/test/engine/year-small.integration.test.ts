@@ -9,7 +9,6 @@ import type { ActionView } from '../../source/engine/kernel/actions';
 import type { Actor } from '../../source/engine/kernel/commands';
 import { wireError } from '../../source/engine/kernel/errors';
 import type { ProposalView } from '../../source/engine/kernel/views';
-import type { WorkItem } from '../../source/engine/kernel/work';
 import { FakeTaxpayers } from './fakes/anaf-taxpayers';
 import { answerAnnual } from './fixtures/annual';
 import { invoiceXml, type XmlInput } from './fixtures/invoice';
@@ -400,21 +399,7 @@ async function books(options: {
       return s.invoke<ActionView>(agent, 'actions.execute', { id: request.id });
     },
     /** Everything on the worklist at the engine's time, page by page. */
-    async work(input: Record<string, unknown> = {}) {
-      const items: WorkItem[] = [];
-      let after: string | undefined;
-      for (let page = 0; page < 50; page++) {
-        const result = await s.invoke<{ items: WorkItem[]; next: string | null }>(
-          s.owner,
-          'work.list',
-          { limit: 200, ...input, ...(after ? { after } : {}) },
-        );
-        items.push(...result.items);
-        if (!result.next) break;
-        after = result.next;
-      }
-      return items;
-    },
+    work: (input: Record<string, unknown> = {}) => s.work(s.owner, { limit: 200, ...input }),
     /** A month's close: requested by the agent from the worklist's step once nothing blocks,
      * approved by the reviewer on its preview, executed by the agent. */
     async close(month: string, known: string[] = []) {

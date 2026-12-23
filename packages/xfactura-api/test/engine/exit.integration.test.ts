@@ -8,7 +8,7 @@ import { FakeTaxpayers } from './fakes/anaf-taxpayers';
 import { iban } from './fixtures/bank';
 import { invoiceXml } from './fixtures/invoice';
 import { pdfDocument, show } from './fixtures/pdf';
-import { scenario, secret, type Scenario } from './scenario';
+import { scenario, secret, wholeWorklist, type Scenario, type WorkPage } from './scenario';
 
 /*
  * Phase 1's exit, joined: an MCP client holding a scoped agent grant keeps a small SRL's books
@@ -282,20 +282,11 @@ class Bookkeeper {
     return this.call<T>(step.operation, input);
   }
 
-  async worklist() {
-    const items: WorkItem[] = [];
-    let after: string | undefined;
-    for (let page = 0; page < 20; page++) {
-      const result = await this.call<{ items: WorkItem[]; next: string | null }>('work.list', {
-        by: 'agent',
-        limit: 200,
-        ...(after ? { after } : {}),
-      });
-      items.push(...result.items);
-      if (!result.next) break;
-      after = result.next;
-    }
-    return items;
+  worklist() {
+    return wholeWorklist((page) => this.call<WorkPage<WorkItem>>('work.list', page), {
+      by: 'agent',
+      limit: 200,
+    });
   }
 
   /** Works the worklist until nothing it may do is left; returns how many steps it took. */
@@ -1109,8 +1100,7 @@ describe('Phase 1 exit: an MCP agent keeps four months of books, people approve'
     (await s.list<{ month: string; state: string }>(s.owner, 'periods.list', {}))
       .filter((period) => period.state === 'closed')
       .map((period) => period.month);
-  const ownerWork = async (kinds: string[]) =>
-    (await s.invoke<{ items: WorkItem[] }>(s.owner, 'work.list', { kinds, limit: 200 })).items;
+  const ownerWork = (kinds: string[]) => s.work<WorkItem>(s.owner, { kinds, limit: 200 });
 
   test('setup: people configure the company and grant a scoped agent, which connects over MCP', async () => {
     s = await scenario({ cui: COMPANY, clock: () => now, taxpayers });

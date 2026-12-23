@@ -5,7 +5,6 @@ import { DukIntegrator } from '../../source/engine/adapters/declaration-validato
 import type { ActionView } from '../../source/engine/kernel/actions';
 import type { Actor } from '../../source/engine/kernel/commands';
 import type { ProposalView } from '../../source/engine/kernel/views';
-import type { WorkItem } from '../../source/engine/kernel/work';
 import { invoiceXml, type XmlInput } from './fixtures/invoice';
 import { scenario, type Scenario } from './scenario';
 
@@ -219,8 +218,7 @@ async function company(options: {
         period,
         options: { declarant, ...extra },
       }),
-    work: async () =>
-      (await s.invoke<{ items: WorkItem[] }>(s.owner, 'work.list', { limit: 200 })).items,
+    work: () => s.work(s.owner, { limit: 200 }),
   };
 }
 const find = (items: Determination[], axis: string) => items.find((item) => item.axis === axis)!;

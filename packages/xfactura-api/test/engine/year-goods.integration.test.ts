@@ -361,21 +361,8 @@ async function books(setup: Setup) {
   };
 
   /** Everything on the worklist at a severity or above, every page of it. */
-  const listed = async (severity: 'block' | 'info') => {
-    const found: WorkItem[] = [];
-    let after: string | undefined;
-    for (let page = 0; page < 50; page++) {
-      const result = await as.owner<{ items: WorkItem[]; next: string | null }>('work.list', {
-        severity,
-        limit: 200,
-        ...(after ? { after } : {}),
-      });
-      found.push(...result.items);
-      if (!result.next) break;
-      after = result.next;
-    }
-    return found;
-  };
+  const listed = (severity: 'block' | 'info') =>
+    s.work<WorkItem>(s.owner, { severity, limit: 200 });
   /** Everything blocking on the worklist. */
   const blocking = async () =>
     (await listed('block')).map((item) => `${item.kind} ${item.subject.id}: ${item.message}`);
@@ -1041,10 +1028,10 @@ describe('FY2026: a shop SRL on FIFO with its cash register (G1, G2)', () => {
         'D 607 100.00',
       ]);
       // RO e-Factura within 5 working days: the owner sends it, the agent reads ANAF's answer.
-      const due = await b.as.owner<{ items: { details: { number: string } }[] }>('work.list', {
+      const due = await b.s.work<{ details: { number: string } }>(b.s.owner, {
         kinds: ['efactura.due'],
       });
-      expect(due.items.map((item) => item.details.number)).toEqual([b2c.number]);
+      expect(due.map((item) => item.details.number)).toEqual([b2c.number]);
       const sent = await b.as.owner<{ id: string }>('spv.submit', { documentId: b2c.documentId });
       const answered = await b.as.agent<{ state: string }>('spv.refresh', {
         submissionId: sent.id,
@@ -2802,11 +2789,9 @@ describe('FY2026: an EU goods trader (G3)', () => {
     }
     await month(12);
     // INS's thresholds: both flows past 80% of 1.000.000 lei, neither past it.
-    const watch = await b.as.agent<{ items: WorkItem[] }>('work.list', {
-      kinds: ['threshold.approaching'],
-    });
+    const watch = await b.s.work<WorkItem>(b.agent(), { kinds: ['threshold.approaching'] });
     expect(
-      watch.items
+      watch
         .filter((item) => item.subject.id.startsWith('ro.intrastat'))
         .map((item) => item.severity),
     ).toEqual(['warn', 'warn']);

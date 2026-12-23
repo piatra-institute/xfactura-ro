@@ -501,7 +501,7 @@ class Books {
 
   /** The worklist's blocking items, read by the agent. */
   async blocking() {
-    return (await this.list<WorkItem>('work.list', { severity: 'block', limit: 200 })).filter(
+    return (await this.s.work<WorkItem>(this.agent, { severity: 'block', limit: 200 })).filter(
       (item) => item.severity === 'block',
     );
   }
