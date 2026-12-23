@@ -2176,7 +2176,7 @@ describe('what the September and October runs found', () => {
     expect(zeroRateOf({ byAccount: { '6581': 'O' } }, '628', 'purchase')).toBeNull();
   });
 
-  test('an advance deducted on 7015 goes to the partner’s open advance, or else is a question', () => {
+  test('an advance deducted on 7015 is proposed on the partner’s open advance, which a person confirms, or else is a question', () => {
     const s = findingSales;
     expect(outcome(found.invoice('sale', s.advanceOnRevenue.id))).toBe('posted - identical');
     expect(outcome(found.invoice('sale', s.finalOnRevenue.id))).toBe(
@@ -2192,31 +2192,34 @@ describe('what the September and October runs found', () => {
     ]);
     expect(byAmount.input.proposal).toBeNull();
     const final = found.invoice('sale', s.finalOn419.id);
-    // SAGA nets the deduction into 7015 and leaves 419 to a later note; the engine settles the
-    // advance on the invoice.
-    expect(outcome(final)).toBe('posted - different:account-choice');
+    // SAGA nets the deduction into 7015 and leaves 419 to a later note; the driver proposes the
+    // partner's one open advance, and the engine, which ties a deduction without a person only to
+    // an advance the document names, asks a person to confirm it.
+    expect(outcome(final)).toBe('question engine:ADVANCE_UNIDENTIFIED not-comparable:not-posted');
     expect(final.input.proposal).toMatchObject({
-      allocations: [
-        { account: '7015', vat: 'S-21', amount: '100.00' },
-        {
-          account: '419',
-          vat: 'S-21',
-          amount: '-100.00',
-          advance: byAmount.advances![0]!.openItem,
-        },
-        { account: '704', vat: 'S-21', amount: '50.00' },
-      ],
+      body: {
+        allocations: [
+          { account: '7015', vat: 'S-21', amount: '100.00' },
+          {
+            account: '419',
+            vat: 'S-21',
+            amount: '-100.00',
+            advance: byAmount.advances![0]!.openItem,
+          },
+          { account: '704', vat: 'S-21', amount: '50.00' },
+        ],
+      },
+      result: {
+        status: 'blocked',
+        issues: expect.arrayContaining([
+          expect.objectContaining({ code: 'ADVANCE_UNIDENTIFIED', question: true }),
+        ]),
+      },
     });
-    expect(lines(final)).toEqual([
-      'D 4111 60.50',
-      'C 7015 100.00',
-      'C 419 -100.00',
-      'C 704 50.00',
-      'C 4427 10.50',
-    ]);
-    // FX-075 settled the advance: deducted again, it finds none open.
+    // FX-075 waits for its answer, so the advance is still open: deducted again, it is proposed
+    // and asked the same way.
     expect(outcome(found.invoice('sale', s.againOn419.id))).toBe(
-      'question driver:ADVANCE_NOT_OPEN not-comparable:not-posted',
+      'question engine:ADVANCE_UNIDENTIFIED not-comparable:not-posted',
     );
     // A discount before FX-075 deducts none of C02's advance: neither its amount nor netting 7015
     // to nothing, it stays on 7015.
