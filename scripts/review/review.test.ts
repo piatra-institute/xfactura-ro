@@ -67,6 +67,8 @@ snapshots(
     const rates = excerpts.find((excerpt) => excerpt.clause === 'L141/2025:rates')?.text;
     expect(rates).toContain('iar nivelul acesteia este 21%.');
     expect(rates).toContain('(2) Cota redusă de 11% se aplică');
+    // Art. VII alin. (1) to its last letter, none of which concerns pct. 42.
+    expect(rates).toMatch(/h\) prevederile art\. II pct\. 41 [^]*completările ulterioare\.$/);
     // Every spec's excerpts are extracted from the stored PDFs, which takes longer than Bun's
     // default five seconds.
   },

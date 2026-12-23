@@ -36,7 +36,7 @@ export const receiptAnchors: Readonly<Record<string, readonly Anchor[]>> = {
   [`${CODE}:art.290(2)`]: [
     {
       from: '(2) Dacă elementele folosite pentru stabilirea bazei de impozitare a unei operațiuni, alta decât importul de bunuri',
-      to: 'valabil la data la care intervine exigibilitatea taxei pentru operațiunea în cauză',
+      to: 'la data la care ar fi intervenit exigibilitatea taxei pentru operațiunea în cauză dacă nu ar fi fost supusă sistemului TVA la încasare.',
     },
   ],
   [`${CODE}:art.299(1)(a)`]: [

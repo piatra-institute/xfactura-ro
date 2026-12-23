@@ -281,6 +281,10 @@ test('a keys-used report sets the mode to its strictest proposals, and a lower -
   expect(check('--mode', 'shadow').stderr.toString()).toContain('need posting mode');
   write({ filing: 1 });
   expect(check('--mode', 'shadow').stderr.toString()).toContain('need posting mode');
+  // A hand-written assurance in the engine's own word: live use is posting.
+  write({}, { live: 1 });
+  expect(checkedIn()).toBe('posting');
+  expect(check('--mode', 'shadow').stderr.toString()).toContain('need posting mode');
   write({ '(none)': 3, preview: 2 });
   const preview = check();
   expect(preview.exitCode).toBe(0);

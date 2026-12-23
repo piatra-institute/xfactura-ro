@@ -418,11 +418,37 @@ describe('a clause ends at the next unit of its own kind or a higher one', () =>
       ],
       ['art.7', 'Art. 7\nText A.\nArt. 7^2\nText B.', 'Art. 7^1\nText nou.\n', 'Art. 7^1'],
       ['rd.5', 'Rândul 5 - Text A.\nRândul 5b - Text B.', 'Rândul 5a - Text nou.\n', 'Rândul 5a'],
+      // A Roman number keeps its suffix too, flattened (`III1`) or not, and its dotted part.
+      [
+        'cap.III',
+        'CAPITOLUL III\nText A.\nCAPITOLUL IV\nText B.',
+        'CAPITOLUL III1 - Titlu nou\n',
+        'CAPITOLUL III1',
+      ],
+      [
+        'cap.IV',
+        'Capitolul IV\nText A.\nCapitolul V\nText B.',
+        'Capitolul IV^1 Titlu nou\n',
+        'Capitolul IV^1',
+      ],
+      ['cap.V', 'CAPITOLUL V\nText A.\nCAPITOLUL VI\nText B.', 'CAPITOLUL Va\n', 'CAPITOLUL Va'],
+      [
+        'art.II',
+        'Articolul II\nText A.\nArticolul III\nText B.',
+        'Articolul II1\nText nou.\n',
+        'Articolul II1',
+      ],
+      [
+        'anexa.II.1',
+        'Secțiunea II.1\nText A.\nSecțiunea II.3\nText B.',
+        'Secțiunea II.2\nText nou.\n',
+        'Secțiunea II.2',
+      ],
     ] as const) {
       const anchors = [
         { from: before.slice(0, before.indexOf('Text A.')).replace('\n', ' ') + 'Text', to: 'A.' },
       ];
-      const at = before.lastIndexOf(before.includes('Rândul') ? 'Rândul' : 'Art');
+      const at = before.indexOf('Text A.\n') + 'Text A.\n'.length;
       const after = before.slice(0, at) + inserted + before.slice(at);
       const id = `TEST/Act:${kind}`;
       expect(clauseExtent(after, anchors, id)).toMatchObject({ next: [label] });
@@ -552,6 +578,42 @@ describe('numbered units start a line after a sentence', () => {
       'Articolul 14a din Directiva',
       ' Se aplică bunurilor.\nArticolul 14a din Directiva 2006/112/CE nu se aplică sub pragul de 10 lei.',
     ],
+    // A Roman number read short would leave a capital after the label: `Articolul II`, then `I`.
+    [
+      'article',
+      'Notă ...⏎Articolul III din LEGEA',
+      ' Se aplică bunurilor.\nNotă ...\nArticolul III din LEGEA nr. 141/2025 prevede pragul de 10 lei.',
+    ],
+    [
+      'article',
+      'Capitolul II din lege',
+      ' Se aplică bunurilor.\nCapitolul II din lege se aplică sub pragul de 10 lei.',
+    ],
+    [
+      'article',
+      'Secțiunea II.1 din anexă',
+      ' Se aplică bunurilor.\nSecțiunea II.1 din anexă prevede pragul de 10 lei.',
+    ],
+    [
+      'article',
+      'Secțiunea 1b din anexă',
+      ' Se aplică bunurilor.\nSecțiunea 1b din anexă prevede pragul de 10 lei.',
+    ],
+    [
+      'article',
+      'Capitolul Va din lege',
+      ' Se aplică bunurilor.\nCapitolul Va din lege se aplică sub pragul de 10 lei.',
+    ],
+    [
+      'article',
+      'CAPITOLUL IV^1 din Codul fiscal',
+      ' Se aplică bunurilor.\nCAPITOLUL IV^1 din Codul fiscal prevede pragul de 10 lei.',
+    ],
+    [
+      'article',
+      'Art. 7^1 din lege',
+      ' Se aplică bunurilor.\nArt. 7^1 din Legea nr. 70/2015 prevede pragul de 10 lei.',
+    ],
     ['article', 'an inline art. 291', ' Se aplică art. 291, pragul de 10 lei.'],
     [
       'article',
@@ -628,6 +690,11 @@ describe('numbered units start a line after a sentence', () => {
     ],
     [
       'row',
+      'Rândul 25.1 nu se completează',
+      ' Se aplică tuturor.\nRândul 25.1 nu se completează sub pragul de 10 lei.',
+    ],
+    [
+      'row',
       'a lowercase rândul 5',
       ' Corespondența este:\nrândul 5 devine 5/20, pragul de 10 lei.',
     ],
@@ -680,6 +747,18 @@ describe('numbered units start a line after a sentence', () => {
     expect(
       clauseExtent(glued, [{ from: '(1) Impozitul', to: '1 leu.' }], 'TEST/Act:art.84'),
     ).toMatchObject({ next: ['Articolul 85'] });
+    // A joined title may start with a letter of a Roman number: the number ends before it.
+    for (const [heading, label] of [
+      ['Titlul VIIICapitolul I Dispoziții generale', 'Titlul VIII'],
+      ['Capitolul IIIContribuția de asigurări sociale', 'Capitolul III'],
+    ] as const)
+      expect(
+        clauseExtent(
+          glued.replace('Articolul 85Reguli privind impozitul', heading),
+          [{ from: '(1) Impozitul', to: '1 leu.' }],
+          'TEST/Act:art.84',
+        ),
+      ).toMatchObject({ next: [label] });
   });
 
   test('a paragraph (1^1) inserted right after the cited (1) is changed', () => {

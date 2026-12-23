@@ -70,9 +70,10 @@ export const clauseAnchors: Readonly<Record<string, readonly Anchor[]>> = {
       from: '42. La articolul 291, alineatele (1) şi (2) se modifică',
       to: '(2) Cota redusă de 11% se aplică asupra bazei de impozitare pentru următoarele prestări de servicii şi/sau livrări de bunuri:',
     },
+    // To the end of lit. h): none of the dates it sets concerns pct. 42.
     {
       from: 'Art. VII - (1) Prevederile art. II - VI intră în vigoare la data de 1 august 2025',
-      to: 'şi se aplică după cum urmează:',
+      to: 'pentru contribuabilii care intră sub incidenţa art. 16 alin. (5) din Legea nr. 227/2015, cu modificările şi completările ulterioare.',
     },
   ],
   'ANAF/Cod-fiscal-consolidat:art.291(2)': [

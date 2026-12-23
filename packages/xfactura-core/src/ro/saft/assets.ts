@@ -28,8 +28,9 @@ import { assetTransactionTypes } from './data/codes';
 /**
  * The annual assets file of D406 ("D406 Active", HeaderComment A): the fixed-asset register of a
  * financial year, filed once a year by the annual statements' deadline (OPANAF nr. 1.783/2021
- * anexa nr. 4 pct. 1, 7 and 8), after ANAF's schema 2.4.9 and RO_SAFT_SchemaDefCod_05.02.2026.xlsx
- * (column "Raportare Anuala - Active"): the Header, the GeneralLedgerAccounts of the assets,
+ * anexa nr. 4 pct. 1, 7 and 8), after ANAF's schema 2.4.9 and RO_SAFT_SchemaDefCod_16.02.2026.xlsx
+ * (column "Raportare Anuala - Active", which reads the same in the workbook of 05.02.2026), as
+ * `d406Layout` names for every D406 file: the Header, the GeneralLedgerAccounts of the assets,
  * Assets and AssetTransactions. ANAF's D406 validator (J2.2.8) wants the other sections present
  * and empty, as the structure lists them (Customers to Owners, GeneralLedgerEntries, SalesInvoices
  * to MovementOfGoods), and a selection of twelve months; it rejects assets in a monthly file.

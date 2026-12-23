@@ -309,18 +309,28 @@ const rank: Record<UnitKind, number> = {
   point: 2,
 };
 
-const number = String.raw`\d+(?:[.^]\d+)*`;
+/** An Arabic number read whole: `7^1` and `5.1` are never read as `7` and `5`. */
+const number = String.raw`\d+(?:[.^]\d+)*(?![.^]?\d)`;
+/** A Roman number with its suffix: `IV^1`, `III1` where a `<sup>` was flattened, `Va`. */
+const roman = String.raw`[IVXLC]+(?:\^?\d+|[a-z](?!\p{L}))?`;
 /** A heading's label is not followed by a lowercase word: `Articolul 14a din Directiva …` and
  * `Rândul 25 nu se completează …` are sentences. A capital may follow at once, where an HTML page
- * joins the label to its title (`Articolul 85Reguli …`). */
+ * joins the label to its title (`Articolul 85Reguli …`, `Titlul VIIICapitolul I`). */
 const notSentence = String.raw`(?![\p{Ll}\d])(?![ \t]+\p{Ll})`;
+/** The same test on the whole number after a heading's or an article's word, before the shape
+ * reads it. A Roman number cannot be read whole, as a joined title may start with one of its
+ * letters, and read short it passes `notSentence` when a capital follows: `Articolul III din` would
+ * be `Articolul II`, `Capitolul II din lege` would be `Capitolul I`, and `Capitolul V din lege` the
+ * bare heading `Capitolul`. */
+const sentenceAfterNumber = (lead: string) =>
+  String.raw`(?!${lead}(?:${roman}(?:\.\d+)*|${number}[a-z]?)[ \t]+\p{Ll})`;
 /** An account's name in quotes, wrapped onto two more lines at most, with its footnote mark. */
 const accountName = String.raw`["«„][^"»”\n]*(?:\n[^"»”\n]*){0,2}["»”](?:\*\d+\))?`;
 const unitShapes: Record<UnitKind, string> = {
-  heading: String.raw`(?:CAPITOLUL|Capitolul|TITLUL|Titlul|SEC[ȚŢ]IUNEA|Sec[țţ]iunea|CLASA|Clasa|GRUPA|Grupa)(?:[ \t]+(?:[IVXLC]+|\d+)(?:\.\d+)*|[ \t]+a[ \t]+\d+-a)?${notSentence}`,
+  heading: String.raw`(?:CAPITOLUL|Capitolul|TITLUL|Titlul|SEC[ȚŢ]IUNEA|Sec[țţ]iunea|CLASA|Clasa|GRUPA|Grupa)${sentenceAfterNumber('[ \t]+')}(?:[ \t]+(?:${roman}|\d+)(?:\.\d+)*|[ \t]+a[ \t]+\d+-a)?${notSentence}`,
   // `Art. 2`, `ARTICOLUL 2`, `Articolul 5a`, `Art. 7^1` (the suffix stays in the label), and an
   // amending act's `Articolul III`.
-  article: String.raw`(?:[Aa]rt(?:icolul)?|ART(?:ICOLUL)?)\.?\s+(?:${number}[a-z]?|[IVXLC]+(?:\^\d+)?)${notSentence}`,
+  article: String.raw`(?:[Aa]rt(?:icolul)?|ART(?:ICOLUL)?)\.?\s+${sentenceAfterNumber('')}(?:${number}[a-z]?|${roman})${notSentence}`,
   // `Contul 4423` alone on its line, with its quoted name or a plain name from a capital, and
   // the next line not continuing a sentence: `Contul 4423 "…" este un cont de pasiv.` and
   // `Contul 704 are …` are sentences.

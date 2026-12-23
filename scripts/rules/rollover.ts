@@ -105,7 +105,8 @@ export function parseKeyList(
 /**
  * The use a `keys-used.ts` report's keys must be checked in: the strictest of the modes its
  * proposals were made in (`modes`) and of those its companies' `books.assurance` gives now
- * (`assurance`). `filing` needs what `posting` needs; `(none)`, a proposal version recorded
+ * (`assurance`). `filing` needs what `posting` needs, and so does `live`, the `books.assurance`
+ * value a hand-written report may give in place of its mode; `(none)`, a proposal version recorded
  * without a mode, says nothing. Undefined for a plain key list (text, an array, or an object with
  * `keys` alone); null for a report (it has `tiers`, `modes` or `assurance`) that records no mode
  * or whose counts are not a record of modes and numbers: the caller asks for `--mode`.
@@ -123,7 +124,7 @@ export function reportMode(content: string): RolloverMode | null | undefined {
     for (const [name, count] of Object.entries(counts)) {
       if (typeof count !== 'number') return null;
       if (name === '(none)' || !count) continue;
-      const mode = (name === 'filing' ? 'posting' : name) as RolloverMode;
+      const mode = (name === 'filing' || name === 'live' ? 'posting' : name) as RolloverMode;
       if (!rolloverModes.includes(mode)) throw new Error(`Unknown mode in key list: ${name}`);
       if (strictest === undefined || rolloverModes.indexOf(mode) > rolloverModes.indexOf(strictest))
         strictest = mode;
@@ -218,6 +219,7 @@ export function stateCounts(rows: readonly RolloverRow[]): Record<RolloverState,
   ) as Record<RolloverState, number>;
 }
 
+/** A row's cells; an empty cell is `·`, as in the formats table. */
 function cells(row: RolloverRow): string[] {
   return [
     row.key,
@@ -227,16 +229,16 @@ function cells(row: RolloverRow): string[] {
       : Object.entries(row.scope)
           .sort(([a], [b]) => compare(a, b))
           .map(([key, value]) => `${key}=${value}`)
-          .join(', ') || '—',
+          .join(', ') || '·',
     row.state,
-    row.versions.map((version) => `${row.context}: ${version.id}`).join('; ') || '—',
+    row.versions.map((version) => `${row.context}: ${version.id}`).join('; ') || '·',
     row.versions
       .map((version) =>
         version.to === null ? `reviewedThrough=${version.reviewedThrough}` : `to=${version.to}`,
       )
-      .join('; ') || '—',
-    row.versions.map((version) => version.status).join('; ') || '—',
-    row.versions.map((version) => version.clauses.join('; ')).join(' / ') || '—',
+      .join('; ') || '·',
+    row.versions.map((version) => version.status).join('; ') || '·',
+    row.versions.map((version) => version.clauses.join('; ')).join(' / ') || '·',
   ];
 }
 

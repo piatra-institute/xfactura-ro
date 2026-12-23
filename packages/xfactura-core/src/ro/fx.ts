@@ -90,7 +90,7 @@ export const fxVersions: ParameterVersion[] = [
     reviewedThrough: date('2026-12-31'),
     knowledgeDate: null,
     status: 'extracted',
-    clauses: ['L227/2015:art.290'],
+    clauses: ['ANAF/Cod-fiscal-consolidat:art.290(2)'],
   },
   // A credit note's VAT base and VAT keep the rate its invoice's base was converted at: the Code
   // says so (art. 282 alin. (9)), and the norms name that rate (pct. 25 alin. (2)); the event's

@@ -61,8 +61,10 @@ export class FormatGaps {
  * so that it is not stale: D301, D390 and D398 named a short version before every format named
  * its namespace; D112 and D406 named only their namespace before the format named the structure
  * too. D112's two structures of 2026 share the namespace, so its earlier name stands for the one
- * its month was written in then. The names are written out, not derived: a later layout under
- * the same name must not make these returns current.
+ * its month was written in then. D406's stands for the workbook of 16.02.2026, also for a file
+ * written while the writer named the one of 05.02.2026: the later workbook only adds the WHT code
+ * 604040, so that file is in its layout too. The names are written out, not derived: a later
+ * layout under the same name must not make these returns current.
  */
 function formerFormat(written: string, period: string): string {
   const d406 =
