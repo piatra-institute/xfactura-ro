@@ -36,6 +36,8 @@ import type { Transaction } from '../db/database';
 import type { Actor, Commands } from './commands';
 import {
   healthClasses,
+  recordTexts,
+  mayHoldCnp,
   payClasses,
   paymentWithoutPersons,
   payPayment,
@@ -45,6 +47,7 @@ import {
   singlePayroll,
   withoutPersons,
 } from './personal';
+import { individualsByEntry, positionAccess } from './position-reads';
 import { lineSpec, loadState } from './state';
 
 const ron = (bani: bigint) => formatMoney(bani, 'RON');
@@ -1092,8 +1095,33 @@ export class Reports {
             .orderBy(asc(lines.entryId), asc(lines.lineNo))
         : [];
       const justifying = await justifyingDocuments(tx, actor.companyId, page);
+      // An entry's description, its document's number and its lines' memos and analytics, to a
+      // reader without personal data, as `ledger.entry` shows them: without the CNPs a text
+      // prints, and those of the individuals its lines name glued to other digits too
+      // (`recordTexts`, the entry one record).
+      const reads = positionAccess(this.commands.identities, actor, disclosable);
+      const textsOf = (entryId: string) => [
+        page.find((entry) => entry.id === entryId)!.description,
+        justifying.get(entryId)?.number ?? '',
+        ...rows.flatMap((row) =>
+          row.entryId === entryId
+            ? [row.memo, row.costCenter, row.project].flatMap((text) => text ?? [])
+            : [],
+        ),
+      ];
+      const named = reads.personal
+        ? new Map<string, Set<string>>()
+        : await individualsByEntry(
+            tx,
+            actor.companyId,
+            page.flatMap((entry) => (textsOf(entry.id).some(mayHoldCnp) ? [entry.id] : [])),
+          );
       return {
         entries: page.map((entry) => {
+          const masked = reads.personal
+            ? undefined
+            : recordTexts(textsOf(entry.id), named.get(entry.id), reads.identityOf);
+          const text = (value: string) => (masked ? masked(value) : value);
           const shown = linesAsShown(
             rows.filter((row) => row.entryId === entry.id),
             { pay, health },
@@ -1102,11 +1130,14 @@ export class Reports {
           const view = {
             id: entry.id,
             number: entry.number,
-            document,
+            document: document && {
+              ...document,
+              number: document.number === null ? null : text(document.number),
+            },
             seq: entry.seq,
             date: entry.date,
             journalCode: entry.journalCode,
-            description: entry.description,
+            description: text(entry.description),
             proposalId: entry.proposalId,
             binding: entry.approvalId ? ('approval' as const) : ('policy' as const),
           };
@@ -1118,7 +1149,20 @@ export class Reports {
               lines: shown.lines,
               redacted: true as const,
             };
-          return { ...view, lines: shown.lines };
+          return {
+            ...view,
+            lines: shown.lines.map((line) => ({
+              ...line,
+              ...('memo' in line && typeof line.memo === 'string' ? { memo: text(line.memo) } : {}),
+              ...('analytics' in line && line.analytics
+                ? {
+                    analytics: Object.fromEntries(
+                      Object.entries(line.analytics).map(([name, value]) => [name, text(value)]),
+                    ),
+                  }
+                : {}),
+            })),
+          };
         }),
         next: headers.length > input.limit ? page.at(-1)!.seq : null,
       };

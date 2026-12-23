@@ -4,8 +4,7 @@ import { requireCondition } from 'xfactura-core/errors';
 import { openItemKinds } from 'xfactura-core/kernel';
 import { documents, openItems } from '../db/schema';
 import type { Actor, Commands } from '../kernel/commands';
-import { payClasses } from '../kernel/personal';
-import { readBookedPositions } from '../kernel/position-reads';
+import { positionAccess, readBookedPositions } from '../kernel/position-reads';
 import { bookedPositionView } from '../kernel/views';
 
 export const positionQuery = z
@@ -49,7 +48,7 @@ export class Positions {
       const rows = await readBookedPositions(
         tx,
         actor,
-        { pay: disclosable(payClasses), personal: disclosable(['personal']) },
+        positionAccess(this.commands.identities, actor, disclosable),
         [
           input.partyId ? eq(openItems.partyId, input.partyId) : undefined,
           input.kind ? eq(openItems.kind, input.kind) : undefined,
@@ -85,7 +84,7 @@ export class Positions {
       const [position] = await readBookedPositions(
         tx,
         actor,
-        { pay: disclosable(payClasses), personal: disclosable(['personal']) },
+        positionAccess(this.commands.identities, actor, disclosable),
         [eq(openItems.id, id)],
       );
       requireCondition(position, 'NOT_FOUND', 'Poziția nu este disponibilă.', 404);

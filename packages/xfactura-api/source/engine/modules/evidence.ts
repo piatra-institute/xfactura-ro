@@ -328,8 +328,11 @@ export async function evidenceClasses(
   const field = (path: string) => sql<string | null>`json_extract(${documents.body}, ${path})`;
   const digits = (code: unknown) =>
     typeof code === 'string' ? code.replace(/\s+/g, '').replace(/^RO/i, '') : '';
-  // A party's name that prints a CNP: a company's too (`Exemplu Ion PFA, CNP …`), which keeps its
-  // name without it (`nameWithoutCnps`) while the file still shows it.
+  // A party's name that prints a CNP as a text is read (`maskCnpText`: after its label, or holding
+  // a birth date, together or in a grouping a CNP is written in), a company's too
+  // (`Exemplu Ion PFA 1800101400016`), whose partner is recorded without it (`nameWithoutCnps`)
+  // while the file still shows it. Two phone numbers side by side are no CNP, and leave a
+  // company's files to every reader.
   const printsCnp = (name: unknown) => typeof name === 'string' && maskCnpText(name) !== name;
   const contractNames = (parties: string | null) => {
     try {

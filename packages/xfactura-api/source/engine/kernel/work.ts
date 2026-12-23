@@ -67,7 +67,16 @@ import {
 } from '../db/schema';
 import type { Actor, Commands } from './commands';
 import { roleAllows } from './commands';
-import { maskCnps, maskCnpText, payClasses, salaryPayment } from './personal';
+import {
+  entryTextKeys,
+  maskCnps,
+  maskCnpText,
+  mayHoldCnp,
+  payClasses,
+  salaryPayment,
+  textsOf,
+} from './personal';
+import { cnpsOfProposals, identityOf, proposalTexts } from './position-reads';
 import { salaryMovements, salarySubjects } from './salaries';
 import { profileRows } from './state';
 import { pausedScopes } from './automation';
@@ -77,7 +86,7 @@ import type { OperationRegistry } from './operations';
 import { SYSTEM_PRINCIPAL } from './principals';
 import { closedMonths, type CloseCheck } from './periods';
 import { groupLinkKinds } from './sources';
-import type { ProposalChange } from './views';
+import type { ProposalChange, ProposalView } from './views';
 import {
   asSentence,
   authorityName,
@@ -3212,6 +3221,61 @@ export class Work {
     return { tx, companyId, today: bucharestDate(this.clock()) };
   }
 
+  /**
+   * For a caller who may not read personal data, the CNPs of the individuals each proposal among
+   * these items names that the input its steps hint prints (`cnpsOfProposals`), by proposal id, as
+   * `proposals.get` finds them: over the same texts (`proposalTexts`). Looked up only for an input
+   * whose texts print thirteen digits that may be a CNP.
+   */
+  private async stepCnps(tx: Transaction, companyId: string, drafts: Draft[], caller: Caller) {
+    if (caller.cnps) return new Map<string, string[]>();
+    const hinted = new Map<string, { version: number; input: unknown }>();
+    for (const draft of drafts)
+      if (draft.subject.kind === 'proposal')
+        for (const step of draft.next) {
+          const { input, version } = step.inputHint;
+          if (typeof version === 'number' && textsOf(input).some(mayHoldCnp))
+            hinted.set(draft.subject.id, { version, input });
+        }
+    if (!hinted.size) return new Map<string, string[]>();
+    const versions = await tx
+      .select({
+        proposalId: proposalVersions.proposalId,
+        version: proposalVersions.version,
+        subject: proposals.subjectKey,
+        effect: proposalVersions.effect,
+        issues: proposalVersions.issues,
+      })
+      .from(proposalVersions)
+      .innerJoin(
+        proposals,
+        and(
+          eq(proposals.companyId, proposalVersions.companyId),
+          eq(proposals.id, proposalVersions.proposalId),
+        ),
+      )
+      .where(
+        and(
+          eq(proposalVersions.companyId, companyId),
+          inArray(proposalVersions.proposalId, [...hinted.keys()]),
+        ),
+      );
+    return cnpsOfProposals(
+      tx,
+      companyId,
+      identityOf(this.commands.identities, { companyId }),
+      versions.flatMap((row) => {
+        const hint = hinted.get(row.proposalId);
+        if (hint?.version !== row.version) return [];
+        const effect = row.effect ? (JSON.parse(row.effect) as ProposalView['effect']) : null;
+        const view = { subject: row.subject, effect, issues: JSON.parse(row.issues) as unknown };
+        return [
+          { id: row.proposalId, effect, texts: proposalTexts(view, hint.input), input: hint.input },
+        ];
+      }),
+    );
+  }
+
   /** Ids, fingerprints and the audit position, the `work.dispose` steps' inputs, whether
    * the caller may take each step (and why if not), and whether `inputHint` is complete. A
    * proposal's input in a hint goes only to a caller who may read it, as `proposals.get` decides. */
@@ -3219,6 +3283,7 @@ export class Work {
     drafts: Draft[],
     asOfSeq: number,
     caller: Caller,
+    known: ReadonlyMap<string, string[]> = new Map(),
   ): (WorkItem & { cursor: string })[] {
     const operations = this.metadata.operations?.();
     const treatmentMap = this.metadata.treatments
@@ -3239,7 +3304,8 @@ export class Work {
             labels: draft.withheld!.labels,
           }
         : draft;
-      const details = caller.cnps ? shown.details : maskCnps(shown.details);
+      // A bank movement's reference and counterparty are texts, read as `bank.movements` reads them.
+      const details = caller.cnps ? shown.details : maskCnps(shown.details, [], entryTextKeys);
       return {
         id,
         kind: draft.kind,
@@ -3295,12 +3361,22 @@ export class Work {
                     ? { kind: 'state', message: stateReason }
                     : { kind: 'grant' };
           // A step whose data the caller may not read shows no input to start from.
-          const inputHint =
+          const hint =
             step.operation === 'work.dispose'
               ? { id, fingerprint, ...step.inputHint }
               : missingData.length
                 ? (({ input: _, ...rest }) => rest)(step.inputHint)
                 : hidden(step, draft, caller);
+          // A proposal's input to a caller who may not read personal data, as `proposals.get`
+          // shows it: the CNPs its codes are read as, those of the individuals the proposal names
+          // (`known`, `cnpsOfProposals`) and any its texts print, masked.
+          const inputHint =
+            caller.cnps || !('input' in hint)
+              ? hint
+              : {
+                  ...hint,
+                  input: maskCnps(hint.input, known.get(draft.subject.id) ?? [], entryTextKeys),
+                };
           const completeness = stepCompleteness(step, draft, inputHint, operations, treatmentMap);
           return {
             operation: step.operation,
@@ -3391,7 +3467,12 @@ export class Work {
             after,
             limit: Math.min(200, Math.max(input.limit - items.length, 20)),
           });
-          const finished = this.finish(batch.items, asOfSeq, caller);
+          const finished = this.finish(
+            batch.items,
+            asOfSeq,
+            caller,
+            await this.stepCnps(tx, actor.companyId, batch.items, caller),
+          );
           const hidden = await this.disposed(tx, actor.companyId, finished);
           for (const { cursor, ...item } of finished) {
             after = cursor;
@@ -3460,7 +3541,10 @@ export class Work {
     const detector = this.byKind.get(kind)!;
     const batch = await detector.list(context, { after: null, limit: 50, only: subject.id });
     const asOfSeq = await auditHead(context.tx, context.companyId);
-    const item = this.finish(batch.items, asOfSeq, caller).find((candidate) => candidate.id === id);
+    const known = await this.stepCnps(context.tx, context.companyId, batch.items, caller);
+    const item = this.finish(batch.items, asOfSeq, caller, known).find(
+      (candidate) => candidate.id === id,
+    );
     return { kind, subject, asOfSeq, item: item ? (({ cursor: _, ...rest }) => rest)(item) : null };
   }
 

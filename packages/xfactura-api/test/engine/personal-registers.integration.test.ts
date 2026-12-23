@@ -655,6 +655,133 @@ describe('payments of pay in the money registers', () => {
     expect(full!.explanation).toContain('Popescu Ana');
     expect(full!.payments.cash).toBe('3000.00');
   });
+
+  // bank.movements showed a movement's reference and counterparty, and cash.register a row's
+  // document and explanation, as written: a landlord's CNP, glued or spaced, to any reader.
+  test('the money registers print no CNP to a reader without personal data', async () => {
+    const s = await scenario();
+    open.push(s);
+    const code = cnp('175061512345');
+    const spaced = `${code.slice(0, 1)} ${code.slice(1, 7)} ${code.slice(7)}`;
+    const landlord = await s.invoke<{ id: string }>(s.owner, 'parties.create', {
+      kind: 'ro_individual',
+      country: 'RO',
+      taxId: code,
+      name: 'Proprietar Sintetic',
+    });
+    const evidenceId = (await s.evidence('contract-chirie.pdf')).id;
+    await s.book(
+      'ledger.general',
+      journal(
+        evidenceId,
+        [
+          { account: '5311', side: 'D', amount: '1000.00' },
+          { account: '1012', side: 'C', amount: '1000.00' },
+        ],
+        { date: '2026-01-01', purpose: 'opening' },
+      ),
+    );
+    const rent = await s.book(
+      'ledger.general',
+      journal(
+        evidenceId,
+        [
+          { account: '612', side: 'D', amount: '400.00' },
+          { account: '462', side: 'C', amount: '400.00', newItem: 'chirie' },
+        ],
+        { date: '2026-10-01', newItems: [{ ref: 'chirie', partyId: landlord.id }] },
+      ),
+    );
+    const owed = rent.effect!.openItems[0]!.id;
+    // Paid in cash in part, the document glued to her CNP, the explanation spaced.
+    await s.book(
+      'ledger.general',
+      journal(
+        evidenceId,
+        [
+          { account: '462', side: 'D', amount: '100.00', openItem: owed },
+          { account: '5311', side: 'C', amount: '100.00', memo: `DP-nr1${code}` },
+        ],
+        { date: '2026-10-15', description: `Chirie octombrie, proprietar ${spaced}` },
+      ),
+    );
+    // And by bank for the rest, the bank's text glued to her CNP, her name spaced from it.
+    await s.invoke(s.owner, 'treasury.createAccount', {
+      kind: 'bank',
+      name: 'Cont curent',
+      iban,
+      currency: 'RON',
+      ledgerAccount: '5121',
+      openedOn: '2026-01-01',
+    });
+    const statement = camt({
+      id: 'OCTOBER-RENT',
+      from: '2026-10-01',
+      to: '2026-10-31',
+      opening: '1000.00',
+      closing: '700.00',
+      entries: camtEntry({
+        amount: '300.00',
+        bankRef: 'CHIRIE-10',
+        date: '2026-10-20',
+        text: `Chirie nr1${code}`,
+        details: transfer(
+          '300.00',
+          `PROPRIETAR SINTETIC ${spaced}`,
+          'RO49AAAA1B31007593840003',
+          `Chirie nr1${code}`,
+        ),
+      }),
+    });
+    const { id: file } = await s.invoke<{ id: string }>(s.owner, 'evidence.record', {
+      filename: 'extras-chirie.xml',
+      mediaType: 'application/xml',
+      base64: Buffer.from(statement).toString('base64'),
+    });
+    await s.invoke(s.owner, 'bank.import', { evidenceId: file, financialYearId: s.year.id });
+    const [movement] = await s.list<Movement>(s.owner, 'bank.movements');
+    // Unexplained, the worklist's details read its counterparty as a text.
+    const agent = await agentOf(s, reads);
+    for (const actor of [s.viewer, agent]) {
+      const item = (await s.work<WorkItem>(actor, { kinds: ['bank.unexplained'] })).find(
+        (found) => found.subject.id === movement!.id,
+      )!;
+      expect([
+        (item.details as { counterparty: string }).counterparty ===
+          'PROPRIETAR SINTETIC *************',
+        await holds(spaced, item),
+      ]).toEqual([true, false]);
+    }
+    await s.book('bank.settle', {
+      movementId: movement!.id,
+      allocations: [{ openItem: owed, amount: '300.00' }],
+    });
+    type Register = { days: { movements: { document: string | null; description: string }[] }[] };
+    const register = (actor: Actor) =>
+      s.invoke<Register>(actor, 'cash.register', {
+        account: '5311',
+        from: '2026-10-15',
+        to: '2026-10-15',
+      });
+    for (const actor of [s.viewer, agent]) {
+      const [row] = (await register(actor)).days[0]!.movements;
+      const [seen] = await s.list<Movement>(actor, 'bank.movements');
+      expect([
+        row!.document === 'DP-nr1*************',
+        row!.description === 'Chirie octombrie, proprietar *************',
+        seen!.reference === 'Chirie nr1*************',
+        seen!.counterparty === 'PROPRIETAR SINTETIC *************',
+        await holds(code.slice(1, 7), [row, seen]),
+      ]).toEqual([true, true, true, true, false]);
+    }
+    const [row] = (await register(s.owner)).days[0]!.movements;
+    const [seen] = await s.list<Movement>(s.owner, 'bank.movements');
+    expect([
+      row!.document === `DP-nr1${code}`,
+      seen!.reference === `Chirie nr1${code}`,
+      seen!.counterparty === `PROPRIETAR SINTETIC ${spaced}`,
+    ]).toEqual([true, true, true]);
+  });
 });
 
 describe('the personnel’s balances at the year’s end', () => {

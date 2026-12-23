@@ -17,8 +17,19 @@ import {
   proposalVersions,
 } from '../db/schema';
 import type { Actor, Commands } from '../kernel/commands';
-import { healthClasses, payClasses, salaryPayment } from '../kernel/personal';
-import { bookedPositionsById, unavailablePosition } from '../kernel/position-reads';
+import {
+  healthClasses,
+  recordTexts,
+  mayHoldCnp,
+  payClasses,
+  salaryPayment,
+} from '../kernel/personal';
+import {
+  bookedPositionsById,
+  individualsByEntry,
+  positionAccess,
+  unavailablePosition,
+} from '../kernel/position-reads';
 import { justifyingDocuments, linesAsShown } from '../kernel/reports';
 import { positionsView } from '../kernel/views';
 import { evidenceClasses } from './evidence';
@@ -158,16 +169,28 @@ export async function ledgerEntry(
       health: disclosable(healthClasses),
     });
     const positionIds = [...new Set(shown.lines.flatMap((line) => line.openItem ?? []))];
+    const reads = positionAccess(commands.identities, actor, disclosable);
     const positions =
       positionIds.length > 0 && (await commands.usable(tx, actor, access.role))('openItems.get')
-        ? await bookedPositionsById(
-            tx,
-            actor,
-            { pay: disclosable(payClasses), personal: disclosable(['personal']) },
-            positionIds,
-          )
+        ? await bookedPositionsById(tx, actor, reads, positionIds)
         : undefined;
     const document = (await justifyingDocuments(tx, actor.companyId, [entry])).get(entry.id);
+    // Its description, its document's number and its lines' memos, to a reader without personal
+    // data: without the CNPs a text prints, and those of the individuals its lines name glued to
+    // other digits too (`recordTexts`, the entry one record).
+    const texts = [
+      entry.description,
+      document?.number ?? '',
+      ...shown.lines.map((line) =>
+        'memo' in line && typeof line.memo === 'string' ? line.memo : '',
+      ),
+    ];
+    const people =
+      !reads.personal && texts.some(mayHoldCnp)
+        ? (await individualsByEntry(tx, actor.companyId, [entry.id])).get(entry.id)
+        : undefined;
+    const masked = reads.personal ? undefined : recordTexts(texts, people, reads.identityOf);
+    const text = (value: string) => (masked ? masked(value) : value);
     const documentId =
       (typeof posted.documentId === 'string' ? posted.documentId : null) ?? booked!.documentId;
 
@@ -284,13 +307,18 @@ export async function ledgerEntry(
       date: entry.date,
       journalClass: entry.journalClass,
       journalCode: entry.journalCode,
-      description: shown.salary ? salaryPayment : entry.description,
+      description: shown.salary ? salaryPayment : text(entry.description),
       treatment: booked!.treatment,
       purpose:
         booked!.treatment === 'ledger.general' && typeof posted.purpose === 'string'
           ? posted.purpose
           : null,
-      document: document ? { ...document, number: shown.salary ? null : document.number } : null,
+      document: document
+        ? {
+            ...document,
+            number: shown.salary || document.number === null ? null : text(document.number),
+          }
+        : null,
       documentId: documentId ?? null,
       lines: shown.lines.map((line) => {
         const currency = 'currency' in line ? line.currency : undefined;
@@ -315,7 +343,7 @@ export async function ledgerEntry(
           partyId: line.partyId ?? null,
           partyName: line.partyId ? (partyNames.get(line.partyId) ?? null) : null,
           openItem: line.openItem ?? null,
-          memo: 'memo' in line && typeof line.memo === 'string' ? line.memo : null,
+          memo: 'memo' in line && typeof line.memo === 'string' ? text(line.memo) : null,
           ...('includes' in line && Array.isArray(line.includes)
             ? { includes: line.includes.map(String) }
             : {}),

@@ -3,7 +3,8 @@ import { z } from 'zod';
 import { formatMoney, LEDGER_CURRENCY } from 'xfactura-core/money';
 import { entries, lines } from '../db/schema';
 import type { Actor, Commands } from '../kernel/commands';
-import { payClasses, salaryPayment } from '../kernel/personal';
+import { mayHoldCnp, payClasses, recordTexts, salaryPayment } from '../kernel/personal';
+import { individualsByEntry, positionAccess } from '../kernel/position-reads';
 import { salaryEntries } from '../kernel/salaries';
 
 export const cashRegisterInput = z
@@ -30,6 +31,8 @@ const money = (bani: bigint) => formatMoney(bani, LEDGER_CURRENCY);
  * the day's closing balance. A caller who may not read pay (an agent whose reads do not cover
  * `payroll` and `personal`, or a viewer) reads the day's payments of pay (`salaryEntries`) as one
  * row, `Plată salarii`, with their total and no document: the day's balances state it anyway.
+ * A caller who may not read personal data reads the documents and explanations without CNPs
+ * (`recordTexts`).
  */
 export function cashRegister(
   commands: Commands,
@@ -70,7 +73,37 @@ export function cashRegister(
         ),
       )
       .orderBy(asc(entries.date), asc(entries.seq), asc(lines.lineNo));
-    const pay = (await commands.disclosable(tx, actor, access.role))(payClasses);
+    const disclosable = await commands.disclosable(tx, actor, access.role);
+    const pay = disclosable(payClasses);
+    // A movement's document and explanation, to a reader without personal data, as
+    // `ledger.journal` shows its entry's: without the CNPs a text prints, and those of the
+    // individuals its entry's lines name glued to other digits too (`recordTexts`, its entry's
+    // rows one record).
+    const reads = positionAccess(commands.identities, actor, disclosable);
+    const named = reads.personal
+      ? new Map<string, Set<string>>()
+      : await individualsByEntry(
+          tx,
+          actor.companyId,
+          rows.flatMap((row) =>
+            [row.description, row.memo ?? ''].some(mayHoldCnp) ? [row.entryId] : [],
+          ),
+        );
+    const records = new Map(
+      reads.personal
+        ? []
+        : Map.groupBy(rows, (row) => row.entryId)
+            .entries()
+            .map(([entryId, entryRows]) => [
+              entryId,
+              recordTexts(
+                entryRows.flatMap((row) => [row.description, row.memo ?? '']),
+                named.get(entryId),
+                reads.identityOf,
+              ),
+            ]),
+    );
+    const text = (entryId: string, value: string) => records.get(entryId)?.(value) ?? value;
     const salaries = pay
       ? new Map<string, unknown>()
       : await salaryEntries(
@@ -94,8 +127,8 @@ export function cashRegister(
       for (const row of movements) {
         if (!salaries.has(row.entryId)) {
           shown.push({
-            document: row.memo ?? `NC ${row.number}`,
-            description: row.description,
+            document: row.memo === null ? `NC ${row.number}` : text(row.entryId, row.memo),
+            description: text(row.entryId, row.description),
             receipt: row.side === 'D' ? money(row.bani) : null,
             payment: row.side === 'C' ? money(row.bani) : null,
           });

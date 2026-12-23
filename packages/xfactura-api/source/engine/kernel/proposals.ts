@@ -45,7 +45,9 @@ import {
 } from '../db/schema';
 import { appendAudit, type Access, type Actor, type Commands } from './commands';
 import {
+  cnpMask,
   cnpsIn,
+  entryTextKeys,
   healthClasses,
   maskCnpText,
   maskCnps,
@@ -74,7 +76,15 @@ import {
   writeEntry,
 } from './ledger';
 import { closedMonths } from './periods';
-import { bookedPositionsById, createdPositions, unavailablePosition } from './position-reads';
+import {
+  bookedPositionsById,
+  createdPositions,
+  cnpsOfProposals,
+  identityOf,
+  positionAccess,
+  proposalTexts,
+  unavailablePosition,
+} from './position-reads';
 import { loadAccounts, loadState, mergeStates } from './state';
 import { auditHead } from './events';
 import { rootOf, sourceReview } from './sources';
@@ -872,6 +882,18 @@ export class Proposals {
     input: unknown,
     revision?: { proposalId: string; version: number },
   ) {
+    // An input holding a masked CNP was read by a caller who may not read personal data
+    // (`proposals.get`, the worklist's step) and given back: proposing it would write the mask in
+    // the books, and a reference holding one would name another subject. A role that may propose
+    // reads personal data (`Commands.disclosable`): only an agent's grant stops such a caller.
+    if (canonical(input).includes(cnpMask))
+      requireCondition(
+        (await this.commands.disclosable(tx, actor, role))(['personal']),
+        'MASKED_CNP',
+        'Propunerea conține un CNP mascat, pe care nu îl puteți vedea. Doar cineva cu acces la datele personale o poate propune sau revizui.',
+        403,
+        { missing: ['personal'], reason: 'grant' },
+      );
     const declared = treatment.subject(input);
     const subjectKey = declared.startsWith('document:')
       ? `document:${await rootOf(tx, actor.companyId, declared.slice('document:'.length))}`
@@ -1912,7 +1934,7 @@ export class Proposals {
     role: Role,
     previewInput?: unknown,
   ): Promise<ProposalRead[]> {
-    const shown = await this.disclosed(tx, actor, views, withInput, role);
+    const { views: shown, known } = await this.disclose(tx, actor, views, withInput, role);
     const journalInputs = await this.positionJournalInputs(tx, actor.companyId, shown);
     const named = shown.map((view) => {
       const { effect } = view;
@@ -1948,10 +1970,7 @@ export class Proposals {
     const disclosable = canReadPositions
       ? await this.commands.disclosable(tx, actor, role)
       : undefined;
-    const access = disclosable && {
-      pay: disclosable(payClasses),
-      personal: disclosable(['personal']),
-    };
+    const access = disclosable && positionAccess(this.commands.identities, actor, disclosable);
     const booked =
       access &&
       (await bookedPositionsById(
@@ -1974,6 +1993,8 @@ export class Proposals {
         named.flatMap(({ view, created }) => (view.entry ? [] : [...created.values()])),
       ));
     const previewPrefix = `${provisionalPrefix}openItem:`;
+    const rawRefOf = (id: string, refs: ReadonlyMap<string, string>) =>
+      id.startsWith(previewPrefix) ? id.slice(previewPrefix.length) : (refs.get(id) ?? null);
     return named.map(({ view, created, ids, refs }) => {
       const { effect } = view;
       if (!effect) return { ...view, effect: null };
@@ -1983,10 +2004,12 @@ export class Proposals {
           const position = (isCreated && !view.entry ? pending : booked)?.get(id);
           if (!position) return [id, unavailablePosition(id)];
           if (!isCreated) return [id, position];
-          const rawRef = id.startsWith(previewPrefix)
-            ? id.slice(previewPrefix.length)
-            : (refs.get(id) ?? null);
-          const ref = rawRef === null || access?.personal ? rawRef : maskCnpText(rawRef);
+          const rawRef = rawRefOf(id, refs);
+          // Its ref is one of the proposal's texts: masked as they are (`disclose`).
+          const ref =
+            rawRef === null || access?.personal
+              ? rawRef
+              : maskCnpText(rawRef, false, known(view.id));
           return [id, { ...position, created: true as const, ref }];
         }),
       );
@@ -2049,7 +2072,19 @@ export class Proposals {
     withInput: boolean,
     role: Role,
   ): Promise<ProposalView[]> {
-    if (!views.length) return views;
+    return (await this.disclose(tx, actor, views, withInput, role)).views;
+  }
+
+  /** What `disclosed` shows, and the CNPs it masks in each proposal wherever they stand (`known`,
+   * by proposal id), for the refs of the positions it creates (`withPositions`). */
+  private async disclose(
+    tx: Transaction,
+    actor: Actor,
+    views: ProposalView[],
+    withInput: boolean,
+    role: Role,
+  ): Promise<{ views: ProposalView[]; known: (id: string) => readonly string[] }> {
+    if (!views.length) return { views, known: () => [] };
     const readable = await this.commands.readable(tx, actor);
     const disclosable = await this.commands.disclosable(tx, actor, role);
     const pay = disclosable(payClasses);
@@ -2111,18 +2146,21 @@ export class Proposals {
       if (effect && single && !health)
         effect = { ...effect, lines: sickClaimWithoutHealth(effect.lines) };
       const basis = basisOf(view.basis);
-      return cnps
-        ? { ...view, effect, basis }
-        : {
-            ...view,
-            effect: maskCnps(effect),
-            // The CNPs the effect's codes are read as, however an issue prints them.
-            issues: maskCnps(view.issues, cnpsIn(effect)),
-            basis,
-          };
+      if (cnps) return { ...view, effect, basis };
+      const known = knownOf(view);
+      return {
+        ...view,
+        // A general entry's subject holds its reference (`journal:general:<reference>`).
+        subject: maskCnpText(view.subject, false, known),
+        effect: maskCnps(effect, known, entryTextKeys),
+        issues: maskCnps(view.issues, known),
+        basis,
+      };
     };
+    // The input is read for a reader without personal data even when not shown: its texts count
+    // as the proposal's (`proposalTexts`), whichever read shows it.
     const inputs = new Map<string, string>();
-    if (withInput)
+    if (withInput || !cnps)
       for (const row of await tx
         .select({
           proposalId: proposalVersions.proposalId,
@@ -2140,7 +2178,43 @@ export class Proposals {
           ),
         ))
         inputs.set(`${row.proposalId}/${row.version}`, row.input);
-    return views.map((view): ProposalView => {
+    // To a reader without personal data, the CNPs of the individuals a proposal names that its
+    // subject, effect, issues or input prints, glued to other digits included: masked wherever
+    // they stand (`cnpsOfProposals`).
+    const parsed = new Map<string, unknown>();
+    const inputOf = (view: ProposalView) => {
+      const key = `${view.id}/${view.version}`;
+      if (!parsed.has(key)) {
+        const stored = inputs.get(key);
+        parsed.set(key, stored ? JSON.parse(stored) : null);
+      }
+      return parsed.get(key);
+    };
+    const glued = cnps
+      ? new Map<string, string[]>()
+      : await cnpsOfProposals(
+          tx,
+          actor.companyId,
+          identityOf(this.commands.identities, actor),
+          views.map((view) => ({
+            id: view.id,
+            effect: view.effect,
+            texts: proposalTexts(view, inputOf(view)),
+            input: inputOf(view),
+          })),
+        );
+    // The CNPs the effect's codes are read as, however its subject, an issue or its input prints
+    // them, and those of the individuals it names.
+    const knowns = new Map<string, string[]>();
+    const knownOf = (view: ProposalView) => {
+      let known = knowns.get(view.id);
+      if (!known)
+        knowns.set(view.id, (known = [...cnpsIn(view.effect), ...(glued.get(view.id) ?? [])]));
+      return known;
+    };
+    const byId = new Map(views.map((view) => [view.id, view]));
+    const known = (id: string) => (cnps || !byId.has(id) ? [] : knownOf(byId.get(id)!));
+    const disclosedViews = views.map((view): ProposalView => {
       // The data classes of the treatment's own operation; an unknown treatment's are unknown.
       const classes = this.commands.dataClassesOf(`${view.treatment}.propose`);
       if ((actor.agentId && !(classes && readable(classes))) || paysPay(view))
@@ -2150,11 +2224,14 @@ export class Proposals {
           ...(withInput ? { input: null } : {}),
           redacted: true,
         };
-      const stored = inputs.get(`${view.id}/${view.version}`);
-      return withInput && stored
-        ? { ...shown(view), input: JSON.parse(stored) as Record<string, unknown> }
-        : shown(view);
+      const input = withInput ? (inputOf(view) as Record<string, unknown> | null) : null;
+      if (!input) return shown(view);
+      return {
+        ...shown(view),
+        input: cnps ? input : maskCnps(input, knownOf(view), entryTextKeys),
+      };
     });
+    return { views: disclosedViews, known };
   }
 
   async view(tx: Transaction, companyId: string, proposalId: string): Promise<ProposalView> {

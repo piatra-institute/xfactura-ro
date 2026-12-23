@@ -52,7 +52,8 @@ import type { ObjectStore } from '../adapters/object-store';
 import type { Actor, Commands, Ids } from '../kernel/commands';
 import { entryStands } from '../kernel/ledger';
 import type { CloseCheck, Finding } from '../kernel/periods';
-import { payClasses, salaryPayment } from '../kernel/personal';
+import { mayHoldCnp, payClasses, recordTexts, salaryPayment } from '../kernel/personal';
+import { individualsByEntry, positionAccess } from '../kernel/position-reads';
 import { salaryMovements } from '../kernel/salaries';
 import { movementState } from '../kernel/work';
 import type { Evidence } from './evidence';
@@ -178,6 +179,68 @@ const settled = (tx: Transaction, companyId: string) =>
         entryStands('"acc_entries"'),
       ),
     );
+
+/**
+ * A movement's reference and counterparty as a reader reads them: in clear to one who may read
+ * personal data; otherwise without the CNPs a text prints, and those of the individuals the
+ * entry that explains it names glued to other digits too (`recordTexts`, the movement one record;
+ * `individualsByEntry`).
+ */
+async function movementTexts(
+  tx: Transaction,
+  companyId: string,
+  reads: { personal: boolean; identityOf?: ((cnp: string) => string) | undefined },
+  movements: readonly { id: string; reference: string | null; counterparty: string | null }[],
+) {
+  const printing = reads.personal
+    ? []
+    : movements.filter((movement) =>
+        [movement.reference ?? '', movement.counterparty ?? ''].some(mayHoldCnp),
+      );
+  const people = new Map<string, Set<string>>();
+  if (printing.length) {
+    const explained = await tx
+      .select({ entryId: entries.id, subject: proposals.subjectKey })
+      .from(entries)
+      .innerJoin(
+        proposals,
+        and(eq(proposals.companyId, entries.companyId), eq(proposals.id, entries.proposalId)),
+      )
+      .where(
+        and(
+          eq(entries.companyId, companyId),
+          inArray(
+            proposals.subjectKey,
+            printing.map((movement) => `movement:${movement.id}`),
+          ),
+          entryStands('"acc_entries"'),
+        ),
+      );
+    const named = await individualsByEntry(
+      tx,
+      companyId,
+      explained.map((row) => row.entryId),
+    );
+    for (const row of explained) {
+      const id = row.subject.slice('movement:'.length);
+      people.set(id, new Set([...(people.get(id) ?? []), ...(named.get(row.entryId) ?? [])]));
+    }
+  }
+  const records = new Map(
+    reads.personal
+      ? []
+      : movements.map((movement) => [
+          movement.id,
+          recordTexts(
+            [movement.reference ?? '', movement.counterparty ?? ''],
+            people.get(movement.id),
+            reads.identityOf,
+          ),
+        ]),
+  );
+  return (movementId: string, value: string | null) =>
+    value === null ? value : (records.get(movementId)?.(value) ?? value);
+}
 
 /** The ledger balance of an account at the end of a date, in the account's own currency. */
 async function ledgerBalance(tx: Transaction, companyId: string, account: string, at: string) {
@@ -796,7 +859,9 @@ export class Treasury {
    * The reported movements, with whether each is explained. A caller who may not read pay (an
    * agent whose reads do not cover `payroll` and `personal`, or a viewer) reads a payment of pay
    * (`salaryMovements`) as `Plată salarii`, `redacted`: without its counterparty, account and
-   * reference, and without its amount when it pays one person; a salaries batch's total stands.
+   * reference, and without its amount when it pays one person; a salaries batch's total stands. A
+   * caller who may not read personal data reads a movement's reference and counterparty without
+   * CNPs (`movementTexts`).
    */
   movements(actor: Actor, input: z.infer<typeof movementQuery>) {
     return this.commands.read(actor, 'bank.movements', async (tx, access) => {
@@ -823,7 +888,8 @@ export class Treasury {
           ),
         )
         .orderBy(asc(bankMovements.bookingDate), asc(bankMovements.id));
-      const pay = (await this.commands.disclosable(tx, actor, access.role))(payClasses);
+      const disclosable = await this.commands.disclosable(tx, actor, access.role);
+      const pay = disclosable(payClasses);
       const salaries = pay
         ? new Map<string, { persons: number }>()
         : await salaryMovements(
@@ -831,6 +897,12 @@ export class Treasury {
             actor.companyId,
             rows.map(({ movement }) => movement),
           );
+      const text = await movementTexts(
+        tx,
+        actor.companyId,
+        positionAccess(this.commands.identities, actor, disclosable),
+        rows.map(({ movement }) => movement),
+      );
       return rows.map(({ movement, settled: isSettled, state }) => {
         const view = {
           id: movement.id,
@@ -839,8 +911,8 @@ export class Treasury {
           valueDate: movement.valueDate,
           amount: formatMoney(movement.amountMinor, movement.currency) as string | null,
           currency: movement.currency,
-          reference: movement.reference as string | null,
-          counterparty: movement.counterparty,
+          reference: text(movement.id, movement.reference) as string | null,
+          counterparty: text(movement.id, movement.counterparty),
           counterpartyAccount: movement.counterpartyAccount,
           settled: Boolean(isSettled),
           state: state as (typeof movementStates)[number],

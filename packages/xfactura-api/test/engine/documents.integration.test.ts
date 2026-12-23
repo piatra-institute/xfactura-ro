@@ -765,16 +765,16 @@ describe('a counterparty known by CNP', () => {
 
   /** The company's printed invoice to a person (Ion Exemplu, at 21%), or a person's to the company
    * (Maria Exemplu, without VAT), and what was read from it: the person's code, and name unless
-   * another, as printed. */
+   * another, as printed; the company's own name, Pilot SRL unless another. */
   const printed = (
     direction: 'sale' | 'purchase',
     code: string,
     number: string,
-    options: { amounts?: Amounts; name?: string } = {},
+    options: { amounts?: Amounts; name?: string; own?: string } = {},
   ) => {
     const sale = direction === 'sale';
     const amounts = options.amounts ?? (sale ? repairs : furniture);
-    const own = { name: 'Pilot SRL', taxId: `RO${company}`, country: 'RO' };
+    const own = { name: options.own ?? 'Pilot SRL', taxId: `RO${company}`, country: 'RO' };
     const other = {
       name: options.name ?? (sale ? 'Ion Exemplu' : 'Maria Exemplu'),
       taxId: code,
@@ -837,7 +837,7 @@ describe('a counterparty known by CNP', () => {
     direction: 'sale' | 'purchase',
     code: string,
     number: string,
-    options: { actor?: Actor; name?: string } = {},
+    options: { actor?: Actor; name?: string; own?: string } = {},
   ) {
     const actor = options.actor ?? s.owner;
     const invoice = printed(direction, code, number, options);
@@ -1236,17 +1236,48 @@ describe('a counterparty known by CNP', () => {
     const readFile = (evidenceId: string) =>
       s.refused(s.invoke(agent, 'evidence.read', { id: evidenceId, mode: 'text' }));
     expect((await readFile(named[2]!.evidenceId!))?.code).toBe('EVIDENCE_CLASS');
-    // A company whose name prints two phone numbers a hyphen joins keeps its name whole, and its
-    // file is no person's.
-    const service = await read(s, 'sale', '18547290', '0013', {
-      name: 'Exemplu Service SRL, tel. 0721 123 456 - 0744 002 654',
+    // A company whose name prints two phone numbers, a hyphen or one space joining them, keeps its
+    // name whole, and its file is no person's, though `456 0744 312 001` passes the check digit;
+    // so is the file of an invoice whose seller's own name prints them so.
+    const phones = [
+      'Exemplu Service SRL, tel. 0721 123 456 - 0744 002 654',
+      'Exemplu Service SRL, tel. 0721 123 456 0744 312 001',
+    ];
+    const services = [
+      await read(s, 'sale', '18547290', '0013', { name: phones[0] }),
+      await read(s, 'sale', '26543213', '0014', { name: phones[1] }),
+      await read(s, 'sale', '26543280', '0015', {
+        own: 'Pilot SRL, tel. 0236 123 456 0744 312 001',
+      }),
+    ];
+    const recorded = new Map(
+      (await s.list<{ id: string; name: string }>(s.owner, 'parties.list')).map((item) => [
+        item.id,
+        item.name,
+      ]),
+    );
+    expect(services.slice(0, 2).map((service) => recorded.get(service.partyId!))).toEqual(phones);
+    for (const service of services) expect(await readFile(service.evidenceId!)).toBeUndefined();
+    // A company whose name prints a CNP without a label (a sole trader's, born on 2 February 1950)
+    // is recorded without it, and its file is personal; thirteen digits passing the check digit
+    // that hold no birth date (a thirteenth month) are the company's own, and stay.
+    const owners = [cnp('150020212345'), cnp('150130212345')];
+    const alfa = await read(s, 'sale', '26543353', '0016', {
+      name: `Exemplu Ion PFA ${owners[0]}`,
     });
-    expect(
-      (await s.list<{ id: string; name: string }>(s.owner, 'parties.list')).find(
-        (item) => item.id === service.partyId,
-      )?.name,
-    ).toBe('Exemplu Service SRL, tel. 0721 123 456 - 0744 002 654');
-    expect(await readFile(service.evidenceId!)).toBeUndefined();
+    const beta = await read(s, 'sale', '26543426', '0017', { name: `Beta ${owners[1]} SRL` });
+    const kept = new Map(
+      (await s.list<{ id: string; name: string }>(s.owner, 'parties.list')).map((item) => [
+        item.id,
+        item.name,
+      ]),
+    );
+    expect([
+      kept.get(alfa.partyId!) === 'Exemplu Ion PFA',
+      kept.get(beta.partyId!) === `Beta ${owners[1]} SRL`,
+    ]).toEqual([true, true]);
+    expect((await readFile(alfa.evidenceId!))?.code).toBe('EVIDENCE_CLASS');
+    expect(await readFile(beta.evidenceId!)).toBeUndefined();
     // A name that is nothing but a CNP names no one: what was read is read again; nothing recorded.
     const only = cnp('180010112345');
     expect(
@@ -1350,6 +1381,93 @@ describe('a counterparty known by CNP', () => {
       maskCnps({ taxId: mixed }).taxId === `J40/${cnpMask}`,
       maskCnpText(`Cod: ${mixed}`) === `Cod: ${mixed}`,
     ]).toEqual([true, true, true]);
+  });
+
+  /** A CNP in groups of these sizes, one separator between them. */
+  const inGroups = (code: string, sizes: number[], separator = ' ') =>
+    sizes
+      .map((size, index) => {
+        const start = sizes.slice(0, index).reduce((sum, value) => sum + value, 0);
+        return code.slice(start, start + size);
+      })
+      .join(separator);
+
+  // Two phone numbers one space joins held thirteen digits in groups of 3, 3, 4 and 3 passing the
+  // check digit one time in six: masked in texts, cut out of a company's stored name, and its
+  // files hidden as personal. Thirteen digits of another number in a CNP's groups passed one time
+  // in eleven.
+  test('a text reads a CNP in the groupings a CNP is written in when it holds a birth date, after its label in any, or where its record knows it; a name, a company’s too, is read as a text', () => {
+    // Booleans, so that no failure prints a CNP.
+    const fields = [[1, 6, 6], [7, 6], [1, 2, 2, 2, 2, 3, 1], Array<number>(13).fill(1)];
+    const printings = [
+      ...fields.map((sizes) => inGroups(person, sizes)),
+      // In thousands, as a spreadsheet formats a number, or from the left; groups of four, two
+      // separators.
+      inGroups(person, [1, 3, 3, 3, 3], '.'),
+      inGroups(person, [1, 3, 3, 3, 3]),
+      inGroups(person, [3, 3, 3, 4]),
+      `${person.slice(0, 4)} ${person.slice(4, 8)}-${person.slice(8)}`,
+    ];
+    for (const printed of printings)
+      expect([
+        maskCnpText(`Client: Ion Exemplu, ${printed}`) === `Client: Ion Exemplu, ${cnpMask}`,
+        nameWithoutCnps(`Ion Exemplu ${printed}`) === 'Ion Exemplu',
+        nameWithoutCnps(`Exemplu Ion PFA ${printed}`) === 'Exemplu Ion PFA',
+      ]).toEqual([true, true, true]);
+    // `123 456 0744 312` and `456 0744 312 001` pass the check digit; `180 0101 400 016` is the
+    // CNP in groups no CNP is written in, a phone number's; `undated` and `dayless` pass it in a
+    // thirteenth month and on a 32nd day: a number only after its label, or where it is known.
+    const phones = 'Exemplu Service SRL, tel. 0721 123 456 0744 312 001';
+    const odd = inGroups(person, [3, 4, 3, 3]);
+    const undated = cnp('150130212345');
+    const dayless = cnp('150023212345');
+    expect([
+      maskCnpText(phones) === phones,
+      nameWithoutCnps(phones) === phones,
+      maskCnpText(`Nr. ${odd}`) === `Nr. ${odd}`,
+      maskCnpText(`CNP: ${odd}`) === `CNP: ${cnpMask}`,
+      maskCnpText(`Nr. ${odd}`, false, [person]) === `Nr. ${cnpMask}`,
+      maskCnps({ taxId: `J40/${odd}` }).taxId === `J40/${cnpMask}`,
+      maskCnpText(`Nr. ${undated}`) === `Nr. ${undated}`,
+      maskCnpText(`Nr. ${grouped(dayless, ' ')}`) === `Nr. ${grouped(dayless, ' ')}`,
+      // Seven digits and six, the grouping a CNP's birth date and its rest are printed in.
+      maskCnpText(`Nr. ${inGroups(undated, [7, 6])}`) === `Nr. ${inGroups(undated, [7, 6])}`,
+      maskCnpText(`Nr. ${inGroups(dayless, [7, 6], '-')}`) ===
+        `Nr. ${inGroups(dayless, [7, 6], '-')}`,
+      maskCnpText(`CNP ${undated}`) === `CNP ${cnpMask}`,
+      maskCnpText(`Nr. ${undated}`, false, [undated]) === `Nr. ${cnpMask}`,
+      maskCnps({ taxId: undated }).taxId === cnpMask,
+    ]).toEqual(Array<boolean>(13).fill(true));
+    // A company's name, as a person's, loses a CNP it prints as a text is read and the CNP its code
+    // is read as; thirteen digits holding no birth date stay. One that is nothing but a CNP names
+    // no one, and nothing is left of it, birth date or none.
+    expect([
+      nameWithoutCnps(`Exemplu Ion PFA, CNP ${grouped(person, '.')}`) === 'Exemplu Ion PFA',
+      nameWithoutCnps(`Exemplu Ion PFA (C.N.P. ${odd})`) === 'Exemplu Ion PFA',
+      nameWithoutCnps(`Exemplu Ion PFA ${odd}`, [person]) === 'Exemplu Ion PFA',
+      nameWithoutCnps(`Alfa ${person} SRL`) === 'Alfa SRL',
+      nameWithoutCnps(`Alfa ${grouped(person, ' ')} SRL`) === 'Alfa SRL',
+      nameWithoutCnps(`Beta ${undated} SRL`) === `Beta ${undated} SRL`,
+      nameWithoutCnps(person) === '',
+      nameWithoutCnps(undated) === '',
+      nameWithoutCnps(`CNP: ${grouped(person, ' ')}`) === '',
+    ]).toEqual(Array<boolean>(9).fill(true));
+  });
+
+  // A ref `nr1<CNP>` reached a viewer in clear: thirteen digits glued to another are part of a
+  // longer number, read as a CNP only where the record knows it.
+  test('a CNP glued to other digits is masked where its record knows it, and thirteen digits inside a longer number are left otherwise', () => {
+    // Booleans, so that no failure prints a CNP.
+    const iban = `RO12BANK${person}012`;
+    expect([
+      maskCnpText(`nr1${person}`, false, [person]) === `nr1${cnpMask}`,
+      maskCnpText(`fc-12-${person}9`, false, [person]) === `fc-12-${cnpMask}9`,
+      maskCnpText(iban, false, [person]) === `RO12BANK${cnpMask}012`,
+      maskCnpText(`nr1${person}`) === `nr1${person}`,
+      maskCnpText(`fc-12-${person}9`) === `fc-12-${person}9`,
+      maskCnpText(iban) === iban,
+      maskCnpText(`Cont ${iban}`, true) === `Cont ${iban}`,
+    ]).toEqual([true, true, true, true, true, true, true]);
   });
 
   test('a CNP a document’s code is read as, its groups separated however a code may, reaches only readers of personal data', async () => {
@@ -1492,6 +1610,7 @@ describe('a counterparty known by CNP', () => {
     const second = cnp('290050117002');
     const only = cnp('180010112345');
     const wrapped = cnp('160020312345');
+    const [elena, misread, alfa] = ['170061512345', '170061512346', '150020212345'].map(cnp);
     const outcomes = await importInvoicer(s, [
       invoicerSale('spaced', 'FV0001', 'Ion Exemplu', `RO ${grouped(person, ' ')}`),
       invoicerSale('labelled', 'FV0002', 'Ion Exemplu', `CNP ${person}`),
@@ -1502,14 +1621,27 @@ describe('a counterparty known by CNP', () => {
       invoicerSale('several', 'FV0007', 'Familia Exemplu', `${person}, ${second}`),
       // The CNP the code is, printed in the name across a wrapped line.
       invoicerSale('wrapped', 'FV0008', `Dan Exemplu, CNP ${grouped(wrapped, ' \n')}`, wrapped),
+      // A person whose name prints without a label a CNP other than her code's (a digit misread),
+      // and a company whose name prints a CNP without a label (a sole trader's).
+      invoicerSale('misread', 'FV0009', `Elena Exemplu ${misread}`, elena!),
+      invoicerSale('company', 'FV0010', `Exemplu Ion PFA ${alfa}`, 'RO26543426'),
     ]);
     expect(
       Object.fromEntries([...outcomes].map(([id, item]) => [id, [item.state, item.code]])),
     ).toEqual(
       Object.fromEntries(
-        ['spaced', 'labelled', 'hyphens', 'beside', 'named', 'only', 'several', 'wrapped'].map(
-          (id) => [id, ['imported', undefined]],
-        ),
+        [
+          'spaced',
+          'labelled',
+          'hyphens',
+          'beside',
+          'named',
+          'only',
+          'several',
+          'wrapped',
+          'misread',
+          'company',
+        ].map((id) => [id, ['imported', undefined]]),
       ),
     );
     const partyOf = async (id: string) =>
@@ -1523,7 +1655,7 @@ describe('a counterparty known by CNP', () => {
     expect(
       [
         sale.partyId!,
-        ...(await Promise.all(['named', 'only', 'several', 'wrapped'].map(partyOf))),
+        ...(await Promise.all(['named', 'only', 'several', 'wrapped', 'misread'].map(partyOf))),
       ].map((id) => [partners.get(id!)?.name, partners.get(id!)?.taxId?.slice(0, 7) ?? null]),
     ).toEqual([
       ['Ion Exemplu', 'cnp:k1:'],
@@ -1531,10 +1663,20 @@ describe('a counterparty known by CNP', () => {
       ['Persoană fizică', 'cnp:k1:'],
       ['Familia Exemplu', null],
       ['Dan Exemplu', 'cnp:k1:'],
+      ['Elena Exemplu', 'cnp:k1:'],
     ]);
-    expect(await shows([person, second, only, wrapped], s.list(s.owner, 'parties.list'))).toEqual(
-      [],
-    );
+    expect(
+      await shows(
+        [person, second, only, wrapped, misread!, alfa!],
+        s.list(s.owner, 'parties.list'),
+      ),
+    ).toEqual([]);
+    const company = await partyOf('company');
+    expect(
+      (await s.list<{ id: string; name: string }>(s.owner, 'parties.list')).find(
+        (item) => item.id === company,
+      )?.name,
+    ).toBe('Exemplu Ion PFA');
   });
 
   // An e-Factura's XML is the invoice as ANAF holds it, which nobody can correct: refusing its
@@ -1670,11 +1812,14 @@ describe('a counterparty known by CNP', () => {
   // in them as `\t` or `\n`, where no separator was read: the CNP reached every reader.
   test('a CNP printed with a tab or over a wrapped line reaches no reader through the SPV’s messages or the D394’s steps', async () => {
     const { s } = await setup();
-    const [tabbed, wrapped, other, stranger] = [
+    const [tabbed, wrapped, other, stranger, elena, misread, alfa] = [
       '290050117002',
       '190030512345',
       '280111804567',
       '170061512345',
+      '160020312345',
+      '160020312346',
+      '150020212345',
     ].map(cnp);
     // The books' copies, read with the code in groups and the CNP printed in the name.
     const books = [
@@ -1685,6 +1830,12 @@ describe('a counterparty known by CNP', () => {
         name: `Ana Exemplu, CNP ${grouped(wrapped, ' \n')}`,
       }),
       await read(s, 'sale', grouped(other, '\t'), '0009', { name: 'Radu Exemplu' }),
+    ];
+    // A person whose name prints without a label a CNP other than her code's (a digit misread),
+    // and a company whose name prints a CNP without a label (a sole trader's).
+    const named = [
+      await read(s, 'sale', elena!, '0010', { name: `Elena Exemplu ${misread}` }),
+      await read(s, 'sale', 'RO26543426', '0011', { name: `Exemplu Ion PFA ${alfa}` }),
     ];
     // Their SPV copies by the bare CNP: the same person, however the books write the code; the
     // last one's buyer is another person.
@@ -1716,20 +1867,28 @@ describe('a counterparty known by CNP', () => {
       );
     }
     expect(outcomes).toEqual(['matched', 'matched', 'differs']);
-    // The D394 names each partner without the CNP its name prints.
-    await recognize(s, books[0]!.id, '704');
-    await recognize(s, books[1]!.id, '704');
-    const issued = [{ series: 'EX', first: '0007', last: '0008' }];
+    // The D394 names each partner as the books do: without a CNP its name prints.
+    for (const document of [books[0]!, books[1]!, ...named]) await recognize(s, document.id, '704');
+    const partners = new Map(
+      (await s.list<{ id: string; name: string }>(s.owner, 'parties.list')).map((item) => [
+        item.id,
+        item.name,
+      ]),
+    );
+    expect(named.map((document) => partners.get(document.partyId!))).toEqual([
+      'Elena Exemplu',
+      'Exemplu Ion PFA',
+    ]);
+    const issued = [{ series: 'EX', first: '0007', last: '0011' }];
     const d394 = await d394Of(s, issued, {
-      outsideSeries: { allocated: [{ series: 'EX', first: '0001' }], issued, invoices: 2 },
+      outsideSeries: { allocated: [{ series: 'EX', first: '0001' }], issued, invoices: 4 },
     });
     expect(d394.state).toBe('prepared');
-    expect(
-      (JSON.parse(d394.steps[0]!.detail!) as { operations: { partner: string }[] }).operations.map(
-        (operation) => operation.partner,
-      ),
-    ).toEqual(['Ion Exemplu', 'Ana Exemplu']);
-    const people = [tabbed, wrapped, other, stranger];
+    const xml = (await s.objects.get(s.company.id, d394.xmlHash)).toString();
+    expect([...xml.matchAll(/<op1 [^>]*\bdenP="([^"]*)"/g)].map(([, name]) => name).sort()).toEqual(
+      ['Ana Exemplu', 'Elena Exemplu', 'Exemplu Ion PFA', 'Ion Exemplu'],
+    );
+    const people = [tabbed, wrapped, other, stranger, misread!, alfa!];
     const agent = await reader(s, ['spv.messages', 'work.list', 'declarations.list']);
     for (const actor of [s.owner, s.viewer, agent])
       for (const [operation, input] of [

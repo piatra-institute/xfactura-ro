@@ -463,6 +463,513 @@ test('a payment of either of two items one opening entry opened names its own re
   }
 });
 
+// A ref `nr1<CNP>` reached a viewer and an agent in clear: thirteen digits glued to another digit
+// were read as part of a longer number, the CNP of the person the position names included.
+test('a ref, a reference, a description or a memo printing the CNP of an individual its entry names, glued or in any groups, is masked in every read; thirteen digits inside another number are left', async () => {
+  const s = await scenario();
+  open.push(s);
+  // Synthetic CNPs with valid control digits: the partner's, and two of no partner.
+  const cnp = '2850722170021';
+  const other = '1800101400016';
+  const guarantor = '2700615123450';
+  const { id: partyId } = await s.invoke<{ id: string }>(s.owner, 'parties.create', {
+    kind: 'ro_individual',
+    country: 'RO',
+    name: 'Asociat Sintetic',
+    taxId: cnp,
+  });
+  const company = await s.party('Client Sintetic SRL', '87654321');
+  // The person's ref glued to her CNP and to thirteen digits of no one's inside a longer number;
+  // the company's, to the latter; the entry's reference, her CNP glued and in groups no CNP is
+  // written in; its description and a line's memo, her CNP glued, and the description a CNP of no
+  // partner, as a text prints one.
+  const refs = [`nr1${cnp}-4${other}7`, `cont-4${other}7`];
+  const grouped = (code: string) =>
+    [code.slice(0, 3), code.slice(3, 7), code.slice(7, 10), code.slice(10)].join(' ');
+  const evidenceId = (await s.evidence('balanta-deschidere.pdf')).id;
+  const opening = await s.book(
+    'ledger.general',
+    journal(
+      evidenceId,
+      [
+        { account: '5121', side: 'D', amount: '300.00', memo: `chitanța nr1${cnp}` },
+        { account: '4111', side: 'D', amount: '100.00', newItem: refs[0] },
+        { account: '4111', side: 'D', amount: '200.00', newItem: refs[1] },
+        { account: '1012', side: 'C', amount: '600.00' },
+      ],
+      {
+        date: '2026-01-01',
+        purpose: 'opening',
+        reference: `SI-nr1${cnp} ${grouped(cnp)}`,
+        description: `Sold inițial nr1${cnp}-4${other}7, garant ${guarantor}`,
+        newItems: [
+          { ref: refs[0]!, partyId },
+          { ref: refs[1]!, partyId: company.id },
+        ],
+      },
+    ),
+  );
+  const ids = opening.effect!.openItems.map((item) => item.id);
+  // The payment's reference, her CNP glued: a general entry's subject holds it.
+  const payment = await s.propose(
+    'ledger.general',
+    journal(
+      evidenceId,
+      [
+        { account: '5121', side: 'D', amount: '300.00' },
+        ...ids.map((openItem, index) => ({
+          account: '4111',
+          side: 'C' as const,
+          amount: ['100.00', '200.00'][index]!,
+          openItem,
+        })),
+      ],
+      { reference: `PL-nr1${cnp}` },
+    ),
+  );
+  const grant = await s.invoke<{ token: string }>(s.reviewer, 'agents.issue', {
+    name: 'Cititor sintetic',
+    scopes: [
+      'openItems.get',
+      'openItems.list',
+      'proposals.get',
+      'proposals.list',
+      'ledger.entry',
+      'ledger.journal',
+    ],
+    expiresAt: s.expiresIn(7),
+  });
+  const agent = await s.engine.agents.authenticate(grant.token, s.company.id);
+  // Her CNP in any grouping, glued included; the other thirteen digits, inside their number.
+  const hers = new RegExp([...cnp].join('[\\s.-]*'));
+  const entryId = opening.entry!.id;
+  for (const actor of [s.owner, s.viewer, agent]) {
+    const masked = actor !== s.owner;
+    const hidden = masked ? '*************' : cnp;
+    // The entry's reference, read with either position: the company's names no one, but the entry
+    // names the person.
+    for (const id of ids)
+      expect(
+        (await s.invoke<BookedPosition>(actor, 'openItems.get', { id })).origin?.reference ===
+          `SI-nr1${hidden} ${masked ? hidden : grouped(cnp)}`,
+      ).toBe(true);
+    // Every place a read gives the entries' texts: a proposal's subject, its effect (its
+    // description, its explanation), its input (the description, the reference, the lines' new
+    // items and memos, the new items' refs), the list's, the entry's and the journal's
+    // (description, document number, memos).
+    const reads = {
+      get: await s.invoke(actor, 'proposals.get', { id: opening.id }),
+      payment: await s.invoke(actor, 'proposals.get', { id: payment.id }),
+      list: await s.invoke(actor, 'proposals.list', { withInput: true }),
+      entry: await s.invoke(actor, 'ledger.entry', { entryId }),
+      journal: await s.invoke(actor, 'ledger.journal', { from: '2026-01-01', to: '2026-12-31' }),
+    };
+    for (const [read, value] of Object.entries(reads))
+      expect([read, hers.test(JSON.stringify(value))]).toEqual([read, !masked]);
+    type Booked = {
+      id: string;
+      description: string;
+      document: { number: string };
+      lines: { memo?: string | null }[];
+    };
+    const journaled = (reads.journal as { entries: Booked[] }).entries.find(
+      (item) => item.id === entryId,
+    )!;
+    // Booleans, so that no failure prints a CNP.
+    const description = `Sold inițial nr1${hidden}-4${other}7, garant ${masked ? hidden : guarantor}`;
+    const reference = `SI-nr1${hidden} ${masked ? hidden : grouped(cnp)}`;
+    for (const entry of [reads.entry as Booked, journaled])
+      expect([
+        entry.description === description,
+        entry.document.number === reference,
+        entry.lines[0]!.memo === `chitanța nr1${hidden}`,
+      ]).toEqual([true, true, true]);
+    const { effect, input } = reads.get as ProposalRead & { input?: Record<string, unknown> };
+    expect([
+      effect?.description === description,
+      input?.description === description,
+      input?.reference === reference,
+    ]).toEqual([true, true, true]);
+    // The refs, as the opening created them and as the payment names them.
+    const shown = [`nr1${masked ? '*************' : cnp}-4${other}7`, refs[1]];
+    for (const proposal of [opening.id, payment.id]) {
+      const { effect } = await s.invoke<ProposalRead>(actor, 'proposals.get', { id: proposal });
+      expect(
+        ids.map((id) => (effect?.positions[id] as { ref?: string }).ref === shown[ids.indexOf(id)]),
+      ).toEqual([true, true]);
+    }
+  }
+});
+
+// An agent that revised from the input `proposals.get` masked for it wrote `*************` into the
+// proposal (its description; its reference named another subject), and the worklist's revise step
+// gave that input in clear to a viewer and an agent.
+test('a proposal given back with a masked CNP by a caller without personal data is refused, and the worklist shows its input masked', async () => {
+  const s = await scenario();
+  open.push(s);
+  // Synthetic CNPs with a valid control digit: the partner's, and a guarantor's no record names.
+  const cnp = '2850722170021';
+  const guarantor = '2700615123450';
+  const spaced = `${guarantor.slice(0, 4)} ${guarantor.slice(4, 8)} ${guarantor.slice(8)}`;
+  const { id: partyId } = await s.invoke<{ id: string }>(s.owner, 'parties.create', {
+    kind: 'ro_individual',
+    country: 'RO',
+    name: 'Asociat Sintetic',
+    taxId: cnp,
+  });
+  const evidenceId = (await s.evidence('nota.pdf')).id;
+  const sold = await s.book(
+    'ledger.general',
+    journal(
+      evidenceId,
+      [
+        { account: '4111', side: 'D', amount: '100.00', newItem: 'sold-asociat' },
+        { account: '704', side: 'C', amount: '100.00' },
+      ],
+      { date: '2026-03-01', newItems: [{ ref: 'sold-asociat', partyId }] },
+    ),
+  );
+  const position = sold.effect!.openItems[0]!.id;
+  // A collection of hers that prints her CNP glued in its description and its reference, and the
+  // guarantor's in groups, gone stale once another collection settled the position.
+  const collection = await s.propose(
+    'ledger.general',
+    journal(
+      evidenceId,
+      [
+        { account: '5121', side: 'D', amount: '40.00' },
+        { account: '4111', side: 'C', amount: '40.00', openItem: position },
+      ],
+      {
+        date: '2026-03-20',
+        reference: `INC-nr1${cnp}`,
+        description: `Încasare asociat nr1${cnp}, garant ${spaced}`,
+      },
+    ),
+  );
+  await s.book(
+    'ledger.general',
+    journal(evidenceId, [
+      { account: '5311', side: 'D', amount: '100.00' },
+      { account: '4111', side: 'C', amount: '100.00', openItem: position },
+    ]),
+  );
+  await s.invoke(s.owner, 'proposals.get', { id: collection.id, recheck: true });
+  const grant = await s.invoke<{ token: string }>(s.reviewer, 'agents.issue', {
+    name: 'Agent sintetic',
+    scopes: [
+      'proposals.get',
+      'proposals.propose',
+      'proposals.revise',
+      'ledger.general.propose',
+      'ledger.general.revise',
+      'work.list',
+      'work.get',
+    ],
+    expiresAt: s.expiresIn(7),
+  });
+  const agent = await s.engine.agents.authenticate(grant.token, s.company.id);
+  // Whether a read prints either CNP, in any groups (a boolean, so that no failure prints it).
+  const printed = (read: unknown) =>
+    [cnp, guarantor].some((code) =>
+      new RegExp([...code].join('[\\s.-]*')).test(JSON.stringify(read)),
+    );
+  type Item = {
+    id: string;
+    subject: { id: string };
+    next: { operation: string; inputHint: { input?: unknown } }[];
+  };
+  // The revise step's input, in the list and by the item, as `proposals.get` shows it.
+  for (const actor of [s.owner, s.viewer, agent]) {
+    const masked = actor !== s.owner;
+    const item = (await s.work<Item>(actor)).find((found) => found.subject.id === collection.id)!;
+    const single = await s.invoke<{ item: Item | null }>(actor, 'work.get', { id: item.id });
+    for (const read of [item, single.item!]) {
+      const input = read.next.find((step) => step.operation === 'proposals.revise')!.inputHint
+        .input as { description: string; reference: string };
+      expect([
+        printed(read),
+        input.description ===
+          (masked
+            ? 'Încasare asociat nr1*************, garant *************'
+            : `Încasare asociat nr1${cnp}, garant ${spaced}`),
+        input.reference === `INC-nr1${masked ? '*************' : cnp}`,
+      ]).toEqual([!masked, true, true]);
+    }
+  }
+  // The agent gives back what it read, in a revision or a proposal of its own: refused before
+  // anything is recorded.
+  const read = await s.invoke<{ version: number; input: Record<string, unknown> }>(
+    agent,
+    'proposals.get',
+    { id: collection.id },
+  );
+  const refusals = [
+    await s.refused(
+      s.invoke(agent, 'proposals.revise', {
+        proposalId: collection.id,
+        version: read.version,
+        input: { ...read.input, date: '2026-03-21' },
+      }),
+    ),
+    await s.refused(
+      s.invoke(agent, 'proposals.revise', {
+        proposalId: collection.id,
+        version: read.version,
+        input: { ...read.input, reference: `INC-${randomUUID().slice(0, 8)}` },
+      }),
+    ),
+    await s.refused(
+      s.invoke(agent, 'proposals.propose', {
+        treatment: 'ledger.general',
+        input: { ...read.input, reference: `INC-${randomUUID().slice(0, 8)}` },
+      }),
+    ),
+  ];
+  expect(refusals.map((refusal) => [refusal?.code, refusal?.message, refusal?.details])).toEqual(
+    Array(3).fill([
+      'MASKED_CNP',
+      'Propunerea conține un CNP mascat, pe care nu îl puteți vedea. Doar cineva cu acces la datele personale o poate propune sau revizui.',
+      { missing: ['personal'], reason: 'grant' },
+    ]),
+  );
+  const kept = await s.invoke<{ version: number; input: Record<string, unknown> }>(
+    s.owner,
+    'proposals.get',
+    { id: collection.id },
+  );
+  expect([kept.version, JSON.stringify(kept.input).includes('*************')]).toEqual([
+    read.version,
+    false,
+  ]);
+  // Someone who may read personal data writes what they mean, asterisks included.
+  const revised = await s.invoke<{ version: number }>(s.owner, 'proposals.revise', {
+    proposalId: collection.id,
+    version: kept.version,
+    input: { ...kept.input, description: 'Încasare asociat, chitanța *************' },
+  });
+  expect(revised.version).toBe(kept.version + 1);
+});
+
+// A cost centre glued to a named person's CNP and a reversal's reason printing a stranger's reached
+// a viewer and an agent in clear: a cost centre, a project and a reason are texts.
+test('a cost centre, a project and a reversal’s reason are read as texts, the CNP of a person the record names glued to other digits too', async () => {
+  const s = await scenario();
+  open.push(s);
+  // Synthetic CNPs with a valid control digit: the partner's, and a stranger's no record names.
+  const cnp = '2850722170021';
+  const stranger = withCheckDigit('196031512345');
+  const { id: partyId } = await s.invoke<{ id: string }>(s.owner, 'parties.create', {
+    kind: 'ro_individual',
+    country: 'RO',
+    name: 'Asociat Sintetic',
+    taxId: cnp,
+  });
+  const evidenceId = (await s.evidence('nota.pdf')).id;
+  const owed = await s.book(
+    'ledger.general',
+    journal(
+      evidenceId,
+      [
+        {
+          account: '628',
+          side: 'D',
+          amount: '10.00',
+          costCenter: `cc nr1${cnp}`,
+          project: `pr ${stranger}`,
+        },
+        { account: '462', side: 'C', amount: '10.00', newItem: 'servicii' },
+      ],
+      { date: '2026-10-01', newItems: [{ ref: 'servicii', partyId }] },
+    ),
+  );
+  const reversal = await s.propose('ledger.reverse', {
+    entryId: owed.entry!.id,
+    date: '2026-10-17',
+    reason: `Anulare servicii nr1${cnp}, terț ${stranger}`,
+    evidenceId,
+    method: 'red',
+  });
+  // A reversal of her payment blocked without its method: no effect names her, its input's entry
+  // does.
+  const paid = await s.book(
+    'ledger.general',
+    journal(evidenceId, [
+      {
+        account: '462',
+        side: 'D',
+        amount: '10.00',
+        openItem: owed.effect!.openItems[0]!.id,
+      },
+      { account: '5121', side: 'C', amount: '10.00' },
+    ]),
+  );
+  const blocked = await s.propose('ledger.reverse', {
+    entryId: paid.entry!.id,
+    date: '2026-10-18',
+    reason: `Anulare plată nr1${cnp}`,
+    evidenceId,
+  });
+  // General entries blocked unbalanced, one naming her on a line, one settling her item: a
+  // general entry keeps its effect, which names her.
+  const unbalanced = (line: { partyId: string } | { openItem: string }, reference: string) =>
+    s.propose(
+      'ledger.general',
+      journal(
+        evidenceId,
+        [
+          { account: '462', side: 'D', amount: '10.00', ...line },
+          { account: '5121', side: 'C', amount: '9.00' },
+        ],
+        { date: '2026-10-19', reference, description: `Plată nr1${cnp}` },
+      ),
+    );
+  const naming = await unbalanced({ partyId }, 'PL-1');
+  const settling = await unbalanced({ openItem: owed.effect!.openItems[0]!.id }, 'PL-2');
+  const grant = await s.invoke<{ token: string }>(s.reviewer, 'agents.issue', {
+    name: 'Agent sintetic',
+    scopes: ['proposals.get', 'ledger.journal', 'work.list', 'work.get'],
+    expiresAt: s.expiresIn(7),
+  });
+  const agent = await s.engine.agents.authenticate(grant.token, s.company.id);
+  // Whether a read prints either CNP, in any groups (a boolean, so that no failure prints it).
+  const printed = (read: unknown) =>
+    [cnp, stranger].some((code) =>
+      new RegExp([...code].join('[\\s.-]*')).test(JSON.stringify(read)),
+    );
+  type Read = {
+    effect: {
+      lines: { analytics?: { costCenter?: string; project?: string } }[];
+      explanation?: { details?: { reason?: string } };
+    } | null;
+    input: { reason?: string; lines?: { costCenter?: string; project?: string }[] };
+  };
+  type Journal = {
+    entries: { lines: { analytics?: { costCenter?: string; project?: string } }[] }[];
+  };
+  for (const actor of [s.owner, s.viewer, agent]) {
+    const masked = actor !== s.owner;
+    const general = await s.invoke<Read>(actor, 'proposals.get', { id: owed.id });
+    const reversed = await s.invoke<Read>(actor, 'proposals.get', { id: reversal.id });
+    const stopped = await s.invoke<Read>(actor, 'proposals.get', { id: blocked.id });
+    const descriptions = await Promise.all(
+      [naming, settling].map(
+        async ({ id }) =>
+          (await s.invoke<{ input: { description: string } }>(actor, 'proposals.get', { id })).input
+            .description,
+      ),
+    );
+    const booked = await s.invoke<Journal>(actor, 'ledger.journal', {
+      from: '2026-10-01',
+      to: '2026-10-31',
+    });
+    const items = await s.work<{ subject: { id: string } }>(actor);
+    const analytics = masked
+      ? { costCenter: 'cc nr1*************', project: 'pr *************' }
+      : { costCenter: `cc nr1${cnp}`, project: `pr ${stranger}` };
+    const reason = masked
+      ? 'Anulare servicii nr1*************, terț *************'
+      : `Anulare servicii nr1${cnp}, terț ${stranger}`;
+    expect([
+      printed([general, reversed, stopped, descriptions, booked, items]),
+      descriptions.every(
+        (description) => description === (masked ? 'Plată nr1*************' : `Plată nr1${cnp}`),
+      ),
+      stopped.effect === null,
+      stopped.input.reason ===
+        (masked ? 'Anulare plată nr1*************' : `Anulare plată nr1${cnp}`),
+      general.effect!.lines[0]!.analytics?.costCenter === analytics.costCenter,
+      general.effect!.lines[0]!.analytics?.project === analytics.project,
+      general.input.lines![0]!.costCenter === analytics.costCenter,
+      booked.entries[0]!.lines[0]!.analytics?.costCenter === analytics.costCenter,
+      booked.entries[0]!.lines[0]!.analytics?.project === analytics.project,
+      reversed.effect!.explanation?.details?.reason === reason,
+      reversed.input.reason === reason,
+    ]).toEqual([!masked, true, true, true, true, true, true, true, true, true, true]);
+  }
+});
+
+// An agent that may preview a general entry naming a person printed guesses at her CNP, glued to
+// other digits, and learned which one the preview masked. Past `candidateCap` candidates, every
+// one is masked.
+test('a proposal printing more candidates than the cap masks every one, so that no guess at the CNP of a person it names stands out', async () => {
+  const s = await scenario();
+  open.push(s);
+  // Synthetic CNPs with a valid control digit: hers, guesses at it (the third is hers) and other
+  // numbers holding a birth date.
+  const cnp = withCheckDigit('285072217002');
+  const guesses = ['285072217001', '285072217003', '285072217002', '285072217004'].map(
+    withCheckDigit,
+  );
+  const others = Array.from({ length: 13 }, (_, index) =>
+    withCheckDigit(`1900101${String(10_000 + index)}`.slice(0, 12)),
+  );
+  const { id: person } = await s.invoke<{ id: string }>(s.owner, 'parties.create', {
+    kind: 'ro_individual',
+    country: 'RO',
+    name: 'Asociat Sintetic',
+    taxId: cnp,
+  });
+  const evidenceId = (await s.evidence('nota.pdf')).id;
+  const grant = await s.invoke<{ token: string }>(s.reviewer, 'agents.issue', {
+    name: 'Agent sintetic',
+    scopes: ['proposals.preview', 'ledger.general.propose'],
+    expiresAt: s.expiresIn(7),
+  });
+  const agent = await s.engine.agents.authenticate(grant.token, s.company.id);
+  // A preview whose memo prints these, and whose new items, hers, are named by these refs.
+  const previewed = (memo: string, refs = ['oracol']) =>
+    s.invoke<{ effect: { lines: { memo?: string }[] } | null }>(agent, 'proposals.preview', {
+      treatment: 'ledger.general',
+      input: journal(
+        evidenceId,
+        [
+          { account: '628', side: 'D', amount: `${10 * refs.length}.00`, memo },
+          ...refs.map((ref) => ({
+            account: '462',
+            side: 'C' as const,
+            amount: '10.00',
+            newItem: ref,
+          })),
+        ],
+        {
+          date: '2026-10-16',
+          description: 'Servicii',
+          newItems: refs.map((ref) => ({ ref, partyId: person })),
+        },
+      ),
+    });
+  const preview = async (memo: string) => (await previewed(memo)).effect!.lines[0]!.memo!;
+  const glued = (codes: readonly string[]) => codes.map((code) => `nr1${code}`).join(' ');
+  // Booleans and counts, so that no failure prints a CNP.
+  const masks = (text: string) => text.split('*************').length - 1;
+  // Below the cap a record reads as before: hers is masked, another number glued to digits stands.
+  const usual = await preview(`chitanța nr1${cnp}, contract 9${others[0]}7`);
+  expect([usual.includes(cnp), usual.includes(`contract 9${others[0]}7`), masks(usual)]).toEqual([
+    false,
+    true,
+    1,
+  ]);
+  // At the cap, so does every number glued to digits but hers.
+  const sixteen = await preview(glued([...guesses, ...others.slice(0, 12)]));
+  expect([guesses.map((guess) => sixteen.includes(guess)), masks(sixteen)]).toEqual([
+    [true, true, false, true],
+    1,
+  ]);
+  // Past it, the four guesses and the rest are all masked: none tells which was hers.
+  const many = await preview(glued([...guesses, ...others]));
+  expect([[...guesses, ...others].some((code) => many.includes(code)), masks(many)]).toEqual([
+    false,
+    17,
+  ]);
+  // The refs of the items a preview creates count: four guesses there, the rest in its memo.
+  const refs = await previewed(
+    glued(others),
+    guesses.map((guess) => `nr1${guess}`),
+  );
+  expect(guesses.some((guess) => JSON.stringify(refs).includes(guess))).toBe(false);
+});
+
 test('the open item list leaves out personnel positions for a viewer', async () => {
   const s = await scenario();
   open.push(s);
@@ -697,3 +1204,10 @@ test('listing 2,000 positions from one entry reads its reference once in a bound
     observed.mockRestore();
   }
 });
+
+/** A synthetic CNP: these twelve digits and their control digit. */
+function withCheckDigit(body: string) {
+  const weights = [2, 7, 9, 1, 4, 6, 3, 5, 8, 2, 7, 9];
+  const rest = weights.reduce((sum, weight, index) => sum + weight * Number(body[index]), 0) % 11;
+  return `${body}${rest === 10 ? 1 : rest}`;
+}
