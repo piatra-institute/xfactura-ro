@@ -430,6 +430,37 @@ test('a payment of either of two items one opening entry opened names its own re
   expect((await read(s.owner, pay.id))[salary!]).toMatchObject({ ref: 'sal-1' });
   const hidden = await s.invoke<ProposalRead>(s.viewer, 'proposals.get', { id: pay.id });
   expect(JSON.stringify(hidden)).not.toContain('sal-1');
+
+  // Only a proposal's read names a booked position by its ref: the reads of open items and of the
+  // opening entry give none, to the owner (the salaries owed included) or to the viewer.
+  const readers: [typeof s.owner, string[]][] = [
+    [s.owner, [...ids, salary!]],
+    [s.viewer, ids],
+  ];
+  for (const [actor, expected] of readers) {
+    const got = await Promise.all(
+      expected.map((id) => s.invoke<BookedPosition>(actor, 'openItems.get', { id })),
+    );
+    const listed = await s.list<{ position: BookedPosition }>(actor, 'openItems.list', {
+      partyId: party.id,
+      openOnly: false,
+    });
+    const entry = await s.invoke<{ positions?: Record<string, BookedPosition> }>(
+      actor,
+      'ledger.entry',
+      { entryId: opening.entry!.id },
+    );
+    for (const positions of [
+      got,
+      listed.map((item) => item.position),
+      Object.values(entry.positions ?? {}),
+    ]) {
+      expect(positions.map((position) => position.id).sort()).toEqual([...expected].sort());
+      for (const position of positions) expect(position).not.toHaveProperty('ref');
+      for (const ref of ['fc-12', 'fc-17', 'sal-1'])
+        expect(JSON.stringify(positions)).not.toContain(ref);
+    }
+  }
 });
 
 test('the open item list leaves out personnel positions for a viewer', async () => {

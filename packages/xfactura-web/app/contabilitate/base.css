@@ -399,9 +399,12 @@
   font-size: var(--acc-text-sm);
   color: var(--acc-text-muted);
 }
+/* The evidence beside the exact effect. The evidence is a few short lines; the effect is a table of
+ * six columns that must not scroll and keeps a partner's name to two lines at most. So the evidence
+ * takes a fifth of the card, about the sidebar's width, and the effect the rest. */
 .acc-review-columns {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+  grid-template-columns: minmax(0, 1fr) minmax(0, 4fr);
   gap: 28px;
   margin-top: 18px;
 }
@@ -868,8 +871,8 @@
   white-space: nowrap;
 }
 
-/* The effect of a proposal beside its evidence needs a wide screen: below 1440 px its table, with
- * a partner and a position, would scroll inside two thirds of the card. */
+/* Below 1440 px, four fifths of the card are too narrow for the effect's table: the evidence goes
+ * above it and the effect takes the card's width. */
 @media (max-width: 1439px) {
   .acc-review-columns {
     grid-template-columns: 1fr;

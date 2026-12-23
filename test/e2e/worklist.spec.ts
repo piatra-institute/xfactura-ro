@@ -686,6 +686,167 @@ test('a review names what the hash binds: the position each line settles or open
   );
 });
 
+test('a review keeps its effect table whole on either side of 1440 px, with the evidence beside it or above it, and stacks its heading and actions below 900 px', async ({
+  page,
+}, info) => {
+  test.skip(info.project.name !== 'desktop', 'The widths are set on the desktop browser.');
+  // A payment settling an invoice, beside a VAT settlement and a position it opens, with the
+  // chart's names for the accounts and the invoice as evidence: ordinary data, a short partner
+  // name and four-digit amounts.
+  const effect = {
+    lines: [
+      { account: '401', side: 'D', amount: '6655.00', partyId: supplier, openItem: 'item-fc-1' },
+      { account: '5124', side: 'C', amount: '6655.00' },
+      {
+        account: '4423',
+        side: 'D',
+        amount: '50.00',
+        taxSettlement: { tax: 'VAT', period: '2026-10' },
+      },
+      { account: '462', side: 'C', amount: '300.00', partyId: supplier, openItem: 'item-avans' },
+    ],
+    positions: {
+      'item-fc-1': position('item-fc-1', 'FC-1', {
+        currency: 'RON',
+        balance: '-6655.00',
+        balanceCurrency: '-6655.00',
+      }),
+      'item-avans': created('item-avans', 'avans-31'),
+    },
+  };
+  const accounts: Record<string, string> = {
+    '401': 'Furnizori',
+    '5124': 'Conturi la bănci în valută',
+    '4423': 'TVA de plată',
+    '462': 'Creditori diverși',
+  };
+  await mockWorklist(
+    page,
+    (operation, input) => {
+      if (operation === 'proposals.get')
+        return { body: reviewed('settle', effect, { input: { documentId: 'document-fc-1' } }) };
+      if (operation === 'accounts.list') {
+        const code = String(input.prefix);
+        return { body: { items: [{ code, name: accounts[code] }], next: null } };
+      }
+      if (operation === 'documents.get')
+        return {
+          body: {
+            number: 'FC-1',
+            date: '2026-11-01',
+            evidenceId: 'evidence-fc-1',
+            currency: 'RON',
+            totals: { net: '5500.00', tax: '1155.00', gross: '6655.00' },
+          },
+        };
+      return { body: { items: [], next: null, asOfSeq: 1 } };
+    },
+    {
+      'capabilities.list': {
+        capabilities: [
+          ...reviewCapabilities['capabilities.list'].capabilities,
+          { id: 'accounts.list' },
+        ],
+      },
+      'evidence.list': {
+        items: [{ id: 'evidence-fc-1', filename: 'factura-fc-1-furnizor-sintetic-noiembrie.pdf' }],
+        next: null,
+      },
+    },
+  );
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto('/contabilitate?company=company&view=registers&register=jurnal&entry=settle');
+  const card = page.locator('.acc-review');
+  await expect(card.getByRole('row', { name: /^5124/ })).toContainText(
+    'Conturi la bănci în valută',
+  );
+  await expect(card.getByRole('row', { name: /^462/ })).toContainText('Creditori diverși');
+  await expect(card.locator('.acc-review-source')).toContainText('factura-fc-1');
+  await expect(card.getByRole('button', { name: 'Aprobă această versiune' })).toBeEnabled();
+  /** Where the card's parts sit at the viewport's current width. */
+  const layout = () =>
+    card.evaluate((card) => {
+      const box = (selector: string) => card.querySelector(selector)!.getBoundingClientRect();
+      const lines = (element: Element) => {
+        const range = document.createRange();
+        range.selectNodeContents(element);
+        return new Set([...range.getClientRects()].map((rect) => Math.round(rect.top))).size;
+      };
+      const [evidence, effect, whole] = [
+        box('.acc-review-source'),
+        box('.acc-review-effect'),
+        card.getBoundingClientRect(),
+      ];
+      const frame = card.querySelector('.acc-review-effect .acc-table-frame')!;
+      const partners = [...card.querySelectorAll('.acc-review-effect [role="gridcell"]')].filter(
+        (cell) => cell.textContent === 'Furnizor Sintetic SRL',
+      );
+      const [title, status] = [...card.querySelector('.acc-review-heading')!.children].map((part) =>
+        part.getBoundingClientRect(),
+      );
+      const actions = card.querySelector('.acc-actions')!;
+      const [bar, first, last] = [
+        actions,
+        actions.firstElementChild!,
+        actions.lastElementChild!,
+      ].map((element) => element.getBoundingClientRect());
+      return {
+        evidence:
+          evidence.top === effect.top && effect.left >= evidence.right
+            ? 'beside'
+            : effect.top >= evidence.bottom && Math.round(effect.width) === Math.round(whole.width)
+              ? 'above'
+              : 'elsewhere',
+        tableScrolls: frame.scrollWidth > frame.clientWidth,
+        partnerLines: partners.map(lines),
+        heading: status!.top >= title!.bottom ? 'stacked' : 'one row',
+        actions:
+          Math.round(first!.left) === Math.round(bar!.left)
+            ? 'start'
+            : Math.round(last!.right) === Math.round(bar!.right)
+              ? 'end'
+              : 'elsewhere',
+        pageScrolls: document.documentElement.scrollWidth > window.innerWidth,
+      };
+    });
+  const atWidth = async (width: number) => {
+    await page.setViewportSize({ width, height: 900 });
+    return layout();
+  };
+  // From 1440 px the evidence sits beside the effect, which takes four fifths of the card: its
+  // table does not scroll, and the partner's name takes at most two lines in each row naming it.
+  const wide = await atWidth(1440);
+  expect(wide).toMatchObject({
+    evidence: 'beside',
+    tableScrolls: false,
+    heading: 'one row',
+    actions: 'end',
+    pageScrolls: false,
+  });
+  expect(wide.partnerLines).toHaveLength(2);
+  expect(Math.max(...wide.partnerLines)).toBeLessThanOrEqual(2);
+  // Just below, the evidence goes above the effect, which takes the card's width.
+  const below = await atWidth(1439);
+  expect(below).toMatchObject({ evidence: 'above', tableScrolls: false, pageScrolls: false });
+  expect(below.partnerLines).toHaveLength(2);
+  expect(Math.max(...below.partnerLines)).toBeLessThanOrEqual(2);
+  // At 900 px the heading and the actions keep their wide arrangement; just below, the status
+  // goes under the title and the actions to the start. The page never scrolls sideways: a table
+  // too wide for a narrow card scrolls inside its frame.
+  expect(await atWidth(900)).toMatchObject({
+    evidence: 'above',
+    heading: 'one row',
+    actions: 'end',
+    pageScrolls: false,
+  });
+  expect(await atWidth(899)).toMatchObject({
+    evidence: 'above',
+    heading: 'stacked',
+    actions: 'start',
+    pageScrolls: false,
+  });
+});
+
 test('a review offers no decision on a position the proposal marks unavailable; a loan schedule names its lender; a reference reads as the proposal gives it', async ({
   page,
 }) => {
