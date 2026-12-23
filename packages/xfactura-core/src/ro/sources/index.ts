@@ -29,8 +29,13 @@ import { creditClauses } from './credit';
 export type Snapshot = {
   url: string;
   sha256: string;
-  /** When the bytes were retrieved; null when that was not recorded. */
+  /** When the bytes were last retrieved; null when that was not recorded. */
   retrievedOn: string | null;
+  /** Every day the same bytes were retrieved, oldest first, the last being `retrievedOn`. Absent
+   * when only `retrievedOn` was recorded. `scripts/sources/fetch.ts` (and `register.ts`, for a copy
+   * downloaded by hand) keeps it, adding only days on or after the last, so fetching an act again
+   * next year leaves the day this year's renewal read it as it was (`retrievedBy`). */
+  retrievals?: readonly string[];
   mediaType: string;
 };
 
@@ -2641,6 +2646,47 @@ export function citationProblems(versions: readonly ParameterVersion[]): string[
     for (const id of version.clauses)
       if (!clauseById.has(id)) problems.push(`${version.id}: unknown clause ${id}`);
   }
+  return problems;
+}
+
+/** The days a copy's bytes were retrieved, oldest first: its history, else `retrievedOn` alone. */
+export const retrievalsOf = (
+  copy: Pick<Snapshot, 'retrievedOn' | 'retrievals'>,
+): readonly string[] => copy.retrievals ?? (copy.retrievedOn === null ? [] : [copy.retrievedOn]);
+
+/** The last day on or before `date` the copy's bytes were retrieved: what a reading made on
+ * `date` could have read. Null when the copy was first retrieved after it, or on no recorded day. */
+export function retrievedBy(
+  copy: Pick<Snapshot, 'retrievedOn' | 'retrievals'>,
+  date: string,
+): string | null {
+  return retrievalsOf(copy).reduce<string | null>(
+    (latest, day) => (day <= date && (latest === null || day > latest) ? day : latest),
+    null,
+  );
+}
+
+const isoDay = /^\d{4}-\d{2}-\d{2}$/;
+
+/** What keeps the retrieval days honest: a copy's history is a list of days, oldest first with
+ * none repeated, whose last day is its `retrievedOn`. */
+export function retrievalProblems(sources: readonly LegalSource[]): string[] {
+  const problems: string[] = [];
+  for (const source of sources)
+    for (const copy of source.snapshots) {
+      const label = `${source.id} ${copy.sha256.slice(0, 12)}`;
+      if (copy.retrievedOn !== null && !isoDay.test(copy.retrievedOn))
+        problems.push(`${label}: retrievedOn ${copy.retrievedOn} is not a day`);
+      if (copy.retrievals === undefined) continue;
+      if (copy.retrievals.some((day) => !isoDay.test(day)))
+        problems.push(`${label}: a retrieval is not a day`);
+      if (copy.retrievals.some((day, index) => index > 0 && day <= copy.retrievals![index - 1]!))
+        problems.push(`${label}: retrievals out of order or repeated`);
+      if (copy.retrievals.at(-1) !== copy.retrievedOn)
+        problems.push(
+          `${label}: the last retrieval (${copy.retrievals.at(-1) ?? 'none'}) is not retrievedOn (${copy.retrievedOn ?? 'null'})`,
+        );
+    }
   return problems;
 }
 

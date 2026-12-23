@@ -5,7 +5,15 @@
 import fontkit from '@pdf-lib/fontkit';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
-import { AFRelationship, PDFDocument, PDFString, rgb, type PDFFont, type PDFPage } from 'pdf-lib';
+import {
+  AFRelationship,
+  PDFDocument,
+  PDFString,
+  rgb,
+  type PDFFont,
+  type PDFForm,
+  type PDFPage,
+} from 'pdf-lib';
 import type {
   NextDeadline,
   PacketItem,
@@ -43,7 +51,8 @@ export const reviewerFields = {
 } as const;
 export const SIGNATURE_FIELD = 'semnatura';
 
-const day = (date: string) => `${date.slice(8, 10)}.${date.slice(5, 7)}.${date.slice(0, 4)}`;
+/** A day as Romanian documents write it: 05.11.2026. */
+export const day = (date: string) => `${date.slice(8, 10)}.${date.slice(5, 7)}.${date.slice(0, 4)}`;
 const value = (json: unknown) => (typeof json === 'string' ? json : JSON.stringify(json));
 const deadlineText = (deadline: NextDeadline | null) =>
   deadline
@@ -188,9 +197,11 @@ export function renderMarkdown(packet: ReviewPacket, packetSha256: string, conte
   return lines.join('\n');
 }
 
-/** A flowing layout over A4 pages with one Unicode font. */
-class Layout {
+/** A flowing layout over A4 pages with one Unicode font. Every line it draws is kept in
+ * `drawn`, so a test can read what a page prints. */
+export class Layout {
   readonly pages: PDFPage[] = [];
+  readonly drawn: string[] = [];
   page!: PDFPage;
   y = 0;
   static readonly width = 595.28;
@@ -268,6 +279,7 @@ class Layout {
     for (const line of this.wrap(text, size, Layout.width - 2 * Layout.margin - indent)) {
       this.ensure(leading);
       this.y -= leading;
+      this.drawn.push(line);
       this.page.drawText(line, {
         x: Layout.margin + indent,
         y: this.y,
@@ -300,28 +312,100 @@ class Layout {
   }
 }
 
-export async function renderPdf(
-  packet: ReviewPacket,
-  packetSha256: string,
-  context: PacketContext,
-  packetBytes: string,
-) {
+/**
+ * A Romanian PDF for a reviewer to fill in and sign, dated `generatedOn` (its creation and
+ * modification dates, so the same content gives the same bytes), with Noto Sans embedded whole
+ * and a flowing layout over it.
+ */
+export async function openPdf(meta: {
+  title: string;
+  subject: string;
+  creator: string;
+  generatedOn: string;
+}) {
   const document = await PDFDocument.create();
   document.registerFontkit(fontkit);
   const fontBytes = readFileSync(FONT);
   const font = await document.embedFont(fontBytes, { subset: false });
   const glyphs = fontkit.create(fontBytes) as { hasGlyphForCodePoint(code: number): boolean };
-  const created = new Date(`${context.generatedOn}T00:00:00Z`);
-  document.setTitle(title(packet));
-  document.setSubject(`Amprenta pachetului: ${packetSha256}`);
+  const created = new Date(`${meta.generatedOn}T00:00:00Z`);
+  document.setTitle(meta.title);
+  document.setSubject(meta.subject);
   document.setAuthor('xFactura');
-  document.setCreator('xFactura scripts/review/packet.ts');
+  document.setCreator(meta.creator);
   document.setProducer('xFactura (pdf-lib)');
   document.setLanguage('ro-RO');
   document.setCreationDate(created);
   document.setModificationDate(created);
   const form = document.getForm();
   const layout = new Layout(document, font, (code) => glyphs.hasGlyphForCodePoint(code));
+  return { document, font, form, layout, created };
+}
+
+/**
+ * The reviewer's page: their name, CECCAR number and role as form fields (`reviewerFields`, which
+ * the importers read), `statement` saying what the signature attests, and an empty signature
+ * field (`SIGNATURE_FIELD`) for the qualified electronic signature.
+ */
+export function signerPage(
+  document: PDFDocument,
+  form: PDFForm,
+  layout: Layout,
+  statement: string,
+) {
+  layout.newPage();
+  layout.text('Recenzent', { size: 15, gap: 8, color: [0.1, 0.2, 0.45] });
+  for (const [field, label] of [
+    [reviewerFields.name, 'Numele'],
+    [reviewerFields.ceccar, 'Numărul de membru CECCAR'],
+    [reviewerFields.role, 'Calitatea (de exemplu: expert contabil)'],
+  ] as const) {
+    layout.text(label, { size: 9 });
+    form.createTextField(field).addToPage(layout.page, layout.box(20));
+  }
+  layout.y -= 10;
+  layout.text(statement, { size: 9 });
+  const rect = layout.box(70);
+  layout.page.drawRectangle({ ...rect, borderColor: rgb(0.1, 0.2, 0.45), borderWidth: 1 });
+  const signature = document.context.obj({
+    Type: 'Annot',
+    Subtype: 'Widget',
+    FT: 'Sig',
+    T: PDFString.of(SIGNATURE_FIELD),
+    F: 4,
+    Rect: [rect.x, rect.y, rect.x + rect.width, rect.y + rect.height],
+    P: layout.page.ref,
+  });
+  const signatureRef = document.context.register(signature);
+  layout.page.node.addAnnot(signatureRef);
+  form.acroForm.addField(signatureRef);
+}
+
+/** `label · pagina N din M` at the foot of every page. */
+export function pageFooters(layout: Layout, font: PDFFont, label: string) {
+  layout.pages.forEach((page, index) =>
+    page.drawText(`${label} · pagina ${index + 1} din ${layout.pages.length}`, {
+      x: Layout.margin,
+      y: 25,
+      size: 7.5,
+      font,
+      color: rgb(0.45, 0.45, 0.45),
+    }),
+  );
+}
+
+export async function renderPdf(
+  packet: ReviewPacket,
+  packetSha256: string,
+  context: PacketContext,
+  packetBytes: string,
+) {
+  const { document, font, form, layout, created } = await openPdf({
+    title: title(packet),
+    subject: `Amprenta pachetului: ${packetSha256}`,
+    creator: 'xFactura scripts/review/packet.ts',
+    generatedOn: context.generatedOn,
+  });
   const excerpt = (clause: string) => context.excerpts.find((item) => item.clause === clause);
 
   layout.text('Pachet de revizuire a regulilor fiscale', {
@@ -442,45 +526,13 @@ export async function renderPdf(
     free.addToPage(layout.page, layout.box(60));
   });
 
-  layout.newPage();
-  layout.text('Recenzent', { size: 15, gap: 8, color: [0.1, 0.2, 0.45] });
-  for (const [field, label] of [
-    [reviewerFields.name, 'Numele'],
-    [reviewerFields.ceccar, 'Numărul de membru CECCAR'],
-    [reviewerFields.role, 'Calitatea (de exemplu: expert contabil)'],
-  ] as const) {
-    layout.text(label, { size: 9 });
-    form.createTextField(field).addToPage(layout.page, layout.box(20));
-  }
-  layout.y -= 10;
-  layout.text(
+  signerPage(
+    document,
+    form,
+    layout,
     `Semnătura electronică calificată (câmpul „${SIGNATURE_FIELD}”). Prin semnare confirmați răspunsurile din acest pachet, cu amprenta ${packetSha256}.`,
-    { size: 9 },
   );
-  const rect = layout.box(70);
-  layout.page.drawRectangle({ ...rect, borderColor: rgb(0.1, 0.2, 0.45), borderWidth: 1 });
-  const signature = document.context.obj({
-    Type: 'Annot',
-    Subtype: 'Widget',
-    FT: 'Sig',
-    T: PDFString.of(SIGNATURE_FIELD),
-    F: 4,
-    Rect: [rect.x, rect.y, rect.x + rect.width, rect.y + rect.height],
-    P: layout.page.ref,
-  });
-  const signatureRef = document.context.register(signature);
-  layout.page.node.addAnnot(signatureRef);
-  form.acroForm.addField(signatureRef);
-
-  layout.pages.forEach((page, index) =>
-    page.drawText(`${packet.id} · pagina ${index + 1} din ${layout.pages.length}`, {
-      x: Layout.margin,
-      y: 25,
-      size: 7.5,
-      font,
-      color: rgb(0.45, 0.45, 0.45),
-    }),
-  );
+  pageFooters(layout, font, packet.id);
   // Empty fields drawn with the standard font: what the reviewer types is read from the field's
   // value, whatever font their reader draws it with.
   form.updateFieldAppearances();

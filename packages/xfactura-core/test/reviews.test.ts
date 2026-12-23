@@ -242,16 +242,19 @@ describe('renewing a review', () => {
   const short = (sha: string) => sha.slice(0, 12);
 
   /** Today's copies: each registered copy fetched again with the same bytes (unless `fetched` is
-   * `'as registered'` or null), and for the consolidated code a new copy that replaces the old one
-   * or is appended after it, optionally with the title naming the new consolidation. */
+   * `'as registered'` or null; a list of days is the copy's history, the last day its
+   * `retrievedOn`), and for the consolidated code a new copy that replaces the old one or is
+   * appended after it, optionally with the title naming the new consolidation. */
   function copies(
     context: ReviewContext,
     options: {
-      fetched?: string | null | 'as registered';
+      fetched?: string | null | 'as registered' | readonly string[];
       code?: 'replace' | 'append' | 'append twice';
       title?: string;
       /** Every copy registered again under another URL, its bytes unchanged. */
       moved?: boolean;
+      /** The day the code's new copy was retrieved (by default FETCHED). */
+      addedOn?: string;
     } = {},
   ) {
     return reviewContext({
@@ -262,13 +265,24 @@ describe('renewing a review', () => {
         const again = (
           options.fetched === 'as registered'
             ? source.snapshots
-            : source.snapshots.map((copy) => ({
-                ...copy,
-                retrievedOn: options.fetched === undefined ? FETCHED : options.fetched,
-              }))
+            : source.snapshots.map((copy) =>
+                Array.isArray(options.fetched)
+                  ? { ...copy, retrievedOn: options.fetched.at(-1)!, retrievals: options.fetched }
+                  : {
+                      ...copy,
+                      retrievedOn:
+                        options.fetched === undefined
+                          ? FETCHED
+                          : (options.fetched as string | null),
+                    },
+              )
         ).map((copy) => (options.moved ? { ...copy, url: `${copy.url}?moved` } : copy));
         if (id !== CODE || !options.code) return { ...source, snapshots: again };
-        const added = { ...source.snapshots[0]!, sha256: newCopy, retrievedOn: FETCHED };
+        const added = {
+          ...source.snapshots[0]!,
+          sha256: newCopy,
+          retrievedOn: options.addedOn ?? FETCHED,
+        };
         const later = { ...source.snapshots[0]!, sha256: laterCopy, retrievedOn: '2027-06-15' };
         return {
           ...source,
@@ -432,6 +446,44 @@ describe('renewing a review', () => {
     );
   });
 
+  test('a renewal that only follows a new copy read it by its own date', () => {
+    // Dated 2026-12-30, the renewal names a copy first retrieved on 2027-01-05: it cannot have
+    // read it, and nothing else covers the new copy.
+    const renewal = renewalOf([], { snapshot: inNewCopy });
+    const late = copies(signedStandard(), { code: 'append', addedOn: '2027-01-05' });
+    const [problem] = reviewProblems(late, [reviewed], [renewal]);
+    expect(problem).toContain(
+      `clause ${ART} snapshots changed: no renewal found its excerpt unchanged in the newest copy added since the review (${short(newCopy)})`,
+    );
+    expect(problem).toContain(
+      `renewal of 2026-12-30: clause ${ART} was read in snapshot ${short(newCopy)}, first retrieved on 2027-01-05, after the renewal of 2026-12-30`,
+    );
+    // A copy retrieved before the review shows nothing since it.
+    const [early] = reviewProblems(
+      copies(signedStandard(), { code: 'append', addedOn: '2026-10-01' }),
+      [reviewed],
+      [renewal],
+    );
+    expect(early).toContain(
+      `renewal of 2026-12-30: clause ${ART} was read in snapshot ${short(newCopy)}, retrieved on 2026-10-01, before the review of 2026-11-05`,
+    );
+    // Retrieved by the renewal's day, or renewed after the retrieval: covered.
+    expect(
+      reviewProblems(
+        copies(signedStandard(), { code: 'append', addedOn: '2026-12-30' }),
+        [reviewed],
+        [renewal],
+      ),
+    ).toEqual([]);
+    expect(
+      reviewProblems(
+        late,
+        [reviewed],
+        [renewalOf([], { snapshot: inNewCopy, date: '2027-01-05' })],
+      ),
+    ).toEqual([]);
+  });
+
   test('appending twice: the renewal that read the first new copy says nothing about the second', () => {
     const once = copies(signedStandard(), { code: 'append' });
     const first = renewalOf([], { snapshot: inNewCopy });
@@ -558,11 +610,25 @@ describe('renewing a review', () => {
   test('horizons chain from renewal to renewal, in order, and stop where the last one stopped', () => {
     const next = { version: STANDARD, from: '2027-12-31', to: '2028-06-30' };
     const both = [renewalOf([toDecember]), renewalOf([next], { date: '2027-06-20' })];
-    // Each step reads copies fetched since the step before: here, fetched again in June.
+    // Each step reads copies fetched since the step before: here, fetched in December for the
+    // first, and again in June for the second.
     const june = copies(signedStandard({ reviewedThrough: '2028-06-30' as LocalDate }), {
-      fetched: '2027-06-01',
+      fetched: [FETCHED, '2027-06-01'],
     });
     expect(reviewProblems(june, [reviewed], both)).toEqual([]);
+    // Each step reads a copy at its last retrieval by the step's own date: kept without its
+    // history, the June fetch alone makes the December renewal read a copy it could not have.
+    const forgotten = copies(signedStandard({ reviewedThrough: '2028-06-30' as LocalDate }), {
+      fetched: '2027-06-01',
+    });
+    const [lost] = reviewProblems(forgotten, [reviewed], both);
+    expect(lost).toContain(
+      `${STANDARD} reviewedThrough "2027-06-30" → "2028-06-30": no renewal carries it there`,
+    );
+    expect(lost).toContain('renewal of 2026-12-30: clause ');
+    expect(lost).toContain(
+      `clause ${ART} was read in snapshot ${short(seen(item!, ART))}, first retrieved on 2027-06-01, after the renewal of 2026-12-30`,
+    );
     // The second renewal reading the copies the first one read, fetched before it, renews nothing.
     const reread = copies(signedStandard({ reviewedThrough: '2028-06-30' as LocalDate }));
     const [same] = reviewProblems(reread, [reviewed], both);
@@ -578,7 +644,14 @@ describe('renewing a review', () => {
       source: (id) => {
         const source = june.source(id);
         return source && id !== CODE
-          ? { ...source, snapshots: source.snapshots.map((c) => ({ ...c, retrievedOn: FETCHED })) }
+          ? {
+              ...source,
+              snapshots: source.snapshots.map((c) => ({
+                ...c,
+                retrievedOn: FETCHED,
+                retrievals: [FETCHED],
+              })),
+            }
           : source;
       },
     });

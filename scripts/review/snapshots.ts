@@ -10,6 +10,7 @@ import {
   type Anchor,
   type PacketItem,
 } from '../../packages/xfactura-core/src/ro/reviews';
+import { legalSources, type LegalSource } from '../../packages/xfactura-core/src/ro/sources';
 
 export const repositoryRoot = path.join(import.meta.dir, '../..');
 export const sourcesDirectory = path.join(repositoryRoot, '.sources');
@@ -56,6 +57,105 @@ export function locateSnapshot(
   return existsSync(expected)
     ? { unavailable: 'snapshot differs from its registered hash (drift to review)' }
     : { unavailable: 'snapshot missing' };
+}
+
+type Registered = Pick<LegalSource, 'id' | 'urls' | 'snapshots'>;
+
+/** The names a copy fetched from one of the source's URLs is kept under: the URL's last path
+ * segment, as written and decoded (`prezentare%20api%20efactura.pdf` is saved with spaces). */
+const urlNames = (source: Registered) =>
+  new Set(
+    [...source.urls, ...source.snapshots.map((copy) => copy.url)].flatMap((url) => {
+      let name: string;
+      try {
+        name = path.basename(new URL(url).pathname);
+      } catch {
+        return [];
+      }
+      if (!name) return [];
+      try {
+        return [name, decodeURIComponent(name)];
+      } catch {
+        return [name];
+      }
+    }),
+  );
+
+/**
+ * The sources a file dropped in the inbox belongs to, by its name, as files land there: the
+ * name a source's URL gives a download (alone, or with an extension or the fetch's hash suffix
+ * after it), or the source's folder name (`directoryOf`) followed by a separator, where the
+ * longest folder name of the register wins (`L227_2015_LJR_171282-…` is not `L227/2015`'s).
+ */
+export function inboxOwners(name: string, register: readonly Registered[]): string[] {
+  const byUrl = register.filter((source) =>
+    [...urlNames(source)].some((base) => name === base || name.startsWith(`${base}.`)),
+  );
+  const folder = (source: Registered) => path.basename(directoryOf(source.id, '.'));
+  const [byFolder] = register
+    .filter((source) => {
+      const prefix = folder(source);
+      return (
+        name === prefix ||
+        (name.startsWith(prefix) && /[^A-Za-z0-9]/.test(name.charAt(prefix.length)))
+      );
+    })
+    .sort((a, b) => folder(b).length - folder(a).length);
+  return [...new Set([...byUrl, ...(byFolder ? [byFolder] : [])].map((source) => source.id))];
+}
+
+/** The files in a folder, by name; a name starting with a dot (`.DS_Store`) is the system's, not
+ * a copy. */
+const filesIn = (folder: string) =>
+  existsSync(folder)
+    ? readdirSync(folder)
+        .filter((name) => !name.startsWith('.'))
+        .sort()
+        .map((name) => path.join(folder, name))
+        .filter((file) => statSync(file).isFile())
+    : [];
+
+/**
+ * The files beside a source's copies that nobody registered, relative to `root`: in the source's
+ * folder, a file whose bytes are none of its copies; in the inbox, a file whose bytes no source of
+ * the register holds and whose name belongs to this source (`inboxOwners`). Either may hold a
+ * newer text than the copies read: drift to review before a renewal reads around it.
+ */
+export function unregisteredCopies(
+  source: Registered,
+  root = sourcesDirectory,
+  register: readonly Registered[] = legalSources,
+): string[] {
+  const sources = [source, ...register.filter((entry) => entry.id !== source.id)];
+  const own = new Set(source.snapshots.map((copy) => copy.sha256));
+  const anywhere = new Set(sources.flatMap((entry) => entry.snapshots.map((copy) => copy.sha256)));
+  return [
+    ...filesIn(directoryOf(source.id, root)).filter((file) => !own.has(sha256(readFileSync(file)))),
+    ...filesIn(path.join(root, 'inbox')).filter(
+      (file) =>
+        inboxOwners(path.basename(file), sources).includes(source.id) &&
+        !anywhere.has(sha256(readFileSync(file))),
+    ),
+  ].map((file) => path.relative(root, file));
+}
+
+/**
+ * The files in the inbox, relative to `root`, whose bytes no source of the register holds and
+ * whose name belongs to none (`inboxOwners`): no draft can tell they concern it, so `--check`
+ * lists them until they are registered or named after their source.
+ */
+export function unclaimedInboxFiles(
+  root = sourcesDirectory,
+  register: readonly Registered[] = legalSources,
+): string[] {
+  const anywhere = new Set(register.flatMap((entry) => entry.snapshots.map((copy) => copy.sha256)));
+  return filesIn(path.join(root, 'inbox'))
+    .filter(
+      (file) =>
+        !inboxOwners(path.basename(file), register).length &&
+        !anywhere.has(sha256(readFileSync(file))),
+    )
+    .map((file) => path.relative(root, file));
 }
 
 const entities: Record<string, string> = {

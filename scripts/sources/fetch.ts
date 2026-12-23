@@ -1,7 +1,10 @@
 // Fetches the official sources the rule register cites (src/ro/sources) into .sources/, and
 // checks them: a registered snapshot must hash the same (a difference is drift to review, written
 // beside the registered snapshot and never over it), and a source without a snapshot prints the
-// hash to register. Files the owner downloads by hand (sites that refuse automated access) go in
+// hash to register. The day of each fetch whose bytes are a registered copy is written to that
+// copy's entry in the register (`retrievedOn`, and the `retrievals` history), so fetching an act
+// again is the evidence a renewal reads; bytes nobody registered print the day to register them
+// with. Files the owner downloads by hand (sites that refuse automated access) go in
 // .sources/inbox/, where they are matched to sources by hash.
 //   bun scripts/sources/fetch.ts [--root <dir>] [--dry-run]
 import { existsSync, readdirSync, statSync } from 'node:fs';
@@ -9,6 +12,12 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { legalSources, type LegalSource } from '../../packages/xfactura-core/src/ro/sources';
+import {
+  bucharestDay,
+  recordRetrieval,
+  registerDirectory,
+  type RetrievalOutcome,
+} from './register';
 
 export const defaultSourcesRoot = path.join(import.meta.dir, '../..', '.sources');
 
@@ -51,26 +60,47 @@ export interface InboxMatch {
   sourceId: string | null;
 }
 
+/** A fetch whose bytes are a registered copy, and what writing its day to the register did
+ * (null on a dry run, which writes nothing). */
+export interface Retrieval {
+  sourceId: string;
+  sha256: string;
+  day: string;
+  recorded: RetrievalOutcome | null;
+}
+
 export interface FetchSourcesOptions {
   sources?: readonly LegalSource[];
   root?: string;
   fetch?: FetchLike;
   dryRun?: boolean;
   log?: (line: string) => void;
+  /** The day of the fetch (today in Bucharest, unless a test sets it). */
+  today?: () => string;
+  /** The folder of the register's source files the fetch writes retrieval days to. */
+  registerDirectory?: string;
 }
 
 export interface FetchSourcesResult {
   drift: number;
   exitCode: 0 | 1;
   outcomes: FetchUrlOutcome[];
+  retrievals: Retrieval[];
   inbox: InboxMatch[];
   lines: string[];
 }
 
+/** The day a fetch at `now` is dated: the calendar day in Bucharest, not in UTC, so a fetch just
+ * after midnight there is dated the new day. */
+export const fetchDay = (now = Date.now()) => bucharestDay(now);
+
 async function hashesInDirectory(folder: string): Promise<Map<string, string>> {
   const result = new Map<string, string>();
   if (!existsSync(folder)) return result;
-  for (const name of readdirSync(folder).sort()) {
+  // A name starting with a dot (`.DS_Store`) is the system's, not a copy.
+  for (const name of readdirSync(folder)
+    .filter((entry) => !entry.startsWith('.'))
+    .sort()) {
     const file = path.join(folder, name);
     if (statSync(file).isFile()) result.set(file, sha256(await readFile(file)));
   }
@@ -111,6 +141,8 @@ export async function fetchSources(options: FetchSourcesOptions = {}): Promise<F
   const fetchFn = options.fetch ?? globalThis.fetch;
   const dryRun = options.dryRun === true;
   const log = options.log ?? console.log;
+  const day = (options.today ?? fetchDay)();
+  const register = options.registerDirectory ?? registerDirectory;
 
   const lines: string[] = [];
   const emit = (line: string) => {
@@ -124,6 +156,31 @@ export async function fetchSources(options: FetchSourcesOptions = {}): Promise<F
 
   let drift = 0;
   const outcomes: FetchUrlOutcome[] = [];
+  const retrievals: Retrieval[] = [];
+  /** The fetch of bytes registered for the source, under this URL or another: its day goes to
+   * the copy's entry, so fetching the same bytes again is recorded without losing earlier days. */
+  const retrieved = async (source: LegalSource, hash: string) => {
+    const copy = `${source.id}: copy ${hash.slice(0, 12)} retrieved on ${day}`;
+    if (dryRun) {
+      emit(`retrieved ${copy} (dry-run: the register is not written)`);
+      retrievals.push({ sourceId: source.id, sha256: hash, day, recorded: null });
+      return;
+    }
+    const recorded = await recordRetrieval(source.id, hash, day, register);
+    retrievals.push({ sourceId: source.id, sha256: hash, day, recorded });
+    emit(
+      recorded.kind === 'recorded'
+        ? `retrieved ${copy}, recorded in ${path.relative(register, recorded.file)}`
+        : recorded.kind === 'already'
+          ? `retrieved ${copy}, already recorded`
+          : recorded.kind === 'earlier'
+            ? `retrieved ${copy}; not recorded: its last recorded retrieval is ${recorded.latest}, and the history only grows forward`
+            : recorded.kind === 'unreadable'
+              ? `retrieved ${copy}; not recorded: its entry in ${path.relative(register, recorded.file)} is not written as the script reads it (${recorded.reason}), set retrievedOn by hand`
+              : `retrieved ${copy}; not recorded: no register file in ${register} holds the copy, set retrievedOn by hand`,
+    );
+  };
+  const toRegister = `register it with retrievedOn: '${day}'`;
 
   for (const source of sources.filter((item) => item.fetch)) {
     const directory = sourceDirectory(root, source.id);
@@ -144,6 +201,9 @@ export async function fetchSources(options: FetchSourcesOptions = {}): Promise<F
       const registered = source.snapshots.filter((snapshot) => snapshot.url === url);
       const matchesRegistered = registered.some((snapshot) => snapshot.sha256 === hash);
       const isDrift = registered.length > 0 && !matchesRegistered;
+      // The same bytes registered under another URL are the same copy.
+      const known = source.snapshots.some((snapshot) => snapshot.sha256 === hash);
+      const then = known ? '' : `; ${toRegister}`;
 
       const existingPath = existingPathForHash(localFiles, canonicalPath, hash);
       let targetPath: string;
@@ -172,7 +232,7 @@ export async function fetchSources(options: FetchSourcesOptions = {}): Promise<F
               ? `dry-run: would write ${targetPath}`
               : `kept at ${targetPath}`;
         emit(
-          `new ${source.id}: sha256 ${hash} (${response.headers.get('content-type')}) ${url} (${where})`,
+          `new ${source.id}: sha256 ${hash} (${response.headers.get('content-type')}) ${url} (${where})${then}`,
         );
         outcomes.push({
           kind: 'new',
@@ -221,7 +281,7 @@ export async function fetchSources(options: FetchSourcesOptions = {}): Promise<F
               : `kept at ${targetPath}`;
         if (missingLocally) {
           emit(
-            `DRIFT ${source.id} (missing and drifted): ${url} registered ${registeredSha256.join(', ')} (missing locally), now hashes ${hash}; ${where}; review before re-pinning.`,
+            `DRIFT ${source.id} (missing and drifted): ${url} registered ${registeredSha256.join(', ')} (missing locally), now hashes ${hash}; ${where}; review before re-pinning${then}.`,
           );
           outcomes.push({
             kind: 'missing_and_drifted',
@@ -234,7 +294,7 @@ export async function fetchSources(options: FetchSourcesOptions = {}): Promise<F
           });
         } else {
           emit(
-            `DRIFT ${source.id}: ${url} registered ${registeredSha256.join(', ')}, now hashes ${hash}; ${where}; review before re-pinning.`,
+            `DRIFT ${source.id}: ${url} registered ${registeredSha256.join(', ')}, now hashes ${hash}; ${where}; review before re-pinning${then}.`,
           );
           outcomes.push({
             kind: 'drift',
@@ -247,6 +307,7 @@ export async function fetchSources(options: FetchSourcesOptions = {}): Promise<F
           });
         }
       }
+      if (known) await retrieved(source, hash);
     }
   }
 
@@ -266,6 +327,7 @@ export async function fetchSources(options: FetchSourcesOptions = {}): Promise<F
     drift,
     exitCode: drift ? 1 : 0,
     outcomes,
+    retrievals,
     inbox: inboxMatches,
     lines,
   };

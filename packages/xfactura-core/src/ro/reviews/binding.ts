@@ -1,5 +1,5 @@
 import { canonical, hashOf } from '../../hash';
-import type { Snapshot } from '../sources';
+import { retrievalsOf, retrievedBy, type Snapshot } from '../sources';
 import { buildItem, packetIdOf, type ReviewContext } from './packet';
 import {
   tierFor,
@@ -143,9 +143,10 @@ const short = (hash: string) => hash.slice(0, 12);
 /**
  * Whether horizon steps lead from `start` to exactly `target`. Each step starts where the last
  * ended (a renewal's `from` is the horizon it found); its renewal is not older than the last
- * step's, and read copies retrieved on or after that renewal's day (`read`, the earliest), so a
- * second renewal cannot read again the copy the first one read. The first step measures both
- * against `since`, the review. Steps refused only for their copies come back in `stale`.
+ * step's, and read copies retrieved on or after that renewal's day (`read`, the earliest of the
+ * copies' last retrievals by the step's own date), so a second renewal cannot read again the copy
+ * the first one read. The first step measures both against `since`, the review. Steps refused
+ * only for their copies come back in `stale`.
  */
 function reaches(
   steps: readonly { from: string; to: string; date: string; read: string }[],
@@ -180,12 +181,13 @@ function reaches(
  * older than the review.
  * - A horizon of an open-ended version moves from what the reviewer saw to exactly today's
  *   through a chain of renewals, each dated no earlier than the step before and reading copies
- *   retrieved on or after that step's day (the review's, for the first). Every renewal in the
- *   chain found every excerpt of the item with the hash the review recorded, each in a copy
- *   registered today.
+ *   retrieved on or after that step's day (the review's, for the first). A copy counts at its
+ *   last retrieval on or before the renewal's own date (`retrievedBy`), and a renewal whose copy
+ *   had none by then is refused. Every renewal in the chain found every excerpt of the item with
+ *   the hash the review recorded, each in a copy registered today.
  * - A clause whose copies changed needs a renewal that found its excerpt with the reviewed hash in
- *   the newest copy added since the review: an older copy, still registered, proves nothing about
- *   the text a later one brought.
+ *   the newest copy added since the review, retrieved by the renewal's date as above: an older
+ *   copy, still registered, proves nothing about the text a later one brought.
  * An excerpt the review did not show has no hash to compare, so nothing renews over it.
  */
 function unrenewed(
@@ -237,16 +239,34 @@ function unrenewed(
 
   const copyOf = (sourceId: string, snapshot: string) =>
     context.source(sourceId)?.snapshots.find((entry) => entry.sha256 === snapshot);
-  const retrievedOn = (sourceId: string, snapshot: string) =>
-    copyOf(sourceId, snapshot)?.retrievedOn;
-  /** Why a renewal's copy of a clause does not show today's text, read since the review. */
-  const staleCopy = (clause: string, sourceId: string, snapshot: string) => {
+  /**
+   * The day a renewal dated `date` read a clause's copy: the copy's last retrieval on or before
+   * that day, so fetching the same bytes again later leaves an earlier renewal's reading where it
+   * was. Or why the copy shows nothing since the review: not registered today, first retrieved
+   * after the renewal, or retrieved before the review.
+   */
+  const readIn = (
+    clause: string,
+    sourceId: string,
+    snapshot: string,
+    date: string,
+  ): { day: string } | { stale: string } => {
     const copy = copyOf(sourceId, snapshot);
-    if (!copy)
-      return `clause ${clause} was read in snapshot ${short(snapshot)}, not registered today`;
-    if (copy.retrievedOn === null || copy.retrievedOn < record.date)
-      return `clause ${clause} was read in snapshot ${short(snapshot)}, retrieved ${copy.retrievedOn === null ? 'on no recorded day' : `on ${copy.retrievedOn}`}, before the review of ${record.date}`;
-    return null;
+    const read = `clause ${clause} was read in snapshot ${short(snapshot)}`;
+    if (!copy) return { stale: `${read}, not registered today` };
+    const day = retrievedBy(copy, date);
+    if (day === null) {
+      const [first] = retrievalsOf(copy);
+      return {
+        stale:
+          first === undefined
+            ? `${read}, retrieved on no recorded day, before the review of ${record.date}`
+            : `${read}, first retrieved on ${first}, after the renewal of ${date}`,
+      };
+    }
+    if (day < record.date)
+      return { stale: `${read}, retrieved on ${day}, before the review of ${record.date}` };
+    return { day };
   };
 
   if (moved.length) {
@@ -256,7 +276,7 @@ function unrenewed(
     // Said once a renewal is tried: without one, the horizon line below is the whole story.
     if (unshown.length && relevant.length)
       notes.add(`the review showed no excerpt of ${unshown.join(', ')} to recheck`);
-    /** The earliest day a copy the renewal read for this item was retrieved. */
+    /** The earliest day a copy the renewal read for this item was retrieved, by its date. */
     const readOn = new Map<RenewalRecord, string>();
     const agreeing = usable.filter((renewal) => {
       const days: string[] = [];
@@ -269,9 +289,9 @@ function unrenewed(
           return [
             `clause ${source.clause} excerpt ${short(found.sha256)} is not the reviewed ${short(want)}`,
           ];
-        const stale = staleCopy(source.clause, source.source, found.snapshot);
-        if (stale) return [stale];
-        days.push(retrievedOn(source.source, found.snapshot)!);
+        const read = readIn(source.clause, source.source, found.snapshot, renewal.date);
+        if ('stale' in read) return [read.stale];
+        days.push(read.day);
         return [];
       });
       readOn.set(renewal, days.sort()[0] ?? record.date);
@@ -329,26 +349,33 @@ function unrenewed(
           source.snapshots.some((now) => now.sha256 === copy.sha256) && !before.has(copy.sha256),
       ),
     );
+    // Each renewal's reading of the clause; one that found the reviewed excerpt in the newest copy
+    // also read that copy by its own date, as a horizon step does (`readIn`).
     const rechecks = usable.flatMap((renewal) =>
       renewal.body.excerpts
         .filter((excerpt) => excerpt.clause === source.clause)
-        .map((excerpt) => ({ renewal, excerpt })),
+        .map((excerpt) => ({
+          renewal,
+          excerpt,
+          read:
+            newest && excerpt.sha256 === want && excerpt.snapshot === newest.sha256
+              ? readIn(source.clause, source.source, newest.sha256, renewal.date)
+              : null,
+        })),
     );
-    if (
-      newest &&
-      rechecks.some(({ excerpt }) => excerpt.sha256 === want && excerpt.snapshot === newest.sha256)
-    )
-      continue;
+    if (rechecks.some(({ read }) => read && 'day' in read)) continue;
     unmet.push(
       newest
         ? `clause ${source.clause} snapshots changed: no renewal found its excerpt unchanged in the newest copy added since the review (${short(newest.sha256)})`
         : `clause ${source.clause} snapshots changed: no copy was added since the review to recheck it in`,
     );
-    for (const { renewal, excerpt } of rechecks)
+    for (const { renewal, excerpt, read } of rechecks)
       notes.add(
-        excerpt.sha256 !== want
-          ? `renewal of ${renewal.date}: clause ${source.clause} excerpt ${short(excerpt.sha256)} is not the reviewed ${short(want)}`
-          : `renewal of ${renewal.date}: clause ${source.clause} was read in snapshot ${short(excerpt.snapshot)}, not the newest copy added since the review`,
+        read && 'stale' in read
+          ? `renewal of ${renewal.date}: ${read.stale}`
+          : excerpt.sha256 !== want
+            ? `renewal of ${renewal.date}: clause ${source.clause} excerpt ${short(excerpt.sha256)} is not the reviewed ${short(want)}`
+            : `renewal of ${renewal.date}: clause ${source.clause} was read in snapshot ${short(excerpt.snapshot)}, not the newest copy added since the review`,
       );
   }
   return unmet.length ? [...unmet, ...notes] : [];

@@ -23,6 +23,19 @@ export async function fillAnswers(
   return document.save({ useObjectStreams: false });
 }
 
+/** The reviewer's fields filled in, and nothing else: a renewal asks no question. */
+export async function fillReviewer(
+  bytes: Uint8Array,
+  reviewer: { name: string; ceccar: string; role: string },
+) {
+  const document = await PDFDocument.load(bytes, { updateMetadata: false });
+  const form = document.getForm();
+  form.getTextField(reviewerFields.name).setText(reviewer.name);
+  form.getTextField(reviewerFields.ceccar).setText(reviewer.ceccar);
+  form.getTextField(reviewerFields.role).setText(reviewer.role);
+  return document.save({ useObjectStreams: false });
+}
+
 const latin1 = (bytes: Uint8Array) => Buffer.from(bytes).toString('latin1');
 
 /** Appends a fake signature on the packet's signature field, signed on `date` (YYYY-MM-DD). */
