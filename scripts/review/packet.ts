@@ -15,17 +15,11 @@ import {
   reviewContext,
   type ReviewContext,
 } from '../../packages/xfactura-core/src/ro/reviews';
-import { legalSources } from '../../packages/xfactura-core/src/ro/sources';
 import { isLocalDate, type LocalDate } from '../../packages/xfactura-core/src/time';
 import { CONTEXT_FORMAT, renderMarkdown, renderPdf, type PacketContext } from './render';
 import { excerptsFor, repositoryRoot, sha256, sourcesDirectory } from './snapshots';
 
 export const defaultOutput = path.join(repositoryRoot, '.reviews/packets');
-
-const mediaTypeOf = (sourceId: string, hash: string) =>
-  legalSources
-    .find((source) => source.id === sourceId)
-    ?.snapshots.find((snapshot) => snapshot.sha256 === hash)?.mediaType;
 
 export const today = () => new Date().toISOString().slice(0, 10) as LocalDate;
 
@@ -35,6 +29,8 @@ export async function generatePacket(
 ) {
   const context = options.context ?? reviewContext();
   const date = options.date ?? today();
+  const copyOf = (sourceId: string, hash: string) =>
+    context.source(sourceId)?.snapshots.find((snapshot) => snapshot.sha256 === hash);
   const packet = buildPacket(context, keys);
   const json = packetJson(packet);
   const packetSha256 = sha256(json);
@@ -43,7 +39,14 @@ export async function generatePacket(
     packetId: packet.id,
     packetSha256,
     generatedOn: date,
-    excerpts: excerptsFor(packet.items, mediaTypeOf, options.sources ?? sourcesDirectory),
+    // The context's copies give each copy's media type and retrieval day: the excerpt comes from
+    // the newest copy whose anchors resolve.
+    excerpts: excerptsFor(
+      packet.items,
+      (sourceId, hash) => copyOf(sourceId, hash)?.mediaType,
+      options.sources ?? sourcesDirectory,
+      (sourceId, hash) => copyOf(sourceId, hash)?.retrievedOn,
+    ),
     deadlines: packet.items.map((item) => ({
       key: item.key,
       deadline:

@@ -13,7 +13,13 @@ import {
   pdfAttachments,
   pdfHasSignature,
 } from '../../packages/xfactura-api/source/engine/adapters/pdf-attachments';
-import { answerField, reviewerFields, textField, type PacketContext } from './render';
+import {
+  answerField,
+  CONTEXT_FORMAT,
+  reviewerFields,
+  textField,
+  type PacketContext,
+} from './render';
 import { sha256 } from './snapshots';
 
 export class ImportRefused extends Error {}
@@ -125,15 +131,77 @@ export async function attachedPacket(bytes: Uint8Array) {
     throw new ImportRefused('packet.json is not in canonical form: it was edited.');
   if (packetIdOf(result.data.items) !== result.data.id)
     throw new ImportRefused('packet.json does not match its packet id: it was edited.');
+  const packetSha256 = sha256(packetFile.bytes);
   const contextFile = files.filter((file) => file.name === 'context.json').at(-1);
   let context: PacketContext | null = null;
-  if (contextFile)
+  if (contextFile) {
+    let raw: unknown;
     try {
-      context = JSON.parse(new TextDecoder().decode(contextFile.bytes)) as PacketContext;
+      raw = JSON.parse(new TextDecoder().decode(contextFile.bytes));
     } catch {
-      context = null;
+      throw new ImportRefused('context.json is not JSON.');
     }
-  return { packet: result.data, packetSha256: sha256(packetFile.bytes), context };
+    context = checkedContext(raw, result.data, packetSha256);
+  }
+  return { packet: result.data, packetSha256, context };
+}
+
+const isHash = (value: unknown): value is string =>
+  typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
+
+/**
+ * The context attached beside a packet, checked before its excerpt hashes become the record's:
+ * it names this packet, shows each of the packet's clauses at most once, and each shown excerpt
+ * hashes to the SHA-256 it states and comes from one of its clause's copies in the packet. The
+ * excerpts sit outside the packet hash, so these checks are what binds them to the text shown.
+ */
+export function checkedContext(
+  raw: unknown,
+  packet: ReviewPacket,
+  packetSha256: string,
+): PacketContext {
+  const refuse = (why: string): never => {
+    throw new ImportRefused(`context.json ${why}`);
+  };
+  if (typeof raw !== 'object' || raw === null) return refuse('is not an object.');
+  const context = raw as Partial<Record<keyof PacketContext, unknown>>;
+  if (context.format !== CONTEXT_FORMAT) refuse(`is not a ${CONTEXT_FORMAT} context.`);
+  if (context.packetId !== packet.id || context.packetSha256 !== packetSha256)
+    refuse('belongs to another packet: it was edited.');
+  if (!Array.isArray(context.excerpts)) return refuse('holds no excerpts.');
+  const sources = packet.items.flatMap((item) => item.sources);
+  const seen = new Set<string>();
+  for (const entry of context.excerpts as unknown[]) {
+    const excerpt = (typeof entry === 'object' && entry !== null ? entry : {}) as Record<
+      string,
+      unknown
+    >;
+    const { clause, shown, text } = excerpt;
+    if (
+      typeof clause !== 'string' ||
+      typeof shown !== 'boolean' ||
+      typeof text !== 'string' ||
+      !(excerpt.sha256 === null || isHash(excerpt.sha256)) ||
+      !(excerpt.snapshotSha256 === null || isHash(excerpt.snapshotSha256))
+    )
+      return refuse('holds an excerpt that is not one.');
+    if (seen.has(clause)) refuse(`shows clause ${clause} twice.`);
+    seen.add(clause);
+    const source = sources.find((item) => item.clause === clause);
+    if (!source) return refuse(`shows clause ${clause}, which is not in the packet.`);
+    if (!shown) {
+      if (excerpt.sha256 !== null)
+        refuse(`gives a hash for clause ${clause}, which it does not show.`);
+      continue;
+    }
+    if (excerpt.sha256 !== sha256(text))
+      refuse(
+        `shows clause ${clause} with a text that does not hash to its SHA-256: it was edited.`,
+      );
+    if (!source.snapshots.some((snapshot) => snapshot.sha256 === excerpt.snapshotSha256))
+      refuse(`cuts clause ${clause} from a copy that is not in the packet.`);
+  }
+  return raw as PacketContext;
 }
 
 export { pdfHasSignature };

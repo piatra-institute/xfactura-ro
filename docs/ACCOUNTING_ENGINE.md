@@ -51,10 +51,10 @@ A status rises only through a review record. The procedure is in [GOVERNANCE.md]
 - **Records:** each answers a review packet generated from a per-parameter spec: two readings, three to five cases computed by the treatments, and a multiple-choice question. Records are JSON files in `src/ro/reviews/records/` and hold the packet they answered.
 - **Binding check:** `reviewProblems`, a core test over the default register, refuses a status that no record binds. A record binds while:
   - the reviewer chose the engine's reading; and
-  - the version's packet item, rebuilt from today's register, spec and sources, hashes the same as the one reviewed.
+  - the version's packet item, rebuilt from today's register, spec and sources, hashes the same as the one reviewed, or differs only in review horizons and copies that renewal records cover with every excerpt hash unchanged ([GOVERNANCE.md](GOVERNANCE.md#renewing-a-review)).
 
   Changing the value, dates, clauses, excerpt anchors, readings or any case outcome voids the record, and the check names the change.
-- **Today:** there are no records. `src/ro/register.ts` lists the same parameter families as the engine's `defaultRegister()`, and a scripts test checks the two agree.
+- **Today:** there are no records and no renewals. `src/ro/register.ts` lists the same parameter families as the engine's `defaultRegister()`, and a scripts test checks the two agree.
 
 Each version cites clauses from the source register (`xfactura-core/src/ro/sources`). A source is an act or an official document with the hashes of the copies read. A clause is `located` when its text was read in such a copy, and `pending` when only its place in the act is known; neither is a review. `bun run sources:fetch` fetches the sources that allow it into `.sources/` and reports drift from the registered hashes; acts on sites that refuse automated access are provided by hand in `.sources/inbox/`. `rules.parameters` lists every value with its citations, and `rules.horizon` the values whose reviewed period ends within a number of days.
 

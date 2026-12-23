@@ -4,13 +4,14 @@
 // .sources/ is present; without it those tests are skipped, never passed.
 //   bun test scripts/review
 import { afterAll, describe, expect, test } from 'bun:test';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { defaultRegister } from '../../packages/xfactura-api/source/engine/engine';
 import { roRegister } from '../../packages/xfactura-core/src/ro/register';
 import {
   buildPacket,
+  packetJson,
   reviewContext,
   reviewProblems,
   reviewSpecs,
@@ -21,8 +22,9 @@ import { appendFakeSignature, fillAnswers } from './fixtures';
 import { importAnswered } from './import';
 import { generatePacket } from './packet';
 import { readRecords } from './records';
-import { ImportRefused } from './signed';
-import { excerptsFor, sourcesDirectory } from './snapshots';
+import { CONTEXT_FORMAT, renderPdf, type PacketContext } from './render';
+import { checkedContext, ImportRefused } from './signed';
+import { excerptsFor, sha256, sourcesDirectory } from './snapshots';
 
 const scratch = mkdtempSync(path.join(tmpdir(), 'xfactura-review-'));
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
@@ -189,4 +191,129 @@ describe('round trip', () => {
       text: 'Cota de 9% e un caz separat.',
     });
   });
+});
+
+describe('the context beside the packet', () => {
+  // A packet over one synthetic copy, and its context as generatePacket writes it.
+  const packet = buildPacket(reviewContext(), ['ro.micro.rate']);
+  const packetSha256 = sha256(packetJson(packet));
+  const [source] = packet.items[0]!.sources;
+  const text = 'the excerpt as the reviewer read it';
+  const shown = {
+    clause: source!.clause,
+    shown: true,
+    text,
+    sha256: sha256(text),
+    snapshotSha256: source!.snapshots[0]!.sha256,
+  };
+  const context = (excerpts: unknown[], extra: object = {}) => ({
+    format: CONTEXT_FORMAT,
+    packetId: packet.id,
+    packetSha256,
+    generatedOn: date,
+    excerpts,
+    deadlines: [],
+    minutes: 5,
+    ...extra,
+  });
+  const refused = (raw: unknown) => () => checkedContext(raw, packet, packetSha256);
+
+  test('a shown excerpt hashes to its text and comes from a copy in the packet', () => {
+    expect(checkedContext(context([shown]), packet, packetSha256).excerpts).toEqual([shown]);
+    expect(refused(context([{ ...shown, text: `${text}, edited` }]))).toThrow(
+      `context.json shows clause ${source!.clause} with a text that does not hash to its SHA-256`,
+    );
+    expect(refused(context([{ ...shown, snapshotSha256: '7'.repeat(64) }]))).toThrow(
+      `context.json cuts clause ${source!.clause} from a copy that is not in the packet.`,
+    );
+    expect(refused(context([shown, shown]))).toThrow(
+      `context.json shows clause ${source!.clause} twice.`,
+    );
+    expect(refused(context([{ ...shown, clause: 'L0/0:art.1' }]))).toThrow(
+      'context.json shows clause L0/0:art.1, which is not in the packet.',
+    );
+    expect(
+      refused(context([{ ...shown, shown: false, text: 'excerpt unavailable: snapshot missing' }])),
+    ).toThrow(`context.json gives a hash for clause ${source!.clause}, which it does not show.`);
+    expect(refused(context([shown], { packetSha256: '8'.repeat(64) }))).toThrow(
+      'context.json belongs to another packet: it was edited.',
+    );
+    expect(refused(context([{ clause: source!.clause, shown: true }]))).toThrow(
+      'context.json holds an excerpt that is not one.',
+    );
+  });
+
+  test('the importer refuses a file whose context was edited, and keeps the copy of each excerpt', async () => {
+    const answered = async (excerpts: unknown[]) => {
+      const rendered = await renderPdf(
+        packet,
+        packetSha256,
+        context(excerpts) as PacketContext,
+        packetJson(packet),
+      );
+      return fillAnswers(rendered.bytes, ['A'], expert);
+    };
+    const edited = await answered([{ ...shown, text: `${text}, edited` }]);
+    await expect(
+      importAnswered(edited, { tier: 'interpreted', records: path.join(scratch, 'edited') }),
+    ).rejects.toThrow('with a text that does not hash to its SHA-256');
+    const imported = await importAnswered(await answered([shown]), {
+      tier: 'interpreted',
+      records: path.join(scratch, 'context'),
+    });
+    expect(imported.record.excerpts).toEqual([
+      {
+        clause: shown.clause,
+        shown: true,
+        sha256: shown.sha256,
+        snapshotSha256: shown.snapshotSha256,
+      },
+    ]);
+  });
+});
+
+test('a packet over appended copies shows the newest copy, as a renewal reads it', () => {
+  const root = path.join(scratch, 'appended');
+  const folder = path.join(root, 'TEST_act');
+  mkdirSync(folder, { recursive: true });
+  const old = 'Start: the rate is 19%. End.';
+  const now = 'Start: the rate is 21%. End.';
+  writeFileSync(path.join(folder, 's1.txt'), old);
+  writeFileSync(path.join(folder, 's2.txt'), now);
+  const item = (order: string[]) => {
+    const [first] = buildPacket(reviewContext(), ['ro.micro.rate']).items;
+    return {
+      ...first!,
+      sources: [
+        {
+          ...first!.sources[0]!,
+          clause: 'TEST/act:x',
+          source: 'TEST/act',
+          status: 'located' as const,
+          anchors: [{ from: 'Start:', to: 'End.' }],
+          snapshots: order.map((text, index) => ({
+            url: `https://example.test/s${index + 1}.txt`,
+            sha256: sha256(text),
+          })),
+        },
+      ],
+    };
+  };
+  const retrieved: Record<string, string> = {
+    [sha256(old)]: '2026-10-29',
+    [sha256(now)]: '2026-12-20',
+  };
+  const shown = (order: string[], byDay = true) =>
+    excerptsFor(
+      [item(order)],
+      () => 'text/plain',
+      root,
+      (_, sha) => (byDay ? retrieved[sha] : null),
+    )[0]!;
+  // S1 (19%) registered first, S2 (21%) appended: the reviewer reads S2.
+  expect(shown([old, now])).toMatchObject({ shown: true, text: 'Start: the rate is 21%. End.' });
+  expect(shown([old, now]).snapshotSha256).toBe(sha256(now));
+  // The retrieval day decides, not the order of registration; without it, the copy registered last.
+  expect(shown([now, old]).snapshotSha256).toBe(sha256(now));
+  expect(shown([now, old], false).snapshotSha256).toBe(sha256(old));
 });

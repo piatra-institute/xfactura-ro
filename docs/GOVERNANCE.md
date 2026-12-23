@@ -60,7 +60,7 @@ The **packet hash** is the SHA-256 of `packet.json`, the packet's canonical JSON
 
 `context.json` is not hashed. It holds:
 - the generation date and the next deadline of each parameter;
-- each excerpt with its SHA-256, cut from the local `.sources/` copy. PDFs are read with poppler's `pdftotext`. When the copy is missing or has drifted, it holds "excerpt unavailable" with the reason instead.
+- each excerpt with its SHA-256, cut from the local `.sources/` copy: of a source with several copies, the newest whose anchors resolve (the latest `retrievedOn`, as a renewal reads it), with the copy's SHA-256. PDFs are read with poppler's `pdftotext`. When the copy is missing or has drifted, it holds "excerpt unavailable" with the reason instead.
 
 The hash still pins each excerpt through the registered snapshot hash and the anchors it is cut by.
 
@@ -75,6 +75,7 @@ The owner keeps the signed PDF outside the repository (for example in `.private/
 
 `bun scripts/review/import.ts <answered.pdf> --tier signed|interpreted [--publish-identity]`:
 - extracts `packet.json` as `declarations.importSigned` extracts a declaration's XML (`pdfAttachments`). It refuses a packet that is not the canonical JSON of a valid packet, or that does not match its id.
+- checks `context.json`, which sits outside the packet hash (`checkedContext`). It refuses a context that names another packet, shows a clause twice or a clause the packet does not cite, gives a shown excerpt whose text does not hash to the SHA-256 it states, or cuts it from a copy the packet does not list.
 - **For `signed`:** requires a signature dictionary (`pdfHasSignature`) whose byte range ends at the end of the file, so nothing was appended after signing. The tooling does not verify the qualified certificate; the record says `present_not_verified`.
 - reads the answers from the form. It refuses an unanswered question, or a C without its text.
 - writes a `ReviewRecord` to `xfactura-core/src/ro/reviews/records/`, with:
@@ -83,7 +84,7 @@ The owner keeps the signed PDF outside the repository (for example in `.private/
   - the date (the signature's `/M`);
   - the decisions;
   - the file's SHA-256 and signature state;
-  - the hashes of the excerpts the file showed.
+  - the hashes of the excerpts the file showed, each with the copy it was cut from (`snapshotSha256`).
 
 A reviewer's name and CECCAR number are public in the CECCAR register. Publishing them in this repository still needs the reviewer's consent, so only `--publish-identity` writes them. Without it, the record holds the role and the file's hash, and the kept file names the signer.
 
@@ -93,15 +94,55 @@ Importing changes no status. A person sets the version's status in its source fi
 
 `reviewProblems` runs as a core test over the default register (`xfactura-core/test/reviews.test.ts`). It refuses any version with status `interpreted`, `cases_approved` or `signed` unless:
 - a record of the right tier answered A for the version's parameter; and
-- the packet regenerated for that version hashes like the packet the record holds. The regenerated packet swaps in the version's item, rebuilt from today's register, spec, clauses, anchors and catalogue.
+- the packet regenerated for that version hashes like the packet the record holds, or differs from it only where renewals cover the difference (next section). The regenerated packet swaps in the version's item, rebuilt from today's register, spec, clauses, anchors and catalogue.
 
 So any of these changes voids the answer, and the check names what changed:
-- the value, scope or dates of a reviewed version (from, to, reviewed through, knowledge date), its clauses, or its withdrawal;
-- a clause's locator, summary, status, snapshot hash or anchors;
+- the value, scope or interval (from, to) of a reviewed version, its knowledge date, its clauses, or its withdrawal;
+- its review horizon (reviewed through), unless renewals extend it;
+- a clause's locator, summary, status or anchors;
+- a clause's copies, compared by hash (the same bytes under a moved URL are the same copy), unless a renewal found the excerpt unchanged in the newest copy added since the review;
+- a source's title, unless its copies changed too and a renewal covers them (a consolidated act's title names its consolidation);
 - the readings, the question, a case's facts, or any case's outcome (the cases rerun against the changed register);
 - the profiles or returns in scope.
 
 In a batch, the other answers stand. A B or C answer binds nothing: the engineer changes the rule or the spec, and the parameter gets a new packet.
+
+### Renewing a review
+
+A review judges the whole packet item: every version's value, scope, interval, knowledge date, clauses and withdrawal, each clause's locator, summary, status and anchors, the readings, the question and the cases with their outcomes. It also judges the excerpt of each clause by its SHA-256, which the record keeps in `excerpts` from the file's checked `context.json`. The yearly rollover moves two things in that item without changing what the reviewer read: a version's review horizon (`reviewedThrough`), and the copies of an act when a newer one is pinned, with the title of a source whose copies changed (a consolidated act's title names its consolidation). A renewal record carries a review across those, with no new packet, as long as every excerpt still hashes as the reviewer saw it.
+
+A renewal has two parts, as a review has its packet and its record. The body (`xfactura.review-renewal-body@1`) is what the reviewer signs, attached to the file as `renewal.json` in canonical JSON:
+- the horizons: for each version, the horizon as the reviewer found it (`from`) and as they extended it (`to`, a later day). A renewal that only follows a new copy extends none;
+- the excerpts rechecked: for each clause once, the SHA-256 of the copy it was cut from and of the excerpt, cut by today's anchors.
+
+The record (`xfactura.review-renewal@1`) is a JSON file in `xfactura-core/src/ro/reviews/renewals/`, one per rollover pass. It holds the body and its SHA-256 (`bodySha256`), and:
+- the tier, the reviewer and the date, under a review record's rules: the expert's renewal needs a signature that covers the whole file, and the reviewer's identity is published only with their consent;
+- the file's SHA-256 and signature state.
+
+A body that does not hash to its `bodySha256` is refused, and the check says so. A renewal extends no horizon past 31 December of the year after its date.
+
+The check accepts an item that differs from the reviewed one only in horizons, copies and the titles of sources whose copies changed, when renewals cover each difference. A renewal counts when its tier is at least the status's and it is not older than the review. It covers:
+- **a horizon:** a chain of renewals leads from the horizon the reviewer saw to exactly the one the register states, each step starting where the last ended and dated no earlier than the step before. Every renewal in the chain found every excerpt of the item with the hash the review recorded, each in a copy registered today. The copies a step read were retrieved on or after the day of the step before (the review, for the first step), so next year's renewal cannot read again the copy this year's read: the act is fetched again first;
+- **a new copy:** a renewal found the clause's excerpt with the reviewed hash in the newest copy added since the review (the latest `retrievedOn`, and among copies retrieved the same day the one registered last). An older copy, still registered beside it, proves nothing about the text a later copy brought.
+
+Each step is checked against the copies registered today, so a newer copy is added beside the ones earlier renewals read, not swapped for them: a renewal whose copy is no longer registered breaks the chain it belongs to.
+
+Only an open-ended version's horizon is renewed: a version with a fixed end changes through a new version, and one with no horizon has none to extend. One changed word in an excerpt changes its hash, and the review is void; the check names the clause and the first 12 characters of both hashes. A review whose file showed no excerpt of a clause (the local copy was missing, or the clause is pending) has no hash to compare, so no renewal extends it. Nothing else is renewed: a changed value, scope, interval, clause list, anchors, reading, question or case outcome voids the review, renewed or not, and so does a title changed with no new copy. A shorter horizon is a change no renewal makes.
+
+A renewal raises no status, and a status still needs its review record. A renewal below the status's tier renews nothing: a partner accountant's renewal keeps `interpreted`, not `signed`.
+
+`bun scripts/rules/renewal.ts --keys a,b --through YYYY-MM-DD` prints the body to sign:
+- the horizons to extend: each open-ended version of the keys, from today's `reviewedThrough` to the date given;
+- the excerpt hash rechecked for every clause of each key's packet item, cut from the registered copies in `.sources/`: from the newest copy added since the key's latest review where the clause's copies changed, otherwise from the most recently retrieved copy that can be read;
+- on stderr, each hash compared with the latest review record of its key: `unchanged`, `changed`, `not shown in the review` or `no review record`.
+
+It exits 1 when an excerpt cannot be cut, when the copy it read was retrieved before the key's latest review or horizon renewal (fetch the act again and update its `retrievedOn` first), or when the source's folder holds a copy nobody registered (drift to review first). The person who commits the renewal sets each `reviewedThrough` to the renewed horizon in the same commit.
+
+`bun scripts/rules/renewal.ts --import <signed.pdf> --tier signed|interpreted [--publish-identity]` reads the signed file as the review importer does (`pdfAttachments`, `pdfHasSignature`, `signatureCoverage`, `signingDate`). It refuses a `renewal.json` that is not the canonical JSON of a valid body, an expert's file without a signature that covers it whole, and a date after today, then writes the record with the body's SHA-256. Importing changes no status.
+
+`bun scripts/rules/renewal.ts --check` cuts every committed renewal's excerpts again from the copies they name, and every committed review record's shown excerpts from its packet's copies and anchors (from the copy the record names, when it names one). It exits 1 when a hash differs, a copy is not registered, or a renewal is dated after today; a copy missing from the machine is reported unavailable, not passed, and `--strict` fails on it too. `scripts/rules/renewal.test.ts` runs both checks over the committed files when `.sources/` is present.
+
+Still missing: a renderer for the PDF a reviewer signs (until one exists, the body is attached to it by hand); `retrievedOn` written by `scripts/sources/fetch.ts` (today it is updated by hand in the source's entry after a fetch); and drift in `.sources/inbox`, which the draft does not look at. There are no renewal records today.
 
 ### The queue
 

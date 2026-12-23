@@ -5,7 +5,11 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
-import type { Anchor, PacketItem } from '../../packages/xfactura-core/src/ro/reviews';
+import {
+  newestFirst,
+  type Anchor,
+  type PacketItem,
+} from '../../packages/xfactura-core/src/ro/reviews';
 
 export const repositoryRoot = path.join(import.meta.dir, '../..');
 export const sourcesDirectory = path.join(repositoryRoot, '.sources');
@@ -16,7 +20,7 @@ export const sha256 = (bytes: Uint8Array | string) =>
 type Located = { path: string; sha256: string } | { unavailable: string };
 
 /** Where scripts/sources/fetch.ts writes a source's snapshot. */
-const directoryOf = (sourceId: string, root: string) =>
+export const directoryOf = (sourceId: string, root: string) =>
   path.join(root, sourceId.replace(/[^\w.-]+/g, '_'));
 
 const hashes = new Map<string, string>();
@@ -173,11 +177,16 @@ export interface Excerpt {
   snapshotSha256: string | null;
 }
 
-/** The excerpt of every source of the items, from the local snapshots. */
+/**
+ * The excerpt of every source of the items, from the local snapshots: from the newest copy whose
+ * anchors resolve (core's `newestFirst`, by `retrievedOnOf`; without it, the copy registered
+ * last), so a reviewer reads the text a superseded copy no longer holds, as a renewal does.
+ */
 export function excerptsFor(
   items: readonly PacketItem[],
   mediaTypeOf: (sourceId: string, sha: string) => string | undefined,
   root = sourcesDirectory,
+  retrievedOnOf: (sourceId: string, sha: string) => string | null | undefined = () => null,
 ): Excerpt[] {
   const seen = new Set<string>();
   const result: Excerpt[] = [];
@@ -202,7 +211,13 @@ export function excerptsFor(
       }
       let outcome: Excerpt | undefined;
       let reason = 'snapshot missing';
-      for (const snapshot of source.snapshots) {
+      const copies = newestFirst(
+        source.snapshots.map((snapshot) => ({
+          ...snapshot,
+          retrievedOn: retrievedOnOf(source.source, snapshot.sha256) ?? null,
+        })),
+      );
+      for (const snapshot of copies) {
         const located = locateSnapshot(source.source, snapshot, root);
         if ('unavailable' in located) {
           reason = located.unavailable;

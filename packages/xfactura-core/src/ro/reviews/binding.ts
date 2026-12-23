@@ -1,12 +1,43 @@
 import { canonical, hashOf } from '../../hash';
+import type { Snapshot } from '../sources';
 import { buildItem, packetIdOf, type ReviewContext } from './packet';
-import { tierFor, tierRank, type PacketItem, type ReviewRecord } from './types';
+import {
+  tierFor,
+  tierRank,
+  type PacketItem,
+  type RenewalRecord,
+  type ReviewRecord,
+  type ReviewTier,
+} from './types';
 
 const show = (value: unknown) => {
   const text = canonical(value ?? null);
   return text.length > 80 ? `${text.slice(0, 77)}...` : text;
 };
 const same = (a: unknown, b: unknown) => canonical(a ?? null) === canonical(b ?? null);
+
+/** Whether two lists of copies hold the same bytes: the hashes, in any order. A copy registered
+ * again under a moved URL is the same copy. */
+export const sameCopies = (
+  a: readonly Pick<Snapshot, 'sha256'>[],
+  b: readonly Pick<Snapshot, 'sha256'>[],
+) =>
+  same(
+    [...new Set(a.map((copy) => copy.sha256))].sort(),
+    [...new Set(b.map((copy) => copy.sha256))].sort(),
+  );
+
+/** Copies newest first: the latest `retrievedOn`, a copy with none last, and among copies
+ * retrieved the same day the one registered later. The renewal draft reads in this order, and a
+ * re-pinned clause is renewed only in the first copy added since the review. */
+export const newestFirst = <T extends Pick<Snapshot, 'retrievedOn'>>(copies: readonly T[]): T[] =>
+  copies
+    .map((copy, index) => ({ copy, index }))
+    .sort(
+      (a, b) =>
+        (b.copy.retrievedOn ?? '').localeCompare(a.copy.retrievedOn ?? '') || b.index - a.index,
+    )
+    .map(({ copy }) => copy);
 
 /** What differs between the item a reviewer saw and the item the register builds now. */
 export function itemChanges(before: PacketItem, after: PacketItem): string[] {
@@ -48,7 +79,12 @@ export function itemChanges(before: PacketItem, after: PacketItem): string[] {
         'snapshots',
         'anchors',
       ] as const)
-        if (!same(old[field], now[field])) changes.push(`clause ${id} ${field} changed`);
+        if (
+          field === 'snapshots'
+            ? !sameCopies(old.snapshots, now.snapshots)
+            : !same(old[field], now[field])
+        )
+          changes.push(`clause ${id} ${field} changed`);
   }
   if (before.readings.engine !== after.readings.engine) changes.push("engine's reading changed");
   if (before.readings.alternative !== after.readings.alternative)
@@ -75,14 +111,264 @@ export function itemChanges(before: PacketItem, after: PacketItem): string[] {
   return changes;
 }
 
+/** The clauses whose copies (snapshots) hold other bytes in the reviewed item than today. */
+const repinnedClauses = (item: PacketItem, current: PacketItem) =>
+  new Set(
+    current.sources
+      .filter((now) => {
+        const old = item.sources.find((entry) => entry.clause === now.clause);
+        return old !== undefined && !sameCopies(old.snapshots, now.snapshots);
+      })
+      .map((source) => source.clause),
+  );
+
+/**
+ * The item without what a renewal may extend: each version's review horizon (`reviewedThrough`),
+ * each clause's copies, and the title of a source whose copies changed (a consolidated act's
+ * title names its consolidation). Whatever else differs voids a review, renewed or not; a title
+ * that changes with no new copy among them.
+ */
+const judged = (item: PacketItem, repinned: ReadonlySet<string>): PacketItem => ({
+  ...item,
+  versions: item.versions.map((version) => ({ ...version, reviewedThrough: null })),
+  sources: item.sources.map((source) => ({
+    ...source,
+    snapshots: [],
+    ...(repinned.has(source.clause) ? { title: '' } : {}),
+  })),
+});
+
+const short = (hash: string) => hash.slice(0, 12);
+
+/**
+ * Whether horizon steps lead from `start` to exactly `target`. Each step starts where the last
+ * ended (a renewal's `from` is the horizon it found); its renewal is not older than the last
+ * step's, and read copies retrieved on or after that renewal's day (`read`, the earliest), so a
+ * second renewal cannot read again the copy the first one read. The first step measures both
+ * against `since`, the review. Steps refused only for their copies come back in `stale`.
+ */
+function reaches(
+  steps: readonly { from: string; to: string; date: string; read: string }[],
+  start: string,
+  target: string,
+  since: string,
+) {
+  const seen = new Set<string>();
+  const stale: string[] = [];
+  const stack = [{ at: start, date: since }];
+  while (stack.length) {
+    const { at, date } = stack.pop()!;
+    if (at === target) return { reached: true, stale };
+    if (seen.has(`${at} ${date}`)) continue;
+    seen.add(`${at} ${date}`);
+    for (const step of steps) {
+      if (step.from !== at || step.date < date) continue;
+      if (step.read >= date) stack.push({ at: step.to, date: step.date });
+      else
+        stale.push(
+          `renewal of ${step.date}: it read a copy retrieved on ${step.read}, before the renewal of ${date} it extends`,
+        );
+    }
+  }
+  return { reached: false, stale };
+}
+
+/**
+ * What renewals leave unmet when today's item differs from the reviewed one only in review
+ * horizons and copies; empty when they cover every difference. A renewal counts when its body
+ * hashes as it says (checked by the caller), its tier is at least the status needs, and it is not
+ * older than the review.
+ * - A horizon of an open-ended version moves from what the reviewer saw to exactly today's
+ *   through a chain of renewals, each dated no earlier than the step before and reading copies
+ *   retrieved on or after that step's day (the review's, for the first). Every renewal in the
+ *   chain found every excerpt of the item with the hash the review recorded, each in a copy
+ *   registered today.
+ * - A clause whose copies changed needs a renewal that found its excerpt with the reviewed hash in
+ *   the newest copy added since the review: an older copy, still registered, proves nothing about
+ *   the text a later one brought.
+ * An excerpt the review did not show has no hash to compare, so nothing renews over it.
+ */
+function unrenewed(
+  context: ReviewContext,
+  record: ReviewRecord,
+  item: PacketItem,
+  current: PacketItem,
+  need: ReviewTier,
+  renewals: readonly RenewalRecord[],
+): string[] {
+  const moved = item.versions.flatMap((old) => {
+    const now = current.versions.find((version) => version.id === old.id)!;
+    return old.reviewedThrough === now.reviewedThrough
+      ? []
+      : [
+          {
+            id: old.id,
+            from: old.reviewedThrough,
+            to: now.reviewedThrough,
+            fixed: now.to !== null,
+          },
+        ];
+  });
+  const changedCopies = repinnedClauses(item, current);
+  const repinned = current.sources.filter((now) => changedCopies.has(now.clause));
+  const reviewed = new Map(
+    record.excerpts.flatMap((excerpt) =>
+      excerpt.shown && excerpt.sha256 ? [[excerpt.clause, excerpt.sha256] as const] : [],
+    ),
+  );
+  const unmet: string[] = [];
+  const notes = new Set<string>();
+
+  const relevant = renewals.filter(
+    (renewal) =>
+      renewal.body.horizons.some((step) => moved.some((change) => change.id === step.version)) ||
+      renewal.body.excerpts.some((excerpt) =>
+        repinned.some((source) => source.clause === excerpt.clause),
+      ),
+  );
+  const usable = relevant.filter((renewal) => {
+    if (tierRank[renewal.tier] < tierRank[need])
+      notes.add(`renewal of ${renewal.date} is ${renewal.tier}, below a ${need} review`);
+    else if (renewal.date < record.date)
+      notes.add(`renewal of ${renewal.date} is older than the review`);
+    else return true;
+    return false;
+  });
+
+  const copyOf = (sourceId: string, snapshot: string) =>
+    context.source(sourceId)?.snapshots.find((entry) => entry.sha256 === snapshot);
+  const retrievedOn = (sourceId: string, snapshot: string) =>
+    copyOf(sourceId, snapshot)?.retrievedOn;
+  /** Why a renewal's copy of a clause does not show today's text, read since the review. */
+  const staleCopy = (clause: string, sourceId: string, snapshot: string) => {
+    const copy = copyOf(sourceId, snapshot);
+    if (!copy)
+      return `clause ${clause} was read in snapshot ${short(snapshot)}, not registered today`;
+    if (copy.retrievedOn === null || copy.retrievedOn < record.date)
+      return `clause ${clause} was read in snapshot ${short(snapshot)}, retrieved ${copy.retrievedOn === null ? 'on no recorded day' : `on ${copy.retrievedOn}`}, before the review of ${record.date}`;
+    return null;
+  };
+
+  if (moved.length) {
+    const unshown = current.sources
+      .map((source) => source.clause)
+      .filter((clause) => !reviewed.has(clause));
+    // Said once a renewal is tried: without one, the horizon line below is the whole story.
+    if (unshown.length && relevant.length)
+      notes.add(`the review showed no excerpt of ${unshown.join(', ')} to recheck`);
+    /** The earliest day a copy the renewal read for this item was retrieved. */
+    const readOn = new Map<RenewalRecord, string>();
+    const agreeing = usable.filter((renewal) => {
+      const days: string[] = [];
+      const off = current.sources.flatMap((source) => {
+        const want = reviewed.get(source.clause);
+        if (!want) return [];
+        const found = renewal.body.excerpts.find((excerpt) => excerpt.clause === source.clause);
+        if (!found) return [`it does not recheck clause ${source.clause}`];
+        if (found.sha256 !== want)
+          return [
+            `clause ${source.clause} excerpt ${short(found.sha256)} is not the reviewed ${short(want)}`,
+          ];
+        const stale = staleCopy(source.clause, source.source, found.snapshot);
+        if (stale) return [stale];
+        days.push(retrievedOn(source.source, found.snapshot)!);
+        return [];
+      });
+      readOn.set(renewal, days.sort()[0] ?? record.date);
+      if (
+        off.length &&
+        renewal.body.horizons.some((step) => moved.some((change) => change.id === step.version))
+      )
+        notes.add(`renewal of ${renewal.date}: ${off.join(', ')}`);
+      return !off.length && !unshown.length;
+    });
+    for (const change of moved) {
+      const steps = agreeing.flatMap((renewal) =>
+        renewal.body.horizons
+          .filter((step) => step.version === change.id)
+          .map((step) => ({ ...step, date: renewal.date, read: readOn.get(renewal)! })),
+      );
+      const chain =
+        change.from === null || change.to === null || change.fixed || change.to < change.from
+          ? null
+          : reaches(steps, change.from, change.to, record.date);
+      chain?.stale.forEach((line) => notes.add(line));
+      const why =
+        change.from === null || change.to === null
+          ? 'no reviewed horizon to extend'
+          : change.fixed
+            ? 'a version with a fixed end changes through a new version, not a renewal'
+            : change.to < change.from
+              ? 'a shorter horizon is a change no renewal makes'
+              : chain?.reached
+                ? null
+                : 'no renewal carries it there with every excerpt unchanged';
+      if (why)
+        unmet.push(
+          `${change.id} reviewedThrough ${show(change.from)} → ${show(change.to)}: ${why}`,
+        );
+    }
+  }
+
+  for (const source of repinned) {
+    const want = reviewed.get(source.clause);
+    if (!want) {
+      unmet.push(`clause ${source.clause} snapshots changed: the review showed no excerpt of it`);
+      continue;
+    }
+    const before = new Set(
+      item.sources
+        .find((entry) => entry.clause === source.clause)!
+        .snapshots.map((snapshot) => snapshot.sha256),
+    );
+    // The newest copy added since the review: a renewal that read an older one says nothing about
+    // the text a later copy brought.
+    const [newest] = newestFirst(
+      (context.source(source.source)?.snapshots ?? []).filter(
+        (copy) =>
+          source.snapshots.some((now) => now.sha256 === copy.sha256) && !before.has(copy.sha256),
+      ),
+    );
+    const rechecks = usable.flatMap((renewal) =>
+      renewal.body.excerpts
+        .filter((excerpt) => excerpt.clause === source.clause)
+        .map((excerpt) => ({ renewal, excerpt })),
+    );
+    if (
+      newest &&
+      rechecks.some(({ excerpt }) => excerpt.sha256 === want && excerpt.snapshot === newest.sha256)
+    )
+      continue;
+    unmet.push(
+      newest
+        ? `clause ${source.clause} snapshots changed: no renewal found its excerpt unchanged in the newest copy added since the review (${short(newest.sha256)})`
+        : `clause ${source.clause} snapshots changed: no copy was added since the review to recheck it in`,
+    );
+    for (const { renewal, excerpt } of rechecks)
+      notes.add(
+        excerpt.sha256 !== want
+          ? `renewal of ${renewal.date}: clause ${source.clause} excerpt ${short(excerpt.sha256)} is not the reviewed ${short(want)}`
+          : `renewal of ${renewal.date}: clause ${source.clause} was read in snapshot ${short(excerpt.snapshot)}, not the newest copy added since the review`,
+      );
+  }
+  return unmet.length ? [...unmet, ...notes] : [];
+}
+
 /**
  * What keeps a review status honest: a version marked `interpreted` or `cases_approved` needs a
  * partner accountant's (or the expert's) record, and one marked `signed` the expert's; the
  * record's packet must hash to its packet hash, the reviewer must have chosen the engine's
  * reading (A), and the packet regenerated for that version (its item rebuilt from today's
- * register, spec and sources) must hash the same. Anything else names what changed.
+ * register, spec and sources) must hash the same, or differ only in review horizons and copies
+ * that renewals of the needed tier cover with every excerpt hash unchanged (`unrenewed`). A
+ * renewal whose body does not hash to its `bodySha256` is refused. Anything else names what
+ * changed.
  */
-export function reviewProblems(context: ReviewContext, records: readonly ReviewRecord[]): string[] {
+export function reviewProblems(
+  context: ReviewContext,
+  records: readonly ReviewRecord[],
+  renewals: readonly RenewalRecord[] = [],
+): string[] {
   const problems: string[] = [];
   const intact: ReviewRecord[] = [];
   for (const record of records) {
@@ -96,6 +382,14 @@ export function reviewProblems(context: ReviewContext, records: readonly ReviewR
     else intact.push(record);
   }
   const latestFirst = [...intact].sort((a, b) => b.date.localeCompare(a.date));
+  const attested = renewals.filter((renewal) => {
+    const hash = hashOf(renewal.body);
+    if (hash === renewal.bodySha256) return true;
+    problems.push(
+      `renewal of ${renewal.date}: the body it holds hashes to ${hash}, not ${renewal.bodySha256}`,
+    );
+    return false;
+  });
 
   for (const version of context.register.versions) {
     const need = tierFor(version.status);
@@ -138,7 +432,14 @@ export function reviewProblems(context: ReviewContext, records: readonly ReviewR
           ...record.packet,
           items: record.packet.items.map((entry) => (entry === item ? current : entry)),
         };
-        if (hashOf(regenerated) !== record.packetSha256) why.push(...itemChanges(item, current));
+        if (hashOf(regenerated) !== record.packetSha256) {
+          const repinned = repinnedClauses(item, current);
+          why.push(
+            ...(itemChanges(judged(item, repinned), judged(current, repinned)).length
+              ? itemChanges(item, current)
+              : unrenewed(context, record, item, current, need, attested)),
+          );
+        }
       }
       if (!why.length) {
         bound = true;

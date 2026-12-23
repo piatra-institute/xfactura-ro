@@ -90,10 +90,13 @@ export async function importAnswered(
       signature: signed ? 'present_not_verified' : 'absent',
       coversWholeFile: coverage ? coverage.coversWholeFile : null,
     },
+    // Checked against their texts and the packet's copies on reading (`checkedContext`); the
+    // copy each was cut from is kept, so `scripts/rules/renewal.ts --check` reads that one.
     excerpts: (packetContext?.excerpts ?? []).map((excerpt) => ({
       clause: excerpt.clause,
       shown: excerpt.shown,
       sha256: excerpt.sha256,
+      snapshotSha256: excerpt.snapshotSha256,
     })),
     packet,
   });
