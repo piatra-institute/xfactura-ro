@@ -50,7 +50,7 @@ import {
   type StatementRecord,
 } from '../src/month/driver';
 import { MonthError, monthAssumptionsSchema } from '../src/month/assumptions';
-import { cnpMarker, redactCnps, redactCnpText } from '../src/month/redact';
+import { cnpMarker, cnpsIn, redactCnps, redactCnpText } from '../src/month/redact';
 import {
   edgeMonth,
   edgePurchases,
@@ -240,6 +240,26 @@ const outcome = (record: InvoiceRecord | SettlementRecord) =>
   ].join(' ');
 const lines = (record: { entry: { lines: EntryLine[] } | null }) =>
   record.entry!.lines.map((line) => `${line.side} ${line.account} ${line.amount}`);
+
+/** The engine's cash desk (5311) at the end of a day: the 5311 lines of every entry the run
+ * posted up to it (the opening's, an invoice's, a settlement's), each entry once. */
+function deskAt(run: Run, date: string) {
+  const entries = new Map<string, NonNullable<SettlementRecord['entry']>>();
+  const records = [
+    run.opening,
+    ...Object.entries(run.files)
+      .filter(([path]) => path.startsWith('invoices') || path.startsWith('settlements'))
+      .map(([, content]) => JSON.parse(content) as SettlementRecord),
+  ];
+  for (const { entry } of records)
+    if (entry && entry.date <= date) entries.set(`${entry.journal} ${entry.number}`, entry);
+  let bani = 0;
+  for (const entry of entries.values())
+    for (const line of entry.lines)
+      if (line.account === '5311')
+        bani += (line.side === 'D' ? 1 : -1) * Math.round(Number(line.amount) * 100);
+  return (bani / 100).toFixed(2);
+}
 
 describe('one SAGA month through the engine', () => {
   let root: string;
@@ -849,18 +869,32 @@ describe('one SAGA month through the engine', () => {
     // and no record keeps the CNP, the code as SAGA wrote it, or the fifteen digits of the SAF-T
     // id (03 and the CNP), the SAF-T id written as SAGA's own partner code included: no
     // identifier field holds that code, so only the codes the driver read hide it, SAGA's alone
-    // in a run without filings.
-    const forms: [string, Record<string, string>, ('none' | undefined)?][] = [
+    // in a run without filings. A code in groups that slashes or en dashes separate is no
+    // person to the driver (nor to `cnpOfCode`), and its record still keeps no CNP.
+    const unread = 'question driver:PARTNER_KIND_UNSUPPORTED';
+    const forms: [string, Record<string, string>, ('none' | undefined)?, string?][] = [
       ['two spaces', { COD_FISCAL: '1800  1014  00016' }],
       ['spaced hyphens', { COD_FISCAL: '1800 - 1014 - 00016' }],
       ['tabs', { COD_FISCAL: '1800\t1014\t00016' }],
       ['no-break spaces', { COD_FISCAL: '1800\u00a01014\u00a000016' }],
+      ['a line break between groups', { COD_FISCAL: '1800 1014\n00016' }],
+      ['slashes', { COD_FISCAL: '1800/1014/00016' }, undefined, unread],
+      ['en dashes', { COD_FISCAL: '1800\u20131014\u201300016' }, undefined, unread],
       ['a number before it in the name', { DENUMIRE: 'Ion Sintetic ap 2 1800101400016' }],
+      ['the name, between slashes', { DENUMIRE: 'Ion Sintetic 1800/1014/00016' }],
+      ['the name, between en dashes', { DENUMIRE: 'Ion Sintetic 1800\u20131014\u201300016' }],
+      ['the name, a zero-width space inside', { DENUMIRE: 'Ion Sintetic 1800101\u200b400016' }],
       ['the SAF-T id', { C_SAFT: '031800101400016' }],
+      ['the SAF-T id in groups between slashes', { C_SAFT: '03/1800/1014/00016' }],
+      ['the SAF-T id, a zero-width space inside', { C_SAFT: '031800101\u200b400016' }],
       ['the SAF-T id as the partner code', { COD: '031800101400016' }],
       ['the same, without filings', { COD: '031800101400016' }, 'none'],
+      [
+        'the SAF-T id as the partner code, in groups between en dashes',
+        { COD: '03\u20131800\u20131014\u201300016' },
+      ],
     ];
-    for (const [label, change, filings] of forms) {
+    for (const [label, change, filings, expected = 'posted -'] of forms) {
       const variant = await repository({}, (data) => {
         Object.assign(
           data.CLIENTI!.find((row) => row.COD === 'C03')!,
@@ -881,11 +915,13 @@ describe('one SAGA month through the engine', () => {
         stated,
         filings === 'none' ? { alias: null } : {},
       );
-      expect(`${label}: ${run.invoice('sale', sales.person.id).state} ${leaks(run)}`).toBe(
-        `${label}: posted `,
+      const record = run.invoice('sale', sales.person.id);
+      expect(`${label}: ${record.state} ${record.codes.join(',') || '-'} ${leaks(run)}`).toBe(
+        `${label}: ${expected} `,
       );
     }
-    // Every form `cnpOfCode` reads, and one after a number in a name.
+    // Every form `cnpOfCode` reads, line breaks between groups or inside one included, invisible
+    // format characters (a zero-width space, a soft hyphen), and one after a number in a name.
     expect(
       [
         '1800101400016',
@@ -896,22 +932,101 @@ describe('one SAGA month through the engine', () => {
         '1800 - 1014 - 00016',
         '1800\t1014\t00016',
         '1800\u00a01014\u00a000016',
+        '1800 1014\n00016',
+        '1800101\r\n400016',
+        '1800101\u200b400016',
+        '1800\u00ad1014\u00ad00016',
         'Ion Sintetic ap 2 1800101400016',
       ].map((text) => redactCnpText(text)),
-    ).toEqual([...Array<string>(8).fill(cnpMarker), `Ion Sintetic ap 2 ${cnpMarker}`]);
-    // Thirteen digits that are no CNP stay, and in free text a longer number keeps its digits;
-    // an identifier field loses a CNP even inside a longer number, and a key is redacted too.
-    const kept = '1234567890123 0000000000000 18001014000161 RO49 SINT 1800 1014 0001 6000';
+    ).toEqual([...Array<string>(12).fill(cnpMarker), `Ion Sintetic ap 2 ${cnpMarker}`]);
+    // Thirteen digits that are no CNP stay, and in free text digits written together in a longer
+    // number keep their place; groups of a longer number that are a CNP go. A slash or an en dash
+    // separates two numbers in free text (a date, a range): a CNP written with them there stays,
+    // unless it is a code the driver keeps out.
+    const kept =
+      '1234567890123 0000000000000 18001014000161 Factura 21800101400016 RO49 SINT 1800 1014 0001 6000 Cod 1800/1014/00016 1800\u20131014\u201300016';
     expect(redactCnpText(kept)).toBe(kept);
+    expect(
+      ['FV-1800101400016-2', '1800101400016/2026', 'CH93 0076 1800 1014 0001 6'].map((text) =>
+        redactCnpText(text),
+      ),
+    ).toEqual([`FV-${cnpMarker}-2`, `${cnpMarker}/2026`, `CH93 0076 ${cnpMarker}`]);
+    // An identifier field loses a CNP even inside a longer number and whatever separates its
+    // groups: any character that is neither a letter nor a digit. A key is redacted too.
+    expect(
+      [
+        '1800_1014_00016',
+        '1800,1014,00016',
+        '(1800) 1014 00016',
+        '1800:1014:00016',
+        '1800|1014|00016',
+        '1800\u00b71014\u00b700016',
+        '1800\u22121014\u221200016',
+        '031800101\u200b400016',
+      ].map((taxId) => redactCnps({ taxId }).taxId),
+    ).toEqual([
+      ...Array<string>(2).fill(cnpMarker),
+      `(${cnpMarker}`,
+      ...Array<string>(4).fill(cnpMarker),
+      `03${cnpMarker}`,
+    ]);
     expect(
       redactCnps<unknown>({
         '1800 1014 00016': { saftId: '031800101400016', number: '031800101400016' },
         citations: { 'customer.taxId': { text: 'Cod 031800101400016' } },
+        partner: {
+          taxId: '1800/1014/00016',
+          printedTaxId: 'RO 1800 \u2013 1014 \u2013 00016',
+          saftId: '03/1800/1014/00016',
+          partnerCode: '03\u20131800\u20131014\u201300016',
+          name: 'Cod 1800/1014/00016',
+        },
       }),
     ).toEqual({
       [cnpMarker]: { saftId: `03${cnpMarker}`, number: '031800101400016' },
       citations: { 'customer.taxId': { text: `Cod 03${cnpMarker}` } },
+      partner: {
+        taxId: cnpMarker,
+        printedTaxId: `RO ${cnpMarker}`,
+        saftId: `03/${cnpMarker}`,
+        partnerCode: `03\u2013${cnpMarker}`,
+        name: 'Cod 1800/1014/00016',
+      },
     });
+    // A CNP the driver keeps out goes however a text writes it, free text included; one held by
+    // a code as SAGA wrote it too.
+    expect(
+      redactCnps(
+        {
+          name: 'Ion Sintetic 1800/1014/00016',
+          details: 'Ion Sintetic 1800 \u2013 1014 \u2013 00016',
+        },
+        ['1800101400016'],
+      ),
+    ).toEqual({ name: `Ion Sintetic ${cnpMarker}`, details: `Ion Sintetic ${cnpMarker}` });
+    expect(redactCnps(['Ion Sintetic 1800\u20131014\u201300016'], ['RO 1800/1014/00016'])).toEqual([
+      `Ion Sintetic ${cnpMarker}`,
+    ]);
+    // Every time it stands in a text, with any character that is neither a letter nor a digit
+    // between its digits; and inside a longer number too.
+    const known = ['1800101400016'];
+    expect(
+      [
+        'A 1800/1014/00016 B 1800/1014/00016',
+        'Ion Sintetic 1800_1014_00016',
+        'Ion Sintetic 1800101\u200b400016',
+        'Factura 21800101400016',
+      ].map((text) => redactCnpText(text, false, known)),
+    ).toEqual([
+      `A ${cnpMarker} B ${cnpMarker}`,
+      `Ion Sintetic ${cnpMarker}`,
+      `Ion Sintetic ${cnpMarker}`,
+      `Factura 2${cnpMarker}`,
+    ]);
+    // The codes the driver keeps out are read as identifier fields are.
+    expect(
+      ['03/1800/1014/00016', '1800\u20131014\u201300016', 'RO 1800/1014/0001'].map(cnpsIn),
+    ).toEqual([['1800101400016'], ['1800101400016'], []]);
     // The codes the driver read as a person's go whole, as SAGA wrote them.
     expect(redactCnps(['Cod: CNP 1800/1014/00016.'], ['CNP 1800/1014/00016'])).toEqual([
       `Cod: ${cnpMarker}.`,
@@ -976,7 +1091,9 @@ describe('one SAGA month through the engine', () => {
       settlements: [],
       summary: {},
     } as unknown as MonthRun;
-    expect(writeMonthRun(out, records)).rejects.toThrow(new MonthError('SAGA_MONTH_ID_UNSAFE'));
+    await expect(writeMonthRun(out, records)).rejects.toThrow(
+      new MonthError('SAGA_MONTH_ID_UNSAFE'),
+    );
   });
 
   test('a proposal is a question only when every block asks one', async () => {
@@ -1004,13 +1121,13 @@ describe('one SAGA month through the engine', () => {
     );
   });
 
-  test('a failure the engine does not type stops the run: it is no outcome', () => {
+  test('a failure the engine does not type stops the run: it is no outcome', async () => {
     const running = bookDirect(join(root, 'dump'), 'saga-month:defect', {
       through: (operation) => {
         if (operation === 'parties.create') throw new Error('defect');
       },
     });
-    expect(running).rejects.toThrow('defect');
+    await expect(running).rejects.toThrow('defect');
   });
 
   test('an opening item keeps no document the engine records under another party', async () => {
@@ -1045,7 +1162,7 @@ describe('one SAGA month through the engine', () => {
   test('--out outside .private/, or an assumptions file outside it, is refused', async () => {
     const outside = await runMonth(root, 'month', stated);
     expect(outside).toEqual({ code: 1, stdout: '', stderr: 'MAPPING_OUTPUT_OUTSIDE_PRIVATE\n' });
-    expect(lstat(join(root, 'month'))).rejects.toThrow();
+    await expect(lstat(join(root, 'month'))).rejects.toThrow();
     expect((await runMonth(root, '.private', stated)).stderr).toBe(
       'MAPPING_OUTPUT_OUTSIDE_PRIVATE\n',
     );
@@ -1504,6 +1621,51 @@ describe('the edge of each rule the driver keeps', () => {
       { kind: 'Registru casa', debit: '5311', credit: '4551', notes: 1, amount: '6000.00' },
     ]);
   }, 60_000);
+
+  test("a deposit is checked against the engine's desk at its day's end, whatever the notes' order", async () => {
+    // The engine's desk ends the 17th at 5269.30, pays 9010's 200.00 on the 18th and takes
+    // 9062's 500.00 from 581 on the 19th. Each deposit is more than the desk holds when its day
+    // starts and fits only with that day's money into the desk: a withdrawal on the same day,
+    // its note's id before or after the deposit's, or 581's cash side. The bank pays out on the
+    // 26th what the added notes bring into it, so that its statement still reaches the filing.
+    const deposits = async (rows: ReturnType<typeof registruNote>) => {
+      const root = await repository({}, (data) => {
+        edgeMonth(data);
+        data.REGISTRU!.push(...rows);
+      });
+      return booked(root, '.private/deposit-day', stated);
+    };
+    const bank = (id: string, date: string, debit: string, credit: string, amount: string) =>
+      registruNote(id, date, `DN-${id.slice(2)}`, 'Banca', [[debit, credit, amount]]);
+    for (const [deposit, withdrawal] of [
+      ['9078', '9079'],
+      ['9079', '9078'],
+    ] as const) {
+      const run = await deposits([
+        ...bank(deposit, '2026-09-18', '5121.01', '5311', '5500.00'),
+        ...bank(withdrawal, '2026-09-18', '5311', '5121.01', '1000.00'),
+        ...bank('9069', '2026-09-26', '627', '5121.01', '4500.00'),
+      ]);
+      expect([
+        `deposit ${deposit}: ${outcome(run.note(deposit))}`,
+        `withdrawal ${withdrawal}: ${outcome(run.note(withdrawal))}`,
+        deskAt(run, '2026-09-18'),
+      ]).toEqual([
+        `deposit ${deposit}: posted - identical`,
+        `withdrawal ${withdrawal}: posted - identical`,
+        '569.30',
+      ]);
+    }
+    // The deposit's id comes before 9062's: the cash side through 581 still goes first.
+    const through581 = await deposits([
+      ...bank('9060', '2026-09-19', '5121.01', '5311', '5300.00'),
+      ...bank('9069', '2026-09-26', '627', '5121.01', '5300.00'),
+    ]);
+    expect([outcome(through581.note('9060')), deskAt(through581, '2026-09-19')]).toEqual([
+      'posted - identical',
+      '269.30',
+    ]);
+  }, 120_000);
 
   test("SAGA's desk must cover the payment for the shortfall to be the run's", async () => {
     // A cash expense SAGA pays on the 19th and the run does not book, leaving SAGA's desk at 20.00
