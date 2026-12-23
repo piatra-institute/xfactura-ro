@@ -6,7 +6,7 @@ import type { TaxLedgerEntry } from 'xfactura-core/kernel';
 import { reversedAttributes } from 'xfactura-core/ro/treatments/ledger';
 import { cashRegisterSections } from '../../source/engine/modules/retail';
 import type { ProposalView } from '../../source/engine/kernel/views';
-import { invoiceXml } from './fixtures/invoice';
+import { invoiceXml, type XmlInput } from './fixtures/invoice';
 import { service, type Issued } from './fixtures/sales';
 import { journal, scenario, type Scenario } from './scenario';
 
@@ -136,6 +136,82 @@ describe('D394 from the books', () => {
         { type: 'A', rate: '21', partner: '26000020', invoices: 1, base: 100, vat: 21 },
       ]);
       expect(summary.issuedInvoices).toBe(4);
+      expect([prepared.state, prepared.steps.at(-1)?.detail ?? null]).toEqual([
+        'validated_official',
+        null,
+      ]);
+    },
+    120_000,
+  );
+
+  // V0003 credits 50 lei of V0001 and 80 of V0002, all three issued outside the engine's series,
+  // each line booked against its own invoice (a VAT entry per invoice): the customer's group
+  // counts it once, as one more invoice of the partner.
+  official(
+    "a credit note correcting two invoices counts once in its customer's group, and passes ANAF's validator",
+    async () => {
+      const { s, buyer } = await company(new DukIntegrator(dist));
+      await buyer('Client Unu SRL', '14399840', true);
+      const imported = async (input: XmlInput) => {
+        const { id } = await s.invoke<{ id: string }>(s.owner, 'evidence.record', {
+          filename: `${input.number}.xml`,
+          mediaType: 'application/xml',
+          base64: Buffer.from(invoiceXml(input)).toString('base64'),
+        });
+        return s.invoke<{ id: string }>(s.owner, 'invoices.import', { evidenceId: id });
+      };
+      const sale = async (number: string, net: string, tax: string) => {
+        const invoice = await imported({
+          company: cui,
+          direction: 'sale',
+          counterparty: 'RO14399840',
+          number,
+          date: '2026-10-05',
+          net,
+          tax,
+          gross: (Number(net) + Number(tax)).toFixed(2),
+        });
+        await s.book('invoices.recognize', { documentId: invoice.id, account: '704' });
+        return invoice;
+      };
+      const first = await sale('V0001', '100.00', '21.00');
+      const second = await sale('V0002', '200.00', '42.00');
+      const credit = await imported({
+        company: cui,
+        direction: 'sale',
+        counterparty: 'RO14399840',
+        credit: true,
+        number: 'V0003',
+        date: '2026-10-20',
+        references: [
+          { number: 'V0001', date: '2026-10-05' },
+          { number: 'V0002', date: '2026-10-05' },
+        ],
+        net: '130.00',
+        tax: '27.30',
+        gross: '157.30',
+        lines: [
+          { rate: '21', net: '50.00', note: 'Factura V0001' },
+          { rate: '21', net: '80.00', references: ['V0002'] },
+        ],
+      });
+      await s.book('invoices.credit', {
+        documentId: credit.id,
+        originalDocumentId: first.id,
+        otherOriginalDocumentIds: [second.id],
+        account: '704',
+      });
+      const prepared = await prepare(s, {
+        outsideSeries: {
+          allocated: [{ series: 'V', first: '0001' }],
+          issued: [{ series: 'V', first: '0001', last: '0003' }],
+          invoices: 3,
+          storno: [{ series: 'V', number: '0003' }],
+        },
+      });
+      expect(JSON.parse(prepared.steps[0]!.detail!).operations).toEqual([
+        { type: 'L', rate: '21', partner: '14399840', invoices: 3, base: 170, vat: 36 },
+      ]);
       expect([prepared.state, prepared.steps.at(-1)?.detail ?? null]).toEqual([
         'validated_official',
         null,

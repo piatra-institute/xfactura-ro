@@ -630,6 +630,32 @@ describe('invoices.euConsumer', () => {
       mayReverse: true,
       dueDate: '2027-01-31',
     });
+    // A note that also corrects another invoice is not booked against this one alone.
+    const several = invoice({ number: 'CN-1', date: '2026-10-12', credit: true });
+    const both = loaded(
+      facts,
+      {
+        ...several,
+        parserVersion: 'ubl-invoice-5',
+        invoiceTypeCode: '381',
+        invoiceReferences: [
+          { number: 'EB-1', issueDate: '2026-08-10' },
+          { number: 'EB-2', issueDate: '2026-08-11' },
+        ],
+      },
+      (item) =>
+        (item.openItems as Map<string, unknown>).set('item-receivable', {
+          ...(state.openItems.get('item-receivable') as object),
+        }),
+    );
+    (both as unknown as { put: (id: string, body: unknown, kind: string) => void }).put(
+      ORIGINAL,
+      invoice(),
+      invoiceKinds.sale,
+    );
+    expect(
+      codes(evaluate(both, { authorityId: AUTHORITY, originalDocumentId: ORIGINAL }).issues),
+    ).toContain('REFERENCE');
   });
 });
 

@@ -57,6 +57,13 @@ const statement = `:20:SEPTEMBER2026
 :86:Comision bancar
 :62F:C260930RON20600,00`;
 const contact = { firstName: 'Ana', lastName: 'Popescu', phone: '0236000000' };
+// The month's D300, read beside its D406.
+const d300Options = {
+  declarant: { lastName: 'Popescu', firstName: 'Ana', role: 'Administrator' },
+  caen: '6201',
+  bank: 'Banca Exemplu',
+  account: iban,
+};
 
 type Artifact = {
   id: string;
@@ -345,6 +352,61 @@ async function september(validator?: DeclarationValidator) {
   );
   await s.book('assets.depreciate', { month: '2026-09' });
   return books;
+}
+
+/** September with two sales to the customer, V-CN1 (100 + 21 lei on 704) and V-CN2 (200 + 42 lei
+ * on 706), and `credit`, which books CN-D1: 50 lei of V-CN1 (its line's note names it) and 80 of
+ * V-CN2 (its line's reference), VAT 27.30 shared 10.50 and 16.80, the parts given in the other
+ * order. */
+async function creditOnTwo(validator?: DeclarationValidator) {
+  const books = await september(validator);
+  const { s, document } = books;
+  const sale = async (number: string, date: string, net: string, tax: string, account: string) => {
+    const invoice = await document({
+      direction: 'sale',
+      counterparty: '14399840',
+      number,
+      date,
+      net,
+      tax,
+      gross: (Number(net) + Number(tax)).toFixed(2),
+      lines: [{ rate: '21', net, name: `Servicii ${number}` }],
+    });
+    await s.book('invoices.recognize', { documentId: invoice.id, account });
+    return invoice;
+  };
+  const first = await sale('V-CN1', '2026-09-04', '100.00', '21.00', '704');
+  const second = await sale('V-CN2', '2026-09-05', '200.00', '42.00', '706');
+  const credit = async () => {
+    const note = await document({
+      direction: 'sale',
+      counterparty: '14399840',
+      credit: true,
+      number: 'CN-D1',
+      date: '2026-09-20',
+      references: [
+        { number: 'V-CN1', date: '2026-09-04' },
+        { number: 'V-CN2', date: '2026-09-05' },
+      ],
+      net: '130.00',
+      tax: '27.30',
+      gross: '157.30',
+      lines: [
+        { rate: '21', net: '50.00', name: 'Servicii V-CN1', note: 'Factura V-CN1' },
+        { rate: '21', net: '80.00', name: 'Servicii V-CN2', references: ['V-CN2'] },
+      ],
+    });
+    return s.book('invoices.credit', {
+      documentId: note.id,
+      originalDocumentId: first.id,
+      otherOriginalDocumentIds: [second.id],
+      allocations: [
+        { account: '706', vat: 'S-21', amount: '80.00', original: second.id },
+        { account: '704', vat: 'S-21', amount: '50.00', original: first.id },
+      ],
+    });
+  };
+  return { ...books, credit };
 }
 
 const children = (node: XmlElement, local: string): XmlElement[] =>
@@ -805,6 +867,91 @@ describe('D406 from the books', () => {
         ).problems.map((item) => item.code),
       ).toEqual(['D406_PRODUCT_KIND']);
       const prepared = await prepare('2026-09', { ...options, advances: 'services' });
+      expect([prepared.state, prepared.steps.at(-1)?.detail ?? null]).toEqual([
+        'validated_official',
+        null,
+      ]);
+    },
+    120_000,
+  );
+
+  test('a credit note correcting two invoices reports each line under its own invoice', async () => {
+    const { s, prepare, credit } = await creditOnTwo();
+    const d300 = async () =>
+      (
+        JSON.parse(
+          (
+            await s.invoke<Artifact>(s.owner, 'declarations.prepare', {
+              kind: 'D300',
+              period: '2026-09',
+              options: d300Options,
+            })
+          ).steps[0]!.detail!,
+        ) as { rows: Record<string, number> }
+      ).rows;
+    const before = await d300();
+    const posted = await credit();
+    const prepared = await prepare('2026-09', { contact, accounts: { '623': '6231' } });
+    expect(prepared.state).toBe('prepared');
+    const file = await fileOf(s, prepared);
+    // The ledger's lines: each revenue line with its own invoice's VAT.
+    expect(taxCodes(transactionLines(file, 'CN-D1')).filter((line) => line.length > 1)).toEqual([
+      ['704', '310344 -50.00 -10.50'],
+      ['706', '310344 -80.00 -16.80'],
+    ]);
+    // The note's UBL lines: each on its invoice's account, with that invoice's VAT.
+    const note = children(children(file, 'SalesInvoices')[0]!, 'Invoice').find(
+      (invoice) => value(invoice, 'InvoiceNo') === 'CN-D1',
+    )!;
+    expect(taxCodes(children(note, 'InvoiceLine'))).toEqual([
+      ['704', '310344 -50.00 -10.50'],
+      ['706', '310344 -80.00 -16.80'],
+    ]);
+    // D300 rd. 9 falls by the note: 130 lei and 27 lei of VAT (its D394 is in d394's tests).
+    const after = await d300();
+    expect([after.R9_1! - before.R9_1!, after.R9_2! - before.R9_2!]).toEqual([-130, -27]);
+    // Reversed, its storno gives each line back its own invoice's VAT: the entries on 706 are
+    // V-CN2's, the note's and the storno's.
+    await s.book('ledger.reverse', {
+      entryId: posted.entry!.id,
+      date: '2026-09-25',
+      reason: 'Nota de credit CN-D1 a fost înregistrată din eroare.',
+      evidenceId: (await s.evidence('anulare-cn-d1.pdf')).id,
+      method: 'red',
+    });
+    const again = await fileOf(
+      s,
+      await prepare('2026-09', { contact, accounts: { '623': '6231' } }),
+    );
+    expect(
+      children(again, 'Transaction')
+        .filter((transaction) =>
+          children(transaction, 'TransactionLine').some(
+            (line) => value(line, 'AccountID') === '706',
+          ),
+        )
+        .map((transaction) =>
+          taxCodes(children(transaction, 'TransactionLine')).filter((line) => line.length > 1),
+        ),
+    ).toEqual([
+      [['706', '310344 200.00 42.00']],
+      [
+        ['704', '310344 -50.00 -10.50'],
+        ['706', '310344 -80.00 -16.80'],
+      ],
+      [
+        ['704', '310344 50.00 10.50'],
+        ['706', '310344 80.00 16.80'],
+      ],
+    ]);
+  });
+
+  official(
+    "a credit note correcting two invoices passes ANAF's SAF-T validator",
+    async () => {
+      const { prepare, credit } = await creditOnTwo(kits());
+      await credit();
+      const prepared = await prepare('2026-09', { contact, accounts: { '623': '6231' } });
       expect([prepared.state, prepared.steps.at(-1)?.detail ?? null]).toEqual([
         'validated_official',
         null,

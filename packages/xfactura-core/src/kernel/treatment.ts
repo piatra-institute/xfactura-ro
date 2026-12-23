@@ -463,6 +463,9 @@ export interface OpenItemOrigin {
   subject: string;
   date: LocalDate;
   tag: string | null;
+  /** The number of the item's document (`documentId`), when it has both: a recorded document
+   * never changes, so the item's version covers it too. */
+  documentNumber?: string;
 }
 
 export interface EvidenceRecord {

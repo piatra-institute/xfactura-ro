@@ -47,6 +47,9 @@ const negativeSourceSchema = z
       .max(1000),
   })
   .strict();
+const referenceSchema = z
+  .object({ number: z.string().min(1).max(100), issueDate: dateSchema.nullable() })
+  .strict();
 export const invoiceDocumentSchema = z
   .object({
     parserVersion: z.enum([
@@ -54,6 +57,9 @@ export const invoiceDocumentSchema = z
       'ubl-invoice-2',
       'ubl-invoice-3',
       'ubl-invoice-4',
+      /** A credit note or negative invoice that corrects several invoices, with what each line
+       * says of its own (`lines[].invoiceReferences`, `lines[].note`). */
+      'ubl-invoice-5',
       extractedInvoiceVersion,
     ]),
     sourceInvoice: negativeSourceSchema.optional(),
@@ -75,13 +81,10 @@ export const invoiceDocumentSchema = z
       .min(1)
       .max(100)
       .optional(),
-    invoiceTypeCode: z.enum(['380', '386']).optional(),
-    invoiceReferences: z
-      .array(
-        z.object({ number: z.string().min(1).max(100), issueDate: dateSchema.nullable() }).strict(),
-      )
-      .max(100)
-      .optional(),
+    invoiceTypeCode: z.enum(['380', '381', '386']).optional(),
+    /** BG-3, in document order; for a document correcting several invoices, every invoice it
+     * names, its lines' own references after those of the document. */
+    invoiceReferences: z.array(referenceSchema).max(100).optional(),
     documentType: z.enum(['invoice', 'credit_note']),
     /** A note (BT-22) carries the mention «TVA la încasare» (Codul fiscal art. 319 alin. (20)
      * lit. p); RO_CIUS places it there). Absent otherwise. */
@@ -121,6 +124,11 @@ export const invoiceDocumentSchema = z
             net: signedMoneySchema,
             vatCategory: z.string().min(1).max(10),
             vatRate: rateSchema.nullable(),
+            /** Read only on a document correcting several invoices (`ubl-invoice-5`): the
+             * invoices the line itself references (UBL's line BillingReference), and its note
+             * (BT-127). */
+            invoiceReferences: z.array(referenceSchema).min(1).max(10).optional(),
+            note: z.string().min(1).max(1000).optional(),
           })
           .strict(),
       )
@@ -156,6 +164,55 @@ export const invoiceDocumentSchema = z
   })
   .strict();
 export type InvoiceDocument = z.infer<typeof invoiceDocumentSchema>;
+/** A document that corrects at most one invoice reads with the types it always had: a credit note
+ * (381) with a negative line is refused, as before several invoices were read. */
+const singleDocumentSchema = invoiceDocumentSchema.extend({
+  invoiceTypeCode: z.enum(['380', '386']).optional(),
+});
+
+/** The numbers of the invoices a document references (BG-3, and its lines' own references when
+ * it corrects several), each once, in the order it names them. */
+export function referencedInvoices(
+  body: Pick<InvoiceDocument, 'originalInvoiceNumber' | 'invoiceReferences' | 'lines'>,
+): string[] {
+  return [
+    ...new Set([
+      ...(body.originalInvoiceNumber ? [body.originalInvoiceNumber] : []),
+      ...(body.invoiceReferences ?? []).map((reference) => reference.number),
+      ...body.lines.flatMap((line) => (line.invoiceReferences ?? []).map((ref) => ref.number)),
+    ]),
+  ];
+}
+
+// What may stand inside an invoice number, so never delimits one: letters, digits and the
+// separators series and numbers are written with.
+const numberCharacter = /[\p{L}\p{N}\-/_#]/u;
+
+/**
+ * Whether a text (a line's name or note, an allowance's reason) names an invoice number as a word
+ * of its own: «Avans încasat (V-AV1)» names V-AV1, «XF-0001» does not name 0001, nor does
+ * «V-AV10» name V-AV1. Letters are compared without case; a full stop ends the number only when
+ * nothing of a number follows it. A number of fewer than four digits alone names nothing: in
+ * «Servicii 2 ore» or «Avans 15%» it is a quantity, not invoice 2 or 15.
+ */
+export function namesInvoice(text: string, number: string): boolean {
+  const haystack = text.toUpperCase();
+  const needle = number.trim().toUpperCase();
+  if (!needle || (needle.length < 4 && /^\p{N}+$/u.test(needle))) return false;
+  for (let at = haystack.indexOf(needle); at >= 0; at = haystack.indexOf(needle, at + 1)) {
+    const before = haystack[at - 1];
+    const after = haystack[at + needle.length];
+    const next = haystack[at + needle.length + 1];
+    const opens = before === undefined || (!numberCharacter.test(before) && before !== '.');
+    const closes =
+      after === undefined ||
+      (after === '.'
+        ? next === undefined || !numberCharacter.test(next)
+        : !numberCharacter.test(after));
+    if (opens && closes) return true;
+  }
+  return false;
+}
 
 // Fixed input scales permit exact rational half-up rounding, even at maximum precision.
 function negativeLineBani(quantity: string, unitPrice: string, baseQuantity: string) {
@@ -368,17 +425,58 @@ export function invoiceDocumentFromXml(root: Element): InvoiceDocument {
     const original = one(billing, 'InvoiceDocumentReference')!;
     return { number: value(original, 'ID')!, issueDate: value(original, 'IssueDate', true) };
   });
+  // A credit note or a negative invoice may correct several invoices. Only then are each line's
+  // own references (UBL's line BillingReference, outside EN 16931's core) and its note (BT-127)
+  // read, for the engine to tie each line to the invoice it corrects; a document that names one
+  // invoice reads as it always has.
+  const correcting = credit || negative;
+  const lineNodes = children(root, credit ? 'CreditNoteLine' : 'InvoiceLine');
+  // A line's BillingReference that names no invoice (another kind of document) is not read, as
+  // it was not before.
+  const lineReferences = lineNodes.map((node) =>
+    correcting
+      ? children(node, 'BillingReference').flatMap((billing) => {
+          const original = one(billing, 'InvoiceDocumentReference', cac, true);
+          return original
+            ? [{ number: value(original, 'ID')!, issueDate: value(original, 'IssueDate', true) }]
+            : [];
+        })
+      : [],
+  );
+  const allReferences = [...references, ...lineReferences.flat()];
+  const several = correcting && new Set(allReferences.map((item) => item.number)).size > 1;
+  // Each corrected invoice once, with the date a reference to it gives: two dates for one number
+  // leave the invoice ambiguous.
+  const corrected = [...new Set(allReferences.map((item) => item.number))].map((number) => ({
+    number,
+    dates: [
+      ...new Set(
+        allReferences.flatMap((item) =>
+          item.number === number && item.issueDate !== null ? [item.issueDate] : [],
+        ),
+      ),
+    ],
+  }));
   requireCondition(
-    references.length <= 100 && (!credit || references.length <= 1),
+    references.length <= 100 &&
+      (!credit || references.length <= 1 || several) &&
+      (!several ||
+        (corrected.every((item) => item.dates.length <= 1) &&
+          lineReferences.every((items) => items.length <= 10))),
     'XML_REFERENCE',
     'Referințele facturilor sunt prea multe sau ambigue.',
   );
   requireCondition(
-    !negative || (references.length === 1 && references[0].issueDate !== null),
+    !negative ||
+      (several
+        ? corrected.every((item) => item.dates.length === 1)
+        : references.length === 1 && references[0].issueDate !== null),
     'NEGATIVE_INVOICE_REFERENCE',
-    'Factura storno trebuie să identifice numărul și data unei singure facturi originale.',
+    several
+      ? 'Factura storno trebuie să identifice numărul și data fiecărei facturi pe care o corectează.'
+      : 'Factura storno trebuie să identifice numărul și data unei singure facturi originale.',
   );
-  const lines = children(root, credit ? 'CreditNoteLine' : 'InvoiceLine').map((node) => {
+  const lines = lineNodes.map((node, index) => {
     const item = one(node, 'Item')!;
     const category = one(item, 'ClassifiedTaxCategory')!;
     requireCondition(
@@ -418,34 +516,65 @@ export function invoiceDocumentFromXml(root: Element): InvoiceDocument {
         priceBaseQuantity,
       });
     }
+    const own = several
+      ? lineReferences[index]!.filter(
+          (item, at, all) => all.findIndex((other) => other.number === item.number) === at,
+        )
+      : [];
+    const note = several
+      ? children(node, 'Note', cbc)
+          .map((child) => child.text.trim())
+          .filter(Boolean)
+          .join(' ')
+      : '';
+    requireCondition(note.length <= 1000, 'XML_FIELD', 'Nota liniei este prea lungă.');
     return {
       id: value(node, 'ID')!,
       description: value(item, 'Name')!,
       net: negative ? new Amount(net).negated().toFixed(2) : net,
       vatCategory: value(category, 'ID')!,
       vatRate: value(category, 'Percent', true),
+      ...(own.length
+        ? {
+            invoiceReferences: own.map((item) => ({
+              number: item.number,
+              issueDate: corrected.find((entry) => entry.number === item.number)!.dates[0] ?? null,
+            })),
+          }
+        : {}),
+      ...(note ? { note } : {}),
     };
   });
-  const document = invoiceDocumentSchema.parse({
-    parserVersion: negative
-      ? 'ubl-invoice-4'
-      : adjustments.length
-        ? 'ubl-invoice-3'
-        : typeCode === '386' ||
-            references.length > 1 ||
-            lines.some((line) => new Amount(line.net).lt(0))
-          ? 'ubl-invoice-2'
-          : invoiceParserVersion,
+  const document = (several ? invoiceDocumentSchema : singleDocumentSchema).parse({
+    parserVersion: several
+      ? 'ubl-invoice-5'
+      : negative
+        ? 'ubl-invoice-4'
+        : adjustments.length
+          ? 'ubl-invoice-3'
+          : typeCode === '386' ||
+              references.length > 1 ||
+              lines.some((line) => new Amount(line.net).lt(0))
+            ? 'ubl-invoice-2'
+            : invoiceParserVersion,
     ...(adjustments.length ? { documentAdjustments: adjustments } : {}),
     ...(negative
       ? { sourceInvoice: { typeCode: '380', polarity: 'negative', lines: sourceLines } }
       : {}),
-    ...(negative ||
-    typeCode === '386' ||
-    references.length > 1 ||
-    lines.some((line) => new Amount(line.net).lt(0))
-      ? { invoiceTypeCode: typeCode, invoiceReferences: references }
-      : {}),
+    ...(several
+      ? {
+          invoiceTypeCode: typeCode,
+          invoiceReferences: corrected.map((item) => ({
+            number: item.number,
+            issueDate: item.dates[0] ?? null,
+          })),
+        }
+      : negative ||
+          typeCode === '386' ||
+          references.length > 1 ||
+          lines.some((line) => new Amount(line.net).lt(0))
+        ? { invoiceTypeCode: typeCode, invoiceReferences: references }
+        : {}),
     documentType: credit || negative ? 'credit_note' : 'invoice',
     ...(children(root, 'Note', cbc).some((node) => mentionsCashVat(node.text))
       ? { vatOnCollection: true as const }
@@ -469,7 +598,8 @@ export function invoiceDocumentFromXml(root: Element): InvoiceDocument {
       : {}),
     supplier: party(root, 'AccountingSupplierParty'),
     customer: party(root, 'AccountingCustomerParty'),
-    originalInvoiceNumber: references[0]?.number ?? null,
+    // Several corrected invoices: none of them is the original, so nothing reads one by mistake.
+    originalInvoiceNumber: several ? null : (references[0]?.number ?? null),
     customizationId: value(root, 'CustomizationID')!,
     lines,
     taxes: children(taxTotal[0], 'TaxSubtotal').map((node) => {

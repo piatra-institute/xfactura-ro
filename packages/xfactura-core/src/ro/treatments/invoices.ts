@@ -7,11 +7,14 @@ import {
   vatPeriodOf,
   type DocumentRecord,
   type Effect,
+  type Evaluation,
   type FxRate,
   type Issue,
+  type JsonValue,
   type LineSpec,
   type Loaded,
   type OpenItemSpec,
+  type OpenItemState,
   type PartyStatus,
   type PostedEntry,
   type ReadPlan,
@@ -53,7 +56,22 @@ import {
 import { euVatPrefixes } from '../geo';
 import { RuleGapError, type RuleContext } from '../../rules';
 import { isLocalDate, type LocalDate } from '../../time';
-import { invoiceDocumentSchema, type InvoiceDocument } from '../../ubl/invoice-document';
+import {
+  invoiceDocumentSchema,
+  referencedInvoices,
+  type InvoiceDocument,
+} from '../../ubl/invoice-document';
+import {
+  advanceDeductions,
+  checkedCategories,
+  listed,
+  tieAdvanceDeductions,
+  tieCreditLines,
+  type AdvancePart,
+  type AdvanceTie,
+  type LineTie,
+  type OpenAdvance,
+} from './invoice-references';
 import {
   invoiceStockInput,
   invoiceStockQuery,
@@ -627,7 +645,8 @@ export const invoiceRecognition: Treatment<RecognitionInput> = {
       ...(advances.length || leases.length
         ? {
             openItems: [
-              ...(advances.length ? [{ ids: advances }] : []),
+              // With what opened each, for the question that may list it.
+              ...(advances.length ? [{ ids: advances, origins: true }] : []),
               ...(leases.length ? [{ ids: leases, schedules: true }] : []),
             ],
           }
@@ -667,7 +686,29 @@ export const invoiceRecognition: Treatment<RecognitionInput> = {
     }
     if (record.kind === invoiceKinds.purchase && record.partyId && body.supplier.country === 'RO')
       plan.partyStatus = [{ partyId: record.partyId, date: taxPointOf(body) }];
-    return plan.fx || plan.partyStatus ? plan : null;
+    // A final invoice settling the advances its parts name, or deducting one its text speaks of:
+    // the invoices the named advances came from, which the document must name, and the partner's
+    // open advances, which a question lists.
+    const advanceNamed = (input.allocations ?? []).some((part) => part.advance !== undefined);
+    const named = (input.allocations ?? []).flatMap((part) => {
+      const held = part.advance ? loaded.openItems.get(part.advance) : undefined;
+      return held?.documentId ? [held.documentId] : [];
+    });
+    if (
+      record.partyId &&
+      (advanceNamed || advanceDeductions(body, []).some((deduction) => deduction.explicit))
+    ) {
+      plan.openItems = [
+        {
+          partyId: record.partyId,
+          kind: record.kind === invoiceKinds.sale ? 'advance.received' : 'advance.paid',
+          openOnly: true,
+          origins: true,
+        },
+      ];
+      if (named.length) plan.documents = [...new Set(named)].sort();
+    }
+    return plan.fx || plan.partyStatus || plan.openItems ? plan : null;
   },
   evaluate(input, loaded, rules) {
     const invoice = invoiceOf(loaded, input.documentId, false);
@@ -880,6 +921,98 @@ export const invoiceRecognition: Treatment<RecognitionInput> = {
             ),
           );
       }
+    }
+    // The advances the document deducts, by a negative line or an allowance: each booked by a
+    // negative part on the advance its invoice names, the document's amounts checked against its
+    // own lines first.
+    const advanceInvoice = (id: string | undefined) => {
+      const held = id ? loaded.openItems.get(id) : undefined;
+      const record = held?.documentId ? loaded.documents.get(held.documentId) : undefined;
+      const parsed = record ? invoiceDocumentSchema.safeParse(record.body) : undefined;
+      return {
+        number: record?.number ?? null,
+        keys: parsed?.success
+          ? parsed.data.taxes.map((tax) => categoryKey(tax.category, tax.rate))
+          : undefined,
+      };
+    };
+    const absolute = (value: bigint) => (value < 0n ? -value : value);
+    // What an advance holds in the document's currency, when that can be said without a rate.
+    const holds = (held: OpenItemState) =>
+      held.currency === body.currency
+        ? absolute(held.balanceMinor)
+        : body.currency === LEDGER_CURRENCY
+          ? absolute(held.balanceBani)
+          : undefined;
+    const advanceParts: AdvancePart[] = parts.flatMap((part, p) => {
+      if (!isAdvance[p] || !negative[p]) return [];
+      const held = part.advance ? loaded.openItems.get(part.advance) : undefined;
+      const valid =
+        held?.kind === advanceKind &&
+        held.partyId === invoice.record.partyId &&
+        held.controlAccount === part.account;
+      const opened = valid ? advanceInvoice(part.advance) : undefined;
+      const open = valid ? holds(held) : undefined;
+      return [
+        {
+          index: p,
+          vat: part.vat,
+          minor: -docMinor(part.amount),
+          ...(opened
+            ? {
+                advance: part.advance!,
+                invoice: opened.number,
+                ...(opened.keys ? { invoiceKeys: opened.keys } : {}),
+                ...(open === undefined ? {} : { open }),
+              }
+            : {}),
+        },
+      ];
+    });
+    const deductions = advanceDeductions(
+      body,
+      advanceParts.flatMap((part) => (part.invoice ? [part.invoice] : [])),
+    );
+    let advanceTies: AdvanceTie[] = [];
+    if (advanceParts.length || deductions.some((deduction) => deduction.explicit)) {
+      const open: OpenAdvance[] = [...loaded.openItems.values()]
+        .filter(
+          (held) =>
+            held.kind === advanceKind &&
+            held.partyId === invoice.record.partyId &&
+            advanceAccount.test(held.controlAccount) &&
+            (held.balanceBani !== 0n || held.balanceMinor !== 0n),
+        )
+        .sort(
+          (a, b) =>
+            (a.origin?.date ?? '').localeCompare(b.origin?.date ?? '') || a.id.localeCompare(b.id),
+        )
+        .map((held) => {
+          const balance = absolute(held.balanceBani);
+          const number = held.origin?.documentNumber;
+          const minor = holds(held);
+          return {
+            id: held.id,
+            label: `Avansul ${number ? `din factura ${number}, ` : ''}de ${formatMoney(balance, LEDGER_CURRENCY)} lei, în contul ${held.controlAccount}${held.origin ? `, din ${held.origin.date}` : ''}`,
+            ...(minor === undefined ? {} : { minor }),
+            ...(number ? { invoice: number } : {}),
+          };
+        });
+      const tied = tieAdvanceDeductions({
+        documentId: invoice.record.id,
+        body,
+        deductions,
+        parts: advanceParts,
+        open,
+        loaded,
+        sale: direction === 'sale',
+        path: input.allocations ? 'allocations' : 'account',
+      });
+      // A deduction found to be a discount books as any invoice does, its amounts unchecked here.
+      if (advanceParts.length || tied.issues.length || tied.ties.length)
+        issues.push(...checkedCategories(body).issues);
+      issues.push(...tied.issues);
+      advanceTies = tied.ties;
     }
     if (ron(body.totals.prepaid) !== 0n)
       issues.push(block('PREPAID', 'Facturile cu avans dedus cer tratamentul de avansuri.'));
@@ -1350,6 +1483,16 @@ export const invoiceRecognition: Treatment<RecognitionInput> = {
                   (part) =>
                     `${part.account} ${part.vat} ${part.amount}${direction === 'purchase' ? ` ${part.deduction}` : ''}`,
                 ),
+              }
+            : {}),
+          ...(advanceTies.length
+            ? {
+                advances: advanceTies.map((tie) => ({
+                  deduction: tie.deduction,
+                  advance: tie.advance,
+                  by: tie.by,
+                  ...(tie.answer ? { answer: tie.answer } : {}),
+                })),
               }
             : {}),
           ...(stock ? { stock: stock.details } : {}),
@@ -1872,7 +2015,11 @@ function cashVatOf(
 export const creditInput = z
   .object({
     documentId: z.uuid(),
+    /** The invoice the note corrects; with several, the first. */
     originalDocumentId: z.uuid(),
+    /** The other invoices a note correcting several corrects: each line is booked against the
+     * invoice the document ties it to. */
+    otherOriginalDocumentIds: z.array(z.uuid()).min(1).max(19).optional(),
     /** The revenue or expense account the original invoice used, for every line. */
     account: z.string().regex(accountCodePattern).optional(),
     /** The original's deduction; `prorata` at the provisional pro-rata of the credit note's tax
@@ -1889,6 +2036,9 @@ export const creditInput = z
             vat: z.string().regex(/^(S-\d{1,2}(\.\d{1,2})?|O|E|K|G)$/),
             amount: z.string().regex(/^(0|[1-9]\d{0,15})(\.\d{1,2})?$/),
             deduction: z.enum(['full', 'none', 'limited', 'prorata']).default('full'),
+            /** On a note correcting several invoices, the invoice this part corrects (its
+             * document); its categories' amounts are those of the lines tied to it. */
+            original: z.uuid().optional(),
           })
           .strict(),
       )
@@ -2072,626 +2222,947 @@ export const creditRecognition: Treatment<CreditInput> = {
     "Credit note or storno invoice linked to its original invoice, with the original's VAT rates.",
   toolset: 'inbox',
   subject: (input) => `document:${input.documentId}`,
-  plan: (input) => ({
-    documents: [input.documentId, input.originalDocumentId],
-    openItems: [{ documentId: input.originalDocumentId, history: true }],
-    profile: true,
-    ...(input.stock ? { stock: invoiceStockQuery(input.stock) } : {}),
-  }),
-  // The original's entries, for the VAT it still defers under VAT on collection and the rates a
-  // credit note in a currency takes from it; and that note's rates: of its date and tax point,
-  // and of its invoice's dates, for a rate the invoice's entries do not record.
+  plan: (input) => {
+    const originals = originalsOf(input);
+    return {
+      documents: [input.documentId, ...originals],
+      openItems: originals.map((documentId) => ({ documentId, history: true })),
+      profile: true,
+      ...(input.stock ? { stock: invoiceStockQuery(input.stock) } : {}),
+    };
+  },
+  // The originals' entries, for the VAT they still defer under VAT on collection and the rates a
+  // credit note in a currency takes from them; and that note's rates: of its date and tax point,
+  // and of its invoices' dates, for a rate the invoices' entries do not record.
   followUp(input, loaded) {
+    const originals = originalsOf(input);
     const entries = [...loaded.openItems.values()]
-      .filter((item) => item.documentId === input.originalDocumentId)
+      .filter((item) => item.documentId !== null && originals.includes(item.documentId))
       .flatMap((item) => item.history ?? []);
     const plan: ReadPlan = entries.length ? { entries: [...new Set(entries)] } : {};
     const credit = invoiceDocumentSchema.safeParse(loaded.documents.get(input.documentId)?.body);
-    const original = invoiceDocumentSchema.safeParse(
-      loaded.documents.get(input.originalDocumentId)?.body,
-    );
+    const dates = originals.flatMap((id) => {
+      const original = invoiceDocumentSchema.safeParse(loaded.documents.get(id)?.body);
+      return original.success ? [original.data.issueDate, taxPointOf(original.data)] : [];
+    });
     if (
       credit.success &&
       credit.data.currency !== LEDGER_CURRENCY &&
       isSupportedCurrency(credit.data.currency)
     )
-      plan.fx = [
-        ...new Set([
-          credit.data.issueDate,
-          creditTaxPoint(credit.data),
-          ...(original.success ? [original.data.issueDate, taxPointOf(original.data)] : []),
-        ]),
-      ]
+      plan.fx = [...new Set([credit.data.issueDate, creditTaxPoint(credit.data), ...dates])]
         .sort()
         .map((until) => ({ currency: credit.data.currency, until: date(until) }));
     return plan.entries || plan.fx ? plan : null;
   },
-  evaluate(input, loaded, rules) {
-    const credit = invoiceOf(loaded, input.documentId, true);
-    const original = invoiceOf(loaded, input.originalDocumentId, false);
-    if ('code' in credit || 'code' in original)
+  evaluate: (input, loaded, rules) =>
+    input.otherOriginalDocumentIds
+      ? creditSeveral(input, loaded, rules)
+      : creditOne(input, loaded, rules),
+};
+
+/** The invoices a credit note's input names: the original, then any others. */
+const originalsOf = (
+  input: Pick<CreditInput, 'originalDocumentId' | 'otherOriginalDocumentIds'>,
+) => [input.originalDocumentId, ...(input.otherOriginalDocumentIds ?? [])];
+
+/** `invoices.credit` against one invoice. */
+function creditOne(input: CreditInput, loaded: Loaded, rules: RuleContext): Evaluation {
+  const credit = invoiceOf(loaded, input.documentId, true);
+  const original = invoiceOf(loaded, input.originalDocumentId, false);
+  if ('code' in credit || 'code' in original)
+    return {
+      effect: null,
+      issues: ['code' in credit ? credit : [], 'code' in original ? original : []].flat(),
+    };
+  const issues: Issue[] = [];
+  // A note correcting several invoices books each line against its own: refused here, so no
+  // line is booked against an invoice it does not correct.
+  const named = referencedInvoices(credit.body);
+  if (named.length > 1)
+    issues.push(
+      block(
+        'CREDIT_SEVERAL',
+        `Nota de credit corectează mai multe facturi (${listed(named)}): indicați-le pe toate (originalDocumentId și otherOriginalDocumentIds), pentru ca fiecare linie să fie înregistrată pe factura pe care o corectează.`,
+        'otherOriginalDocumentIds',
+      ),
+    );
+  if (
+    input.allocations?.some(
+      (part) => part.original !== undefined && part.original !== input.originalDocumentId,
+    )
+  )
+    issues.push(
+      block(
+        'ALLOCATION',
+        'O parte a repartizării indică altă factură decât cea corectată (original).',
+        'allocations',
+      ),
+    );
+  const currency = credit.body.currency;
+  const foreign = currency !== LEDGER_CURRENCY;
+  if (currency !== original.body.currency)
+    issues.push(
+      block(
+        'CURRENCY',
+        `Nota de credit este în ${currency}, iar factura inițială în ${original.body.currency}: ea corectează factura în moneda acesteia.`,
+        'originalDocumentId',
+      ),
+    );
+  else if (!isSupportedCurrency(currency))
+    issues.push(block('CURRENCY', `Moneda ${currency} nu este acceptată.`));
+  if (
+    foreign &&
+    (credit.body.vatCurrency !== LEDGER_CURRENCY || credit.body.vatAccountingTotal === undefined)
+  )
+    issues.push(
+      block(
+        'VAT_CURRENCY',
+        'Nota de credit în valută trebuie să indice TVA în lei (BT-6, BT-111).',
+      ),
+    );
+  if (issues.some((issue) => issue.code === 'CURRENCY')) return { effect: null, issues };
+  if (credit.direction !== original.direction || credit.record.partyId !== original.record.partyId)
+    issues.push(
+      block(
+        'ORIGINAL',
+        'Factura inițială are alt partener sau altă direcție.',
+        'originalDocumentId',
+      ),
+    );
+  const referenced =
+    credit.body.originalInvoiceNumber ?? credit.body.invoiceReferences?.[0]?.number ?? null;
+  if (referenced !== original.body.number)
+    issues.push(
+      block(
+        'REFERENCE',
+        'Documentul nu face referire la factura inițială indicată.',
+        'originalDocumentId',
+      ),
+    );
+  // The credit note's VAT is chargeable on its own date, the event's (art. 282 alin. (9)), even
+  // if it repeats the original supply's date (BT-72); its rates are the original's, read on the
+  // original's tax point, and so is its exchange rate.
+  const taxPoint = creditTaxPoint(credit.body);
+  const taxPeriod = vatPeriodOf(loaded, taxPoint);
+  const originalTaxPoint = taxPointOf(original.body);
+  const originalVat = vatCategories(original, loaded, rules, originalTaxPoint);
+  issues.push(...originalVat.issues);
+  const originalKeys = originalVat.categories.map((item) => item.key);
+  // Amounts in the credit note's currency (lei for one in lei).
+  const minor = (value: string) => parseMoney(value, currency);
+  const categories = credit.body.taxes.map((tax) => ({
+    key: categoryKey(tax.category, tax.rate),
+    category: tax.category,
+    rate: tax.rate,
+    minorBase: minor(tax.base),
+    minorTax: minor(tax.tax),
+  }));
+  if (
+    categories.some((item) => !originalKeys.includes(item.key)) ||
+    new Set(categories.map((item) => item.key)).size !== categories.length
+  )
+    issues.push(
+      block(
+        'VAT_RATE',
+        'Nota de credit păstrează categoriile și cotele TVA ale facturii inițiale.',
+      ),
+    );
+  const parts = input.allocations ?? [
+    ...categories.map((item) => ({
+      account: input.account!,
+      vat: item.key,
+      amount: formatMoney(item.minorBase, currency),
+      deduction: input.deduction,
+    })),
+  ];
+  if (input.allocations)
+    for (const item of categories) {
+      const allocated = input.allocations
+        .filter((part) => part.vat === item.key)
+        .reduce((sum, part) => sum + minor(part.amount), 0n);
+      if (
+        allocated !== item.minorBase ||
+        input.allocations.some((part) => !categories.some((c) => c.key === part.vat))
+      )
+        issues.push(
+          block(
+            'ALLOCATION',
+            `Baza categoriei ${item.key} este ${formatMoney(item.minorBase, currency)} ${foreign ? currency : 'lei'}; repartizarea însumează ${formatMoney(allocated, currency)}.`,
+            'allocations',
+          ),
+        );
+    }
+  const item = [...loaded.openItems.values()].find(
+    (open) => open.documentId === original.record.id,
+  );
+  if (!item)
+    issues.push(
+      block('ORIGINAL_OPEN_ITEM', 'Factura inițială nu este contabilizată.', 'originalDocumentId'),
+    );
+  else if (item.currency !== currency)
+    issues.push(
+      block(
+        'ORIGINAL_OPEN_ITEM',
+        `Creanța sau datoria facturii inițiale este în ${item.currency}, nu în ${currency}.`,
+        'originalDocumentId',
+      ),
+    );
+  // An original under VAT on collection: what it still defers (art. 282 alin. (10)).
+  const deferral = item ? deferredInvoice(item, loaded) : null;
+  if (deferral && 'code' in deferral) issues.push(deferral);
+  // The system takes no invoice in a currency (`CASH_VAT_CURRENCY` at recognition), so none of
+  // their credit notes either.
+  if (deferral && !('code' in deferral) && foreign)
+    issues.push(
+      block(
+        'CASH_VAT_CURRENCY',
+        'Facturile în valută în sistemul TVA la încasare nu sunt încă tratate, nici notele lor de credit.',
+      ),
+    );
+  // The original's own tax entries, by key: an exempt category's code (its basis) is the
+  // original's, and so is the rate its base was converted at.
+  const originalEntries = new Map(
+    [...loaded.entries.values()]
+      .flatMap((entry) => entry.taxEntries)
+      .filter((entry) => entry.documentId === original.record.id)
+      .map((entry) => [entry.key, entry]),
+  );
+  const rates =
+    foreign && item && !issues.some((issue) => issue.severity === 'block')
+      ? creditRates(
+          credit,
+          original,
+          loaded.entries.get(item.originEntryId),
+          item.id,
+          [...originalEntries.values()],
+          loaded,
+          rules,
+        )
+      : null;
+  if (rates && 'code' in rates) issues.push(rates);
+  if (issues.some((issue) => issue.severity === 'block')) return { effect: null, issues };
+  const fx = rates && !('code' in rates) ? rates : null;
+  const deferring = deferral && !('code' in deferral) ? deferral : null;
+
+  const purchase = credit.direction === 'purchase';
+  const partyId = credit.record.partyId!;
+  const quote = (rate: FxRate) => ({ rate: rate.rate, multiplier: rate.multiplier });
+  const grossMinor = minor(credit.body.totals.gross);
+  // In lei: each part's net at the books' rate; each category's base at the VAT rate and its
+  // VAT as the credit note states it in lei (BT-111), split in proportion to its own amounts.
+  const partMinor = parts.map((part) => minor(part.amount));
+  let netBani: bigint;
+  let categoryBase: bigint[];
+  let categoryTax: bigint[];
+  if (fx) {
+    netBani = convertMinor(minor(credit.body.totals.net), currency, quote(fx.books));
+    const tax = ron(credit.body.vatAccountingTotal!);
+    const expected = convertMinor(minor(credit.body.totals.tax), currency, quote(fx.vat));
+    if (tax !== expected)
+      issues.push({
+        ...warn(
+          'VAT_FX',
+          fx.vatReading === 'base_operation'
+            ? `TVA în lei din nota de credit (${formatMoney(tax, LEDGER_CURRENCY)}) diferă de TVA la cursul ${fx.vat.rate} din ${fx.vat.date} cu care s-a determinat baza facturii ${original.body.number} (${formatMoney(expected, LEDGER_CURRENCY)}): ajustarea bazei de impozitare se face la cursul operațiunii de bază (art. 282 alin. (9) din Codul fiscal, norme pct. 25 alin. (2)). Confirmați suma.`
+            : `TVA în lei din nota de credit (${formatMoney(tax, LEDGER_CURRENCY)}) diferă de TVA la cursul BNR ${fx.vat.rate} din ${fx.vat.date}, al datei notei (${formatMoney(expected, LEDGER_CURRENCY)}). Confirmați suma.`,
+        ),
+        details: { rate: fx.vat.rate, rateId: fx.vat.id, clause: CREDIT_FX_CLAUSES.vat },
+      });
+    categoryBase = share(
+      convertMinor(minor(credit.body.totals.net), currency, quote(fx.vat)),
+      categories.map((category) => category.minorBase),
+    );
+    categoryTax = share(
+      tax,
+      categories.map((category) => category.minorTax),
+    );
+  } else {
+    netBani = partMinor.reduce((sum, value) => sum + value, 0n);
+    categoryBase = categories.map((category) => category.minorBase);
+    categoryTax = categories.map((category) => category.minorTax);
+  }
+  const partNet = fx ? share(netBani, partMinor) : partMinor;
+  const gross = fx
+    ? netBani + categoryTax.reduce((sum, value) => sum + value, 0n)
+    : ron(credit.body.totals.gross);
+  // Each category's VAT split over its parts; a part reverses the deduction it had.
+  const partTax = parts.map(() => 0n);
+  const partTaxMinor = parts.map(() => 0n);
+  categories.forEach((category, c) => {
+    const members = parts.flatMap((part, p) => (part.vat === category.key ? [p] : []));
+    const weights = members.map((p) => partMinor[p]!);
+    share(categoryTax[c]!, weights).forEach((value, i) => (partTax[members[i]!] = value));
+    share(category.minorTax, weights).forEach((value, i) => (partTaxMinor[members[i]!] = value));
+  });
+  const limited =
+    purchase && parts.some((part) => part.deduction === 'limited')
+      ? limitedVatShare(rules, originalTaxPoint)
+      : 0n;
+  // A credit note on a purchase for both kinds of operations reverses its deduction at the
+  // provisional pro-rata of its own tax point, in the original's year; across years the
+  // definitive pro-rata of the original's year would apply, which is not covered.
+  let percent = 0;
+  if (purchase && parts.some((part) => part.deduction === 'prorata')) {
+    const provisional = provisionalProrata(loaded.profile, taxPoint);
+    if (taxPoint.slice(0, 4) !== originalTaxPoint.slice(0, 4))
       return {
         effect: null,
-        issues: ['code' in credit ? credit : [], 'code' in original ? original : []].flat(),
+        issues: [
+          block(
+            'PRORATA_CREDIT_YEAR',
+            `Nota de credit (${taxPoint}) ajustează o achiziție din ${originalTaxPoint.slice(0, 4)} dedusă pe bază de pro rata: regularizarea cu pro rata definitivă a acelui an nu este încă acoperită.`,
+          ),
+        ],
       };
-    const issues: Issue[] = [];
-    const currency = credit.body.currency;
-    const foreign = currency !== LEDGER_CURRENCY;
-    if (currency !== original.body.currency)
-      issues.push(
-        block(
-          'CURRENCY',
-          `Nota de credit este în ${currency}, iar factura inițială în ${original.body.currency}: ea corectează factura în moneda acesteia.`,
-          'originalDocumentId',
-        ),
+    if (!provisional.found || provisional.fact.kind !== 'percent')
+      return {
+        effect: null,
+        issues: [
+          block(
+            'PRORATA_MISSING',
+            'Pro rata provizorie a anului nu este înregistrată (vat.prorata) sau nu este un procent.',
+          ),
+        ],
+      };
+    percent = provisional.fact.percent;
+  }
+  const portion = (amount: bigint, part: (typeof parts)[number]) =>
+    purchase ? deductInvoiceVat(amount, part.deduction, limited, percent) : 0n;
+  const deducted = parts.map((part, p) => portion(partTax[p]!, part));
+  const deductedMinor = parts.map((part, p) => portion(partTaxMinor[p]!, part));
+  // A line of a credit note in a currency records its currency amount (negative, as its lei)
+  // and the rate it was converted at.
+  const line = (spec: LineSpec, amount: bigint, rate: FxRate | undefined): LineSpec =>
+    fx && rate && amount !== 0n
+      ? {
+          ...spec,
+          currency: {
+            code: currency,
+            minor: spec.bani < 0n ? -amount : amount,
+            rateId: rate.id,
+            rate: rate.rate,
+          },
+        }
+      : spec;
+  // Red storno: the original sides with negative amounts, so turnover stays correct. The
+  // original's receivable or payable is reduced by what it still holds; beyond it (the invoice
+  // collected or paid already), the customer is owed a refund (462) or the supplier owes one
+  // (461), to pay back, collect or offset.
+  const lines: LineSpec[] = [];
+  const taxEntries: TaxEntrySpec[] = [];
+  const partner = creditPartner({
+    item: item!,
+    loaded,
+    purchase,
+    bani: gross,
+    minor: grossMinor,
+    ...(fx ? { rate: fx.accounting } : {}),
+    partyId,
+  });
+  const amountOf = (lei: bigint, inCurrency: bigint) =>
+    foreign
+      ? `${formatMoney(inCurrency, currency)} ${currency}`
+      : `${formatMoney(lei, LEDGER_CURRENCY)} lei`;
+  if (partner.refund)
+    issues.push(
+      warn(
+        'CREDIT_REFUND',
+        `Factura ${original.body.number} mai are deschiși ${amountOf(gross - partner.refund.bani, grossMinor - partner.refund.minor)}: restul notei de credit, ${amountOf(partner.refund.bani, partner.refund.minor)}, ${purchase ? 'îl datorează furnizorul (461 „Debitori diverși”)' : 'se datorează clientului (462 „Creditori diverși”)'}, de restituit sau de compensat (OMFP nr. 1.802/2014, funcțiunile conturilor ${purchase ? '461' : '462'}). Confirmați.`,
+      ),
+    );
+  if (!purchase) lines.push(...partner.lines);
+  const partLines: number[] = [];
+  parts.forEach((part, p) => {
+    partLines[p] = lines.length;
+    const kept = purchase ? partTax[p]! - deducted[p]! : 0n;
+    const keptMinor = purchase ? partTaxMinor[p]! - deductedMinor[p]! : 0n;
+    lines.push(
+      line(
+        { account: part.account, side: purchase ? 'D' : 'C', bani: -(partNet[p]! + kept) },
+        partMinor[p]! + keptMinor,
+        fx?.books,
+      ),
+    );
+  });
+  const cashVat: { code: string; deferred: string; chargeable: string }[] = [];
+  for (const [c, category] of categories.entries()) {
+    const exempt = isExemptCategory(category.category);
+    const outside = purchase && category.category === 'O';
+    if (categoryTax[c] === 0n && !exempt && !outside) continue;
+    const members = parts.flatMap((part, p) => (part.vat === category.key ? [p] : []));
+    const deductedTax = members.reduce((sum, p) => sum + deducted[p]!, 0n);
+    const deductedTaxMinor = members.reduce((sum, p) => sum + deductedMinor[p]!, 0n);
+    const ledger = purchase ? deductedTax : categoryTax[c]!;
+    const ledgerMinor = purchase ? deductedTaxMinor : category.minorTax;
+    const originKey = originalKeys.length === 1 ? 'vat' : `vat:${category.key}`;
+    const originCode = originalEntries.get(originKey)?.code;
+    // A purchase outside the scope of VAT reduces its base where the original recorded one.
+    if (outside && originCode !== 'O') continue;
+    if (exempt && !originCode)
+      return {
+        effect: null,
+        issues: [
+          ...issues,
+          block(
+            'ORIGINAL_TAX_ENTRY',
+            `Factura inițială nu are înregistrarea categoriei scutite ${category.key}.`,
+            'originalDocumentId',
+          ),
+        ],
+      };
+    const code = exempt ? originCode! : category.category === 'S' ? `S-${category.rate}` : 'O';
+    const mixed = members.filter((p) => parts[p]!.deduction === 'prorata');
+    const mixedAttributes: Record<string, string> =
+      purchase && mixed.length
+        ? {
+            prorata: String(percent),
+            prorataTax: String(-mixed.reduce((sum, p) => sum + partTax[p]!, 0n)),
+            prorataDeducted: String(-mixed.reduce((sum, p) => sum + deducted[p]!, 0n)),
+          }
+        : {};
+    const key = categories.length === 1 ? 'vat' : `vat:${category.key}`;
+    // Booked on `account` with the reduction `amounts` (positive), as a red storno; in a
+    // currency, with its amounts in the currency at the VAT rate.
+    const book = (
+      account: string,
+      amounts: CashVatAmounts,
+      extra: Partial<TaxEntrySpec> = {},
+    ): TaxEntrySpec => {
+      if (amounts.ledger !== 0n)
+        lines.push(
+          line(
+            { account, side: purchase ? 'D' : 'C', bani: -amounts.ledger },
+            ledgerMinor,
+            fx?.vat,
+          ),
+        );
+      const entry = vatEntry(
+        credit,
+        {
+          baseBani: -amounts.base,
+          taxBani: -amounts.tax,
+          deductibleBani: -amounts.deductible,
+          ledgerBani: -amounts.ledger,
+          taxPoint,
+          taxPeriod,
+          ...(amounts.ledger !== 0n ? { line: lines.length - 1 } : {}),
+          originTaxEntry: `${original.record.id}:${originKey}`,
+          ...(fx
+            ? {
+                currency: {
+                  code: currency,
+                  baseMinor: -category.minorBase,
+                  taxMinor: -category.minorTax,
+                  rateId: fx.vat.id,
+                  rate: fx.vat.rate,
+                },
+              }
+            : {}),
+          ...extra,
+        },
+        code,
       );
-    else if (!isSupportedCurrency(currency))
-      issues.push(block('CURRENCY', `Moneda ${currency} nu este acceptată.`));
-    if (
-      foreign &&
-      (credit.body.vatCurrency !== LEDGER_CURRENCY || credit.body.vatAccountingTotal === undefined)
-    )
-      issues.push(
-        block(
-          'VAT_CURRENCY',
-          'Nota de credit în valută trebuie să indice TVA în lei (BT-6, BT-111).',
-        ),
+      return {
+        ...entry,
+        key,
+        attributes: {
+          ...entry.attributes,
+          ...mixedAttributes,
+          ...(exempt || outside ? { category: category.category } : {}),
+        },
+      };
+    };
+    const reduction = {
+      base: categoryBase[c]!,
+      tax: categoryTax[c]!,
+      deductible: deductedTax,
+      ledger,
+    };
+    const deferredCategory = deferring?.categories.find((item) => item.origin.code === code);
+    if (!deferredCategory) {
+      const entry = book(purchase ? '4426' : '4427', reduction);
+      // A category of a deferred invoice that was not deferred still belongs to the invoice:
+      // the credit note is a correction of it, not a settlement.
+      taxEntries.push(
+        deferring
+          ? {
+              ...entry,
+              attributes: {
+                ...entry.attributes,
+                cashVat: deferring.categories[0]!.origin.attributes.cashVat!,
+                invoice: original.record.id,
+              },
+            }
+          : entry,
       );
-    if (issues.some((issue) => issue.code === 'CURRENCY')) return { effect: null, issues };
+      continue;
+    }
+    // Under VAT on collection the credit note takes its VAT off the original's deferral
+    // first; what exceeds it adjusts the VAT already chargeable (art. 282 alin. (10)).
+    const split = creditSplit(deferredCategory, reduction, gross === deferring!.balance);
+    const attributes = {
+      cashVat: deferredCategory.origin.attributes.cashVat!,
+      invoice: original.record.id,
+    };
+    const deferredEntry = book('4428', split.deferred, { exigibility: null });
+    taxEntries.push({
+      ...deferredEntry,
+      attributes: { ...deferredEntry.attributes, ...attributes },
+    });
+    if (!isZeroAmounts(split.chargeable)) {
+      const chargeable = book(purchase ? '4426' : '4427', split.chargeable);
+      taxEntries.push({
+        ...chargeable,
+        key: `${key}:chargeable`,
+        attributes: { ...chargeable.attributes, ...attributes },
+      });
+    }
+    cashVat.push({
+      code,
+      deferred: formatMoney(split.deferred.tax, LEDGER_CURRENCY),
+      chargeable: formatMoney(split.chargeable.tax, LEDGER_CURRENCY),
+    });
+    if (split.chargeable.tax !== 0n)
+      issues.push(
+        split.chargeable.tax > 0n
+          ? warn(
+              'CASH_VAT_CREDIT',
+              `TVA a notei de credit pe cota ${code} depășește cu ${formatMoney(split.chargeable.tax, LEDGER_CURRENCY)} lei TVA neexigibilă rămasă a facturii ${original.body.number}: diferența reduce TVA ${purchase ? 'dedusă' : 'colectată'} la data notei (art. 282 alin. (10) lit. a) pct. 2 din Codul fiscal). Dacă ajustarea este pentru falimentul beneficiarului (art. 287 lit. d)), se anulează doar TVA neexigibilă: confirmați.`,
+            )
+          : warn(
+              'CASH_VAT_CREDIT',
+              `Nota de credit stinge factura ${original.body.number}, iar ${formatMoney(-split.chargeable.tax, LEDGER_CURRENCY)} lei din TVA neexigibilă pe cota ${code} nu sunt acoperiți de ea: devin ${purchase ? 'deductibili' : 'exigibili'} la data notei. Confirmați.`,
+            ),
+      );
+  }
+  if (purchase) lines.push(...partner.lines);
+  // The goods it moves in the stock register (G1): back to the supplier, or from the customer.
+  // In a currency they move in lei at cost, not at a rate: from the customer at what the sale
+  // took them out at, to the supplier at what its invoice's receipt brought them in at, which
+  // the stock parts' lines then hold (`shift`).
+  let stock: StockResult | null = null;
+  let shift = 0n;
+  if (input.stock) {
+    const invoiceLines: StockInvoiceLine[] = credit.body.lines.map((row) => ({
+      id: row.id,
+      key: categoryKey(row.vatCategory, row.vatRate),
+      net: parseMoney(row.net.replace(/^-/, ''), LEDGER_CURRENCY),
+    }));
+    const originEntry = loaded.entries.get(item!.originEntryId);
+    const creditDate = date(credit.body.issueDate);
     if (
-      credit.direction !== original.direction ||
-      credit.record.partyId !== original.record.partyId
+      (!purchase || foreign) &&
+      (!originEntry || (!purchase && returnFromPriorYear(loaded, originEntry, creditDate)))
     )
+      stock = {
+        issues: [
+          block(
+            originEntry ? 'STOCK_RETURN_PRIOR_YEAR' : 'STOCK_RETURN_ORIGINAL',
+            originEntry
+              ? 'Returul unei vânzări din exercițiul precedent se corectează la data bilanțului prin 418 și 408 (OMFP 1802/2014 pct. 330), ceea ce gestiunea nu acoperă.'
+              : `Înregistrarea ${purchase ? 'achiziției' : 'vânzării'} inițiale nu este disponibilă.`,
+            'stock',
+          ),
+        ],
+        openItems: [],
+        book: null,
+        details: null,
+      };
+    else if (purchase) {
+      const returned = returnInvoiceStock({
+        stock: input.stock,
+        loaded,
+        rules,
+        date: creditDate,
+        invoiceLines,
+        parts: parts.map((part, p) => ({
+          account: part.account,
+          vat: part.vat,
+          line: partLines[p],
+        })),
+        lines,
+        originEntryId: item!.originEntryId,
+        ...(fx ? { atCost: originEntry! } : {}),
+      });
+      stock = returned;
+      shift = returned.shift;
+    } else
+      stock = issueInvoiceStock({
+        stock: input.stock,
+        loaded,
+        rules,
+        date: creditDate,
+        invoiceLines,
+        lines,
+        original: originEntry!,
+      });
+    issues.push(...stock.issues);
+  }
+  // In a currency, the partner's item leaves at its carrying amount and the refund opens at
+  // the credit note's rate, while its other lines are at the books' and the VAT rate, and its
+  // goods at cost: what the partner's lines release beyond them is a realized exchange
+  // difference (OMFP 1802/2014 pct. 322), a loss when a sale gives up more than it reverses, a
+  // gain when a purchase is relieved of more.
+  const difference = partner.excess + shift;
+  if (difference !== 0n) {
+    const loss = purchase ? difference < 0n : difference > 0n;
+    lines.push({
+      account: loss ? '6651' : '7651',
+      side: loss ? 'D' : 'C',
+      bani: difference < 0n ? -difference : difference,
+      memo: 'Diferență de curs realizată',
+    });
+  }
+  const effect: Effect = {
+    schema: 'effect@1',
+    date: date(credit.body.issueDate),
+    journalClass: 'general',
+    journalCode: credit.direction === 'sale' ? 'VANZARI' : 'CUMPARARI',
+    description: `Notă de credit ${credit.body.number} pentru ${original.body.number}`,
+    lines,
+    openItems: partner.openItems,
+    taxEntries,
+    schedules: [],
+    ...(stock?.book ? stock.book.effectPart() : {}),
+    explanation: {
+      summary: fx
+        ? `${credit.body.number} reduce ${original.body.number} cu ${credit.body.totals.gross} ${currency}, la cota inițială: ${purchase ? 'cheltuiala' : 'venitul'} la cursul ${fx.books.rate} (${fx.books.date}), TVA ${formatMoney(
+            categoryTax.reduce((sum, value) => sum + value, 0n),
+            LEDGER_CURRENCY,
+          )} lei la cursul ${fx.vat.rate}${fx.vatReading === 'base_operation' ? ' al facturii inițiale (art. 282 alin. (9))' : ''}, ${purchase ? 'datoria' : 'creanța'} la valoarea ei contabilă.`
+        : `${credit.body.number} reduce ${original.body.number} cu ${credit.body.totals.gross} lei, la cota inițială.`,
+      details: {
+        originalDocumentId: original.record.id,
+        taxPoint,
+        ...(fx
+          ? {
+              fx: {
+                currency,
+                books: { rate: fx.books.rate, rateId: fx.books.id },
+                vat: { rate: fx.vat.rate, rateId: fx.vat.id },
+                accounting: { rate: fx.accounting.rate, rateId: fx.accounting.id },
+                difference: formatMoney(difference, LEDGER_CURRENCY),
+                clauses: [
+                  CREDIT_FX_CLAUSES.vat,
+                  CREDIT_FX_CLAUSES.books,
+                  CREDIT_FX_CLAUSES.difference,
+                ],
+              },
+            }
+          : {}),
+        ...(partner.refund
+          ? {
+              refund: {
+                account: partner.refund.account,
+                amount: formatMoney(partner.refund.bani, LEDGER_CURRENCY),
+                ...(foreign
+                  ? { currency, currencyAmount: formatMoney(partner.refund.minor, currency) }
+                  : {}),
+              },
+            }
+          : {}),
+        ...(stock ? { stock: stock.details } : {}),
+        ...(cashVat.length
+          ? { vatOnCollection: { categories: cashVat, clause: cashVatClauses.corrections } }
+          : {}),
+      },
+    },
+  };
+  return { effect, issues };
+}
+
+/**
+ * `invoices.credit` for a note that corrects several invoices: each line tied to the invoice it
+ * corrects (`tieCreditLines`), then each invoice's lines booked against it as a note of their own
+ * would be, and the results put together in one entry. Each part's base in a category is the sum
+ * of its lines; the category's VAT, checked against its base and rate, is split over the invoices
+ * in proportion to their bases, so the parts add up to the document exactly. In lei only, without
+ * goods and without allowances or charges on the note.
+ */
+function creditSeveral(input: CreditInput, loaded: Loaded, rules: RuleContext): Evaluation {
+  const ids = originalsOf(input);
+  const credit = invoiceOf(loaded, input.documentId, true);
+  const found = ids.map((id) => invoiceOf(loaded, id, false));
+  const missing = [credit, ...found].filter((item): item is Issue => 'code' in item);
+  if (missing.length) return { effect: null, issues: missing };
+  const note = credit as Invoice;
+  const originals = found as Invoice[];
+  const body = note.body;
+  const issues: Issue[] = [];
+  const numbers = originals.map((original) => original.body.number);
+  if (new Set(ids).size !== ids.length || new Set(numbers).size !== numbers.length)
+    issues.push(
+      block(
+        'ORIGINAL',
+        'Fiecare factură corectată se indică o singură dată, iar facturile indicate trebuie să aibă numere diferite.',
+        'otherOriginalDocumentIds',
+      ),
+    );
+  if (body.currency !== LEDGER_CURRENCY)
+    issues.push(
+      block(
+        'CREDIT_SEVERAL_CURRENCY',
+        'O notă de credit care corectează mai multe facturi se înregistrează deocamdată doar în lei.',
+      ),
+    );
+  if (input.stock)
+    issues.push(
+      block(
+        'CREDIT_SEVERAL_STOCK',
+        'Mărfurile returnate cu o notă de credit care corectează mai multe facturi nu sunt încă acoperite.',
+        'stock',
+      ),
+    );
+  if (body.documentAdjustments?.length)
+    issues.push(
+      block(
+        'CREDIT_SEVERAL_ADJUSTMENT',
+        'Nota de credit are reduceri sau majorări la nivelul documentului, care nu indică factura corectată: o asemenea notă nu este încă acoperită.',
+      ),
+    );
+  // A line that adds to the invoice it corrects (a negative line on a credit note, a positive one
+  // on a storno): its VAT cannot be shared out by the invoices' bases, and it is not yet covered.
+  const adding = body.lines.filter((line) => line.net.startsWith('-')).map((line) => line.id);
+  if (adding.length)
+    issues.push(
+      block(
+        'CREDIT_SEVERAL_SIGN',
+        adding.length > 1
+          ? `Liniile ${listed(adding)} ale notei de credit măresc suma facturilor corectate în loc să o reducă: o notă care corectează mai multe facturi și are asemenea linii nu este încă acoperită.`
+          : `Linia ${adding[0]} a notei de credit mărește suma facturii corectate în loc să o reducă: o notă care corectează mai multe facturi și are asemenea linii nu este încă acoperită.`,
+      ),
+    );
+  const named = referencedInvoices(body);
+  const unnamed = named.filter((number) => !numbers.includes(number));
+  const extra = numbers.filter((number) => !named.includes(number));
+  if (unnamed.length)
+    issues.push(
+      block(
+        'REFERENCE',
+        `Nota de credit corectează și ${unnamed.length > 1 ? 'facturile' : 'factura'} ${listed(unnamed)}, pe care nu ${unnamed.length > 1 ? 'le indicați' : 'o indicați'} (otherOriginalDocumentIds).`,
+        'otherOriginalDocumentIds',
+      ),
+    );
+  if (extra.length)
+    issues.push(
+      block(
+        'REFERENCE',
+        `Nota de credit nu face referire la ${extra.length > 1 ? 'facturile' : 'factura'} ${listed(extra)}.`,
+        'otherOriginalDocumentIds',
+      ),
+    );
+  if (issues.some((issue) => issue.severity === 'block')) return { effect: null, issues };
+  const tied = tieCreditLines(
+    { id: note.record.id, body },
+    originals.map((original) => ({ id: original.record.id, body: original.body })),
+    loaded,
+  );
+  issues.push(...tied.issues);
+  const checked = checkedCategories(body);
+  issues.push(...checked.issues);
+  if (issues.some((issue) => issue.severity === 'block')) return { effect: null, issues };
+
+  // Each invoice's base in each category, from its lines; the category's VAT shared by them.
+  const minor = (value: string) => parseMoney(value, body.currency);
+  const tieOf = new Map(tied.ties.map((tie) => [tie.line, tie]));
+  const bases = originals.map((_, o) =>
+    body.taxes.map((tax) =>
+      body.lines
+        .filter(
+          (line) =>
+            tieOf.get(line.id)!.original === o &&
+            categoryKey(line.vatCategory, line.vatRate) === categoryKey(tax.category, tax.rate),
+        )
+        .reduce((sum, line) => sum + minor(line.net), 0n),
+    ),
+  );
+  const taxes = body.taxes.map((tax, c) =>
+    share(
+      minor(tax.tax),
+      originals.map((_, o) => bases[o]![c]!),
+    ),
+  );
+  const results: { original: Invoice; lines: string[]; effect: Effect; only: string | null }[] = [];
+  for (const [o, original] of originals.entries()) {
+    const path = o === 0 ? 'originalDocumentId' : `otherOriginalDocumentIds.${o - 1}`;
+    const lines = body.lines.filter((line) => tieOf.get(line.id)!.original === o);
+    if (!lines.length) {
       issues.push(
         block(
           'ORIGINAL',
-          'Factura inițială are alt partener sau altă direcție.',
-          'originalDocumentId',
+          `Nicio linie a notei de credit nu corectează factura ${original.body.number}.`,
+          path,
         ),
       );
-    const referenced =
-      credit.body.originalInvoiceNumber ?? credit.body.invoiceReferences?.[0]?.number ?? null;
-    if (referenced !== original.body.number)
-      issues.push(
-        block(
-          'REFERENCE',
-          'Documentul nu face referire la factura inițială indicată.',
-          'originalDocumentId',
-        ),
-      );
-    // The credit note's VAT is chargeable on its own date, the event's (art. 282 alin. (9)), even
-    // if it repeats the original supply's date (BT-72); its rates are the original's, read on the
-    // original's tax point, and so is its exchange rate.
-    const taxPoint = creditTaxPoint(credit.body);
-    const taxPeriod = vatPeriodOf(loaded, taxPoint);
-    const originalTaxPoint = taxPointOf(original.body);
-    const originalVat = vatCategories(original, loaded, rules, originalTaxPoint);
-    issues.push(...originalVat.issues);
-    const originalKeys = originalVat.categories.map((item) => item.key);
-    // Amounts in the credit note's currency (lei for one in lei).
-    const minor = (value: string) => parseMoney(value, currency);
-    const categories = credit.body.taxes.map((tax) => ({
-      key: categoryKey(tax.category, tax.rate),
-      category: tax.category,
-      rate: tax.rate,
-      minorBase: minor(tax.base),
-      minorTax: minor(tax.tax),
-    }));
-    if (
-      categories.some((item) => !originalKeys.includes(item.key)) ||
-      new Set(categories.map((item) => item.key)).size !== categories.length
-    )
-      issues.push(
-        block(
-          'VAT_RATE',
-          'Nota de credit păstrează categoriile și cotele TVA ale facturii inițiale.',
-        ),
-      );
-    const parts = input.allocations ?? [
-      ...categories.map((item) => ({
-        account: input.account!,
-        vat: item.key,
-        amount: formatMoney(item.minorBase, currency),
-        deduction: input.deduction,
-      })),
-    ];
-    if (input.allocations)
-      for (const item of categories) {
-        const allocated = input.allocations
-          .filter((part) => part.vat === item.key)
-          .reduce((sum, part) => sum + minor(part.amount), 0n);
-        if (
-          allocated !== item.minorBase ||
-          input.allocations.some((part) => !categories.some((c) => c.key === part.vat))
-        )
-          issues.push(
-            block(
-              'ALLOCATION',
-              `Baza categoriei ${item.key} este ${formatMoney(item.minorBase, currency)} ${foreign ? currency : 'lei'}; repartizarea însumează ${formatMoney(allocated, currency)}.`,
-              'allocations',
-            ),
-          );
-      }
-    const item = [...loaded.openItems.values()].find(
-      (open) => open.documentId === original.record.id,
-    );
-    if (!item)
-      issues.push(
-        block(
-          'ORIGINAL_OPEN_ITEM',
-          'Factura inițială nu este contabilizată.',
-          'originalDocumentId',
-        ),
-      );
-    else if (item.currency !== currency)
-      issues.push(
-        block(
-          'ORIGINAL_OPEN_ITEM',
-          `Creanța sau datoria facturii inițiale este în ${item.currency}, nu în ${currency}.`,
-          'originalDocumentId',
-        ),
-      );
-    // An original under VAT on collection: what it still defers (art. 282 alin. (10)).
-    const deferral = item ? deferredInvoice(item, loaded) : null;
-    if (deferral && 'code' in deferral) issues.push(deferral);
-    // The system takes no invoice in a currency (`CASH_VAT_CURRENCY` at recognition), so none of
-    // their credit notes either.
-    if (deferral && !('code' in deferral) && foreign)
-      issues.push(
-        block(
-          'CASH_VAT_CURRENCY',
-          'Facturile în valută în sistemul TVA la încasare nu sunt încă tratate, nici notele lor de credit.',
-        ),
-      );
-    // The original's own tax entries, by key: an exempt category's code (its basis) is the
-    // original's, and so is the rate its base was converted at.
-    const originalEntries = new Map(
-      [...loaded.entries.values()]
-        .flatMap((entry) => entry.taxEntries)
-        .filter((entry) => entry.documentId === original.record.id)
-        .map((entry) => [entry.key, entry]),
-    );
-    const rates =
-      foreign && item && !issues.some((issue) => issue.severity === 'block')
-        ? creditRates(
-            credit,
-            original,
-            loaded.entries.get(item.originEntryId),
-            item.id,
-            [...originalEntries.values()],
-            loaded,
-            rules,
-          )
-        : null;
-    if (rates && 'code' in rates) issues.push(rates);
-    if (issues.some((issue) => issue.severity === 'block')) return { effect: null, issues };
-    const fx = rates && !('code' in rates) ? rates : null;
-    const deferring = deferral && !('code' in deferral) ? deferral : null;
-
-    const purchase = credit.direction === 'purchase';
-    const partyId = credit.record.partyId!;
-    const quote = (rate: FxRate) => ({ rate: rate.rate, multiplier: rate.multiplier });
-    const grossMinor = minor(credit.body.totals.gross);
-    // In lei: each part's net at the books' rate; each category's base at the VAT rate and its
-    // VAT as the credit note states it in lei (BT-111), split in proportion to its own amounts.
-    const partMinor = parts.map((part) => minor(part.amount));
-    let netBani: bigint;
-    let categoryBase: bigint[];
-    let categoryTax: bigint[];
-    if (fx) {
-      netBani = convertMinor(minor(credit.body.totals.net), currency, quote(fx.books));
-      const tax = ron(credit.body.vatAccountingTotal!);
-      const expected = convertMinor(minor(credit.body.totals.tax), currency, quote(fx.vat));
-      if (tax !== expected)
-        issues.push({
-          ...warn(
-            'VAT_FX',
-            fx.vatReading === 'base_operation'
-              ? `TVA în lei din nota de credit (${formatMoney(tax, LEDGER_CURRENCY)}) diferă de TVA la cursul ${fx.vat.rate} din ${fx.vat.date} cu care s-a determinat baza facturii ${original.body.number} (${formatMoney(expected, LEDGER_CURRENCY)}): ajustarea bazei de impozitare se face la cursul operațiunii de bază (art. 282 alin. (9) din Codul fiscal, norme pct. 25 alin. (2)). Confirmați suma.`
-              : `TVA în lei din nota de credit (${formatMoney(tax, LEDGER_CURRENCY)}) diferă de TVA la cursul BNR ${fx.vat.rate} din ${fx.vat.date}, al datei notei (${formatMoney(expected, LEDGER_CURRENCY)}). Confirmați suma.`,
-          ),
-          details: { rate: fx.vat.rate, rateId: fx.vat.id, clause: CREDIT_FX_CLAUSES.vat },
-        });
-      categoryBase = share(
-        convertMinor(minor(credit.body.totals.net), currency, quote(fx.vat)),
-        categories.map((category) => category.minorBase),
-      );
-      categoryTax = share(
-        tax,
-        categories.map((category) => category.minorTax),
-      );
-    } else {
-      netBani = partMinor.reduce((sum, value) => sum + value, 0n);
-      categoryBase = categories.map((category) => category.minorBase);
-      categoryTax = categories.map((category) => category.minorTax);
+      continue;
     }
-    const partNet = fx ? share(netBani, partMinor) : partMinor;
-    const gross = fx
-      ? netBani + categoryTax.reduce((sum, value) => sum + value, 0n)
-      : ron(credit.body.totals.gross);
-    // Each category's VAT split over its parts; a part reverses the deduction it had.
-    const partTax = parts.map(() => 0n);
-    const partTaxMinor = parts.map(() => 0n);
-    categories.forEach((category, c) => {
-      const members = parts.flatMap((part, p) => (part.vat === category.key ? [p] : []));
-      const weights = members.map((p) => partMinor[p]!);
-      share(categoryTax[c]!, weights).forEach((value, i) => (partTax[members[i]!] = value));
-      share(category.minorTax, weights).forEach((value, i) => (partTaxMinor[members[i]!] = value));
-    });
-    const limited =
-      purchase && parts.some((part) => part.deduction === 'limited')
-        ? limitedVatShare(rules, originalTaxPoint)
-        : 0n;
-    // A credit note on a purchase for both kinds of operations reverses its deduction at the
-    // provisional pro-rata of its own tax point, in the original's year; across years the
-    // definitive pro-rata of the original's year would apply, which is not covered.
-    let percent = 0;
-    if (purchase && parts.some((part) => part.deduction === 'prorata')) {
-      const provisional = provisionalProrata(loaded.profile, taxPoint);
-      if (taxPoint.slice(0, 4) !== originalTaxPoint.slice(0, 4))
-        return {
-          effect: null,
-          issues: [
-            block(
-              'PRORATA_CREDIT_YEAR',
-              `Nota de credit (${taxPoint}) ajustează o achiziție din ${originalTaxPoint.slice(0, 4)} dedusă pe bază de pro rata: regularizarea cu pro rata definitivă a acelui an nu este încă acoperită.`,
-            ),
-          ],
-        };
-      if (!provisional.found || provisional.fact.kind !== 'percent')
-        return {
-          effect: null,
-          issues: [
-            block(
-              'PRORATA_MISSING',
-              'Pro rata provizorie a anului nu este înregistrată (vat.prorata) sau nu este un procent.',
-            ),
-          ],
-        };
-      percent = provisional.fact.percent;
-    }
-    const portion = (amount: bigint, part: (typeof parts)[number]) =>
-      purchase ? deductInvoiceVat(amount, part.deduction, limited, percent) : 0n;
-    const deducted = parts.map((part, p) => portion(partTax[p]!, part));
-    const deductedMinor = parts.map((part, p) => portion(partTaxMinor[p]!, part));
-    // A line of a credit note in a currency records its currency amount (negative, as its lei)
-    // and the rate it was converted at.
-    const line = (spec: LineSpec, amount: bigint, rate: FxRate | undefined): LineSpec =>
-      fx && rate && amount !== 0n
+    const own = body.taxes.flatMap((tax, c) =>
+      lines.some(
+        (line) =>
+          categoryKey(line.vatCategory, line.vatRate) === categoryKey(tax.category, tax.rate),
+      )
+        ? [
+            {
+              ...tax,
+              base: formatMoney(bases[o]![c]!, body.currency),
+              tax: formatMoney(taxes[c]![o]!, body.currency),
+            },
+          ]
+        : [],
+    );
+    const net = own.reduce((sum, tax) => sum + minor(tax.base), 0n);
+    const vat = own.reduce((sum, tax) => sum + minor(tax.tax), 0n);
+    const amount = (value: bigint) => formatMoney(value, body.currency);
+    const reference = body.invoiceReferences?.find(
+      (item) => item.number === original.body.number,
+    ) ?? { number: original.body.number, issueDate: null };
+    // The note as it would read had it corrected this invoice alone.
+    const part: InvoiceDocument = {
+      ...body,
+      ...(body.sourceInvoice
         ? {
-            ...spec,
-            currency: {
-              code: currency,
-              minor: spec.bani < 0n ? -amount : amount,
-              rateId: rate.id,
-              rate: rate.rate,
+            sourceInvoice: {
+              ...body.sourceInvoice,
+              lines: body.sourceInvoice.lines.filter((row) =>
+                lines.some((line) => line.id === row.lineId),
+              ),
             },
           }
-        : spec;
-    // Red storno: the original sides with negative amounts, so turnover stays correct. The
-    // original's receivable or payable is reduced by what it still holds; beyond it (the invoice
-    // collected or paid already), the customer is owed a refund (462) or the supplier owes one
-    // (461), to pay back, collect or offset.
-    const lines: LineSpec[] = [];
-    const taxEntries: TaxEntrySpec[] = [];
-    const partner = creditPartner({
-      item: item!,
-      loaded,
-      purchase,
-      bani: gross,
-      minor: grossMinor,
-      ...(fx ? { rate: fx.accounting } : {}),
-      partyId,
-    });
-    const amountOf = (lei: bigint, inCurrency: bigint) =>
-      foreign
-        ? `${formatMoney(inCurrency, currency)} ${currency}`
-        : `${formatMoney(lei, LEDGER_CURRENCY)} lei`;
-    if (partner.refund)
-      issues.push(
-        warn(
-          'CREDIT_REFUND',
-          `Factura ${original.body.number} mai are deschiși ${amountOf(gross - partner.refund.bani, grossMinor - partner.refund.minor)}: restul notei de credit, ${amountOf(partner.refund.bani, partner.refund.minor)}, ${purchase ? 'îl datorează furnizorul (461 „Debitori diverși”)' : 'se datorează clientului (462 „Creditori diverși”)'}, de restituit sau de compensat (OMFP nr. 1.802/2014, funcțiunile conturilor ${purchase ? '461' : '462'}). Confirmați.`,
-        ),
-      );
-    if (!purchase) lines.push(...partner.lines);
-    const partLines: number[] = [];
-    parts.forEach((part, p) => {
-      partLines[p] = lines.length;
-      const kept = purchase ? partTax[p]! - deducted[p]! : 0n;
-      const keptMinor = purchase ? partTaxMinor[p]! - deductedMinor[p]! : 0n;
-      lines.push(
-        line(
-          { account: part.account, side: purchase ? 'D' : 'C', bani: -(partNet[p]! + kept) },
-          partMinor[p]! + keptMinor,
-          fx?.books,
-        ),
-      );
-    });
-    const cashVat: { code: string; deferred: string; chargeable: string }[] = [];
-    for (const [c, category] of categories.entries()) {
-      const exempt = isExemptCategory(category.category);
-      const outside = purchase && category.category === 'O';
-      if (categoryTax[c] === 0n && !exempt && !outside) continue;
-      const members = parts.flatMap((part, p) => (part.vat === category.key ? [p] : []));
-      const deductedTax = members.reduce((sum, p) => sum + deducted[p]!, 0n);
-      const deductedTaxMinor = members.reduce((sum, p) => sum + deductedMinor[p]!, 0n);
-      const ledger = purchase ? deductedTax : categoryTax[c]!;
-      const ledgerMinor = purchase ? deductedTaxMinor : category.minorTax;
-      const originKey = originalKeys.length === 1 ? 'vat' : `vat:${category.key}`;
-      const originCode = originalEntries.get(originKey)?.code;
-      // A purchase outside the scope of VAT reduces its base where the original recorded one.
-      if (outside && originCode !== 'O') continue;
-      if (exempt && !originCode)
-        return {
-          effect: null,
-          issues: [
-            ...issues,
-            block(
-              'ORIGINAL_TAX_ENTRY',
-              `Factura inițială nu are înregistrarea categoriei scutite ${category.key}.`,
-              'originalDocumentId',
-            ),
-          ],
-        };
-      const code = exempt ? originCode! : category.category === 'S' ? `S-${category.rate}` : 'O';
-      const mixed = members.filter((p) => parts[p]!.deduction === 'prorata');
-      const mixedAttributes: Record<string, string> =
-        purchase && mixed.length
-          ? {
-              prorata: String(percent),
-              prorataTax: String(-mixed.reduce((sum, p) => sum + partTax[p]!, 0n)),
-              prorataDeducted: String(-mixed.reduce((sum, p) => sum + deducted[p]!, 0n)),
-            }
-          : {};
-      const key = categories.length === 1 ? 'vat' : `vat:${category.key}`;
-      // Booked on `account` with the reduction `amounts` (positive), as a red storno; in a
-      // currency, with its amounts in the currency at the VAT rate.
-      const book = (
-        account: string,
-        amounts: CashVatAmounts,
-        extra: Partial<TaxEntrySpec> = {},
-      ): TaxEntrySpec => {
-        if (amounts.ledger !== 0n)
-          lines.push(
-            line(
-              { account, side: purchase ? 'D' : 'C', bani: -amounts.ledger },
-              ledgerMinor,
-              fx?.vat,
-            ),
-          );
-        const entry = vatEntry(
-          credit,
-          {
-            baseBani: -amounts.base,
-            taxBani: -amounts.tax,
-            deductibleBani: -amounts.deductible,
-            ledgerBani: -amounts.ledger,
-            taxPoint,
-            taxPeriod,
-            ...(amounts.ledger !== 0n ? { line: lines.length - 1 } : {}),
-            originTaxEntry: `${original.record.id}:${originKey}`,
-            ...(fx
-              ? {
-                  currency: {
-                    code: currency,
-                    baseMinor: -category.minorBase,
-                    taxMinor: -category.minorTax,
-                    rateId: fx.vat.id,
-                    rate: fx.vat.rate,
-                  },
-                }
-              : {}),
-            ...extra,
-          },
-          code,
-        );
-        return {
-          ...entry,
-          key,
-          attributes: {
-            ...entry.attributes,
-            ...mixedAttributes,
-            ...(exempt || outside ? { category: category.category } : {}),
-          },
-        };
-      };
-      const reduction = {
-        base: categoryBase[c]!,
-        tax: categoryTax[c]!,
-        deductible: deductedTax,
-        ledger,
-      };
-      const deferredCategory = deferring?.categories.find((item) => item.origin.code === code);
-      if (!deferredCategory) {
-        const entry = book(purchase ? '4426' : '4427', reduction);
-        // A category of a deferred invoice that was not deferred still belongs to the invoice:
-        // the credit note is a correction of it, not a settlement.
-        taxEntries.push(
-          deferring
-            ? {
-                ...entry,
-                attributes: {
-                  ...entry.attributes,
-                  cashVat: deferring.categories[0]!.origin.attributes.cashVat!,
-                  invoice: original.record.id,
-                },
-              }
-            : entry,
-        );
-        continue;
-      }
-      // Under VAT on collection the credit note takes its VAT off the original's deferral
-      // first; what exceeds it adjusts the VAT already chargeable (art. 282 alin. (10)).
-      const split = creditSplit(deferredCategory, reduction, gross === deferring!.balance);
-      const attributes = {
-        cashVat: deferredCategory.origin.attributes.cashVat!,
-        invoice: original.record.id,
-      };
-      const deferredEntry = book('4428', split.deferred, { exigibility: null });
-      taxEntries.push({
-        ...deferredEntry,
-        attributes: { ...deferredEntry.attributes, ...attributes },
-      });
-      if (!isZeroAmounts(split.chargeable)) {
-        const chargeable = book(purchase ? '4426' : '4427', split.chargeable);
-        taxEntries.push({
-          ...chargeable,
-          key: `${key}:chargeable`,
-          attributes: { ...chargeable.attributes, ...attributes },
-        });
-      }
-      cashVat.push({
-        code,
-        deferred: formatMoney(split.deferred.tax, LEDGER_CURRENCY),
-        chargeable: formatMoney(split.chargeable.tax, LEDGER_CURRENCY),
-      });
-      if (split.chargeable.tax !== 0n)
-        issues.push(
-          split.chargeable.tax > 0n
-            ? warn(
-                'CASH_VAT_CREDIT',
-                `TVA a notei de credit pe cota ${code} depășește cu ${formatMoney(split.chargeable.tax, LEDGER_CURRENCY)} lei TVA neexigibilă rămasă a facturii ${original.body.number}: diferența reduce TVA ${purchase ? 'dedusă' : 'colectată'} la data notei (art. 282 alin. (10) lit. a) pct. 2 din Codul fiscal). Dacă ajustarea este pentru falimentul beneficiarului (art. 287 lit. d)), se anulează doar TVA neexigibilă: confirmați.`,
-              )
-            : warn(
-                'CASH_VAT_CREDIT',
-                `Nota de credit stinge factura ${original.body.number}, iar ${formatMoney(-split.chargeable.tax, LEDGER_CURRENCY)} lei din TVA neexigibilă pe cota ${code} nu sunt acoperiți de ea: devin ${purchase ? 'deductibili' : 'exigibili'} la data notei. Confirmați.`,
-              ),
-        );
-    }
-    if (purchase) lines.push(...partner.lines);
-    // The goods it moves in the stock register (G1): back to the supplier, or from the customer.
-    // In a currency they move in lei at cost, not at a rate: from the customer at what the sale
-    // took them out at, to the supplier at what its invoice's receipt brought them in at, which
-    // the stock parts' lines then hold (`shift`).
-    let stock: StockResult | null = null;
-    let shift = 0n;
-    if (input.stock) {
-      const invoiceLines: StockInvoiceLine[] = credit.body.lines.map((row) => ({
-        id: row.id,
-        key: categoryKey(row.vatCategory, row.vatRate),
-        net: parseMoney(row.net.replace(/^-/, ''), LEDGER_CURRENCY),
-      }));
-      const originEntry = loaded.entries.get(item!.originEntryId);
-      const creditDate = date(credit.body.issueDate);
-      if (
-        (!purchase || foreign) &&
-        (!originEntry || (!purchase && returnFromPriorYear(loaded, originEntry, creditDate)))
-      )
-        stock = {
-          issues: [
-            block(
-              originEntry ? 'STOCK_RETURN_PRIOR_YEAR' : 'STOCK_RETURN_ORIGINAL',
-              originEntry
-                ? 'Returul unei vânzări din exercițiul precedent se corectează la data bilanțului prin 418 și 408 (OMFP 1802/2014 pct. 330), ceea ce gestiunea nu acoperă.'
-                : `Înregistrarea ${purchase ? 'achiziției' : 'vânzării'} inițiale nu este disponibilă.`,
-              'stock',
-            ),
-          ],
-          openItems: [],
-          book: null,
-          details: null,
-        };
-      else if (purchase) {
-        const returned = returnInvoiceStock({
-          stock: input.stock,
-          loaded,
-          rules,
-          date: creditDate,
-          invoiceLines,
-          parts: parts.map((part, p) => ({
-            account: part.account,
-            vat: part.vat,
-            line: partLines[p],
-          })),
-          lines,
-          originEntryId: item!.originEntryId,
-          ...(fx ? { atCost: originEntry! } : {}),
-        });
-        stock = returned;
-        shift = returned.shift;
-      } else
-        stock = issueInvoiceStock({
-          stock: input.stock,
-          loaded,
-          rules,
-          date: creditDate,
-          invoiceLines,
-          lines,
-          original: originEntry!,
-        });
-      issues.push(...stock.issues);
-    }
-    // In a currency, the partner's item leaves at its carrying amount and the refund opens at
-    // the credit note's rate, while its other lines are at the books' and the VAT rate, and its
-    // goods at cost: what the partner's lines release beyond them is a realized exchange
-    // difference (OMFP 1802/2014 pct. 322), a loss when a sale gives up more than it reverses, a
-    // gain when a purchase is relieved of more.
-    const difference = partner.excess + shift;
-    if (difference !== 0n) {
-      const loss = purchase ? difference < 0n : difference > 0n;
-      lines.push({
-        account: loss ? '6651' : '7651',
-        side: loss ? 'D' : 'C',
-        bani: difference < 0n ? -difference : difference,
-        memo: 'Diferență de curs realizată',
-      });
-    }
-    const effect: Effect = {
-      schema: 'effect@1',
-      date: date(credit.body.issueDate),
-      journalClass: 'general',
-      journalCode: credit.direction === 'sale' ? 'VANZARI' : 'CUMPARARI',
-      description: `Notă de credit ${credit.body.number} pentru ${original.body.number}`,
-      lines,
-      openItems: partner.openItems,
-      taxEntries,
-      schedules: [],
-      ...(stock?.book ? stock.book.effectPart() : {}),
-      explanation: {
-        summary: fx
-          ? `${credit.body.number} reduce ${original.body.number} cu ${credit.body.totals.gross} ${currency}, la cota inițială: ${purchase ? 'cheltuiala' : 'venitul'} la cursul ${fx.books.rate} (${fx.books.date}), TVA ${formatMoney(
-              categoryTax.reduce((sum, value) => sum + value, 0n),
-              LEDGER_CURRENCY,
-            )} lei la cursul ${fx.vat.rate}${fx.vatReading === 'base_operation' ? ' al facturii inițiale (art. 282 alin. (9))' : ''}, ${purchase ? 'datoria' : 'creanța'} la valoarea ei contabilă.`
-          : `${credit.body.number} reduce ${original.body.number} cu ${credit.body.totals.gross} lei, la cota inițială.`,
-        details: {
-          originalDocumentId: original.record.id,
-          taxPoint,
-          ...(fx
-            ? {
-                fx: {
-                  currency,
-                  books: { rate: fx.books.rate, rateId: fx.books.id },
-                  vat: { rate: fx.vat.rate, rateId: fx.vat.id },
-                  accounting: { rate: fx.accounting.rate, rateId: fx.accounting.id },
-                  difference: formatMoney(difference, LEDGER_CURRENCY),
-                  clauses: [
-                    CREDIT_FX_CLAUSES.vat,
-                    CREDIT_FX_CLAUSES.books,
-                    CREDIT_FX_CLAUSES.difference,
-                  ],
-                },
-              }
-            : {}),
-          ...(partner.refund
-            ? {
-                refund: {
-                  account: partner.refund.account,
-                  amount: formatMoney(partner.refund.bani, LEDGER_CURRENCY),
-                  ...(foreign
-                    ? { currency, currencyAmount: formatMoney(partner.refund.minor, currency) }
-                    : {}),
-                },
-              }
-            : {}),
-          ...(stock ? { stock: stock.details } : {}),
-          ...(cashVat.length
-            ? { vatOnCollection: { categories: cashVat, clause: cashVatClauses.corrections } }
-            : {}),
-        },
+        : {}),
+      invoiceReferences: [reference],
+      originalInvoiceNumber: original.body.number,
+      lines: lines.map(({ invoiceReferences: _references, note: _note, ...line }) => line),
+      taxes: own,
+      totals: {
+        lineNet: amount(net),
+        net: amount(net),
+        tax: amount(vat),
+        gross: amount(net + vat),
+        allowances: '0.00',
+        charges: '0.00',
+        prepaid: '0.00',
+        rounding: '0.00',
+        payable: amount(net + vat),
       },
     };
-    return { effect, issues };
-  },
-};
+    const parts = input.allocations?.filter((item) => item.original === original.record.id);
+    if (input.allocations && !parts!.length) {
+      issues.push(
+        block(
+          'ALLOCATION',
+          `Repartizarea nu are nicio parte pentru factura ${original.body.number} (original).`,
+          'allocations',
+        ),
+      );
+      continue;
+    }
+    const documents = new Map(loaded.documents);
+    documents.set(note.record.id, { ...note.record, body: part as unknown as JsonValue });
+    const evaluation = creditOne(
+      {
+        documentId: input.documentId,
+        originalDocumentId: original.record.id,
+        deduction: input.deduction,
+        ...(parts
+          ? { allocations: parts.map(({ original: _original, ...item }) => item) }
+          : { account: input.account! }),
+      },
+      { ...loaded, documents },
+      rules,
+    );
+    issues.push(
+      ...evaluation.issues.map((issue) => ({
+        ...issue,
+        message: `Factura ${original.body.number}: ${issue.message}`,
+      })),
+    );
+    if (evaluation.effect)
+      results.push({
+        original,
+        lines: lines.map((line) => line.id),
+        effect: evaluation.effect,
+        only: own.length === 1 ? categoryKey(own[0]!.category, own[0]!.rate) : null,
+      });
+  }
+  if (input.allocations)
+    input.allocations.forEach((item, index) => {
+      if (!item.original || !ids.includes(item.original))
+        issues.push(
+          block(
+            'ALLOCATION',
+            'Pentru o notă de credit care corectează mai multe facturi, fiecare parte a repartizării trebuie să indice factura pe care o corectează (original).',
+            `allocations.${index}.original`,
+          ),
+        );
+    });
+  if (issues.some((issue) => issue.severity === 'block') || results.length !== originals.length)
+    return { effect: null, issues };
+
+  // One entry: each invoice's lines, its open items' refs and its tax entries' keys made its own.
+  const lines: LineSpec[] = [];
+  const openItems: OpenItemSpec[] = [];
+  const taxEntries: TaxEntrySpec[] = [];
+  results.forEach(({ effect, only, lines: own }, o) => {
+    const offset = lines.length;
+    const refs = new Map(effect.openItems.map((item) => [item.ref, `${item.ref}-${o + 1}`]));
+    lines.push(
+      ...effect.lines.map((line) =>
+        line.openItem && refs.has(line.openItem)
+          ? { ...line, openItem: refs.get(line.openItem)! }
+          : line,
+      ),
+    );
+    openItems.push(...effect.openItems.map((item) => ({ ...item, ref: refs.get(item.ref)! })));
+    // `vat` and `vat:chargeable` name the one category of a note on one; with several, the key
+    // names its category already (`vat:S-21`).
+    const rest = (key: string) =>
+      key === 'vat' ? only! : key === 'vat:chargeable' ? `${only!}:chargeable` : key.slice(4);
+    // Each entry names the note's lines booked against its invoice (`lines`, their ids as JSON),
+    // so a report puts each line under its own invoice's entry and none by guess.
+    taxEntries.push(
+      ...effect.taxEntries.map((entry) => ({
+        ...entry,
+        key: `vat:${o + 1}:${rest(entry.key)}`,
+        ...(entry.line !== undefined ? { line: entry.line + offset } : {}),
+        attributes: { ...entry.attributes, lines: JSON.stringify(own) },
+      })),
+    );
+  });
+  const gross = (o: number) =>
+    formatMoney(
+      bases[o]!.reduce((sum, value) => sum + value, 0n) +
+        taxes.reduce((sum, row) => sum + row[o]!, 0n),
+      body.currency,
+    );
+  const effect: Effect = {
+    schema: 'effect@1',
+    date: date(body.issueDate),
+    journalClass: 'general',
+    journalCode: note.direction === 'sale' ? 'VANZARI' : 'CUMPARARI',
+    description: `Notă de credit ${body.number} pentru ${listed(numbers)}`,
+    lines,
+    openItems,
+    taxEntries,
+    schedules: [],
+    explanation: {
+      summary: `${body.number} reduce ${listed(results.map(({ original }, o) => `${original.body.number} cu ${gross(o)} lei`))}, fiecare la cotele ei inițiale.`,
+      details: {
+        taxPoint: creditTaxPoint(body),
+        originals: results.map(({ original, lines: own, effect: part }) => ({
+          originalDocumentId: original.record.id,
+          number: original.body.number,
+          lines: own,
+          details: part.explanation.details ?? null,
+        })),
+        lines: tied.ties.map((tie: LineTie) => ({
+          line: tie.line,
+          original: numbers[tie.original]!,
+          by: tie.by,
+          ...(tie.answer ? { answer: tie.answer } : {}),
+        })),
+      },
+    },
+  };
+  return { effect, issues };
+}

@@ -23,7 +23,11 @@ import {
 import { questionIssue } from '../../questions/kinds';
 import { RuleGapError } from '../../rules';
 import { monthEnd, parseLocalDate as date, type LocalDate, type Month } from '../../time';
-import { invoiceDocumentSchema, type InvoiceDocument } from '../../ubl/invoice-document';
+import {
+  invoiceDocumentSchema,
+  referencedInvoices,
+  type InvoiceDocument,
+} from '../../ubl/invoice-document';
 import { selectRate } from '../fx';
 import { obligationDue } from '../obligations';
 import { adjustmentVatRate, invoiceKinds, taxPointOf } from '../treatments/invoices';
@@ -334,8 +338,14 @@ export const euConsumerRecognition: Treatment<EuConsumerInput> = {
           ],
         };
       original = invoiceDocumentSchema.parse(found.body);
-      const referenced = body.originalInvoiceNumber ?? body.invoiceReferences?.[0]?.number ?? null;
-      if (referenced !== original.number || found.partyId !== record.partyId)
+      // A note correcting several invoices names none of them alone: no line is booked against
+      // an invoice it does not correct.
+      const referenced = referencedInvoices(body);
+      if (
+        referenced.length !== 1 ||
+        referenced[0] !== original.number ||
+        found.partyId !== record.partyId
+      )
         issues.push(
           block(
             'REFERENCE',

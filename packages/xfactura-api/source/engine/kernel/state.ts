@@ -914,6 +914,7 @@ export async function loadState(tx: Transaction, companyId: string, plan: ReadPl
           tag: sql<string | null>`(select l.item from ${lines} l
             where l.company_id = ${openItems.companyId} and l.entry_id = ${openItems.originEntryId}
               and l.open_item_id = ${openItems.id} order by l.line_no limit 1)`,
+          documentNumber: documents.number,
         })
         .from(openItems)
         .innerJoin(
@@ -923,6 +924,10 @@ export async function loadState(tx: Transaction, companyId: string, plan: ReadPl
         .innerJoin(
           proposals,
           and(eq(proposals.companyId, entries.companyId), eq(proposals.id, entries.proposalId)),
+        )
+        .leftJoin(
+          documents,
+          and(eq(documents.companyId, openItems.companyId), eq(documents.id, openItems.documentId)),
         )
         .where(
           and(
@@ -941,6 +946,7 @@ export async function loadState(tx: Transaction, companyId: string, plan: ReadPl
             subject: row.subject,
             date: date(row.date),
             tag: row.tag,
+            ...(row.documentNumber ? { documentNumber: row.documentNumber } : {}),
           };
       }
     }

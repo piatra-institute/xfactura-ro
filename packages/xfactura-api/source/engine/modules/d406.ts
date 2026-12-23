@@ -149,9 +149,25 @@ const partnerAccounts: Readonly<Record<string, 'customer' | 'supplier'>> = {
   '4092': 'supplier',
 };
 const partnerOf = (account: string) => partnerAccounts[syntheticOf(account)];
-/** The VAT category of a tax entry as invoice allocations name it: S-21, S-11, O. */
-const categoryOf = (tax: { key: string; code: string }) =>
-  tax.key.startsWith('vat:') ? tax.key.slice(4) : tax.code;
+/** The VAT category of a tax entry as invoice allocations name it: S-21, S-11, O. A credit note
+ * correcting several invoices keys each invoice's entries `vat:<n>:<category>`, n its place in the
+ * input (`invoices.credit`), and so does its reversal: the category keeps that place, `1:S-21`,
+ * as the note's parts and lines are read (`creditParts`, `lineKey`). */
+const categoryOf = (tax: { key: string; code: string }) => {
+  const key = /^reversal:vat:\d+:/.test(tax.key) ? tax.key.slice('reversal:'.length) : tax.key;
+  return key.startsWith('vat:') ? key.slice(4) : tax.code;
+};
+/** The invoice a credit note's line was booked against, by its place in the note's input: the
+ * tax entries of a note correcting several invoices (`vat:<n>:…`) name their lines (`lines`). */
+function creditLineParts(vat: readonly { tax: { key: string; attributes: string } }[]) {
+  const parts = new Map<string, string>();
+  for (const { tax } of vat) {
+    const place = /^vat:(\d+):/.exec(tax.key)?.[1];
+    const named = place ? (JSON.parse(tax.attributes) as { lines?: string }).lines : undefined;
+    if (place && named) for (const id of JSON.parse(named) as string[]) parts.set(id, place);
+  }
+  return parts;
+}
 /** `total` in proportion to signed weights, half away from zero, the residue on the largest: a
  * deducted advance (a negative line) takes its negative share of the VAT. */
 function prorate(total: bigint, weights: readonly bigint[]): bigint[] {
@@ -179,7 +195,24 @@ type Part = {
   amount: string;
   lease?: string;
   vatExpense?: string;
+  /** The invoice a part of a credit note correcting several invoices corrects. */
+  original?: string;
 };
+/**
+ * A credit note's parts as its entry books them. One correcting several invoices
+ * (`otherOriginalDocumentIds`) books each invoice's parts after the previous invoice's, in the
+ * input's order of invoices; each part's category takes its invoice's place, `1:S-21`, as the
+ * entry's tax keys do (`categoryOf`).
+ */
+function creditParts(input: Record<string, unknown>, parts: Part[]): Part[] {
+  const others = input.otherOriginalDocumentIds;
+  if (!Array.isArray(others)) return parts;
+  return [input.originalDocumentId, ...others].flatMap((id, place) =>
+    parts
+      .filter((part) => part.original === id)
+      .map(({ original: _original, ...part }) => ({ ...part, vat: `${place + 1}:${part.vat}` })),
+  );
+}
 /** A finance lease's instalment part: its principal on 167, repaying the lease named. */
 const isLeasePart = (part: Part) => syntheticOf(part.account) === '167' && part.lease !== undefined;
 /** The exchange difference a lease's principal books with it (the functions of accounts 167,
@@ -593,10 +626,16 @@ async function booksOf(tx: Transaction, companyId: string, period: string) {
   // order, and for a finance lease's part its lease and the account of the VAT it does not deduct.
   const allocations = new Map(
     treatments.flatMap((row) => {
-      const parts = input.get(row.entryId)!.allocations as Part[] | undefined;
+      const given = input.get(row.entryId)!;
+      const parts = given.allocations as Part[] | undefined;
       return (row.treatmentId === 'invoices.recognize' || row.treatmentId === 'invoices.credit') &&
         parts
-        ? [[row.entryId, parts] as const]
+        ? [
+            [
+              row.entryId,
+              row.treatmentId === 'invoices.credit' ? creditParts(given, parts) : parts,
+            ] as const,
+          ]
         : [];
     }),
   );
@@ -1769,14 +1808,24 @@ export function d406Declaration(
         // advance deducted) when they all share one account. A lease's instalment books one rate
         // on 167 and 666: each line goes to the part its amount makes up.
         const norm = (key: string) =>
-          key.replace(/^S-(.+)$/, (_, rate: string) => `S-${Number(rate)}`);
+          key.replace(
+            /^(\d+:)?S-(.+)$/,
+            (_, place: string | undefined, rate: string) => `${place ?? ''}S-${Number(rate)}`,
+          );
         const parts = books.allocations.get(header.id);
         const lease = parts?.some(isLeasePart) ?? false;
         const keys = (parts?.map((part) => part.vat) ?? vat.map(({ tax }) => categoryOf(tax))).map(
           norm,
         );
-        const lineKey = (line: (typeof invoice.lines)[number]) =>
-          norm(line.vat.category === 'S' ? `S-${line.vat.rate}` : line.vat.category);
+        // On a credit note correcting several invoices, a line's category takes the place of the
+        // invoice it was booked against; a line no entry names matches no part and is refused.
+        const placeOf = creditLineParts(vat);
+        const lineKey = (line: (typeof invoice.lines)[number]) => {
+          const place = placeOf.get(line.id);
+          return norm(
+            `${place ? `${place}:` : ''}${line.vat.category === 'S' ? `S-${line.vat.rate}` : line.vat.category}`,
+          );
+        };
         // The one way to group a rate's lines so that each part's lines add up to its amount: a
         // lease's instalment (167 and 666 at one rate), or several accounts at one rate whose
         // lines nothing else tells apart.

@@ -128,6 +128,42 @@ const drafts: Record<string, InvoiceDraft> = {
     precedingInvoices: [{ number: 'XF-0' }],
     lines: [{ ...service('100'), quantity: '-1' }],
   },
+  // A credit note correcting two invoices (BG-3 twice), each line's note naming its own.
+  'credit-note-several': {
+    ...base,
+    typeCode: '381',
+    precedingInvoices: [
+      { number: 'XF-0', issueDate: '2026-02-10' },
+      { number: 'XF-01', issueDate: '2026-02-20' },
+    ],
+    lines: [
+      { ...service('60'), note: 'Corectează factura XF-0' },
+      { ...service('40'), note: 'Corectează factura XF-01' },
+    ],
+  },
+  // A final invoice deducting its advance by an allowance whose reason names the advance invoice,
+  // and one deducting it by a negative line that names it.
+  'advance-allowance': {
+    ...base,
+    precedingInvoices: [{ number: 'XF-AV1', issueDate: '2026-02-25' }],
+    lines: [service('1000')],
+    adjustments: [
+      {
+        charge: false,
+        reason: 'Avans încasat cu factura XF-AV1',
+        amount: '300',
+        vat: { category: 'S', rate: '21' },
+      },
+    ],
+  },
+  'advance-line': {
+    ...base,
+    precedingInvoices: [{ number: 'XF-AV1', issueDate: '2026-02-25' }],
+    lines: [
+      service('1000'),
+      { ...service('300'), name: 'Avans încasat cu factura XF-AV1', quantity: '-1' },
+    ],
+  },
 };
 
 async function validate(documents: Record<string, string>) {
@@ -180,6 +216,15 @@ describe('official EN 16931 validation', () => {
         );
       for (const [name, draft] of Object.entries(drafts))
         documents[name] = writeInvoice(calculateInvoice(draft));
+      // A line referencing its own invoice (UBL's line BillingReference): EN 16931 only warns
+      // (UBL-CR-531), the schema admits it.
+      documents['credit-note-line-reference'] = documents['credit-note-several']!.replace(
+        /(<cbc:Note>Corectează factura XF-01<\/cbc:Note>[\s\S]*?)(<cac:Item>)/,
+        '$1<cac:BillingReference><cac:InvoiceDocumentReference><cbc:ID>XF-01</cbc:ID></cac:InvoiceDocumentReference></cac:BillingReference>$2',
+      );
+      expect(documents['credit-note-line-reference']).toContain(
+        '<cac:BillingReference><cac:InvoiceDocumentReference><cbc:ID>XF-01</cbc:ID></cac:InvoiceDocumentReference></cac:BillingReference><cac:Item>',
+      );
       const findings = await validate(documents);
       expect(Object.keys(findings).length).toBe(Object.keys(documents).length);
       expect(Object.entries(findings).filter(([, rules]) => rules.length)).toEqual([]);
