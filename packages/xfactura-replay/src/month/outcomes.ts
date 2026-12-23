@@ -38,10 +38,18 @@ export const driverQuestions = {
   LINE_RATE_MISSING: 'A line states no VAT rate (TVA_ART), or not one as a number.',
   ACCOUNT_NOT_IN_CHART:
     'A line names an analytic account that CONTURI does not hold with a name, so it cannot be opened in the engine’s chart.',
+  ACCOUNT_NOT_IN_ENGINE_CHART:
+    'A line names an account the engine’s chart lacks (SAGA books ANAF’s standard subdivisions, 6052 where the chart holds 605): the mapping gives it no target, and ANAF lists it under no synthetic of its first three digits (d406AmbiguousAccounts), so no analytic of the chart can stand for it.',
   ZERO_RATE_CATEGORY:
-    'A line is at 0% and no assumption says whether SAGA’s 0% is outside the scope of VAT (O) or exempt (E) for its direction.',
+    'A line is at 0% and no assumption says whether SAGA’s 0% is outside the scope of VAT (O) or exempt (E) for its direction and its account: `zeroRate` names neither the account, nor a prefix of it, nor a default.',
   LINE_DEDUCTION_UNREAD:
     'A purchase line carries a TIP_DED code, whose meaning for the deduction the driver does not read.',
+  ADVANCE_NOT_OPEN:
+    'A positive invoice deducts an advance on a revenue account (an expense account for a purchase; the commercial discounts’ 709 and 609 aside) with a negative line that nets its account and rate to nothing, and the partner holds no open advance (419; 4091 or 4092 for a purchase) to take it: the engine refuses a zero line, and books a deducted advance only against the advance’s open item.',
+  ADVANCE_AMBIGUOUS:
+    'A positive invoice deducts an advance on a revenue account (an expense account for a purchase) with a negative line that nets its account and rate to nothing, and the partner holds more than one open advance (419; 4091 or 4092 for a purchase): which one it deducts is not known.',
+  ADVANCE_BY_AMOUNT:
+    'A positive invoice has a negative line on a revenue account (an expense account for a purchase; the commercial discounts’ 709 and 609 aside) that nets nothing to zero, and its amount is an open advance’s of the partner (419; 4091 or 4092 for a purchase): it may deduct that advance or be a discount of the same amount, so a person says which. The record lists those advances (`advances`).',
   CREDIT_ORIGINAL_UNKNOWN:
     'A negative invoice whose original the dump does not identify: no invoice of its direction carries a storno link (IS_STORN) to its booking note.',
   CREDIT_ORIGINAL_AMBIGUOUS: 'More than one invoice carries a storno link to the negative invoice.',
@@ -147,6 +155,14 @@ export const comparisonCauses = {
 export type ComparisonCause = keyof typeof comparisonCauses;
 export const causeOrder = Object.keys(comparisonCauses) as ComparisonCause[];
 
+/** How the comparison read an engine line at an account of SAGA's: named on the comparison
+ * (`known`), whether it is identical or not. */
+export const comparisonReadings = {
+  VAT_DEFERRED_AT_SAGA_ANALYTIC:
+    'The engine holds VAT on collection on the synthetic 4428; SAGA on an analytic of it by direction (4428.TP for purchases, 4428.TI for sales). The engine’s 4428 line is compared at the one 4428 analytic SAGA’s notes of the same direction use in the month; with none or several it stays on 4428, an `analytic` difference.',
+} as const;
+export type ComparisonReading = keyof typeof comparisonReadings;
+
 /** Why an entry is not compared. */
 export const notComparableReasons = {
   'not-posted': 'The engine did not post the document.',
@@ -210,9 +226,13 @@ export const openingCodes = {
   OPENING_DOCUMENT_PARTY:
     'An earlier unpaid invoice was recorded without the item’s party (an individual, whom documents.record never attaches): its item carries no document.',
   OPENING_PARTNER_CONFLICT:
-    'The invoices SAGA leaves unpaid at the month’s start for a customer or a supplier exceed the partner’s filed balance (or the filing holds none): the difference would open as an item on the account’s other side, an advance no one paid. The two sources contradict each other, so the partner opens at its filed balance alone, without items, and every one of those invoices carries this code.',
+    'The invoices SAGA leaves unpaid at the month’s start for a customer or a supplier exceed the partner’s filed balance (or the filing holds none): the difference would open as an item on the account’s other side, an advance no one paid. The two sources contradict each other, so the partner opens at its filed balance alone, without items, and every one of those invoices carries this code. Under the assumption `openingImputation: oldest-first` only when the balance covers not even the newest invoice, or one of them is undated or on the account’s other side.',
+  OPENING_INVOICE_IMPUTED_PAID:
+    'Under the assumption `openingImputation: oldest-first`: the partner’s unpaid invoices exceed its filed balance, which covers its newest ones; those open as items, the rest of the balance as one unallocated item, and each older invoice is read as paid by the payments SAGA did not match to it, so it opens no item and carries this code.',
   OPENING_DEFERRED_VAT_CARRIED:
-    'An earlier invoice under VAT on collection (TVAI) opens as an item while the opening carries the VAT not yet exigible (4428) through migration.journal, as one carried tax entry: the engine holds no deferred VAT of the invoice, so its payment releases none of it, and the payment’s comparison names this code.',
+    'An earlier invoice under VAT on collection (TVAI) opens as an item while the opening carries the VAT not yet exigible (4428) as one balance: through migration.journal, as one carried tax entry, or in the unitemized balance of a posted vat.carryDeferred when the invoice is not carried per invoice (dated on or after the opening or before the VAT registration stated, not unpaid in full, or without its document). The engine holds no deferred VAT of the invoice, so its payment releases none of it, and the payment’s comparison names this code.',
+  OPENING_VAT_CARRY_REFUSED:
+    'The general opening posted without the 4428 balance and the items of the earlier invoices under VAT on collection it leaves to vat.carryDeferred (their net and the 4428 balance on 473), and the engine refused the carry (`opening.refusals` names it): the general opening is reversed on its day (`opening.reversal`) and the books open as without the carry, 4428 through migration.journal. Should the reversal be refused too, the books hold that balance on 473, the invoices have no item, and each carries this code; so does each other earlier invoice under VAT on collection that opens as an item, since the engine holds none of its deferred VAT and its payment releases none, which the payment’s comparison names.',
   OPENING_MAPPING_DIGITS_CONFLICT:
     'The mapping maps a filed account to an analytic of SAGA’s, and another CONTURI analytic of the same synthetic is the filed account by its digits: the balance opens where the mapping says, and this records that the two disagree.',
   OPENING_TREASURY_UNSPLIT:

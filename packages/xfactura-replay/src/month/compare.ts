@@ -19,6 +19,9 @@ export type EntryLine = {
   /** On an engine line of a partner's control account: the SAGA analytic its party is booked on
    * (null when SAGA books the party on none, or on more than one, of the account). */
   partner?: string | null;
+  /** On an engine line of an account the driver opened for a SAGA account the engine's chart
+   * lacks (605.6052 for SAGA's 6052): SAGA's code, which the line compares at. */
+  saga?: string;
 };
 
 export type LineDifference = {
@@ -66,9 +69,11 @@ export function noteLines(rows: readonly NoteRow[]): EntryLine[] | null {
   return lines;
 }
 
-/** The code a line is compared at: a partner's control account at the SAGA analytic an engine
- * line names (its synthetic when it names none), any other account as booked. */
+/** The code a line is compared at: SAGA's code of an account the driver opened for it, a
+ * partner's control account at the SAGA analytic an engine line names (its synthetic when it
+ * names none), any other account as booked. */
 export function comparedAt(line: EntryLine): string {
+  if (line.saga) return line.saga;
   const kind = controlKindOf(line.account);
   if (kind === null || kind === 'tax' || line.partner === undefined) return line.account;
   return line.partner ?? line.account.split('.')[0]!;

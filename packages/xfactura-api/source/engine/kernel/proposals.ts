@@ -861,7 +861,8 @@ export class Proposals {
    * posted by an entry that stands, if any (a withdrawal frees the subject, and so does the
    * reversal of its posted entry): a revision keeps it at its latest version (`SUBJECT_MISMATCH`,
    * `STALE`); a new proposal of a held subject is refused unless its input is the holder's
-   * (`SUBJECT_EXISTS`), which is then returned as it stands.
+   * (`SUBJECT_EXISTS`), which is then returned as it stands. A proposal stored under a subject the
+   * treatment gave before (`formerSubjects`) holds the subject its stored input gives today.
    */
   private async admit(
     tx: Transaction,
@@ -885,16 +886,28 @@ export class Proposals {
       );
       if (issue) throw new DomainError(issue.code, issue.message, 409, issue.details);
     }
-    const [existing] = await tx
-      .select()
-      .from(proposals)
-      .where(
-        and(
-          eq(proposals.companyId, actor.companyId),
-          eq(proposals.subjectKey, subjectKey),
-          holdsSubject('"acc_proposals"'),
-        ),
-      );
+    const holders = (key: string) =>
+      tx
+        .select()
+        .from(proposals)
+        .where(
+          and(
+            eq(proposals.companyId, actor.companyId),
+            eq(proposals.subjectKey, key),
+            holdsSubject('"acc_proposals"'),
+          ),
+        );
+    let [existing] = await holders(subjectKey);
+    // A proposal stored under a subject an earlier version of the treatment gave holds today's
+    // when the input it stores gives it today (a cash payment to the same party).
+    for (const former of existing ? [] : (treatment.formerSubjects?.(input) ?? [])) {
+      for (const holder of await holders(former)) {
+        const stored = await this.latestVersion(tx, actor.companyId, holder.id);
+        const parsed = stored && treatment.input.safeParse(JSON.parse(stored.input));
+        if (parsed?.success && treatment.subject(parsed.data) === subjectKey) existing = holder;
+      }
+      if (existing) break;
+    }
     const latest = existing
       ? await this.latestVersion(tx, actor.companyId, existing.id)
       : undefined;
@@ -1123,7 +1136,8 @@ export class Proposals {
         const stored = latest!.effect ? (JSON.parse(latest!.effect) as StoredEffect) : null;
         return {
           treatment: treatment.id,
-          subject: subjectKey,
+          // A holder stored under a former subject previews as proposing returns it: its own.
+          subject: existing.subjectKey,
           effect: held!.effect && markProvisional(held!.effect),
           issues: held!.issues,
           blocking: latest!.blocking,

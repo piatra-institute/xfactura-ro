@@ -13,6 +13,11 @@
 import { derivedId } from 'xfactura-core/hash';
 import { questionOf } from 'xfactura-core/questions/kinds';
 import { controlKindOf } from 'xfactura-core/ro/chart';
+import {
+  chartAccount,
+  d406AmbiguousAccounts,
+  d406StandardAccount,
+} from 'xfactura-core/ro/saft/accounts';
 import { cnpOfCode, isValidCnp, isValidIban } from 'xfactura-core/ro/identifiers';
 import { addDays, monthEnd, monthStart, parseLocalDate, type Month } from 'xfactura-core/time';
 import type { Actor } from '../../../xfactura-api/source/engine/kernel/commands';
@@ -65,6 +70,7 @@ import {
   openingTargets,
   partnerAccountTarget,
   sagaLeaves,
+  type OpeningLine,
   type SagaSplit,
   statementBalances,
   type UnpaidItem,
@@ -79,24 +85,30 @@ import {
   type NotComparableReason,
   type OpeningCode,
   type BalanceCode,
+  type ComparisonReading,
   type SagaBalanceCode,
   type OpeningMode,
 } from './outcomes';
 import {
+  advanceDeductions,
   documentDate,
   isNegative,
   readInvoice,
   readReceipt,
   renderCashNote,
   type InvoiceReading,
+  type OpenAdvance,
   type Rendering,
   type ShownParty,
   type Unread,
+  zeroRateOf,
 } from './render';
 
 /** A code as the records and the summary name it: the engine's, or the driver's. */
-export type Code = `engine:${string}` | `driver:${DriverCode | OpeningCode | BalanceCode}`;
-const driver = (code: DriverCode | OpeningCode | BalanceCode): Code => `driver:${code}`;
+export type Code =
+  `engine:${string}` | `driver:${DriverCode | OpeningCode | BalanceCode | ComparisonReading}`;
+const driver = (code: DriverCode | OpeningCode | BalanceCode | ComparisonReading): Code =>
+  `driver:${code}`;
 
 /** How a posted entry compares with its note; a difference the driver's own codes explain names
  * them (`known`). */
@@ -120,7 +132,15 @@ export type EntryView = {
   }[];
 };
 
-type Refusal = { stage: string; code: Code; message: string; issues?: string[] };
+/** Why a record was not posted; `withdrawn` on the refusal of a proposal the run withdrew (true)
+ * or could not withdraw (false), so that its subject does not stay held. */
+type Refusal = {
+  stage: string;
+  code: Code;
+  message: string;
+  issues?: string[];
+  withdrawn?: boolean;
+};
 
 export interface InvoiceRecord {
   /** SAGA's own key: INTRARI.ID_INTRARE or IESIRI.ID_IESIRE. */
@@ -142,6 +162,9 @@ export interface InvoiceRecord {
   checks: { code: string; status: string }[] | null;
   acknowledged: string[];
   refusal: Refusal | null;
+  /** Under `ADVANCE_BY_AMOUNT`: the partner's open advances of a negative line's amount, which
+   * the line may deduct, by open item, document number and amount. */
+  advances?: { openItem: string; document: string | null; amount: string }[];
   entry: EntryView | null;
   bookingNote: { noteId: string; rows: SagaJournalRow[] } | null;
   comparison: Comparison;
@@ -228,6 +251,12 @@ export interface OpeningRecord {
    * as SAGA's (`used`), or why SAGA's balances were not used. */
   treasury: { account: string; synthetic: string; outcome: 'used' | Code }[];
   entry: EntryView | null;
+  /** The VAT on collection of earlier invoices carried per invoice after the general opening
+   * (vat.carryDeferred): its entry, once posted. */
+  carry: EntryView | null;
+  /** The storno of that general opening when the carry was refused: the books then open as
+   * without the carry, in `entry`. */
+  reversal: EntryView | null;
   invoices: OpeningInvoiceRecord[];
 }
 
@@ -281,7 +310,9 @@ export interface MonthSummary {
      * month before holds itself: how many were compared, and how many differ (any refuses every
      * SAGA balance, `SAGA_OPENING_UNVERIFIED`). */
     sagaCheck: { compared: number; disagreed: number };
-    items: { invoices: number; withDocument: number; unallocated: number };
+    /** Items of earlier invoices, those with their document, the unallocated ones, and the
+     * invoices whose deferred VAT vat.carryDeferred carries. */
+    items: { invoices: number; withDocument: number; unallocated: number; carried: number };
     outsideDoubleEntry: number;
     unknown: number;
   };
@@ -316,6 +347,9 @@ export interface MonthSummary {
     treasury: { created: number; refused: Counts };
   };
   acknowledged: Counts;
+  /** Proposals the run gave up on (blocked, or refused at approval or posting), withdrawn so that
+   * their subjects are free; the withdrawals refused, by code. */
+  withdrawn: { proposals: number; refused: Counts };
   /** Posted records whose acknowledged warnings include a legal choice the run confirmed on its
    * own (art. 298 for a vehicle, Legea nr. 70/2015 for cash), and how often each. */
   acknowledgedLegal: { records: number; byCode: Counts };
@@ -599,6 +633,7 @@ async function run(books: ReplayEngine, context: Context): Promise<MonthRun> {
     treasury: { created: 0, refused: {} },
   };
   const acknowledged: Counts = {};
+  const withdrawals = { proposals: 0, refused: {} as Counts };
   /** Partner rows read as Romanian without a country, and addresses recorded with one filled. */
   const countryFilled = { partners: new Set<string>(), addresses: 0 };
 
@@ -941,7 +976,11 @@ async function run(books: ReplayEngine, context: Context): Promise<MonthRun> {
   // Analytic accounts, with CONTURI's names, valid from the year's start the opening is on.
   const missingAccounts = new Set<string>();
   const accountsMade = new Map<string, boolean>();
-  const ensureAccount = async (code: string, name = chartNames.get(code)?.trim()) => {
+  const ensureAccount = async (
+    code: string,
+    name = chartNames.get(code)?.trim(),
+    saftAccount?: string,
+  ) => {
     if (!code.includes('.')) return true;
     const known = accountsMade.get(code);
     if (known !== undefined) return known;
@@ -951,7 +990,12 @@ async function run(books: ReplayEngine, context: Context): Promise<MonthRun> {
       return false;
     }
     try {
-      await invoke('accounts.create', { code, name: name.slice(0, 300), validFrom: yearStart });
+      await invoke('accounts.create', {
+        code,
+        name: name.slice(0, 300),
+        validFrom: yearStart,
+        ...(saftAccount ? { saftAccount } : {}),
+      });
       setup.accounts.created++;
       accountsMade.set(code, true);
     } catch (error) {
@@ -970,11 +1014,84 @@ async function run(books: ReplayEngine, context: Context): Promise<MonthRun> {
     ),
   ].sort(comparePaths);
   for (const code of analytics) await ensureAccount(code);
+  // Accounts SAGA's lines name that the engine's chart lacks: ANAF's standard subdivisions (6052,
+  // 6123) where the chart holds only the synthetic (605, 612). Each is booked on the mapping's
+  // target of it, or else on the analytic `<synthetic>.<code>` when ANAF lists the code under its
+  // first three digits; either analytic is created naming SAGA's code as its standard SAF-T
+  // account, as `accounts.create` takes one. With neither, its invoices are a question.
+  const sagaLineAccounts = new Set(
+    monthInvoices.flatMap((invoice) =>
+      invoice.lines.flatMap((line) => (line.account ? [line.account] : [])),
+    ),
+  );
+  /** The engine account of each SAGA line account the chart lacks; null when there is none. */
+  const lineAccounts = new Map<string, string | null>();
+  for (const code of [...sagaLineAccounts].sort(comparePaths)) {
+    if (code.includes('.') || chartAccount(code)) continue;
+    const target = view?.account(code);
+    if (target) {
+      if (target.create)
+        await ensureAccount(
+          target.create.code,
+          target.create.name,
+          d406StandardAccount(target.create.code, code) === undefined ? undefined : code,
+        );
+      lineAccounts.set(code, target.code);
+      continue;
+    }
+    const synthetic = code.slice(0, 3);
+    if (!d406AmbiguousAccounts[synthetic]?.includes(code)) {
+      lineAccounts.set(code, null);
+      continue;
+    }
+    const analytic = `${synthetic}.${code}`;
+    await ensureAccount(analytic, chartNames.get(code)?.trim(), code);
+    lineAccounts.set(code, analytic);
+  }
+  /** The account the engine books a SAGA line account on. */
+  const accountFor = (code: string) => lineAccounts.get(code) ?? code;
+  /** Every account SAGA books in the month: its invoices' lines and its notes' rows. */
+  const sagaAccounts = new Set([
+    ...sagaLineAccounts,
+    ...monthRows.flatMap((row) =>
+      [row.debitAccount, row.creditAccount].flatMap((code) => (code ? [code] : [])),
+    ),
+  ]);
+  /** SAGA's code of each engine account that one SAGA account alone is booked on, and that SAGA
+   * itself does not book on in the month: the comparison reads the engine's line at SAGA's code. */
+  const sagaAccountOf = new Map<string, string>();
+  for (const [code, engine] of lineAccounts)
+    if (
+      engine !== null &&
+      !sagaAccounts.has(engine) &&
+      [...lineAccounts.values()].filter((other) => other === engine).length === 1
+    )
+      sagaAccountOf.set(engine, code);
 
   /** Whether an issue is a question for a person, as the engine marks one. */
   const asks = (issue: ProposalView['issues'][number]) =>
     questionOf({ details: issue.details as Parameters<typeof questionOf>[0]['details'] }) !== null;
-  /** Proposes as the owner, approves the exact effect with its warnings acknowledged, posts. */
+  /**
+   * Withdraws a proposal the run gives up on, which would otherwise hold its subject: another
+   * document of the month with the same subject (a receipt's number at the same desk, the opening
+   * proposed again without an item's document) would be refused as SUBJECT_EXISTS. Whether it
+   * was withdrawn.
+   */
+  const withdraw = async (proposal: ProposalView) => {
+    try {
+      await invoke('proposals.withdraw', {
+        proposalId: proposal.id,
+        reason: 'Propunere refuzată la preluarea lunii din SAGA.',
+      });
+      withdrawals.proposals++;
+      return true;
+    } catch (error) {
+      count(withdrawals.refused, refusalOf('withdraw', error).code);
+      return false;
+    }
+  };
+  /** Proposes as the owner, approves the exact effect with its warnings acknowledged, posts; a
+   * proposal it gives up on is withdrawn. */
   const book = async (
     treatment: string,
     body: unknown,
@@ -988,22 +1105,28 @@ async function run(books: ReplayEngine, context: Context): Promise<MonthRun> {
     } catch (error) {
       return { ok: false, state: 'gap', refusal: refusalOf('propose', error), proposal: null };
     }
+    /** The run gives the proposal up: it is withdrawn, its refusal says so. */
+    const givenUp = async (state: 'question' | 'gap', refusal: Refusal, given: ProposalView) => ({
+      ok: false as const,
+      state,
+      refusal: { ...refusal, withdrawn: await withdraw(given) },
+      proposal: given,
+    });
     if (proposal.status === 'blocked' || !proposal.effect) {
       const blocks = proposal.issues.filter((issue) => issue.severity === 'block');
       const codes = [...new Set(blocks.map((issue) => issue.code))].sort(comparePaths);
       // Only questions block it: answering them would let it through.
       const asked = blocks.length > 0 && blocks.every(asks);
-      return {
-        ok: false,
-        state: asked ? 'question' : 'gap',
-        refusal: {
+      return givenUp(
+        asked ? 'question' : 'gap',
+        {
           stage: 'proposal',
           code: `engine:${codes.join('+') || 'BLOCKED'}`,
           message: blocks.map((issue) => issue.message).join(' '),
           issues: codes,
         },
         proposal,
-      };
+      );
     }
     const acknowledge = [
       ...new Set(
@@ -1019,7 +1142,7 @@ async function run(books: ReplayEngine, context: Context): Promise<MonthRun> {
           acknowledge,
         });
       } catch (error) {
-        return { ok: false, state: 'gap', refusal: refusalOf('approve', error), proposal };
+        return givenUp('gap', refusalOf('approve', error), proposal);
       }
       try {
         proposal = await invoke<ProposalView>('ledger.post', {
@@ -1028,7 +1151,7 @@ async function run(books: ReplayEngine, context: Context): Promise<MonthRun> {
           effectHash: proposal.effectHash,
         });
       } catch (error) {
-        return { ok: false, state: 'gap', refusal: refusalOf('post', error), proposal };
+        return givenUp('gap', refusalOf('post', error), proposal);
       }
     }
     for (const code of acknowledge) count(acknowledged, code);
@@ -1043,6 +1166,7 @@ async function run(books: ReplayEngine, context: Context): Promise<MonthRun> {
     journal: proposal.effect!.journalCode,
     lines: proposal.effect!.lines.map((line) => {
       const kind = controlKindOf(line.account);
+      const saga = sagaAccountOf.get(line.account);
       return {
         account: line.account,
         side: line.side,
@@ -1050,6 +1174,7 @@ async function run(books: ReplayEngine, context: Context): Promise<MonthRun> {
         ...(kind && kind !== 'tax' && line.partyId
           ? { partner: partnerAnalytic(line.account, line.partyId) }
           : {}),
+        ...(saga ? { saga } : {}),
       };
     }),
     taxEntries: proposal.effect!.taxEntries.map((entry) => ({
@@ -1111,19 +1236,58 @@ async function run(books: ReplayEngine, context: Context): Promise<MonthRun> {
       })(),
     };
   };
+  // The 4428 analytics SAGA's notes of each direction use in the month: the booking notes of
+  // its invoices, and the notes dated in it that settle invoices of the direction.
+  const deferredVat = { purchase: new Set<string>(), sale: new Set<string>() };
+  const deferredOf = (direction: SagaInvoice['direction'], rows: readonly NoteRow[]) => {
+    for (const row of rows)
+      for (const account of [row.debitAccount, row.creditAccount])
+        if (account?.startsWith('4428.')) deferredVat[direction].add(account);
+  };
+  for (const invoice of monthInvoices) {
+    const noteId = invoice.booking?.noteId;
+    if (noteId) deferredOf(invoice.direction, documents.notes[noteId]?.rows ?? []);
+  }
+  for (const invoice of documents.invoices)
+    for (const settlement of settlementsOf(invoice))
+      if (inMonth(settlement.date, first, last))
+        deferredOf(invoice.direction, documents.notes[settlement.noteId]?.rows ?? []);
+  /** The one 4428 analytic SAGA's notes of a direction use in the month; null for none or
+   * several. */
+  const deferredAt = (direction: SagaInvoice['direction'] | null) => {
+    const used = direction ? [...deferredVat[direction]] : [];
+    return used.length === 1 ? used[0]! : null;
+  };
+
   const compared = (
     entry: EntryView | null,
     rows: readonly (NoteRow & { date: string | null })[] | null,
     reason: NotComparableReason | null,
     known: Code[] = [],
+    direction: SagaInvoice['direction'] | null = null,
   ): Comparison => {
     if (!entry) return { class: 'not-comparable', reason: 'not-posted' };
     if (reason) return { class: 'not-comparable', reason };
     const lines = rows && noteLines(rows);
     if (!lines) return { class: 'not-comparable', reason: 'note-unreadable' };
     const dates = rows.flatMap((row) => (row.date ? [row.date.slice(0, 10)] : []));
-    const result = compareEntry(entry, { dates, lines }, assumptions.vat.period);
-    return result.class === 'different' && known.length ? { ...result, known } : result;
+    // The engine's 4428 read at SAGA's analytic of it for the direction, and said so.
+    const analytic = entry.lines.some((line) => line.account === '4428')
+      ? deferredAt(direction)
+      : null;
+    const read = analytic
+      ? {
+          ...entry,
+          lines: entry.lines.map((line) =>
+            line.account === '4428' ? { ...line, saga: analytic } : line,
+          ),
+        }
+      : entry;
+    const reading = analytic ? [driver('VAT_DEFERRED_AT_SAGA_ANALYTIC')] : [];
+    const result = compareEntry(read, { dates, lines }, assumptions.vat.period);
+    // The codes that explain a difference name only a different comparison; the reading, any.
+    const named = result.class === 'different' ? [...known, ...reading] : reading;
+    return named.length ? { ...result, known: named } : result;
   };
 
   // Which month invoices are fiscal receipts, and how each is paid.
@@ -1166,8 +1330,11 @@ async function run(books: ReplayEngine, context: Context): Promise<MonthRun> {
     lines: [],
     treasury: [],
     entry: null,
+    carry: null,
+    reversal: null,
     invoices: [],
   };
+  let carriedInvoices = 0;
   const openingCounts = { outside: 0, unknown: 0, partnersUnstated: 0 };
   /** The earlier invoice each opening entry is of. */
   const openingInvoice = new Map<OpeningInvoiceRecord, SagaInvoice>();
@@ -1308,12 +1475,32 @@ async function run(books: ReplayEngine, context: Context): Promise<MonthRun> {
           net: invoice.direction === 'sale' ? unpaid : negate(unpaid),
           ...(invoice.dueDate ? { dueDate: invoice.dueDate } : {}),
           ...(documentId ? { documentId } : {}),
+          ...(documentDate(invoice) ? { date: documentDate(invoice)!.date } : {}),
         });
       }
-      const opened = openingLines(read.targets, items, partyOfMapping, (account) => {
-        const kind = controlKindOf(account);
-        return kind === 'receivable' ? 'D' : kind === 'payable' ? 'C' : null;
-      });
+      const opened = openingLines(
+        read.targets,
+        items,
+        partyOfMapping,
+        (account) => {
+          const kind = controlKindOf(account);
+          return kind === 'receivable' ? 'D' : kind === 'payable' ? 'C' : null;
+        },
+        assumptions.openingImputation,
+      );
+      // Under `oldest-first`, a partner's older invoices its balance does not cover are read as
+      // paid: each says why it has no item.
+      if (!('code' in opened))
+        for (const item of opened.imputed) {
+          const entry = opening.invoices.find(
+            (candidate) => `${candidate.direction}:${candidate.id}` === item.key,
+          )!;
+          entry.item = false;
+          entry.document = false;
+          if (item.documentId) entryByDocument.delete(item.documentId);
+          entry.codes.push(driver('OPENING_INVOICE_IMPUTED_PAID'));
+          opening.codes.push(driver('OPENING_INVOICE_IMPUTED_PAID'));
+        }
       // A partner whose unpaid invoices exceed its filed balance opens at the balance alone: each
       // of those invoices says why it has no item.
       if (!('code' in opened)) {
@@ -1342,6 +1529,63 @@ async function run(books: ReplayEngine, context: Context): Promise<MonthRun> {
         for (const line of lines)
           if (line.item === 'unallocated' && !line.conflict)
             opening.codes.push(driver('OPENING_PARTNER_UNALLOCATED'));
+        // The VAT not yet exigible of earlier invoices under VAT on collection, carried per
+        // invoice by vat.carryDeferred after the general opening, which holds none of it: each
+        // carried invoice's net balance and the 4428 balance open on 473 instead, and the carry
+        // clears 473 with the invoice's item and its deferred VAT; what the invoices do not make
+        // up of 4428 it carries unitemized. Only for an invoice whose document the engine
+        // holds, dated before the opening and within the VAT registration stated (its facts are
+        // read at the invoice's tax point), unpaid in full (its deferred VAT is then the VAT SAGA
+        // states for it), with no filed 473 balance. A refused carry reverses the general
+        // opening, which opens again as without it.
+        const deferredLines = lines.filter((line) => line.tax && /^4428(\.|$)/.test(line.account));
+        const invoiceOf = (key: string) => unpaidEarlier.find((invoice) => keyOf(invoice) === key);
+        const carriable = (line: OpeningLine) => {
+          if (!line.item || line.item === 'unallocated' || line.conflict || !line.item.documentId)
+            return false;
+          const invoice = invoiceOf(line.item.key);
+          const dated = invoice && documentDate(invoice)?.date;
+          return (
+            invoice?.cashVat === true &&
+            dated !== undefined &&
+            dated >= factsFrom &&
+            dated < yearStart &&
+            invoice.unpaidAsOf !== null &&
+            invoice.total !== null &&
+            money(invoice.unpaidAsOf) !== null &&
+            money(invoice.total) !== null &&
+            sameAmount(invoice.unpaidAsOf, invoice.total) &&
+            invoice.vat !== null &&
+            money(invoice.vat) !== null &&
+            (invoice.direction === 'purchase' || assumptions.vat.cash === 'yes')
+          );
+        };
+        const carried =
+          assumptions.vat.status === 'normal_vat' &&
+          assumptions.vat.period !== undefined &&
+          assumptions.vat.cash !== undefined &&
+          deferredLines.length > 0 &&
+          !lines.some((line) => line.account.split('.')[0] === '473')
+            ? lines.filter(carriable)
+            : [];
+        const deferred = deferredLines.reduce((sum, line) => add(sum, line.net)!, '0');
+        const counter = carried.reduce((sum, line) => add(sum, line.net)!, deferred);
+        const general: OpeningLine[] = carried.length
+          ? [
+              ...lines.filter((line) => !deferredLines.includes(line) && !carried.includes(line)),
+              ...(counter === '0'
+                ? []
+                : [
+                    {
+                      account: '473',
+                      net: counter,
+                      tax: false,
+                      sourceAccounts: deferredLines.flatMap((line) => line.sourceAccounts),
+                      item: null,
+                    },
+                  ]),
+            ]
+          : lines;
         const { start, end } = previous.filed.header.selection;
         const evidenceId = (
           await invoke<{ id: string }>('evidence.record', {
@@ -1350,23 +1594,32 @@ async function run(books: ReplayEngine, context: Context): Promise<MonthRun> {
             base64: Buffer.from(previous.xml).toString('base64'),
           })
         ).id;
-        const inputs = openingInputs(lines, {
-          date,
-          evidenceId,
-          source: view.source,
-          partyId: (id) => id,
-        });
-        if ('code' in inputs) opening.codes.push(driver(inputs.code as OpeningCode));
-        else {
-          // The items' invoices: their documents and due dates, in the order the lines declare them.
-          const declared = lines.filter((line) => line.party);
+        /**
+         * Opens the books with `opened`: ledger.general, or migration.journal when only the VAT
+         * not yet exigible stops it. The posted opening, or null when refused.
+         */
+        const openWith = async (opened: OpeningLine[]) => {
+          const inputs = openingInputs(opened, {
+            date,
+            evidenceId,
+            source: view.source,
+            partyId: (id) => id,
+          });
+          if ('code' in inputs) {
+            opening.codes.push(driver(inputs.code as OpeningCode));
+            return null;
+          }
+          // The items' invoices: their documents and due dates, in the order the lines declare them;
+          // a document the engine refused on an earlier proposal of the opening stays off it.
+          const declared = opened.filter((line) => line.party);
           declared.forEach((line, index) => {
             if (!line.item || line.item === 'unallocated') return;
             const item = inputs.general.newItems[index]!;
-            if (line.item.documentId) item.documentId = line.item.documentId;
+            if (line.item.documentId && entryByDocument.has(line.item.documentId))
+              item.documentId = line.item.documentId;
             if (line.item.dueDate) item.dueDate = parseLocalDate(line.item.dueDate);
           });
-          opening.lines = lines.map((line, index) => ({
+          opening.lines = opened.map((line, index) => ({
             account: line.account,
             side: inputs.general.lines[index]!.side,
             amount: inputs.general.lines[index]!.amount,
@@ -1447,28 +1700,123 @@ async function run(books: ReplayEngine, context: Context): Promise<MonthRun> {
             }
             if (!posted.ok) opening.codes.push(driver('OPENING_REFUSED'));
           }
-          if (posted.ok) {
-            opening.mode = first === yearStart ? 'month-start' : 'year-start-shortcut';
-            opening.entry = entryOf(posted.proposal);
-            const proposal = posted.proposal;
-            declared.forEach((line, index) => {
-              if (!line.item || line.item === 'unallocated') return;
-              const id = derivedId(proposal.id, 'openItem', inputs.general.newItems[index]!.ref);
-              if (!proposal.effect!.openItems.some((item) => item.id === id))
-                throw new MonthError('OPEN_ITEM_IDENTITY');
-              openingItems.set(line.item.key, {
-                openItem: id,
-                partyId: line.item.partyId,
-                documentId: inputs.general.newItems[index]!.documentId ?? null,
-              });
+          if (!posted.ok) return null;
+          opening.mode = first === yearStart ? 'month-start' : 'year-start-shortcut';
+          opening.entry = entryOf(posted.proposal);
+          const proposal = posted.proposal;
+          openingItems.clear();
+          declared.forEach((line, index) => {
+            if (!line.item || line.item === 'unallocated') return;
+            const id = derivedId(proposal.id, 'openItem', inputs.general.newItems[index]!.ref);
+            if (!proposal.effect!.openItems.some((item) => item.id === id))
+              throw new MonthError('OPEN_ITEM_IDENTITY');
+            openingItems.set(line.item.key, {
+              openItem: id,
+              partyId: line.item.partyId,
+              documentId: inputs.general.newItems[index]!.documentId ?? null,
             });
-            // The journal carries 4428 as one tax entry: no earlier invoice's deferred VAT is
-            // the engine's, so none is released by its payment.
-            if (opening.treatment === 'migration.journal')
-              for (const entry of opening.invoices)
-                if (entry.item && openingInvoice.get(entry)?.cashVat === true)
-                  entry.codes.push(driver('OPENING_DEFERRED_VAT_CARRIED'));
+          });
+          return proposal;
+        };
+        const proposal = await openWith(general);
+        if (proposal) {
+          // The invoices whose deferred VAT is carried per invoice: their items are the carry's.
+          const carriedKeys = new Set(carried.map((line) => (line.item as UnpaidItem).key));
+          if (carried.length) {
+            const items = carried.map((line) => line.item as UnpaidItem);
+            const vat = (item: UnpaidItem) => invoiceOf(item.key)!.vat!;
+            // What SAGA states as the invoices' VAT, input positive, against the 4428 balance.
+            const itemized = items.reduce(
+              (sum, item) =>
+                item.key.startsWith('purchase:') ? add(sum, vat(item))! : delta(sum, vat(item))!,
+              '0',
+            );
+            const unitemized = delta(deferred, itemized)!;
+            const outcome = await book('vat.carryDeferred', {
+              date,
+              evidenceId,
+              openingEntryId: proposal.entry!.id,
+              counterAccount: '473',
+              invoices: items.map((item) => ({
+                documentId: item.documentId!,
+                partyId: item.partyId,
+                outstanding: money(item.net.startsWith('-') ? item.net.slice(1) : item.net)!,
+                controlAccount: item.account,
+                ...(item.dueDate ? { dueDate: parseLocalDate(item.dueDate) } : {}),
+                ...(item.key.startsWith('purchase:') ? { deduction: 'full' } : {}),
+              })),
+              unitemized:
+                unitemized === '0'
+                  ? []
+                  : [
+                      {
+                        side: unitemized.startsWith('-') ? 'C' : 'D',
+                        amount: money(
+                          unitemized.startsWith('-') ? unitemized.slice(1) : unitemized,
+                        )!,
+                      },
+                    ],
+            });
+            if (outcome.ok) {
+              opening.carry = entryOf(outcome.proposal);
+              carriedInvoices = items.length;
+              items.forEach((item, index) => {
+                const id = derivedId(outcome.proposal.id, 'openItem', `vat-${index}`);
+                if (!outcome.proposal.effect!.openItems.some((open) => open.id === id))
+                  throw new MonthError('OPEN_ITEM_IDENTITY');
+                openingItems.set(item.key, {
+                  openItem: id,
+                  partyId: item.partyId,
+                  documentId: item.documentId ?? null,
+                });
+              });
+            } else {
+              opening.refusals.push({ ...outcome.refusal, treatment: 'vat.carryDeferred' });
+              opening.codes.push(driver('OPENING_VAT_CARRY_REFUSED'));
+              // The general opening without 4428 is reversed on its day, and the books open as
+              // without the carry: 4428 and the invoices' items as the filing states them.
+              const reversed = await book('ledger.reverse', {
+                entryId: proposal.entry!.id,
+                date,
+                reason:
+                  'Preluarea TVA neexigibile pe facturi a fost refuzată; deschiderea se înregistrează din nou, cu soldul contului 4428.',
+                evidenceId,
+                method: 'red',
+              });
+              if (reversed.ok) {
+                opening.reversal = entryOf(reversed.proposal);
+                opening.mode = 'none';
+                opening.treatment = null;
+                opening.entry = null;
+                openingItems.clear();
+                await openWith(lines);
+              } else {
+                // The general opening stands without the carried invoices: they have no item,
+                // and the books hold their balance and 4428's on 473, so the engine holds the
+                // deferred VAT of no earlier invoice, and no payment releases any.
+                opening.refusals.push({ ...reversed.refusal, treatment: 'ledger.reverse' });
+                for (const entry of opening.invoices) {
+                  if (carriedKeys.has(`${entry.direction}:${entry.id}`)) {
+                    entry.item = false;
+                    entry.document = false;
+                  } else if (!entry.item || openingInvoice.get(entry)?.cashVat !== true) continue;
+                  entry.codes.push(driver('OPENING_VAT_CARRY_REFUSED'));
+                }
+              }
+            }
           }
+          // The journal carries 4428 as one tax entry, and the carry what its invoices do not
+          // make up of it: no other earlier invoice's deferred VAT is the engine's, so none is
+          // released by its payment.
+          const carryPosted = opening.carry !== null;
+          if (opening.treatment === 'migration.journal' || carryPosted)
+            for (const entry of opening.invoices)
+              if (
+                entry.item &&
+                openingInvoice.get(entry)?.cashVat === true &&
+                !(carryPosted && carriedKeys.has(`${entry.direction}:${entry.id}`))
+              )
+                entry.codes.push(driver('OPENING_DEFERRED_VAT_CARRIED'));
         }
       }
     }
@@ -1526,7 +1874,13 @@ async function run(books: ReplayEngine, context: Context): Promise<MonthRun> {
     const done = (state: MonthState, codes: Code[], extra: Partial<Booked> = {}): Booked => {
       record.state = state;
       record.codes = codes;
-      record.comparison = compared(record.entry, booking.note?.rows ?? null, booking.reason);
+      record.comparison = compared(
+        record.entry,
+        booking.note?.rows ?? null,
+        booking.reason,
+        [],
+        invoice.direction,
+      );
       return { record, documentId: null, openItem: null, partyId: null, ...extra };
     };
     const unread = (outcome: Unread) => done(outcome.state, [driver(outcome.code)]);
@@ -1537,7 +1891,9 @@ async function run(books: ReplayEngine, context: Context): Promise<MonthRun> {
       return unread({ state: partner.code in driverGaps ? 'gap' : 'question', code: partner.code });
     const refusedParty = partyRefusals.get(partner.key);
     if (refusedParty) return done('gap', [refusedParty]);
-    if (invoice.lines.some((line) => line.account && missingAccounts.has(line.account)))
+    if (invoice.lines.some((line) => line.account && lineAccounts.get(line.account) === null))
+      return unread({ state: 'question', code: 'ACCOUNT_NOT_IN_ENGINE_CHART' });
+    if (invoice.lines.some((line) => line.account && missingAccounts.has(accountFor(line.account))))
       return unread({ state: 'question', code: 'ACCOUNT_NOT_IN_CHART' });
 
     // A credit note's original: the invoice whose storno link names it, booked in the month or
@@ -1570,21 +1926,76 @@ async function run(books: ReplayEngine, context: Context): Promise<MonthRun> {
     if (asReceipt(invoice) && !cashAccount)
       return unread({ state: 'question', code: 'RECEIPT_PAYMENT_UNKNOWN' });
     if (invoice.number && documentDate(invoice)?.field === 'DATA') used.push('documentDate=DATA');
+    // A positive invoice deducting an advance on a revenue account (an expense account for a
+    // purchase): the partner's open advance takes that part, as the engine books a deducted one.
+    // A negative line deducts it when it nets its account to nothing, as the advance invoiced and
+    // deducted on one account does. A line of an open advance's amount may deduct it or be a
+    // discount of the same amount: a person says which. Any other (a discount, a correction)
+    // stays on its account.
+    let advance: { lines: number[]; item: OpenAdvance | null } | undefined;
+    const deductions =
+      !negative && !asReceipt(invoice) ? advanceDeductions(invoice, accountFor) : [];
+    if (deductions.length) {
+      const partyId = partyIds.get(partner.key);
+      const held = partyId
+        ? (
+            await invoke<{
+              items: { id: string; account: string; document: string | null; balance: string }[];
+            }>('openItems.list', {
+              partyId,
+              kind: invoice.direction === 'sale' ? 'advance.received' : 'advance.paid',
+            })
+          ).items.filter((item) =>
+            (invoice.direction === 'sale' ? /^419$/ : /^409[12]$/).test(item.account),
+          )
+        : [];
+      const netting = deductions.filter((line) => line.nets);
+      if (netting.length) {
+        if (held.length > 1) return unread({ state: 'question', code: 'ADVANCE_AMBIGUOUS' });
+        advance = {
+          lines: netting.map((line) => line.index),
+          item: held[0] ? { account: held[0].account, openItem: held[0].id } : null,
+        };
+      } else {
+        const amountOf = (item: (typeof held)[number]) => item.balance.replace(/^-/, '');
+        const matching = held.filter((item) =>
+          deductions.some((line) => sameAmount(line.amount, amountOf(item))),
+        );
+        if (matching.length) {
+          record.advances = matching
+            .map((item) => ({ openItem: item.id, document: item.document, amount: amountOf(item) }))
+            .sort(
+              (x, y) =>
+                comparePaths(x.document ?? '', y.document ?? '') ||
+                comparePaths(x.openItem, y.openItem),
+            );
+          return unread({ state: 'question', code: 'ADVANCE_BY_AMOUNT' });
+        }
+      }
+    }
     const reading = asReceipt(invoice)
-      ? readReceipt({ invoice, partner: partner.party, paid: cashAccount !== null })
+      ? readReceipt({
+          invoice,
+          partner: partner.party,
+          paid: cashAccount !== null,
+          accountOf: accountFor,
+        })
       : readInvoice({
           invoice,
           company: ownCompany,
           partner: partner.party,
           zeroRate,
           original: original?.number ?? null,
+          accountOf: accountFor,
+          ...(advance ? { advance } : {}),
         });
-    if (
-      !asReceipt(invoice) &&
-      zeroRate &&
-      invoice.lines.some((line) => line.rate !== null && decimal(line.rate)?.units === 0n)
-    )
-      used.push(`zeroRate.${invoice.direction}=${zeroRate}`);
+    // The choice of the stated category each 0% line used, once each.
+    if (!asReceipt(invoice))
+      for (const line of invoice.lines) {
+        if (line.rate === null || decimal(line.rate)?.units !== 0n) continue;
+        const chosen = zeroRateOf(zeroRate, line.account ?? '', invoice.direction)?.used;
+        if (chosen && !used.includes(chosen)) used.push(chosen);
+      }
     if ('code' in reading) return unread(reading);
     record.input.evidence = reading.evidence;
     record.input.document = {
@@ -1898,7 +2309,13 @@ async function run(books: ReplayEngine, context: Context): Promise<MonthRun> {
         code: driver(read.refusal.code),
         date: read.refusal.date,
       };
-    }
+    } else
+      // No filing to read the balances from: the month before's, whose closing opens the
+      // statement, or else the month's own, which closes it.
+      record.balanceRefusal = {
+        code: driver('STATEMENT_BALANCE_UNFILED'),
+        date: previous ? last : previousEnd,
+      };
     if (
       record.opening === null ||
       record.closing === null ||
@@ -2240,7 +2657,11 @@ async function run(books: ReplayEngine, context: Context): Promise<MonthRun> {
             ),
           )
           .flatMap((entry) => entry.codes)
-          .filter((code) => code === driver('OPENING_DEFERRED_VAT_CARRIED')),
+          .filter(
+            (code) =>
+              code === driver('OPENING_DEFERRED_VAT_CARRIED') ||
+              code === driver('OPENING_VAT_CARRY_REFUSED'),
+          ),
       ),
     ];
     const done = (state: MonthState, codes: Code[], reason: NotComparableReason | null = null) => {
@@ -2254,6 +2675,9 @@ async function run(books: ReplayEngine, context: Context): Promise<MonthRun> {
               note?.rows ?? null,
               reason ?? (note ? null : 'note-rows-missing'),
               known,
+              new Set(parts.map((part) => part.invoice.direction)).size === 1
+                ? parts[0]!.invoice.direction
+                : null,
             );
       return record;
     };
@@ -2551,8 +2975,9 @@ async function run(books: ReplayEngine, context: Context): Promise<MonthRun> {
         'vat.status': assumptions.vat.status ?? 'unstated',
         'vat.period': assumptions.vat.period ?? 'unstated',
         'vat.cash': assumptions.vat.cash ?? 'unstated',
-        'zeroRate.purchase': assumptions.zeroRate.purchase ?? 'unstated',
-        'zeroRate.sale': assumptions.zeroRate.sale ?? 'unstated',
+        'zeroRate.purchase': zeroRateSummary(assumptions.zeroRate.purchase),
+        'zeroRate.sale': zeroRateSummary(assumptions.zeroRate.sale),
+        openingImputation: assumptions.openingImputation ?? 'unstated',
       },
       opening: {
         mode: opening.mode,
@@ -2574,6 +2999,7 @@ async function run(books: ReplayEngine, context: Context): Promise<MonthRun> {
           withDocument: opening.invoices.filter((entry) => entry.document).length,
           unallocated: opening.lines.filter((line) => line.item === 'unallocated' && !line.conflict)
             .length,
+          carried: carriedInvoices,
         },
         outsideDoubleEntry: openingCounts.outside,
         unknown: openingCounts.unknown,
@@ -2605,6 +3031,7 @@ async function run(books: ReplayEngine, context: Context): Promise<MonthRun> {
         treasury: { ...setup.treasury, refused: sortedCounts(setup.treasury.refused) },
       },
       acknowledged: sortedCounts(acknowledged),
+      withdrawn: { proposals: withdrawals.proposals, refused: sortedCounts(withdrawals.refused) },
       acknowledgedLegal: { records: legal.records, byCode: sortedCounts(legal.byCode) },
       filled: {
         documentDate: invoices.filter((record) => record.assumptions.includes('documentDate=DATA'))
@@ -2618,6 +3045,10 @@ async function run(books: ReplayEngine, context: Context): Promise<MonthRun> {
     },
   };
 }
+
+/** A direction's 0% category as the summary states it: no account. */
+const zeroRateSummary = (choice: MonthAssumptions['zeroRate']['purchase']) =>
+  choice === undefined ? 'unstated' : typeof choice === 'string' ? choice : 'byAccount';
 
 /** Counts of states, codes, directions and comparisons: no amount, name or account. */
 function tally(

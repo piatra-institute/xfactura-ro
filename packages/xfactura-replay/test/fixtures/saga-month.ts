@@ -214,7 +214,7 @@ function lines(direction: 'purchase' | 'sale', invoice: Invoice): Row[] {
   }));
 }
 
-type JournalRow = [debit: string, credit: string, amount: string];
+export type JournalRow = [debit: string, credit: string, amount: string];
 
 /** SAGA pads the treasury accounts of its journal rows: `'5311   '`. */
 const padded = (account: string) => (account.startsWith('5') ? account.padEnd(10) : account);
@@ -916,6 +916,8 @@ function filing(month: 8 | 9, level: TreasuryLevel, variant: FilingVariant = {})
     suppliers: [
       partyOf('F01', '401.00001'),
       partyOf('F02', '401.00002'),
+      // F03 owes nothing at August's end but in a variant that files a balance for it.
+      ...(variant.august?.['401.00003'] ? [partyOf('F03', '401.00003')] : []),
       partyOf('F04', '401.00004'),
       partyOf('F06', '401.00006'),
     ],
@@ -1329,4 +1331,515 @@ export function edgeMonth(data: MonthTables): void {
     settles('9030', e.augustUnfiled.id, '2026-09-04', '60.50'),
     settles('9066', e.cashAfterWithdrawal.id, '2026-09-24', '6000.00'),
   );
+}
+
+/** An invoice a variant of the month adds (`addInvoices`), and one of its lines. */
+export type MonthInvoice = Invoice;
+export const invoiceLine = line;
+/** A NOTE_FACTURI row a variant of the month adds. */
+export const settlesRow = settles;
+
+/** Adds CONTURI rows at a zero balance to a variant of the month. */
+export function addAccounts(data: MonthTables, rows: [code: string, name: string][]): void {
+  data.CONTURI!.push(...rows.map(([code, name]) => chartRow(code, name)));
+}
+
+/**
+ * Adds invoices of one direction to a variant of the month, of the base month's partners: their
+ * heads and lines, and the booking note of each as SAGA writes one (`7<id>`), or the rows `notes`
+ * gives it (none, for `null`).
+ */
+export function addInvoices(
+  data: MonthTables,
+  direction: 'purchase' | 'sale',
+  invoices: Invoice[],
+  notes: Record<string, JournalRow[] | null> = {},
+): void {
+  const purchase = direction === 'purchase';
+  data[purchase ? 'INTRARI' : 'IESIRI']!.push(
+    ...invoices.map((invoice) => header(direction, invoice)),
+  );
+  data[purchase ? 'INTR_DET' : 'IES_DET']!.push(
+    ...invoices.flatMap((invoice) => lines(direction, invoice)),
+  );
+  for (const invoice of invoices) {
+    const rows = notes[invoice.id];
+    if (rows === null) continue;
+    const id = `7${invoice.id}`;
+    data.REGISTRU!.push(
+      ...(purchase
+        ? purchaseNote(id, invoice, rows)
+        : rows
+          ? note(id, invoice.date, invoice.number, 'Iesiri', rows)
+          : saleNote(id, invoice)),
+    );
+  }
+}
+
+/** What the September and October runs found, by item: invoices of a variant of the month. */
+export const findings = {
+  /** On SAGA's 6052, ANAF's standard subdivision of 605 the engine's chart lacks. */
+  subdivision: {
+    id: '1071',
+    number: 'FU-071',
+    partner: 'F01',
+    date: '2026-09-11',
+    base: '100.00',
+    vat: '11.00',
+    total: '111.00',
+    unpaid: '111.00',
+    lines: [line('6052', '11', '100.00', '11.00', '111.00')],
+  },
+  /** On 6059, which ANAF lists under no synthetic. */
+  noStandard: {
+    id: '1072',
+    number: 'FU-072',
+    partner: 'F01',
+    date: '2026-09-11',
+    base: '10.00',
+    vat: '2.10',
+    total: '12.10',
+    unpaid: '12.10',
+    lines: [line('6059', '21', '10.00', '2.10', '12.10')],
+  },
+  /** A line at 21% on 626 and one at 0% on 6581, which the stated category by account reads as
+   * outside the scope of VAT. */
+  zeroByAccount: {
+    id: '1073',
+    number: 'FU-073',
+    partner: 'F01',
+    date: '2026-09-12',
+    base: '150.00',
+    vat: '21.00',
+    total: '171.00',
+    unpaid: '171.00',
+    lines: [
+      line('626', '21', '100.00', '21.00', '121.00'),
+      line('6581', '0', '50.00', '0.00', '50.00'),
+    ],
+  },
+  /** At 0% on 6123, a subdivision of 612, which the stated category by its prefix reads as
+   * exempt. */
+  zeroByPrefix: {
+    id: '1074',
+    number: 'FU-074',
+    partner: 'F02',
+    date: '2026-09-12',
+    base: '200.00',
+    vat: '0.00',
+    total: '200.00',
+    unpaid: '200.00',
+    lines: [line('6123', '0', '200.00', '0.00', '200.00')],
+  },
+  /** Paid at the desk with more than it holds, on DP-90. */
+  aboveDesk: {
+    id: '1075',
+    number: 'FU-075',
+    partner: 'F02',
+    date: '2026-09-01',
+    base: '7438.02',
+    vat: '1561.98',
+    total: '9000.00',
+    unpaid: '0.00',
+    lines: [line('6022', '21', '7438.02', '1561.98', '9000.00')],
+  },
+  /** Paid at the desk the next day on a payment numbered DP-90 as well. */
+  sameNumber: {
+    id: '1076',
+    number: 'FU-076',
+    partner: 'F02',
+    date: '2026-09-01',
+    base: '10.00',
+    vat: '2.10',
+    total: '12.10',
+    unpaid: '0.00',
+    lines: [line('6022', '21', '10.00', '2.10', '12.10')],
+  },
+} satisfies Record<string, Invoice>;
+
+/** Sales of the findings: advances, and the final invoices that deduct them on 7015. */
+export const findingSales = {
+  /** An advance invoiced on 7015, paid at the desk. */
+  advanceOnRevenue: {
+    id: '2071',
+    number: 'FX-071',
+    partner: 'C01',
+    date: '2026-09-05',
+    base: '100.00',
+    vat: '21.00',
+    total: '121.00',
+    unpaid: '0.00',
+    lines: [line('7015', '21', '100.00', '21.00', '121.00')],
+  },
+  /** Its final invoice: the goods, and the advance deducted on 7015, to a total of nothing. */
+  finalOnRevenue: {
+    id: '2072',
+    number: 'FX-072',
+    partner: 'C01',
+    date: '2026-09-20',
+    base: '0.00',
+    vat: '0.00',
+    total: '0.00',
+    unpaid: '0.00',
+    lines: [
+      line('7015', '21', '100.00', '21.00', '121.00'),
+      line('7015', '21', '-100.00', '-21.00', '-121.00'),
+    ],
+  },
+  /** An advance invoiced on 419. */
+  advanceOn419: {
+    id: '2073',
+    number: 'FX-073',
+    partner: 'C02',
+    date: '2026-09-05',
+    base: '100.00',
+    vat: '21.00',
+    total: '121.00',
+    unpaid: '121.00',
+    lines: [line('419', '21', '100.00', '21.00', '121.00')],
+  },
+  /** More goods than the advance, and a line of the advance's amount on 7015: the advance's
+   * deduction, or a discount of the same amount. */
+  byAmountOn419: {
+    id: '2074',
+    number: 'FX-074',
+    partner: 'C02',
+    date: '2026-09-20',
+    base: '50.00',
+    vat: '10.50',
+    total: '60.50',
+    unpaid: '60.50',
+    lines: [
+      line('7015', '21', '150.00', '31.50', '181.50'),
+      line('7015', '21', '-100.00', '-21.00', '-121.00'),
+    ],
+  },
+  /** Its final invoice: the goods, and the advance deducted on 7015, which it nets to nothing,
+   * and a service on 704. (The engine refuses an invoice whose total is nothing: its receivable
+   * would be a line of no amount.) */
+  finalOn419: {
+    id: '2075',
+    number: 'FX-075',
+    partner: 'C02',
+    date: '2026-09-25',
+    base: '50.00',
+    vat: '10.50',
+    total: '60.50',
+    unpaid: '60.50',
+    lines: [
+      line('7015', '21', '100.00', '21.00', '121.00'),
+      line('7015', '21', '-100.00', '-21.00', '-121.00'),
+      line('704', '21', '50.00', '10.50', '60.50'),
+    ],
+  },
+  /** A second deduction of the advance FX-075 deducted whole, to a total of nothing. */
+  againOn419: {
+    id: '2076',
+    number: 'FX-076',
+    partner: 'C02',
+    date: '2026-09-27',
+    base: '0.00',
+    vat: '0.00',
+    total: '0.00',
+    unpaid: '0.00',
+    lines: [
+      line('7015', '21', '100.00', '21.00', '121.00'),
+      line('7015', '21', '-100.00', '-21.00', '-121.00'),
+    ],
+  },
+} satisfies Record<string, Invoice>;
+
+/** A discount on 7015 for C02, between FX-073's advance and FX-075's deduction of it: neither
+ * the advance's amount nor netting 7015 to nothing, it deducts no advance. */
+export const discountSale = {
+  id: '2079',
+  number: 'FX-079',
+  partner: 'C02',
+  date: '2026-09-10',
+  base: '190.00',
+  vat: '39.90',
+  total: '229.90',
+  unpaid: '229.90',
+  lines: [
+    line('7015', '21', '200.00', '42.00', '242.00'),
+    line('7015', '21', '-10.00', '-2.10', '-12.10'),
+  ],
+} satisfies Invoice;
+
+/** F01's purchases around two advances it paid of 100.00 each, on 4091. */
+export const findingAdvances = {
+  /** A correction on 6028 that would net 6022's 21% line were the account left out: the engine
+   * refuses its negative allocation, as it would without the advances. */
+  otherAccount: {
+    id: '1104',
+    number: 'FD-104',
+    partner: 'F01',
+    date: '2026-09-02',
+    base: '50.00',
+    vat: '5.50',
+    total: '55.50',
+    unpaid: '55.50',
+    lines: [
+      line('6022', '21', '100.00', '21.00', '121.00'),
+      line('6028', '21', '-100.00', '-21.00', '-121.00'),
+      line('6022', '11', '50.00', '5.50', '55.50'),
+    ],
+  },
+  first: {
+    id: '1097',
+    number: 'AV-097',
+    partner: 'F01',
+    date: '2026-09-03',
+    base: '100.00',
+    vat: '21.00',
+    total: '121.00',
+    unpaid: '121.00',
+    lines: [line('4091', '21', '100.00', '21.00', '121.00')],
+  },
+  second: {
+    id: '1099',
+    number: 'AV-099',
+    partner: 'F01',
+    date: '2026-09-04',
+    base: '100.00',
+    vat: '21.00',
+    total: '121.00',
+    unpaid: '121.00',
+    lines: [line('4091', '21', '100.00', '21.00', '121.00')],
+  },
+  /** A discount of 10.00 on 6022: neither advance's amount. */
+  discount: {
+    id: '1098',
+    number: 'FD-098',
+    partner: 'F01',
+    date: '2026-09-10',
+    base: '190.00',
+    vat: '39.90',
+    total: '229.90',
+    unpaid: '229.90',
+    lines: [
+      line('6022', '21', '200.00', '42.00', '242.00'),
+      line('6022', '21', '-10.00', '-2.10', '-12.10'),
+    ],
+  },
+  /** A line of 100.00 on 6022, either advance's amount. */
+  eitherByAmount: {
+    id: '1100',
+    number: 'FD-100',
+    partner: 'F01',
+    date: '2026-09-12',
+    base: '50.00',
+    vat: '10.50',
+    total: '60.50',
+    unpaid: '60.50',
+    lines: [
+      line('6022', '21', '150.00', '31.50', '181.50'),
+      line('6022', '21', '-100.00', '-21.00', '-121.00'),
+    ],
+  },
+  /** An advance deducted to a total of nothing: either advance's too. */
+  eitherNetting: {
+    id: '1101',
+    number: 'FD-101',
+    partner: 'F01',
+    date: '2026-09-14',
+    base: '0.00',
+    vat: '0.00',
+    total: '0.00',
+    unpaid: '0.00',
+    lines: [
+      line('6022', '21', '100.00', '21.00', '121.00'),
+      line('6022', '21', '-100.00', '-21.00', '-121.00'),
+    ],
+  },
+} satisfies Record<string, Invoice>;
+
+/** Renames an account on the rows of September's REGISTRU notes, as a variant of the month. */
+export function renameInNotes(data: MonthTables, from: string, to: string, noteIds?: string[]) {
+  for (const row of data.REGISTRU!) {
+    if (String(row.DATA) < '2026-09-01') continue;
+    if (noteIds && !noteIds.includes(String(row.ID_NOTA))) continue;
+    if (row.CONT_D === from) row.CONT_D = to;
+    if (row.CONT_C === from) row.CONT_C = to;
+  }
+}
+
+/**
+ * The month with the invoices of `findings` and the accounts they name; SAGA books September's
+ * purchases under VAT on collection on 4428.TP.
+ */
+export function findingsMonth(data: MonthTables): void {
+  const f = findings;
+  addAccounts(data, [
+    ['4428.TP', 'TVA neexigibilă pentru cumpărări'],
+    ['4428.TI', 'TVA neexigibilă pentru vânzări'],
+  ]);
+  addAccounts(data, [
+    ['6052', 'Cheltuieli privind consumul de apă'],
+    ['6059', 'Alte cheltuieli cu utilitățile'],
+    ['626', 'Cheltuieli poștale și taxe de telecomunicații'],
+    ['6581', 'Despăgubiri, amenzi și penalități'],
+    ['6123', 'Cheltuieli cu chiriile'],
+  ]);
+  addInvoices(data, 'purchase', [
+    f.subdivision,
+    f.noStandard,
+    f.zeroByAccount,
+    f.zeroByPrefix,
+    f.aboveDesk,
+    f.sameNumber,
+  ]);
+  data.REGISTRU!.push(
+    ...note('9090', '2026-09-02', 'DP-90', 'Registru casa', [['401.00002', '5311', '9000.00']]),
+    ...note('9091', '2026-09-03', 'DP-90', 'Registru casa', [['401.00002', '5311', '12.10']]),
+  );
+  data.NOTE_FACTURI!.push(
+    settles('9090', f.aboveDesk.id, '2026-09-02', '9000.00'),
+    settles('9091', f.sameNumber.id, '2026-09-03', '12.10'),
+  );
+  addInvoices(data, 'purchase', Object.values(findingAdvances));
+  const s = findingSales;
+  addInvoices(data, 'sale', [...Object.values(s), discountSale], {
+    [s.finalOnRevenue.id]: null,
+    [s.againOn419.id]: null,
+  });
+  data.REGISTRU!.push(
+    // The collection releases the sale's VAT on 4428.TI as SAGA writes it for a company under
+    // VAT on collection: an analytic of the other direction.
+    ...note('9071', '2026-09-06', 'DI-71', 'Registru casa', [
+      ['5311', '4111.00001', '121.00'],
+      ['4428.TI', '4427', '21.00'],
+    ]),
+  );
+  data.NOTE_FACTURI!.push(settles('9071', s.advanceOnRevenue.id, '2026-09-06', '121.00'));
+  renameInNotes(data, '4428', '4428.TP');
+}
+
+/** F03's invoices SAGA leaves unpaid at September's start, oldest first, none of them booked: a
+ * filing that holds less for F03 than they add up to reads the payments as having paid some. */
+export const imputationInvoices = {
+  old: {
+    id: '1081',
+    number: 'FO-081',
+    partner: 'F03',
+    date: '2026-06-10',
+    base: '100.00',
+    vat: '21.00',
+    total: '121.00',
+    unpaid: '121.00',
+    lines: [line('6022', '21', '100.00', '21.00', '121.00')],
+  },
+  middle: {
+    id: '1082',
+    number: 'FO-082',
+    partner: 'F03',
+    date: '2026-07-10',
+    base: '200.00',
+    vat: '42.00',
+    total: '242.00',
+    unpaid: '242.00',
+    lines: [line('6022', '21', '200.00', '42.00', '242.00')],
+  },
+  newest: {
+    id: '1083',
+    number: 'FO-083',
+    partner: 'F03',
+    date: '2026-08-10',
+    base: '300.00',
+    vat: '63.00',
+    total: '363.00',
+    unpaid: '0.00',
+    lines: [line('6022', '21', '300.00', '63.00', '363.00')],
+  },
+} satisfies Record<string, Invoice>;
+
+/** The month with F03's earlier invoices of `imputationInvoices`, the newest paid at the desk on
+ * 8 September. */
+export function imputationMonth(data: MonthTables): void {
+  const i = imputationInvoices;
+  addInvoices(data, 'purchase', Object.values(i), {
+    [i.old.id]: null,
+    [i.middle.id]: null,
+    [i.newest.id]: null,
+  });
+  data.REGISTRU!.push(
+    ...note('9083', '2026-09-08', 'DP-83', 'Registru casa', [['401.00003', '5311', '363.00']]),
+  );
+  data.NOTE_FACTURI!.push(settles('9083', i.newest.id, '2026-09-08', '363.00'));
+}
+
+/** F03's December purchase under VAT on collection, unpaid at September's start. */
+export const carryInvoice = {
+  id: '1091',
+  number: 'FT-091',
+  partner: 'F03',
+  date: '2025-12-15',
+  cashVat: true,
+  base: '100.00',
+  vat: '21.00',
+  total: '121.00',
+  unpaid: '0.00',
+  lines: [line('6022', '21', '100.00', '21.00', '121.00')],
+} satisfies Invoice;
+
+/** Another of F03's December purchases under VAT on collection, half paid in December. */
+export const halfPaidCarryInvoice = {
+  id: '1092',
+  number: 'FT-092',
+  partner: 'F03',
+  date: '2025-12-20',
+  cashVat: true,
+  base: '100.00',
+  vat: '21.00',
+  total: '121.00',
+  unpaid: '60.50',
+  lines: [line('6022', '21', '100.00', '21.00', '121.00')],
+} satisfies Invoice;
+
+/** Another of F03's December purchases under VAT on collection, unpaid, with a discount line:
+ * the engine carries no invoice with a negative line per invoice. */
+export const discountCarryInvoice = {
+  id: '1093',
+  number: 'FT-093',
+  partner: 'F03',
+  date: '2025-12-18',
+  cashVat: true,
+  base: '90.00',
+  vat: '18.90',
+  total: '108.90',
+  unpaid: '108.90',
+  lines: [
+    line('6022', '21', '100.00', '21.00', '121.00'),
+    line('6022', '21', '-10.00', '-2.10', '-12.10'),
+  ],
+} satisfies Invoice;
+
+/**
+ * The month with `carryInvoice`, paid by bank on 10 September with SAGA's note releasing its VAT,
+ * and `halfPaidCarryInvoice`; the interest the bank pays back on the 29th leaves the statement at
+ * the filed balance.
+ */
+export function carryMonth(data: MonthTables): void {
+  addInvoices(data, 'purchase', [carryInvoice, halfPaidCarryInvoice], {
+    [carryInvoice.id]: null,
+    [halfPaidCarryInvoice.id]: null,
+  });
+  data.REGISTRU!.push(
+    ...note('8092', '2025-12-28', 'OP-92', 'Extras banca', [['401.00003', '5121.01', '60.50']]),
+  );
+  data.NOTE_FACTURI!.push(settles('8092', halfPaidCarryInvoice.id, '2025-12-28', '60.50'));
+  data.REGISTRU!.push(
+    ...note('9095', '2026-09-10', 'OP-95', 'Extras banca', [
+      ['401.00003', '5121.01', '121.00'],
+      ['4426', '4428', '21.00'],
+    ]),
+    ...note('9096', '2026-09-29', 'OP-96', 'Extras banca', [['5121.01', '766', '121.00']]),
+  );
+  data.NOTE_FACTURI!.push(settles('9095', carryInvoice.id, '2026-09-10', '121.00'));
+}
+
+/** `carryMonth` with `discountCarryInvoice`, unpaid at September's start. */
+export function discountCarryMonth(data: MonthTables): void {
+  carryMonth(data);
+  addInvoices(data, 'purchase', [discountCarryInvoice], { [discountCarryInvoice.id]: null });
 }

@@ -156,7 +156,16 @@ export const cashMovement: Treatment<CashInput> = {
   agent: true,
   summary: 'Cash receipt or payment with its receipt or voucher, in the cash register.',
   toolset: 'bank',
-  subject: (input) => `cash:${input.account}:${input.direction}:${input.number}`,
+  // A receipt is numbered in the company's own series: one number at a desk is one receipt. A
+  // payment's number may be the party's own receipt's, so two parties' payments may share one.
+  subject: (input) =>
+    input.direction === 'receipt'
+      ? `cash:${input.account}:receipt:${input.number}`
+      : `cash:${input.account}:payment:${input.partyId}:${input.number}`,
+  // Before the party was part of a payment's subject: such a proposal holds the subject of its
+  // own party.
+  formerSubjects: (input) =>
+    input.direction === 'payment' ? [`cash:${input.account}:payment:${input.number}`] : [],
   plan: (input) => ({
     evidence: [input.evidenceId],
     parties: [input.partyId],

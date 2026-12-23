@@ -1,4 +1,5 @@
 import { afterAll, describe, expect, test } from 'bun:test';
+import { cashMovement } from 'xfactura-core/ro/treatments/cash';
 import type { ProposalView } from '../../source/engine/kernel/views';
 import { invoiceXml } from './fixtures/invoice';
 import { journal, scenario, type Scenario } from './scenario';
@@ -157,6 +158,93 @@ describe('cash', () => {
       ['2026-10-05', ['DP-1', 'DP-2', 'C-0'], '1659.00'],
       ['2026-10-06', ['C-1'], '7659.00'],
     ]);
+  });
+
+  test('a payment slip’s number is its party’s: two people may share one at a desk, one person may not', async () => {
+    const { s, person, cash } = await company();
+    const ana = await person('Popescu Ana');
+    const ion = await person('Ionescu Ion');
+    const payment = (partyId: string, amount: string) => ({
+      account: '5311',
+      date: '2026-10-05',
+      direction: 'payment',
+      number: 'DP-7',
+      partyId,
+      opens: [{ account: '542', amount }],
+    });
+    const evidenceId = (await s.evidence('DP-7.pdf')).id;
+    const first = await s.book('cash.record', { ...payment(ana.id, '100.00'), evidenceId });
+    const second = await s.book('cash.record', { ...payment(ion.id, '50.00'), evidenceId });
+    expect([first.status, second.status]).toEqual(['posted', 'posted']);
+    expect(first.subject).toBe(`cash:5311:payment:${ana.id}:DP-7`);
+    // Ana's DP-7 again: her payment holds it.
+    expect(await s.refused(cash(payment(ana.id, '30.00')))).toMatchObject({
+      code: 'SUBJECT_EXISTS',
+      details: { proposalId: first.id },
+    });
+  });
+
+  test('a receipt’s number is the company’s: two people’s receipts on one number at a desk are one too many', async () => {
+    const { s, person, cash } = await company();
+    const ana = await person('Popescu Ana');
+    const ion = await person('Ionescu Ion');
+    const receipt = (partyId: string, amount: string) => ({
+      direction: 'receipt',
+      number: 'C-7',
+      partyId,
+      opens: [{ account: '4551', amount }],
+    });
+    const first = await cash(receipt(ana.id, '100.00'));
+    expect(first.subject).toBe('cash:5311:receipt:C-7');
+    expect(await s.refused(cash(receipt(ion.id, '50.00')))).toMatchObject({
+      code: 'SUBJECT_EXISTS',
+      details: { proposalId: first.id },
+    });
+  });
+
+  test('a payment stored before the party was in its subject still holds its own party’s', async () => {
+    const { s, person } = await company();
+    const ana = await person('Popescu Ana');
+    const ion = await person('Ionescu Ion');
+    const evidenceId = (await s.evidence('DP-8.pdf')).id;
+    const payment = (partyId: string, amount: string) => ({
+      account: '5311',
+      date: '2026-10-05',
+      direction: 'payment',
+      number: 'DP-8',
+      partyId,
+      evidenceId,
+      opens: [{ account: '542', amount }],
+    });
+    // An existing company's payment, proposed under the subject the treatment gave before.
+    const subject = cashMovement.subject;
+    cashMovement.subject = (input) => cashMovement.formerSubjects!(input)[0]!;
+    let stored: ProposalView;
+    try {
+      stored = await s.propose('cash.record', payment(ana.id, '100.00'));
+    } finally {
+      cashMovement.subject = subject;
+    }
+    expect(stored.subject).toBe('cash:5311:payment:DP-8');
+    // Proposed again as it stands, it is returned, and so previews; with another amount, it is
+    // refused.
+    expect((await s.propose('cash.record', payment(ana.id, '100.00'))).id).toBe(stored.id);
+    const preview = await s.invoke<{ subject: string }>(s.owner, 'proposals.preview', {
+      treatment: 'cash.record',
+      input: payment(ana.id, '100.00'),
+    });
+    expect(preview.subject).toBe('cash:5311:payment:DP-8');
+    expect(await s.refused(s.propose('cash.record', payment(ana.id, '30.00')))).toMatchObject({
+      code: 'SUBJECT_EXISTS',
+      details: { proposalId: stored.id },
+    });
+    // It is revised under the subject it is stored under, and posts.
+    const revised = await s.revise('cash.record', stored, payment(ana.id, '90.00'));
+    expect([revised.id, revised.subject]).toEqual([stored.id, 'cash:5311:payment:DP-8']);
+    expect((await s.post(await s.approve(revised))).status).toBe('posted');
+    // Another person's DP-8 is free.
+    const other = await s.book('cash.record', payment(ion.id, '50.00'));
+    expect([other.status, other.subject]).toEqual(['posted', `cash:5311:payment:${ion.id}:DP-8`]);
   });
 
   test('cash is not allocated to an amount for later months (471): its schedule releases it', async () => {

@@ -458,7 +458,40 @@ export type UnpaidItem = {
   net: string;
   dueDate?: string;
   documentId?: string;
+  /** The invoice's date, which orders the partner's invoices under `oldest-first`. */
+  date?: string;
 };
+
+/** How a partner whose unpaid invoices exceed its filed balance opens (`openingImputation`). */
+export type OpeningImputation = 'oldest-first';
+
+/**
+ * Under `oldest-first`: the partner's newest invoices its balance covers, newest first while
+ * their sum stays within it, the payments read as having paid the older ones (`imputed`); null
+ * when it covers not even the newest, or an invoice is undated or on the account's other side.
+ */
+function covered(own: readonly UnpaidItem[], net: string, normal: 'D' | 'C') {
+  const onNormal = (value: string) => value !== '0' && value.startsWith('-') === (normal === 'C');
+  if (own.some((item) => !item.date || !onNormal(item.net))) return null;
+  const newestFirst = [...own].sort(
+    (a, b) => comparePaths(b.date!, a.date!) || comparePaths(b.key, a.key),
+  );
+  const kept: UnpaidItem[] = [];
+  let sum = '0';
+  for (const item of newestFirst) {
+    const next = add(sum, item.net)!;
+    const left = delta(net, next)!;
+    if (left !== '0' && !onNormal(left)) break;
+    sum = next;
+    kept.push(item);
+  }
+  if (!kept.length) return null;
+  return {
+    kept: own.filter((item) => kept.includes(item)),
+    imputed: own.filter((item) => !kept.includes(item)),
+    rest: delta(net, sum)!,
+  };
+}
 
 /** One line of the opening, debit-positive: a balance, an invoice's item or what a partner's
  * items do not make up. */
@@ -474,15 +507,19 @@ export type OpeningLine = OpeningBalance & {
  * the account's normal side): one line per unpaid invoice of the partner, and one for the
  * difference between the partner's balance and those invoices. When the invoices exceed the
  * balance, the difference would fall on the account's other side (an advance no one paid): the
- * partner then opens at its balance alone, and its invoices are `conflicted`. `partyOf` turns a
- * mapping party key into the party's id.
+ * partner then opens at its balance alone, and its invoices are `conflicted`; under
+ * `oldest-first` it opens with items for its newest invoices the balance covers, and the older
+ * ones are `imputed` paid. `partyOf` turns a mapping party key into the party's id.
  */
 export function openingLines(
   targets: readonly OpeningTarget[],
   items: readonly UnpaidItem[],
   partyOf: (key: string) => string | undefined,
   invoiced: (account: string) => 'D' | 'C' | null,
-): { lines: OpeningLine[]; conflicted: UnpaidItem[] } | { code: OpeningCode } {
+  imputation?: OpeningImputation,
+):
+  | { lines: OpeningLine[]; conflicted: UnpaidItem[]; imputed: UnpaidItem[] }
+  | { code: OpeningCode } {
   const lines: OpeningLine[] = [];
   const groups = new Map<string, { account: string; partyId: string; net: string }>();
   const order: string[] = [];
@@ -520,12 +557,24 @@ export function openingLines(
     byGroup.set(key, [...(byGroup.get(key) ?? []), item]);
   }
   const conflicted: UnpaidItem[] = [];
+  const imputed: UnpaidItem[] = [];
   for (const key of order) {
     const group = groups.get(key)!;
-    const own = byGroup.get(key) ?? [];
+    let own = byGroup.get(key) ?? [];
     const normal = invoiced(group.account);
-    const rest = own.reduce((sum, item) => delta(sum, item.net), group.net);
-    if (normal && own.length && rest !== '0' && rest.startsWith('-') === (normal === 'D')) {
+    let rest = own.reduce((sum, item) => delta(sum, item.net), group.net);
+    const exceeds = () =>
+      normal !== null &&
+      own.length > 0 &&
+      rest !== '0' &&
+      rest.startsWith('-') === (normal === 'D');
+    const imputing = exceeds() && imputation === 'oldest-first' && covered(own, group.net, normal!);
+    if (imputing) {
+      own = imputing.kept;
+      rest = imputing.rest;
+      imputed.push(...imputing.imputed);
+    }
+    if (exceeds()) {
       conflicted.push(...own);
       if (group.net !== '0')
         lines.push({
@@ -559,5 +608,5 @@ export function openingLines(
         item: normal ? 'unallocated' : null,
       });
   }
-  return { lines, conflicted };
+  return { lines, conflicted, imputed };
 }

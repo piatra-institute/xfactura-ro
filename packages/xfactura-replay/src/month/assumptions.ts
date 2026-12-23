@@ -11,6 +11,20 @@ export class MonthError extends Error {
 
 const date = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
 
+/** The VAT category of SAGA's 0% lines: outside the scope of VAT (`O`) or exempt (`E`). */
+const zeroCategory = z.enum(['O', 'E']);
+/** A direction's category of SAGA's 0% lines: one for all of them, or one by the line's account
+ * (an account, or a prefix of accounts: the longest that begins the line's account), with
+ * `default` for the accounts none names. */
+const zeroRateChoice = z.union([
+  zeroCategory,
+  z.strictObject({
+    default: zeroCategory.optional(),
+    byAccount: z.record(z.string().regex(/^\d{1,6}(\.[A-Za-z0-9_-]{1,24})*$/), zeroCategory),
+  }),
+]);
+export type ZeroRateChoice = z.infer<typeof zeroRateChoice>;
+
 /**
  * What a person states for one month's run, in a file under `.private/`: what the SAGA dump does
  * not hold (the company's VAT registration, which IBAN each bank account is) and what the driver
@@ -41,15 +55,20 @@ export const monthAssumptionsSchema = z.strictObject({
     })
     .default({}),
   /** The VAT category of SAGA's 0% lines, per direction: outside the scope of VAT (`O`) or
-   * exempt (`E`). Unstated, a 0% line is a question. */
+   * exempt (`E`), for every line or by its account. A 0% line it gives no category is a
+   * question. */
   zeroRate: z
     .strictObject({
-      purchase: z.enum(['O', 'E']).optional(),
-      sale: z.enum(['O', 'E']).optional(),
+      purchase: zeroRateChoice.optional(),
+      sale: zeroRateChoice.optional(),
     })
     .default({}),
   /** What a purchase of SAGA `TIP` `C` is: an invoice, or a fiscal receipt (bon fiscal). */
   tipC: z.enum(['invoice', 'receipt']).default('invoice'),
+  /** How a partner whose unpaid invoices exceed its filed balance opens. Unstated, at the balance
+   * alone, its invoices without items (`OPENING_PARTNER_CONFLICT`); `oldest-first`, with items
+   * for its newest invoices the balance covers, the payments read as having paid the oldest. */
+  openingImputation: z.enum(['oldest-first']).optional(),
   /** Which of SOCIET's IBANs (`C1`, `C2`) each bank account of the chart (5121 or an analytic
    * of it) is; an account left out has no statement. */
   banks: z

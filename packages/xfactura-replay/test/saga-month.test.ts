@@ -51,8 +51,24 @@ import {
 } from '../src/month/driver';
 import { MonthError, monthAssumptionsSchema } from '../src/month/assumptions';
 import { cnpMarker, cnpsIn, redactCnps, redactCnpText } from '../src/month/redact';
+import { deductsOn, zeroRateOf } from '../src/month/render';
 import {
   edgeMonth,
+  carryInvoice,
+  carryMonth,
+  discountCarryInvoice,
+  discountCarryMonth,
+  discountSale,
+  halfPaidCarryInvoice,
+  findingAdvances,
+  findingSales,
+  findings,
+  findingsMonth,
+  addAccounts,
+  settlesRow,
+  imputationInvoices,
+  imputationMonth,
+  renameInNotes,
   edgePurchases,
   partnerNames,
   purchases,
@@ -193,6 +209,7 @@ async function bookDirect(
     filings?: MonthFilings;
     through?: (operation: string, body: unknown) => void;
     answer?: (operation: string, body: unknown, result: unknown) => unknown;
+    assumptions?: Record<string, unknown>;
   } = {},
 ) {
   const directory = await mkdtemp(join(tmpdir(), 'xfactura-saga-month-engine-'));
@@ -206,7 +223,7 @@ async function bookDirect(
     addresses: await readPartnerAddresses(dump),
     filings: options.filings ?? { status: 'none', code: 'OPENING_ALIAS_MISSING' },
     month: '2026-09',
-    assumptions: monthAssumptionsSchema.parse(stated),
+    assumptions: monthAssumptionsSchema.parse(options.assumptions ?? stated),
     open: async (clock) => {
       const books = await openReplayEngine(directory, {
         secret: 'a'.repeat(64),
@@ -489,6 +506,8 @@ describe('one SAGA month through the engine', () => {
         code: 'engine:TAX_LINE_UNEXPLAINED',
         message: 'Linia pe contul 4428 cere intrări fiscale.',
         issues: ['TAX_LINE_UNEXPLAINED'],
+        // The refused proposal is withdrawn: its subject is free.
+        withdrawn: true,
       },
     ]);
     expect(opening.entry!.date).toBe('2026-01-01');
@@ -575,7 +594,7 @@ describe('one SAGA month through the engine', () => {
       treasury: { used: 0, refused: {} },
       // Every account SAGA keeps that the filing holds itself agrees with SAGA's books.
       sagaCheck: { compared: 12, disagreed: 0 },
-      items: { invoices: 6, withDocument: 5, unallocated: 1 },
+      items: { invoices: 6, withDocument: 5, unallocated: 1, carried: 0 },
       outsideDoubleEntry: 0,
       unknown: 0,
     });
@@ -785,6 +804,11 @@ describe('one SAGA month through the engine', () => {
       byCode: { 'driver:OPENING_ALIAS_MISSING': 1 },
     });
     expect(receiptRun.statement('5121.01').codes).toEqual(['driver:STATEMENT_BALANCE_UNFILED']);
+    // The balances' refusal names the filing missing first: August's, which opens the statement.
+    expect(receiptRun.statement('5121.01').balanceRefusal).toEqual({
+      code: 'driver:STATEMENT_BALANCE_UNFILED',
+      date: '2026-08-31',
+    });
     expect(outcome(receiptRun.note('9101'))).toBe(
       'gap driver:STATEMENT_BALANCE_UNFILED not-comparable:not-posted',
     );
@@ -2086,4 +2110,644 @@ describe('persons as SAGA may write them', () => {
       'gap driver:PARTNER_PARTIES_CREATE_REQUIRES_CNP not-comparable:not-posted',
     ]);
   }, 60_000);
+});
+
+describe('what the September and October runs found', () => {
+  let root: string;
+  let found: Run;
+  // The 0% category stated by account: 6581 outside the scope of VAT, 612 and its subdivisions
+  // exempt, no default.
+  const byAccount = {
+    ...stated,
+    zeroRate: { purchase: { byAccount: { '6581': 'O', '612': 'E' } } },
+  };
+  beforeAll(async () => {
+    root = await repository({}, findingsMonth);
+    found = await booked(root, '.private/found', byAccount);
+  }, 120_000);
+  const f = findings;
+
+  test('an account the engine’s chart lacks is an analytic of its synthetic naming SAGA’s code', () => {
+    expect(found.code).toBe(0);
+    const water = found.invoice('purchase', f.subdivision.id);
+    expect(outcome(water)).toBe('posted - identical');
+    expect(water.entry!.lines.find((line) => line.account === '605.6052')).toEqual({
+      account: '605.6052',
+      side: 'D',
+      amount: '100.00',
+      saga: '6052',
+    });
+    expect(lines(water)).toEqual(['D 605.6052 100.00', 'D 4426 11.00', 'C 401 111.00']);
+    expect(outcome(found.invoice('purchase', f.noStandard.id))).toBe(
+      'question driver:ACCOUNT_NOT_IN_ENGINE_CHART not-comparable:not-posted',
+    );
+  });
+
+  test('the 0% category is stated by account or prefix; an account without one is a question', () => {
+    const mixed = found.invoice('purchase', f.zeroByAccount.id);
+    expect(outcome(mixed)).toBe('posted - identical');
+    expect(mixed.assumptions).toEqual(['documentDate=DATA', 'zeroRate.purchase.byAccount.6581=O']);
+    const body = mixed.input.document!.body as { lines: { vatCategory: string }[] };
+    expect(body.lines.map((line) => line.vatCategory)).toEqual(['S', 'O']);
+    const rent = found.invoice('purchase', f.zeroByPrefix.id);
+    expect(outcome(rent)).toBe('posted - identical');
+    expect(rent.assumptions).toEqual(['documentDate=DATA', 'zeroRate.purchase.byAccount.612=E']);
+    expect((rent.input.document!.body as { lines: { vatCategory: string }[] }).lines).toMatchObject(
+      [{ vatCategory: 'E' }],
+    );
+    expect(lines(rent)).toEqual(['D 612.6123 200.00', 'C 401 200.00']);
+    // 628 at 0%: no account of the statement names it, and it has no default.
+    expect(outcome(found.invoice('purchase', purchases.multiRate.id))).toBe(
+      'question driver:ZERO_RATE_CATEGORY not-comparable:not-posted',
+    );
+    expect(found.summary.assumptions['zeroRate.purchase']).toBe('byAccount');
+    // The longest prefix that begins the account; a default for the accounts none names.
+    const choice = monthAssumptionsSchema.parse({
+      ...byAccount,
+      zeroRate: { purchase: { default: 'E', byAccount: { '65': 'E', '6581': 'O' } } },
+    }).zeroRate.purchase;
+    expect(
+      ['6581', '6588', '628'].map((account) => zeroRateOf(choice, account, 'purchase')),
+    ).toEqual([
+      { category: 'O', used: 'zeroRate.purchase.byAccount.6581=O' },
+      { category: 'E', used: 'zeroRate.purchase.byAccount.65=E' },
+      { category: 'E', used: 'zeroRate.purchase.default=E' },
+    ]);
+    expect(zeroRateOf({ byAccount: { '6581': 'O' } }, '628', 'purchase')).toBeNull();
+  });
+
+  test('an advance deducted on 7015 goes to the partner’s open advance, or else is a question', () => {
+    const s = findingSales;
+    expect(outcome(found.invoice('sale', s.advanceOnRevenue.id))).toBe('posted - identical');
+    expect(outcome(found.invoice('sale', s.finalOnRevenue.id))).toBe(
+      'question driver:ADVANCE_NOT_OPEN not-comparable:not-posted',
+    );
+    expect(found.invoice('sale', s.finalOnRevenue.id).input.proposal).toBeNull();
+    expect(outcome(found.invoice('sale', s.advanceOn419.id))).toBe('posted - identical');
+    // A line of the advance's amount may deduct it or be a discount: a person says which.
+    const byAmount = found.invoice('sale', s.byAmountOn419.id);
+    expect(outcome(byAmount)).toBe('question driver:ADVANCE_BY_AMOUNT not-comparable:not-posted');
+    expect(byAmount.advances).toEqual([
+      { openItem: expect.any(String), document: s.advanceOn419.number, amount: '100.00' },
+    ]);
+    expect(byAmount.input.proposal).toBeNull();
+    const final = found.invoice('sale', s.finalOn419.id);
+    // SAGA nets the deduction into 7015 and leaves 419 to a later note; the engine settles the
+    // advance on the invoice.
+    expect(outcome(final)).toBe('posted - different:account-choice');
+    expect(final.input.proposal).toMatchObject({
+      allocations: [
+        { account: '7015', vat: 'S-21', amount: '100.00' },
+        {
+          account: '419',
+          vat: 'S-21',
+          amount: '-100.00',
+          advance: byAmount.advances![0]!.openItem,
+        },
+        { account: '704', vat: 'S-21', amount: '50.00' },
+      ],
+    });
+    expect(lines(final)).toEqual([
+      'D 4111 60.50',
+      'C 7015 100.00',
+      'C 419 -100.00',
+      'C 704 50.00',
+      'C 4427 10.50',
+    ]);
+    // FX-075 settled the advance: deducted again, it finds none open.
+    expect(outcome(found.invoice('sale', s.againOn419.id))).toBe(
+      'question driver:ADVANCE_NOT_OPEN not-comparable:not-posted',
+    );
+    // A discount before FX-075 deducts none of C02's advance: neither its amount nor netting 7015
+    // to nothing, it stays on 7015.
+    const discounted = found.invoice('sale', discountSale.id);
+    expect(outcome(discounted)).toBe('posted - identical');
+    expect(discounted.input.proposal).toMatchObject({
+      allocations: [{ account: '7015', vat: 'S-21', amount: '190.00' }],
+    });
+    expect(discounted.advances).toBeUndefined();
+    // F01's two advances of 100.00 on 4091: a discount deducts neither; a line of 100.00 may be
+    // either's, and one netting 6022 to nothing could deduct either. A correction on another
+    // account nets no account: it stays on 6028, which the engine refuses as a negative
+    // allocation.
+    const a = findingAdvances;
+    expect(outcome(found.invoice('purchase', a.otherAccount.id))).toBe(
+      'gap engine:ALLOCATION not-comparable:not-posted',
+    );
+    for (const invoice of [a.first, a.second, a.discount])
+      expect([invoice.number, outcome(found.invoice('purchase', invoice.id))]).toEqual([
+        invoice.number,
+        'posted - identical',
+      ]);
+    expect(found.invoice('purchase', a.discount.id).input.proposal).toMatchObject({
+      allocations: [{ account: '6022', vat: 'S-21', amount: '190.00' }],
+    });
+    const either = found.invoice('purchase', a.eitherByAmount.id);
+    expect(outcome(either)).toBe('question driver:ADVANCE_BY_AMOUNT not-comparable:not-posted');
+    expect(either.advances!.map((advance) => [advance.document, advance.amount])).toEqual([
+      [a.first.number, '100.00'],
+      [a.second.number, '100.00'],
+    ]);
+    expect(outcome(found.invoice('purchase', a.eitherNetting.id))).toBe(
+      'question driver:ADVANCE_AMBIGUOUS not-comparable:not-posted',
+    );
+    // A negative line on the commercial discounts' accounts deducts no advance.
+    expect(
+      [
+        ['sale', '7015'],
+        ['sale', '709'],
+        ['purchase', '6022'],
+        ['purchase', '609'],
+        ['purchase', '419'],
+      ].map(([direction, account]) => deductsOn(direction as 'sale' | 'purchase', account!)),
+    ).toEqual([true, false, true, false, false]);
+  });
+
+  test('the engine’s 4428 compares at the one 4428 analytic SAGA uses for the direction', async () => {
+    const vat = found.invoice('purchase', purchases.cashVat.id);
+    expect(outcome(vat)).toBe('posted - identical');
+    expect(vat.comparison).toMatchObject({ known: ['driver:VAT_DEFERRED_AT_SAGA_ANALYTIC'] });
+    expect(vat.comparison.class === 'identical' && vat.comparison.engine).toContainEqual({
+      account: '4428.TP',
+      side: 'D',
+      amount: '42.00',
+    });
+    expect(lines(vat)).toContain('D 4428 42.00');
+    const paid = found.note('9003');
+    expect(outcome(paid)).toBe('posted - identical');
+    expect(paid.comparison).toMatchObject({ known: ['driver:VAT_DEFERRED_AT_SAGA_ANALYTIC'] });
+    // Another 4428 analytic on a purchase note of the month: which one is not known.
+    const twoRoot = await repository({}, (data) => {
+      findingsMonth(data);
+      renameInNotes(data, '4428.TP', '4428.TX', ['9003']);
+    });
+    const two = await booked(twoRoot, '.private/found-two', byAccount);
+    const both = two.invoice('purchase', purchases.cashVat.id);
+    expect(outcome(both)).toBe('posted - different:analytic');
+    expect(both.comparison).not.toHaveProperty('known');
+    expect(outcome(two.note('9003'))).toBe('posted - different:analytic');
+  }, 120_000);
+
+  test('a bank statement without the month’s filing names it as the balance missing', async () => {
+    const augustOnly = await repository({ months: [8] });
+    const run = await booked(augustOnly, '.private/august-only', stated);
+    for (const account of ['5121.01', '5121.02'])
+      expect([run.statement(account).codes, run.statement(account).balanceRefusal]).toEqual([
+        ['driver:STATEMENT_BALANCE_UNFILED'],
+        { code: 'driver:STATEMENT_BALANCE_UNFILED', date: '2026-09-30' },
+      ]);
+    expect(run.summary.bank.statements.balances.refused).toEqual({
+      'driver:STATEMENT_BALANCE_UNFILED': 2,
+    });
+  }, 120_000);
+
+  test('a proposal the run gives up on is withdrawn, so its subject stays free', () => {
+    // DP-90 pays more than the desk holds; the next day's DP-90, the same supplier's, posts.
+    const above = found.note('9090');
+    expect(outcome(above)).toBe('gap engine:CASH_NEGATIVE not-comparable:not-posted');
+    expect(above.refusal).toMatchObject({ stage: 'proposal', withdrawn: true });
+    expect(outcome(found.note('9091'))).toBe('posted - identical');
+    expect(found.summary.withdrawn.refused).toEqual({});
+    // Every refusal of a proposal says it was withdrawn: the records', and the opening's.
+    const refusals = Object.values(found.files).flatMap((content) => {
+      const record = JSON.parse(content) as {
+        refusal?: { withdrawn?: boolean } | null;
+        refusals?: { withdrawn?: boolean }[];
+      };
+      return [...(record.refusal ? [record.refusal] : []), ...(record.refusals ?? [])];
+    });
+    expect(found.summary.withdrawn.proposals).toBe(
+      refusals.filter((refusal) => refusal.withdrawn === true).length,
+    );
+    expect(found.opening.refusals).toMatchObject([
+      { treatment: 'ledger.general', code: 'engine:TAX_LINE_UNEXPLAINED', withdrawn: true },
+    ]);
+  });
+
+  test('a partner’s balance below its unpaid invoices covers the newest ones, by assumption', async () => {
+    const i = imputationInvoices;
+    const oldestFirst = { ...stated, openingImputation: 'oldest-first' };
+    // F03 filed at what it is owed for FO-083 alone, then for FO-083 and FO-082, then for less
+    // than FO-083; capital takes the difference.
+    const run = async (owed: string, capital: string, assumptions: typeof stated = oldestFirst) =>
+      booked(
+        await repository(
+          { variant: { august: { '401.00003': `-${owed}`, '1012': `-${capital}` } } },
+          imputationMonth,
+        ),
+        `.private/imputed-${owed}`,
+        assumptions,
+      );
+    const items = (opened: Run) =>
+      opened.opening.invoices
+        .filter((entry) => Object.values(i).some((invoice) => invoice.id === entry.id))
+        .map((entry) => `${entry.id} ${entry.item} ${entry.codes.join(',') || '-'}`);
+    const ids = Object.values(i).map((invoice) => invoice.id);
+    const f03 = (opened: Run) =>
+      opened.opening.lines.flatMap((line) => {
+        const item = line.item === null || line.item === 'unallocated' ? line.item : line.item.id;
+        return line.account === '401' && (item === 'unallocated' || ids.includes(item ?? ''))
+          ? [`${line.side} ${line.amount} ${item}`]
+          : [];
+      });
+
+    const newest = await run('363.00', '3139.00');
+    expect(newest.summary.assumptions.openingImputation).toBe('oldest-first');
+    expect(items(newest)).toEqual([
+      '1081 false driver:OPENING_INVOICE_IMPUTED_PAID',
+      '1082 false driver:OPENING_INVOICE_IMPUTED_PAID',
+      '1083 true -',
+    ]);
+    expect(f03(newest)).toContain('C 363.00 1083');
+    expect(newest.opening.codes.filter((code) => code.includes('IMPUTED'))).toHaveLength(2);
+    expect(newest.opening.codes).not.toContain('driver:OPENING_PARTNER_CONFLICT');
+    expect(outcome(newest.note('9083'))).toBe('posted - identical');
+    // Unstated, the same balance is the conflict.
+    const unstated = await run('363.00', '3139.00', stated);
+    expect(items(unstated).map((item) => item.split(' ').slice(1).join(' '))).toEqual([
+      'false driver:OPENING_PARTNER_CONFLICT',
+      'false driver:OPENING_PARTNER_CONFLICT',
+      'false driver:OPENING_PARTNER_CONFLICT',
+    ]);
+    expect(unstated.summary.assumptions.openingImputation).toBe('unstated');
+
+    const two = await run('605.00', '2897.00');
+    expect(items(two)).toEqual([
+      '1081 false driver:OPENING_INVOICE_IMPUTED_PAID',
+      '1082 true -',
+      '1083 true -',
+    ]);
+    expect(outcome(two.note('9083'))).toBe('posted - identical');
+
+    // Between the two: FO-083 and the rest as one unallocated item.
+    const part = await run('400.00', '3102.00');
+    expect(items(part).map((item) => item.split(' ')[1])).toEqual(['false', 'false', 'true']);
+    expect(f03(part).filter((line) => line.endsWith('unallocated'))).toContain(
+      'C 37.00 unallocated',
+    );
+
+    // Below FO-083: the conflict, as without the assumption.
+    const below = await run('300.00', '3202.00');
+    expect(items(below)).toEqual([
+      '1081 false driver:OPENING_PARTNER_CONFLICT',
+      '1082 false driver:OPENING_PARTNER_CONFLICT',
+      '1083 false driver:OPENING_PARTNER_CONFLICT',
+    ]);
+    expect(outcome(below.note('9083'))).toBe(
+      'gap driver:EARLIER_INVOICE_NOT_OPEN,driver:OPENING_PARTNER_CONFLICT not-comparable:not-posted',
+    );
+  }, 240_000);
+
+  test('an earlier invoice’s deferred VAT is carried per invoice, and its payment releases it', async () => {
+    // FT-091, F03's December purchase under VAT on collection, unpaid at September's start, and
+    // FT-092, half paid: the filing holds their 181.50 and their 31.50 on 4428 beside FA-114's
+    // August 4.20 and the rest.
+    const root = await repository(
+      { variant: { august: { '401.00003': '-181.50', '4428': '65.70', '1012': '-3352.00' } } },
+      carryMonth,
+    );
+    const run = await booked(root, '.private/carry', {
+      ...stated,
+      vat: { ...stated.vat, from: '2025-12-01' },
+    });
+    const { opening } = run;
+    expect([opening.mode, opening.treatment, opening.refusals]).toEqual([
+      'year-start-shortcut',
+      'ledger.general',
+      [],
+    ]);
+    // The general opening holds no 4428 and no FT-091: their 65.70 - 121.00 on 473.
+    expect(opening.entry!.lines.filter((line) => /^(4428|473)/.test(line.account))).toEqual([
+      { account: '473', side: 'C', amount: '55.30' },
+    ]);
+    expect(opening.entry!.taxEntries).toEqual([]);
+    // The carry: FT-091's item and deferred VAT, the rest of 4428 unitemized, 473 cleared.
+    expect(lines({ entry: opening.carry })).toEqual([
+      'C 401 121.00',
+      'D 4428 21.00',
+      'D 4428 44.70',
+      'D 473 55.30',
+    ]);
+    expect(opening.carry!.taxEntries.map((entry) => entry.code)).toEqual([
+      expect.any(String),
+      'VAT-CARRY-UNITEMIZED',
+    ]);
+    const entry = (id: string) => opening.invoices.find((item) => item.id === id)!;
+    expect([entry(carryInvoice.id).item, entry(carryInvoice.id).codes]).toEqual([true, []]);
+    // FA-114, of August, and FT-092, half paid, are not carried per invoice: their VAT is in the
+    // unitemized balance.
+    for (const id of [purchases.earlier.id, halfPaidCarryInvoice.id])
+      expect([entry(id).item, entry(id).codes]).toEqual([
+        true,
+        ['driver:OPENING_DEFERRED_VAT_CARRIED'],
+      ]);
+    expect(run.summary.opening.items.carried).toBe(1);
+    expect(run.summary.acknowledged).toMatchObject({ VAT_CARRIED_UNITEMIZED: 1 });
+    // Paid by bank in September, with SAGA's note releasing its VAT.
+    const paid = run.note('9095');
+    expect(outcome(paid)).toBe('posted - identical');
+    expect(lines(paid)).toEqual(
+      expect.arrayContaining(['D 401 121.00', 'D 4426 21.00', 'C 4428 21.00']),
+    );
+    expect(outcome(run.note('9014'))).toBe('posted - different:missing-line');
+
+    // With the VAT registration stated from January only, December's invoice is not carried per
+    // invoice: the books open as without the carry, 4428 through the journal.
+    const unstated = await booked(root, '.private/carry-unstated', stated);
+    expect(unstated.opening.refusals).toMatchObject([
+      { treatment: 'ledger.general', code: 'engine:TAX_LINE_UNEXPLAINED', withdrawn: true },
+    ]);
+    expect([unstated.opening.treatment, unstated.opening.carry, unstated.opening.reversal]).toEqual(
+      ['migration.journal', null, null],
+    );
+    expect(unstated.opening.codes).not.toContain('driver:OPENING_VAT_CARRY_REFUSED');
+    const journaled = unstated.opening.invoices.find((item) => item.id === carryInvoice.id)!;
+    expect([journaled.item, journaled.codes]).toEqual([
+      true,
+      ['driver:OPENING_DEFERRED_VAT_CARRIED'],
+    ]);
+    expect(unstated.summary.opening.items.carried).toBe(0);
+    // Its payment releases none of the deferred VAT the journal carries as one balance.
+    expect(outcome(unstated.note('9095'))).toBe('posted - different:missing-line');
+  }, 120_000);
+
+  test('no invoice is carried per invoice beside a filed 473 balance, nor for a company outside VAT', async () => {
+    const proposed = (run: Run) =>
+      run.opening.refusals.filter((refusal) => refusal.treatment !== 'ledger.general');
+    // A filed 473 balance the general opening holds as it stands: the carry would clear another.
+    const settling = await repository(
+      {
+        variant: {
+          august: { '401.00003': '-181.50', '4428': '65.70', '473': '-20.00', '1012': '-3332.00' },
+        },
+      },
+      carryMonth,
+    );
+    const filed = await booked(settling, '.private/carry-473', {
+      ...stated,
+      vat: { ...stated.vat, from: '2025-12-01' },
+    });
+    expect([filed.opening.treatment, filed.opening.carry, filed.opening.reversal]).toEqual([
+      'migration.journal',
+      null,
+      null,
+    ]);
+    expect(proposed(filed)).toEqual([]);
+    expect(lines({ entry: filed.opening.entry })).toContain('C 473 20.00');
+    // A company not registered for VAT: none of its invoices' VAT is deferred.
+    const root = await repository(
+      { variant: { august: { '401.00003': '-181.50', '4428': '65.70', '1012': '-3352.00' } } },
+      carryMonth,
+    );
+    const outside = await booked(root, '.private/carry-non-vat', {
+      ...stated,
+      vat: { ...stated.vat, status: 'non_vat', from: '2025-12-01' },
+    });
+    expect([outside.opening.carry, outside.opening.reversal]).toEqual([null, null]);
+    expect(proposed(outside)).toEqual([]);
+  }, 180_000);
+
+  /** FT-093, December's purchase under VAT on collection with a discount line, which the engine
+   * does not carry per invoice, beside FT-091 and FT-092: 108.90 more on 401, 18.90 on 4428. */
+  const discountCarryRoot = () =>
+    repository(
+      { variant: { august: { '401.00003': '-290.40', '4428': '84.60', '1012': '-3262.00' } } },
+      discountCarryMonth,
+    );
+  /** The filings of September's run under `root`. */
+  const monthFilings = async (root: string) => {
+    const filings = await readFilings(root, syntheticAlias, undefined, syntheticCompany.cui, {
+      previousMonth: '2026-08',
+      month: '2026-09',
+      previousEnd: '2026-08-31',
+      last: '2026-09-30',
+    });
+    if (filings.status !== 'read') throw new Error('filings');
+    return filings;
+  };
+
+  test('a refused carry reverses the general opening, and the books open as without it', async () => {
+    const root = await discountCarryRoot();
+    const refused = await booked(root, '.private/carry-refused', {
+      ...stated,
+      vat: { ...stated.vat, from: '2025-12-01' },
+    });
+    const { opening } = refused;
+    expect(opening.refusals).toMatchObject([
+      { treatment: 'vat.carryDeferred', code: 'engine:VAT_CARRY_BREAKDOWN', withdrawn: true },
+      { treatment: 'ledger.general', code: 'engine:TAX_LINE_UNEXPLAINED', withdrawn: true },
+    ]);
+    expect(opening.codes).toContain('driver:OPENING_VAT_CARRY_REFUSED');
+    expect([opening.mode, opening.treatment, opening.carry]).toEqual([
+      'year-start-shortcut',
+      'migration.journal',
+      null,
+    ]);
+    // The general opening, which held FT-091's, FT-093's and 4428's balances on 473, is reversed
+    // in full, on its day.
+    expect(opening.reversal!.date).toBe('2026-01-01');
+    const reversal = lines({ entry: opening.reversal });
+    expect(reversal).toContain('C 473 -145.30');
+    expect(reversal.filter((line) => /^[DC] 4428 /.test(line))).toEqual([]);
+    // The books then hold what they hold without the carry: the same opening, invoices and
+    // payments as a run that never proposed it.
+    const without = await booked(root, '.private/carry-without', stated);
+    expect(without.opening.carry).toBeNull();
+    expect(without.opening.reversal).toBeNull();
+    expect(opening.lines).toEqual(without.opening.lines);
+    expect(lines({ entry: opening.entry })).toEqual(lines({ entry: without.opening.entry }));
+    expect(opening.entry!.taxEntries).toEqual(without.opening.entry!.taxEntries);
+    expect(opening.invoices).toEqual(without.opening.invoices);
+    for (const id of ['9014', '9095'])
+      expect(outcome(refused.note(id))).toBe(outcome(without.note(id)));
+    expect(refused.summary.opening.items).toEqual(without.summary.opening.items);
+  }, 180_000);
+
+  test('a document the engine refused at the general opening stays off it when it opens again', async () => {
+    const root = await discountCarryRoot();
+    const filings = await monthFilings(root);
+    // The engine refuses the first item's document on the general opening; the carry is then
+    // refused as above, and the books open again without that document.
+    let refusedDocument: string | undefined;
+    const run = await bookDirect(join(root, 'dump'), 'saga-month:carry-document-refused', {
+      filings,
+      assumptions: { ...stated, vat: { ...stated.vat, from: '2025-12-01' } },
+      answer: (operation, body, result) => {
+        if (operation !== 'ledger.general.propose') return result;
+        const items = (body as { newItems: { documentId?: string }[] }).newItems;
+        refusedDocument ??= items.find((item) => item.documentId)?.documentId;
+        const index = items.findIndex((item) => item.documentId === refusedDocument);
+        if (index < 0) return result;
+        const proposal = result as { issues: unknown[] };
+        return {
+          ...proposal,
+          status: 'blocked',
+          issues: [
+            ...proposal.issues,
+            {
+              code: 'DOCUMENT_REFUSED',
+              severity: 'block',
+              message: 'Documentul nu poate fi atașat poziției.',
+              path: `newItems.${index}.documentId`,
+            },
+          ],
+        };
+      },
+    });
+    const { opening } = run;
+    expect(refusedDocument).toBeDefined();
+    expect([opening.treatment, opening.reversal === null]).toEqual(['migration.journal', false]);
+    expect(opening.codes).not.toContain('driver:OPENING_REFUSED');
+    const withoutDocument = opening.invoices.filter((entry) =>
+      entry.codes.includes('driver:OPENING_DOCUMENT_REFUSED'),
+    );
+    expect(withoutDocument.map((entry) => [entry.item, entry.document])).toEqual([[true, false]]);
+  }, 180_000);
+
+  test('a refused carry whose reversal is refused too leaves 473, and says so on each invoice', async () => {
+    const root = await discountCarryRoot();
+    const run = await bookDirect(join(root, 'dump'), 'saga-month:carry-reversal-refused', {
+      filings: await monthFilings(root),
+      assumptions: { ...stated, vat: { ...stated.vat, from: '2025-12-01' } },
+      answer: (operation, _body, result) => {
+        if (operation !== 'ledger.reverse.propose') return result;
+        const proposal = result as { issues: unknown[] };
+        return {
+          ...proposal,
+          status: 'blocked',
+          issues: [
+            ...proposal.issues,
+            { code: 'REVERSAL_REFUSED', severity: 'block', message: 'Stornarea este refuzată.' },
+          ],
+        };
+      },
+    });
+    const { opening } = run;
+    expect(opening.refusals).toMatchObject([
+      { treatment: 'vat.carryDeferred', code: 'engine:VAT_CARRY_BREAKDOWN' },
+      { treatment: 'ledger.reverse', code: 'engine:REVERSAL_REFUSED' },
+    ]);
+    expect([opening.treatment, opening.carry, opening.reversal]).toEqual([
+      'ledger.general',
+      null,
+      null,
+    ]);
+    expect(opening.entry!.lines.filter((line) => /^(4428|473)/.test(line.account))).toEqual([
+      { account: '473', side: 'C', amount: '145.30' },
+    ]);
+    const entry = (id: string) => opening.invoices.find((item) => item.id === id)!;
+    // The invoices the carry would have taken have no item.
+    for (const id of [carryInvoice.id, discountCarryInvoice.id])
+      expect([entry(id).item, entry(id).codes]).toEqual([
+        false,
+        ['driver:OPENING_VAT_CARRY_REFUSED'],
+      ]);
+    // The other invoices under VAT on collection have their items, and the engine none of their
+    // deferred VAT, which 473 holds: their payments release none.
+    for (const id of [purchases.earlier.id, halfPaidCarryInvoice.id])
+      expect([entry(id).item, entry(id).codes]).toEqual([
+        true,
+        ['driver:OPENING_VAT_CARRY_REFUSED'],
+      ]);
+    const paid = run.settlements.find((record) => record.noteId === '9014')!;
+    expect(paid.state).toBe('posted');
+    expect(paid.comparison).toMatchObject({ known: ['driver:OPENING_VAT_CARRY_REFUSED'] });
+    expect(outcome(run.settlements.find((record) => record.noteId === '9095')!)).toBe(
+      'gap driver:EARLIER_INVOICE_NOT_OPEN,driver:OPENING_VAT_CARRY_REFUSED not-comparable:not-posted',
+    );
+  }, 180_000);
+
+  test('the mapping’s target of such an account comes first, created naming SAGA’s code', async () => {
+    const filings = await readFilings(root, syntheticAlias, undefined, syntheticCompany.cui, {
+      previousMonth: '2026-08',
+      month: '2026-09',
+      previousEnd: '2026-08-31',
+      last: '2026-09-30',
+    });
+    if (filings.status !== 'read') throw new Error('filings');
+    const mapping = mappingSchema.parse(
+      JSON.parse(await readFile(join(root, `.private/mapping/${syntheticAlias}.json`), 'utf8')),
+    );
+    // A person's decision: SAGA's 6052 is the company's analytic 605.01.
+    mapping.accounts.push({
+      sourceId: '6052',
+      standardId: '6052',
+      controlKind: null,
+      confirmedByPerson: true,
+      decidedBy: 'person',
+      target: {
+        status: 'mapped',
+        account: { kind: 'analytic', action: 'create', code: '605.01', name: 'Apă' },
+        party: null,
+        requiresOpenItem: false,
+      },
+    });
+    const created: unknown[] = [];
+    const run = await bookDirect(join(root, 'dump'), 'saga-month:mapped-subdivision', {
+      filings: { ...filings, view: new ReplayMapping(mapping) },
+      through: (operation, body) => {
+        if (operation === 'accounts.create' && (body as { code: string }).code.startsWith('605'))
+          created.push(body);
+      },
+    });
+    expect(created).toEqual([
+      { code: '605.01', name: 'Apă', validFrom: '2026-01-01', saftAccount: '6052' },
+    ]);
+    const water = run.invoices.find((record) => record.id === f.subdivision.id)!;
+    expect(outcome(water)).toBe('posted - identical');
+    expect(lines(water)[0]).toBe('D 605.01 100.00');
+  });
+
+  test('an engine account SAGA books in a note of the month is read as itself', async () => {
+    // SAGA's 6052 is the engine's 605, which SAGA books too: FU-071 paid by bank with 5.00 more
+    // on 605; the interest the bank pays back on the 29th leaves the statement at the filed
+    // balance.
+    const books605 = await repository({}, (data) => {
+      findingsMonth(data);
+      addAccounts(data, [['605', 'Cheltuieli privind energia și apa']]);
+      data.REGISTRU!.push(
+        ...registruNote('9097', '2026-09-12', 'OP-97', 'Extras banca', [
+          ['401.00001', '5121.01', '111.00'],
+          ['605', '5121.01', '5.00'],
+        ]),
+        ...registruNote('9098', '2026-09-29', 'OP-98', 'Extras banca', [
+          ['5121.01', '766', '116.00'],
+        ]),
+      );
+      data.NOTE_FACTURI!.push(settlesRow('9097', f.subdivision.id, '2026-09-12', '111.00'));
+    });
+    const filings = await readFilings(books605, syntheticAlias, undefined, syntheticCompany.cui, {
+      previousMonth: '2026-08',
+      month: '2026-09',
+      previousEnd: '2026-08-31',
+      last: '2026-09-30',
+    });
+    if (filings.status !== 'read') throw new Error('filings');
+    const mapping = mappingSchema.parse(
+      JSON.parse(await readFile(join(books605, `.private/mapping/${syntheticAlias}.json`), 'utf8')),
+    );
+    mapping.accounts.push({
+      sourceId: '6052',
+      standardId: '6052',
+      controlKind: null,
+      confirmedByPerson: true,
+      decidedBy: 'person',
+      target: {
+        status: 'mapped',
+        account: { kind: 'synthetic', code: '605', name: 'Cheltuieli privind energia și apa' },
+        party: null,
+        requiresOpenItem: false,
+      },
+    });
+    const run = await bookDirect(join(books605, 'dump'), 'saga-month:605-in-notes', {
+      filings: { ...filings, view: new ReplayMapping(mapping) },
+    });
+    const paid = run.settlements.find((record) => record.noteId === '9097')!;
+    expect(lines(paid)).toContain('D 605 5.00');
+    expect(outcome(paid)).toBe('posted - identical');
+    // The invoice's line on the engine's 605 is then SAGA's 6052 under another code.
+    const water = run.invoices.find((record) => record.id === f.subdivision.id)!;
+    expect(lines(water)[0]).toBe('D 605 100.00');
+    expect(outcome(water)).toBe('posted - different:account-choice');
+  });
 });

@@ -7,6 +7,7 @@
 import { decimal, decimalText, subtract, type Decimal } from '../compare/decimal';
 import type { SagaInvoice, SagaJournalRow } from '../read/saga-documents';
 import { money } from '../run/amounts';
+import type { ZeroRateChoice } from './assumptions';
 import type { DriverCode } from './outcomes';
 
 export type Party = { name: string; taxId: string; country: string };
@@ -21,8 +22,11 @@ export type DocumentKind =
   | 'receipt.received';
 
 /** An allocation of `invoices.recognize` or `invoices.credit`: a VAT category's part on an
- * account. */
-export type InvoiceAllocation = { account: string; vat: string; amount: string };
+ * account; a deducted advance's names the advance's open item. */
+export type InvoiceAllocation = { account: string; vat: string; amount: string; advance?: string };
+
+/** An open advance of the invoice's partner: received on 419, or paid on 4091 or 4092. */
+export type OpenAdvance = { account: string; openItem: string };
 /** An allocation of `receipts.recognize`: a rate's part on an account, VAT included. */
 export type ReceiptAllocation = { account: string; rate: string; amount: string };
 
@@ -55,6 +59,70 @@ const rateText = (value: string) => {
   const parsed = decimal(value);
   return parsed && parsed.units >= 0n ? decimalText(parsed) : null;
 };
+
+/**
+ * The category a direction's choice gives a 0% line on `account`, and how the record lists the
+ * choice it used (`zeroRate.purchase=E`, `zeroRate.purchase.byAccount.612=E`,
+ * `zeroRate.purchase.default=O`); null when it gives none.
+ */
+export function zeroRateOf(
+  choice: ZeroRateChoice | undefined,
+  account: string,
+  direction: 'purchase' | 'sale',
+): { category: 'O' | 'E'; used: string } | null {
+  if (choice === undefined) return null;
+  if (typeof choice === 'string')
+    return { category: choice, used: `zeroRate.${direction}=${choice}` };
+  const prefix = Object.keys(choice.byAccount)
+    .filter((key) => account.startsWith(key))
+    .sort((a, b) => b.length - a.length)[0];
+  if (prefix !== undefined) {
+    const category = choice.byAccount[prefix]!;
+    return { category, used: `zeroRate.${direction}.byAccount.${prefix}=${category}` };
+  }
+  return choice.default
+    ? { category: choice.default, used: `zeroRate.${direction}.default=${choice.default}` }
+    : null;
+}
+
+/**
+ * Whether a negative line on `account` may deduct an advance: a revenue account for a sale, an
+ * expense account for a purchase, but the commercial discounts' (709 granted, 609 received).
+ */
+export function deductsOn(direction: 'purchase' | 'sale', account: string): boolean {
+  return (direction === 'purchase' ? /^6(?!09)/ : /^7(?!09)/).test(account);
+}
+
+/**
+ * The negative lines of an invoice that may deduct an advance (`deductsOn`), by their index among
+ * SAGA's lines: each with its amount, positive, and whether it nets its engine account and rate to
+ * nothing, as an advance invoiced and deducted on one revenue account does.
+ */
+export function advanceDeductions(
+  invoice: SagaInvoice,
+  accountOf: (code: string) => string = (code) => code,
+): { index: number; amount: string; nets: boolean }[] {
+  const read = invoice.lines.map((line) => {
+    const net = line.net === null || money(line.net) === null ? null : decimal(line.net);
+    const rate = line.rate === null ? null : rateText(line.rate);
+    return net && rate !== null && line.account
+      ? { net, key: `${accountOf(line.account)}\u0000${rate}`, account: line.account }
+      : null;
+  });
+  const sums = new Map<string, Decimal>();
+  for (const line of read) if (line) sums.set(line.key, plus(sums.get(line.key) ?? zero, line.net));
+  return read.flatMap((line, index) =>
+    line && negative(line.net) && deductsOn(invoice.direction, line.account)
+      ? [
+          {
+            index,
+            amount: decimalText({ ...line.net, units: -line.net.units }),
+            nets: sums.get(line.key)!.units === 0n,
+          },
+        ]
+      : [],
+  );
+}
 
 /** Whether SAGA's header states a negative total: a storno invoice, read as a credit note. */
 export function isNegative(invoice: SagaInvoice): boolean {
@@ -187,14 +255,21 @@ const dateFields = {
  * The invoice or credit note the engine records for a SAGA invoice, with its allocations: each
  * VAT category's lines on the accounts they name. A negative invoice becomes a credit note of
  * `original`, its amounts with the opposite sign; a category is `S` at the line's rate, and a 0%
- * line takes the stated `zeroRate` category.
+ * line takes the category the stated `zeroRate` gives its account.
  */
 export function readInvoice(input: {
   invoice: SagaInvoice;
   company: ShownParty;
   partner: ShownParty;
-  zeroRate: 'O' | 'E' | undefined;
+  zeroRate: ZeroRateChoice | undefined;
   original: string | null;
+  /** The engine account a SAGA line account is allocated to: SAGA's own unless the driver
+   * opened another for it. */
+  accountOf?: (code: string) => string;
+  /** When the invoice deducts an advance on a revenue account (6xx for a purchase): the indexes
+   * of SAGA's lines that deduct it (`advanceDeductions`), and the partner's open advance that
+   * takes them, or null when it holds none. Left out, every line stays on its account. */
+  advance?: { lines: number[]; item: OpenAdvance | null };
 }): InvoiceReading | Unread {
   const { invoice, company, partner } = input;
   const credit = input.original !== null;
@@ -209,14 +284,23 @@ export function readInvoice(input: {
   if (!Array.isArray(lines)) return lines;
   const sign = (value: Decimal) => (credit ? { ...value, units: -value.units } : value);
 
-  const categoryOf = (rate: string) =>
-    decimal(rate)!.units !== 0n ? { category: 'S', rate } : input.zeroRate;
+  const categoryOf = (rate: string, account: string) =>
+    decimal(rate)!.units !== 0n
+      ? { category: 'S', rate }
+      : zeroRateOf(input.zeroRate, account, invoice.direction)?.category;
   const categories: { key: string; category: string; rate: string | null }[] = [];
   const keys = new Map<string, { base: Decimal; tax: Decimal; index: number }>();
-  const parts = new Map<string, { account: string; vat: string; amount: Decimal }>();
+  const parts = new Map<
+    string,
+    { account: string; vat: string; amount: Decimal; advance?: string }
+  >();
+  // An advance deducted by a negative line on a revenue account (an expense account for a
+  // purchase), as SAGA writes it: the engine allocates that part to the advance's open item.
+  const deductsAdvance = (index: number) =>
+    !credit && input.advance?.lines.includes(index) === true;
   const read: { line: Line; category: string; rate: string | null; key: string }[] = [];
-  for (const line of lines) {
-    const found = categoryOf(line.rate);
+  for (const [index, line] of lines.entries()) {
+    const found = categoryOf(line.rate, line.account);
     if (!found) return { state: 'question', code: 'ZERO_RATE_CATEGORY' };
     const category = typeof found === 'string' ? found : found.category;
     const rate = typeof found === 'string' ? (found === 'E' ? '0' : null) : found.rate;
@@ -229,8 +313,15 @@ export function readInvoice(input: {
     }
     sums.base = plus(sums.base, sign(line.net));
     sums.tax = plus(sums.tax, sign(line.vat));
-    const partKey = `${line.account}\u0000${key}`;
-    const part = parts.get(partKey) ?? { account: line.account, vat: key, amount: zero };
+    const advance = deductsAdvance(index) ? input.advance!.item : null;
+    const account = advance?.account ?? input.accountOf?.(line.account) ?? line.account;
+    const partKey = `${account}\u0000${key}`;
+    const part = parts.get(partKey) ?? {
+      account,
+      vat: key,
+      amount: zero,
+      ...(advance ? { advance: advance.openItem } : {}),
+    };
     part.amount = plus(part.amount, sign(line.net));
     parts.set(partKey, part);
     read.push({ line, category, rate, key });
@@ -245,6 +336,10 @@ export function readInvoice(input: {
   const gross = sign(totals.total);
   if (negative(net) || negative(tax) || negative(gross))
     return { state: 'gap', code: 'SIGN_MIXED' };
+  // An advance deducted on the revenue account it was invoiced on nets that account to nothing,
+  // a line the engine refuses: without an open advance to take it, a person says what it is.
+  if (!credit && input.advance?.lines.length && input.advance.item === null)
+    return { state: 'question', code: 'ADVANCE_NOT_OPEN' };
 
   const purchase = invoice.direction === 'purchase';
   const kind: DocumentKind = purchase
@@ -335,6 +430,7 @@ export function readInvoice(input: {
       account: part.account,
       vat: part.vat,
       amount: lei(part.amount)!,
+      ...(part.advance ? { advance: part.advance } : {}),
     })),
   };
 }
@@ -347,6 +443,8 @@ export function readReceipt(input: {
   invoice: SagaInvoice;
   partner: ShownParty;
   paid: boolean;
+  /** As for `readInvoice`. */
+  accountOf?: (code: string) => string;
 }): InvoiceReading | Unread {
   const { invoice, partner } = input;
   if (!invoice.number) return { state: 'question', code: 'DOCUMENT_NUMBER_MISSING' };
@@ -366,8 +464,9 @@ export function readReceipt(input: {
     sums.gross = plus(sums.gross, grossOf(line));
     sums.tax = plus(sums.tax, line.vat);
     rates.set(line.rate, sums);
-    const key = `${line.account}\u0000${line.rate}`;
-    const part = parts.get(key) ?? { account: line.account, rate: line.rate, amount: zero };
+    const account = input.accountOf?.(line.account) ?? line.account;
+    const key = `${account}\u0000${line.rate}`;
+    const part = parts.get(key) ?? { account, rate: line.rate, amount: zero };
     part.amount = plus(part.amount, grossOf(line));
     parts.set(key, part);
   }

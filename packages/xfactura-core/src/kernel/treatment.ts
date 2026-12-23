@@ -737,6 +737,10 @@ export interface Treatment<Input = unknown> {
   /** Identifies what the proposal recognizes. A company recognizes each subject once, across all
    * treatments: every treatment that recognizes a document uses `document:<id>`. */
   subject(input: Input): string;
+  /** The subjects an earlier version of `subject` gave the same input, under which proposals of
+   * existing companies are stored: such a proposal still holds today's subject when the input it
+   * stores gives it today. */
+  formerSubjects?(input: Input): string[];
   plan(input: Input): ReadPlan;
   /** A second read that depends on the first, e.g. rates for a document's currency and date. */
   followUp?(input: Input, loaded: Loaded): ReadPlan | null;
