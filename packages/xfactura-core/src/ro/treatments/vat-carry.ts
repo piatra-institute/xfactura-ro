@@ -38,6 +38,7 @@ import {
   vatEntry,
   type Invoice,
 } from './invoices';
+import { bookedBy } from './ledger';
 
 const date = z
   .string()
@@ -211,11 +212,14 @@ function readInvoice(loaded: Loaded, row: InvoiceInput, path: string): Invoice |
   if (record.partyId !== row.partyId)
     return block('DOCUMENT_PARTY', 'Factura este înregistrată pentru alt partener.', path);
   if (record.booking)
-    return block(
-      'DOCUMENT_BOOKED',
-      `Factura ${parsed.data.number} este deja contabilizată prin nota ${record.booking.number}.`,
-      path,
-    );
+    return {
+      ...block(
+        'DOCUMENT_BOOKED',
+        `Factura ${parsed.data.number} din ${parsed.data.issueDate} este deja contabilizată prin ${bookedBy(record.booking)}.`,
+        path,
+      ),
+      details: { documentId: record.id, entryId: record.booking.entryId },
+    };
   return {
     record,
     body: parsed.data,
@@ -388,7 +392,9 @@ function creditAnchor(
     if (groups.has(group)) return invalid(`${name} apare de mai multe ori în lista de preluare.`);
     groups.add(group);
     if (record.booking)
-      return invalid(`${name} este deja contabilizată prin nota ${record.booking.number}.`);
+      return invalid(
+        `${name} din ${credit.issueDate} este deja contabilizată prin ${bookedBy(record.booking)}.`,
+      );
     if (record.kind !== (sale ? invoiceKinds.saleCredit : invoiceKinds.purchaseCredit))
       return invalid(`${name} are alt sens de tranzacție decât factura ${invoice.body.number}.`);
     if (record.partyId !== row.partyId)

@@ -6,6 +6,7 @@ import { roRegister } from 'xfactura-core/ro/register';
 import { vatCarryDeferred } from 'xfactura-core/ro/treatments/vat-carry';
 import * as vatCarryAgent from 'xfactura-core/ro/vat-carry/agent';
 import { RuleContext } from 'xfactura-core/rules';
+import type { LocalDate } from 'xfactura-core/time';
 import { invoiceDocumentSchema, type InvoiceDocument } from 'xfactura-core/ubl/invoice-document';
 import type { Finding } from '../../source/engine/kernel/periods';
 import { loadState } from '../../source/engine/kernel/state';
@@ -666,6 +667,38 @@ test.each([true, false])(
         code: 'VAT_CARRY_DEPENDENCY',
         severity: 'block' as const,
         message: `Nota generală de deschidere nu mai poate fi stornată: de ea depinde nota de preluare a TVA nr. ${carry.entry!.number} din ${openingDate}, ${late}`,
+      },
+    ]);
+  },
+);
+
+// Posting evaluates the storno again: what it approved no longer holds once a part depends on it.
+test.each([true, false])(
+  'a general opening storno approved before the takeover parts cannot post after them (fixed assets taken over: %s)',
+  async (withAssets) => {
+    const b = await company();
+    const { opening, assets, vat } = await takeover(b);
+    const reverse = reversalInput(b, opening);
+    const approved = await b.approved(await b.s.propose('ledger.reverse', reverse));
+    const takenOver = withAssets ? await b.post('assets.takeover', assets) : undefined;
+    const carry = await b.post('vat.carryDeferred', vat);
+    expect(takenOver?.status ?? 'posted').toBe('posted');
+    expect(await b.s.refused(b.s.post(approved))).toMatchObject({ code: 'STALE' });
+    const revised = await b.s.revise('ledger.reverse', approved, reverse);
+    expect(revised.issues).toEqual([
+      ...(takenOver
+        ? [
+            {
+              code: 'ASSET_TAKEOVER_DEPENDENCY',
+              severity: 'block' as const,
+              message: 'Stornați întâi preluarea mijloacelor fixe din această balanță.',
+            },
+          ]
+        : []),
+      {
+        code: 'VAT_CARRY_DEPENDENCY',
+        severity: 'block' as const,
+        message: `Stornați întâi nota de preluare a TVA nr. ${carry.entry!.number} din ${openingDate}.`,
       },
     ]);
   },
@@ -1405,6 +1438,30 @@ test('a standing carry takes its listed credit off the worklist until reversed',
   expect(await hasCredit()).toBe(true);
   const posted = await b.s.post(await b.approved(revised));
   expect(await hasCredit()).toBe(false);
+  // The journal sees the carried credit as booked too, by the carry's number, journal and date.
+  const named = await preview(
+    b,
+    'ledger.general',
+    journal(
+      b.evidenceId,
+      [
+        { account: '4111', side: 'D', amount: '24.20', newItem: 'credit' },
+        { account: '5311', side: 'C', amount: '24.20' },
+      ],
+      {
+        date: '2026-01-10',
+        reference: 'NC-PROBA',
+        newItems: [{ ref: 'credit', partyId: credit.partyId, documentId: credit.id }],
+      },
+    ),
+  );
+  expect(named.issues).toContainEqual(
+    expect.objectContaining({
+      code: 'DOCUMENT_BOOKED',
+      message: `Documentul nr. NC-VALID din 2025-12-20 este deja contabilizat prin nota nr. ${posted.entry!.number} din jurnalul DESCHIDERE, din data de ${openingDate}.`,
+      details: { documentId: credit.id, entryId: posted.entry!.id },
+    }),
+  );
   const issue = await b.s.refused(
     b.s.propose('invoices.credit', {
       documentId: credit.id,
@@ -1501,9 +1558,15 @@ test('the opening carry validates each recorded credit and accepts a reference-o
     {
       name: 'booked',
       record: {
-        booking: { entryId: opening.entry!.id, number: opening.entry!.number, opening: true },
+        booking: {
+          entryId: opening.entry!.id,
+          number: opening.entry!.number,
+          date: openingDate as LocalDate,
+          journalCode: 'DESCHIDERE',
+          opening: true,
+        },
       },
-      reason: 'deja contabilizată prin nota',
+      reason: `Nota de credit NC-VALID din 2025-12-20 este deja contabilizată prin nota nr. ${opening.entry!.number} din jurnalul DESCHIDERE, din data de ${openingDate}.`,
     },
     {
       name: 'direction',
@@ -1795,7 +1858,13 @@ test('the opening subject and document guards work in both directions', async ()
     treatment: 'vat.carryDeferred',
     input: { ...input, invoices: [{ ...input.invoices[0], documentId: duplicate.id }] },
   });
-  expect(blocked.issues).toContainEqual(expect.objectContaining({ code: 'DOCUMENT_BOOKED' }));
+  expect(blocked.issues).toContainEqual(
+    expect.objectContaining({
+      code: 'DOCUMENT_BOOKED',
+      message: `Factura V-2 din 2025-12-15 este deja contabilizată prin nota nr. ${opening.entry!.number} din jurnalul DESCHIDERE, din data de ${openingDate}.`,
+      details: { documentId: duplicate.id, entryId: opening.entry!.id },
+    }),
+  );
   const posted = await b.post('vat.carryDeferred', input);
   expect(posted.status).toBe('posted');
   for (const kind of ['D300', 'D394', 'D406'] as const) {

@@ -2,6 +2,7 @@ import { z } from 'zod';
 import {
   accountCodePattern,
   financialYearOf,
+  type DocumentRecord,
   type Effect,
   type Issue,
   type LineSpec,
@@ -36,6 +37,14 @@ const block = (code: string, message: string, path?: string): Issue => ({
   message,
   ...(path === undefined ? {} : { path }),
 });
+
+/**
+ * The entry that already books a document, as a person finds it in the journals: by its number,
+ * its journal and its date, as the kernel names entries elsewhere. Numbers restart per journal
+ * class, so the journal is part of the reference. The identifiers stay in an issue's details.
+ */
+export const bookedBy = (booking: NonNullable<DocumentRecord['booking']>) =>
+  `nota nr. ${booking.number} din jurnalul ${booking.journalCode}, din data de ${booking.date}`;
 
 /** Kinds whose balance normally sits on the debit side. */
 const debitKinds = new Set<OpenItemKind>([
@@ -179,7 +188,7 @@ export const generalJournal: Treatment<GeneralJournalInput> = {
         issues.push({
           ...block(
             'DOCUMENT_BOOKED',
-            `Documentul ${document.number ?? document.id} este deja contabilizat prin nota ${document.booking.number} (${document.booking.entryId}).`,
+            `Documentul${document.number ? ` nr. ${document.number}` : ''} din ${document.docDate} este deja contabilizat prin ${bookedBy(document.booking)}.`,
             path,
           ),
           details: { documentId: document.id, entryId: document.booking.entryId },

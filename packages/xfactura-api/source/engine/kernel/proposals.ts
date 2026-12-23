@@ -608,8 +608,7 @@ export class Proposals {
     const general = (await standingOpening(tx, companyId, subject))?.id === entry.id;
     const takeover = await standingOpening(tx, companyId, `${subject}:assets`);
     const carry = await standingOpening(tx, companyId, `${subject}:vat`);
-    const ordinary =
-      takeover || carry ? await firstOrdinaryEntry(tx, companyId, entry.date) : undefined;
+    const ordinary = takeover || carry ? await firstOrdinaryEntry(tx, companyId) : undefined;
     const issues: Issue[] = [];
     if (takeover && (general || takeover.id === entry.id)) {
       // On the general opening both late refusals name the same remedy, a correcting entry.
@@ -716,7 +715,7 @@ export class Proposals {
     const assets = held.filter((account) => /^2[18]/.test(account));
     if (assets.length && !(await standingOpening(tx, companyId, `${subject}:assets`)))
       parts.push({ name: 'mijloace fixe', accounts: assets });
-    if (!parts.length || (await firstOrdinaryEntry(tx, companyId, year.from))) return null;
+    if (!parts.length || (await firstOrdinaryEntry(tx, companyId))) return null;
     const one = parts.length === 1;
     return {
       code: 'RETAIL_OPENING_ORDER',
@@ -919,7 +918,7 @@ export class Proposals {
           ? await standingOpening(tx, actor.companyId, subjectKey)
           : undefined;
       if (takeover)
-        message = (await firstOrdinaryEntry(tx, actor.companyId, takeover.date))
+        message = (await firstOrdinaryEntry(tx, actor.companyId))
           ? 'Preluarea este închisă. Reconstituiți registrele de la deschidere într-o companie nouă, cu toate fișele preluate înainte de prima înregistrare curentă.'
           : 'Stornați preluarea la data deschiderii și refaceți-o cu toate fișele înainte de prima înregistrare curentă.';
       throw new DomainError('SUBJECT_EXISTS', message, 409, {

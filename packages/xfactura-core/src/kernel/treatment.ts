@@ -426,7 +426,13 @@ export interface DocumentRecord {
   number: string | null;
   evidenceId: string | null;
   /** On request (`documentBookings`), the standing entry carrying this document's balance. */
-  booking?: { entryId: string; number: number; opening: boolean };
+  booking?: {
+    entryId: string;
+    number: number;
+    date: LocalDate;
+    journalCode: string;
+    opening: boolean;
+  };
   /** On request (`documentBookings`), the group's root, or this document outside a group. */
   groupId?: string;
 }

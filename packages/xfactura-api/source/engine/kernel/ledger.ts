@@ -79,9 +79,9 @@ export async function standingOpening(tx: Transaction, companyId: string, subjec
  * taken into the register (`stock:opening:*`) and loan schedules (`loan-schedule:*`) are parts of
  * it whatever their date: a stock opening nets to zero on each account and a schedule has no
  * lines, so neither can misstate what the VAT carry or the fixed-asset takeover reads. A storno
- * inherits its original's classification. The opening date does not narrow the search.
+ * inherits its original's classification.
  */
-export async function firstOrdinaryEntry(tx: Transaction, companyId: string, _openingDate: string) {
+export async function firstOrdinaryEntry(tx: Transaction, companyId: string) {
   const [entry] = await tx.all<OpeningBlocker>(sql`
     select e.number, e.journal_code as journalCode, e.date
     from acc_entries e
@@ -126,7 +126,8 @@ export function documentBookingRows(
     select bm.from_id from acc_document_links bm
     where bm.company_id = ${companyId} and bm.to_id = ${root}
       and bm.kind in ('same_as', 'same_as_confirmed')`;
-  const opening = sql`select bp.id as proposalId, be.id as entryId, be.number, be.date, 1 as opening
+  const opening = sql`select bp.id as proposalId, be.id as entryId, be.number, be.date,
+      be.journal_code as journalCode, 1 as opening
     from acc_open_items bo
     join acc_entries be on be.company_id = bo.company_id and be.id = bo.origin_entry_id
     join acc_proposals bp on bp.company_id = be.company_id and bp.id = be.proposal_id
@@ -134,7 +135,8 @@ export function documentBookingRows(
       and be.journal_code = 'DESCHIDERE' and bp.subject_key like 'opening:%'
       and ${entryStands('be')}
     union all
-    select bp.id as proposalId, be.id as entryId, be.number, be.date, 1 as opening
+    select bp.id as proposalId, be.id as entryId, be.number, be.date,
+      be.journal_code as journalCode, 1 as opening
     from acc_proposals bp
     join acc_entries be on be.company_id = bp.company_id and be.proposal_id = bp.id
     join acc_proposal_versions bv on bv.company_id = be.company_id
@@ -145,7 +147,8 @@ export function documentBookingRows(
         join json_each(invoice.value, '$.credits') credit
         where credit.value in (${group}))`;
   if (options.openingOnly) return opening;
-  return sql`select bp.id as proposalId, be.id as entryId, be.number, be.date, 0 as opening
+  return sql`select bp.id as proposalId, be.id as entryId, be.number, be.date,
+      be.journal_code as journalCode, 0 as opening
     from acc_proposals bp
     left join acc_entries be on be.company_id = bp.company_id and be.proposal_id = bp.id
     where bp.company_id = ${companyId}

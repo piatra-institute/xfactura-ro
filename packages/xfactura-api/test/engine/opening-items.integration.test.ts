@@ -769,7 +769,12 @@ describe('opening items and their documents', () => {
     expect((await s.refused(s.post(opening)))?.code).toBe('STALE');
     const revised = await s.revise('ledger.general', opening, input);
     expect(codes(revised)).toEqual(['DOCUMENT_BOOKED']);
-    expect(revised.issues[0]?.message).toContain(booked.entry!.id);
+    // A person finds the booking by its number, journal and date; its identifier stays in the
+    // details.
+    expect(revised.issues[0]).toMatchObject({
+      message: `Documentul nr. AR-1 din 2026-01-01 este deja contabilizat prin nota nr. ${booked.entry!.number} din jurnalul VANZARI, din data de ${booked.effect!.date}.`,
+      details: { documentId: docs[0].id, entryId: booked.entry!.id },
+    });
     expect((await s.refused(s.approve(revised)))?.code).toBe('BLOCKING_ISSUES');
   });
 
@@ -830,5 +835,57 @@ describe('opening items and their documents', () => {
         details: { documentId, entryId: opening.entry!.id },
       });
     }
+  });
+
+  test('a document without a number carried by an opening item is named by its date', async () => {
+    const s = await fresh();
+    const { id: evidenceId } = await s.evidence('contract-imprumut.pdf', 'Contract de împrumut');
+    const contract = await s.invoke<Document & { number: string | null }>(
+      s.owner,
+      'documents.record',
+      {
+        evidenceId,
+        kind: 'contract',
+        body: {
+          title: 'Contract de împrumut',
+          date: '2025-03-01',
+          parties: [
+            { name: 'Pilot SRL', taxId: 'RO12345678', country: 'RO', role: 'împrumutat' },
+            { name: 'Creditor SRL', taxId: 'RO14399840', country: 'RO', role: 'împrumutător' },
+          ],
+          effectiveFrom: '2025-03-01',
+          currency: 'RON',
+          value: '1000.00',
+        },
+      },
+    );
+    expect(contract.number).toBeNull();
+    const proposed = await s.propose(
+      'ledger.general',
+      journal(
+        (await s.evidence('balanta-deschidere.pdf')).id,
+        [
+          { account: '5121', side: 'D', amount: '1000.00' },
+          { account: '4551', side: 'C', amount: '1000.00', newItem: 'loan' },
+        ],
+        {
+          date: '2026-01-01',
+          purpose: 'opening',
+          reference: 'OPENING-2026',
+          newItems: [{ ref: 'loan', partyId: contract.partyId, documentId: contract.id }],
+        },
+      ),
+    );
+    // A contract read from a PDF asks the reviewer to confirm it against the original.
+    expect(proposed.issues.map(({ code }) => code)).toEqual(['SOURCE_EXTRACTED']);
+    const opening = await s.post(await s.approve(proposed, s.reviewer, ['SOURCE_EXTRACTED']));
+    expect(opening.status).toBe('posted');
+    expect(
+      await s.refused(s.propose('invoices.recognize', { documentId: contract.id, account: '704' })),
+    ).toMatchObject({
+      code: 'DOCUMENT_IN_OPENING',
+      message: `Documentul din 2025-03-01 a fost preluat prin nota de deschidere nr. ${opening.entry!.number} din 2026-01-01. Nu îl contabilizați din nou.`,
+      details: { documentId: contract.id, entryId: opening.entry!.id },
+    });
   });
 });

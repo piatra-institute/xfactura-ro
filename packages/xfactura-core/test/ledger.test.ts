@@ -121,16 +121,40 @@ describe('ledger.general opening documents', () => {
     expect(evaluate(value).issues).toEqual([]);
   });
 
-  test('refuses an already booked document and names the carrying entry', () => {
-    const result = evaluate(
-      input(),
-      loaded([{ ...document, booking: { entryId, number: 7, opening: false } }]),
-    );
-    expect(result.issues).toMatchObject([
-      { code: 'DOCUMENT_BOOKED', details: { documentId, entryId } },
-    ]);
-    expect(result.issues[0]?.message).toContain(entryId);
-  });
+  // A person finds the document by number and date and the entry by number, journal and date;
+  // identifiers stay in the details.
+  test.each([
+    {
+      number: 'SYN-1',
+      journalCode: 'VANZARI',
+      on: '2026-01-05',
+      message:
+        'Documentul nr. SYN-1 din 2025-12-01 este deja contabilizat prin nota nr. 7 din jurnalul VANZARI, din data de 2026-01-05.',
+    },
+    {
+      number: null,
+      journalCode: 'DESCHIDERE',
+      on: '2026-01-01',
+      message:
+        'Documentul din 2025-12-01 este deja contabilizat prin nota nr. 7 din jurnalul DESCHIDERE, din data de 2026-01-01.',
+    },
+  ])(
+    'refuses an already booked document and names it and the carrying entry ($journalCode)',
+    ({ number, journalCode, on, message }) => {
+      const opening = journalCode === 'DESCHIDERE';
+      const booking = { entryId, number: 7, date: parseLocalDate(on), journalCode, opening };
+      const result = evaluate(input(), loaded([{ ...document, number, booking }]));
+      expect(result.issues).toEqual([
+        {
+          code: 'DOCUMENT_BOOKED',
+          severity: 'block',
+          message,
+          path: 'newItems.0.documentId',
+          details: { documentId, entryId },
+        },
+      ]);
+    },
+  );
 
   test('validates the optional identifier and leaves document-free plans unchanged', () => {
     const value = input();

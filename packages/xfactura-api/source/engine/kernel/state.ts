@@ -721,8 +721,14 @@ export async function loadState(tx: Transaction, companyId: string, plan: ReadPl
     }
 
   for (const id of [...new Set(plan.documentBookings ?? [])].sort()) {
-    const [booking] = await tx.all<{ entryId: string; number: number; opening: number }>(
-      sql`select entryId, number, opening from (${documentBookingRows(companyId, id, { postedOnly: true })}) limit 1`,
+    const [booking] = await tx.all<{
+      entryId: string;
+      number: number;
+      date: string;
+      journalCode: string;
+      opening: number;
+    }>(
+      sql`select entryId, number, date, journalCode, opening from (${documentBookingRows(companyId, id, { postedOnly: true })}) limit 1`,
     );
     const document = documentMap.get(id);
     if (document) document.groupId = await rootOf(tx, companyId, id);
@@ -730,6 +736,8 @@ export async function loadState(tx: Transaction, companyId: string, plan: ReadPl
       document.booking = {
         entryId: booking.entryId,
         number: Number(booking.number),
+        date: date(booking.date),
+        journalCode: booking.journalCode,
         opening: !!booking.opening,
       };
     readSet.push({ kind: 'documentBooking', id, version: booking?.entryId ?? '' });
@@ -1344,7 +1352,7 @@ export async function loadState(tx: Transaction, companyId: string, plan: ReadPl
   if (openingQuery && openingSubject) {
     const opening = await standingOpening(tx, companyId, openingSubject);
     const entryId = opening?.id ?? null;
-    const ordinaryEntry = await firstOrdinaryEntry(tx, companyId, openingQuery.date);
+    const ordinaryEntry = await firstOrdinaryEntry(tx, companyId);
     generalOpening = {
       entryId,
       citedEntryReversed: citedGeneralOpening && entryId !== openingQuery.citedEntryId,
@@ -1379,7 +1387,7 @@ export async function loadState(tx: Transaction, companyId: string, plan: ReadPl
       )
       .groupBy(lines.account)
       .orderBy(asc(lines.account));
-    const ordinaryEntry = await firstOrdinaryEntry(tx, companyId, cutover);
+    const ordinaryEntry = await firstOrdinaryEntry(tx, companyId);
     assetOpening = {
       entryId: opening?.id ?? null,
       ...(ordinaryEntry ? { ordinaryEntry } : {}),
