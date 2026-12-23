@@ -475,7 +475,7 @@ export function tieAdvanceDeductions(input: {
   ) =>
     fitted(
       () =>
-        `Factura ${body.number}: ${deduction.label}, de ${amountOf(deduction)}, regularizează mai multe avansuri, dar documentul nu arată ce avans regularizează ${partName(set, part)}, iar avansurile deschise ale partenerului care o pot acoperi sunt prea multe pentru a fi oferite ca variante de răspuns. Regularizează această parte ${advanceLabel(part.advance!)}?`,
+        `Factura ${body.number}: ${deduction.label}, de ${amountOf(deduction)}, regularizează mai multe avansuri, dar documentul nu arată ce avans regularizează ${partName(set, part)}, iar avansurile deschise ale partenerului care o pot acoperi sunt prea multe pentru a fi oferite ca variante de răspuns. Această parte regularizează ${advanceLabel(part.advance!)}?`,
     );
   /**
    * The partner's open advances a question may offer for `amount`: those that still hold
@@ -764,10 +764,15 @@ export function tieAdvanceDeductions(input: {
       (item) => item.invoice && namesInvoice(deduction.text, item.invoice),
     );
     if (named.length === 1) {
+      const advance = named[0]!;
+      // Settled in full by the invoice's other deductions: booking more on it cannot be right.
+      const settled = advance.minor !== undefined && advance.minor - tiedOn(advance.id) <= 0n;
       issues.push(
         block(
           'ADVANCE_DEDUCTION',
-          `${capital(deduction.label)} regularizează avansul din factura ${named[0]!.invoice}: repartizați suma de ${amountOf(deduction)} cu minus în contul avansului (${accounts}) și indicați acest avans (allocations[].advance).`,
+          settled
+            ? `${capital(deduction.label)}, de ${amountOf(deduction)}, regularizează avansul din factura ${advance.invoice}, dar această factură regularizează deja integral avansul, de ${money(advance.minor!)}.`
+            : `${capital(deduction.label)} regularizează avansul din factura ${advance.invoice}: repartizați suma de ${amountOf(deduction)} cu minus în contul avansului (${accounts}) și indicați acest avans (allocations[].advance).`,
           input.path,
         ),
       );
@@ -776,6 +781,10 @@ export function tieAdvanceDeductions(input: {
     const question = mentioning(deduction);
     const answer = answerOf(question) ?? answerOf(settling(deduction));
     if (answer?.value === 'none') return;
+    const offered = offer(deduction.minor, false, undefined, () => 0n);
+    // Every open advance is settled in full by the invoice's other deductions: a yes or no, whose
+    // «yes» needs the advance invoice booked first.
+    const spent = 'empty' in offered;
     if (
       answer &&
       (answer.value === 'advance' || input.open.some((item) => item.id === answer.value))
@@ -783,15 +792,14 @@ export function tieAdvanceDeductions(input: {
       issues.push(
         block(
           'ADVANCE_DEDUCTION',
-          `Potrivit răspunsului, ${deduction.label} regularizează un avans: repartizați suma de ${amountOf(deduction)} cu minus în contul avansului (${accounts}) și indicați avansul ales (allocations[].advance).`,
+          spent
+            ? `Potrivit răspunsului, ${deduction.label} regularizează un avans, dar această factură regularizează deja integral ${input.open.length === 1 ? `singurul avans deschis al partenerului ${held}` : `toate avansurile deschise ale partenerului ${held}`}: înregistrați mai întâi factura de avans.`
+            : `Potrivit răspunsului, ${deduction.label} regularizează un avans: repartizați suma de ${amountOf(deduction)} cu minus în contul avansului (${accounts}) și indicați ${answer.value === 'advance' ? 'avansul pe care îl regularizează' : 'avansul ales'} (allocations[].advance).`,
           input.path,
         ),
       );
       return;
     }
-    const offered = offer(deduction.minor, false, undefined, () => 0n);
-    // Every open advance settled in full by this invoice already: nothing left to settle.
-    if ('empty' in offered) return;
     issues.push(
       'items' in offered
         ? listing(question, offered.items, 'Nu, este o reducere de preț')

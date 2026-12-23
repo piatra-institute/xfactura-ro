@@ -1158,7 +1158,7 @@ describe('tying a deducted advance to the part that books it', () => {
       );
       expect(asked[0]).toEqual({
         question:
-          'Factura V-FIN: linia 2 („Avans încasat”), de 2000.00 lei, regularizează mai multe avansuri, dar documentul nu arată ce avans regularizează partea a 2-a din repartizare, de 1000.00 lei, iar avansurile deschise ale partenerului care o pot acoperi sunt prea multe pentru a fi oferite ca variante de răspuns. Regularizează această parte avansul adv-1?',
+          'Factura V-FIN: linia 2 („Avans încasat”), de 2000.00 lei, regularizează mai multe avansuri, dar documentul nu arată ce avans regularizează partea a 2-a din repartizare, de 1000.00 lei, iar avansurile deschise ale partenerului care o pot acoperi sunt prea multe pentru a fi oferite ca variante de răspuns. Această parte regularizează avansul adv-1?',
         options: [
           { value: 'adv-1', label: 'Da' },
           { value: 'other', label: 'Nu, regularizează alt avans' },
@@ -1212,8 +1212,11 @@ describe('tying a deducted advance to the part that books it', () => {
         { value: 'none', label: 'Nu, este o reducere de preț' },
       ]);
       const yes = [answerTo(whether, 'advance')];
-      expect(run(text, [], crowd, yes).issues.map((issue) => issue.code)).toEqual([
-        'ADVANCE_DEDUCTION',
+      expect(run(text, [], crowd, yes).issues.map((issue) => [issue.code, issue.message])).toEqual([
+        [
+          'ADVANCE_DEDUCTION',
+          'Potrivit răspunsului, linia 2 („Avans încasat”) regularizează un avans: repartizați suma de 1000.00 lei cu minus în contul avansului (419) și indicați avansul pe care îl regularizează (allocations[].advance).',
+        ],
       ]);
       // With the part booked, «yes» names no advance: which one is asked.
       const booked = run(
@@ -1226,27 +1229,74 @@ describe('tying a deducted advance to the part that books it', () => {
       expect(questionOf(booked.issues[0]!)).not.toBeNull();
     });
 
-    test('a discount is only a discount once the invoice settles every open advance in full', () => {
+    // V-A1 holds 1,000 lei and line 2 settles it in full: what else speaks of an advance is asked,
+    // and a «yes» has no advance left to settle.
+    const settledV1 = [
+      { index: 1, vat: 'S-21', minor: 100000n, advance: 'adv-1', invoice: 'V-A1', open: 100000n },
+    ];
+    const heldV1 = [
+      { id: 'adv-1', label: 'Avansul din factura V-A1', minor: 100000n, invoice: 'V-A1' },
+    ];
+
+    test('with every open advance settled by the invoice, a deduction speaking of one is asked', () => {
       const text = final(
         [{ net: '1000', name: 'Avans V-A1' }],
         [{ charge: false, reason: 'Reducere pentru plata în avans', amount: '50', vat }],
       );
+      const first = run(text, settledV1, heldV1);
+      expect(first.ties).toMatchObject([{ advance: 'adv-1', by: 'number' }]);
+      const whether = questionOf(first.issues[0]!)!.params as { options: unknown[] };
+      expect(whether.options).toEqual([
+        { value: 'advance', label: 'Da, regularizează un avans' },
+        { value: 'none', label: 'Nu, este o reducere de preț' },
+      ]);
+      expect(run(text, settledV1, heldV1, [answerTo(whether, 'none')]).issues).toEqual([]);
       expect(
-        run(
-          text,
-          [
-            {
-              index: 1,
-              vat: 'S-21',
-              minor: 100000n,
-              advance: 'adv-1',
-              invoice: 'V-A1',
-              open: 100000n,
-            },
-          ],
-          [{ id: 'adv-1', label: 'Avansul din factura V-A1', minor: 100000n }],
-        ),
-      ).toMatchObject({ ties: [{ advance: 'adv-1', by: 'number' }], issues: [] });
+        run(text, settledV1, heldV1, [answerTo(whether, 'advance')]).issues.map((issue) => [
+          issue.code,
+          issue.message,
+        ]),
+      ).toEqual([
+        [
+          'ADVANCE_DEDUCTION',
+          'Potrivit răspunsului, reducerea „Reducere pentru plata în avans” regularizează un avans, dar această factură regularizează deja integral singurul avans deschis al partenerului în contul 419: înregistrați mai întâi factura de avans.',
+        ],
+      ]);
+      const two = [
+        ...heldV1,
+        { id: 'adv-2', label: 'Avansul din factura V-A2', minor: 20000n, invoice: 'V-A2' },
+      ];
+      const both = [
+        ...settledV1,
+        { index: 2, vat: 'S-21', minor: 20000n, advance: 'adv-2', invoice: 'V-A2', open: 20000n },
+      ];
+      const lines = final(
+        [
+          { net: '1000', name: 'Avans V-A1' },
+          { net: '200', name: 'Avans V-A2' },
+        ],
+        [{ charge: false, reason: 'Reducere pentru plata în avans', amount: '50', vat }],
+      );
+      expect(
+        run(lines, both, two, [answerTo(whether, 'advance')]).issues.map((issue) => issue.message),
+      ).toEqual([
+        'Potrivit răspunsului, reducerea „Reducere pentru plata în avans” regularizează un avans, dar această factură regularizează deja integral toate avansurile deschise ale partenerului în contul 419: înregistrați mai întâi factura de avans.',
+      ]);
+    });
+
+    test('a line naming an advance the invoice already settles in full says so', () => {
+      const text = final([
+        { net: '1000', name: 'Avans V-A1' },
+        { net: '500', name: 'Rest avans V-A1' },
+      ]);
+      expect(
+        run(text, settledV1, heldV1).issues.map((issue) => [issue.code, issue.message]),
+      ).toEqual([
+        [
+          'ADVANCE_DEDUCTION',
+          'Linia 3 („Rest avans V-A1”), de 500.00 lei, regularizează avansul din factura V-A1, dar această factură regularizează deja integral avansul, de 1000.00 lei.',
+        ],
+      ]);
     });
   });
 

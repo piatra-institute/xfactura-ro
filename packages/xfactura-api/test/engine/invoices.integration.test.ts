@@ -1298,6 +1298,65 @@ describe('advances (419, 4091, 4092)', () => {
       expect(await balance(s, '419')).toEqual({ debit: '0.00', credit: '1000.00' });
     });
 
+    // V-A1 holds 1,000 lei and line 2 settles it in full; line 3 deducts 500 more.
+    const settledFirst = async (s: Scenario, name: string) => {
+      const a1 = await advanceFor(s, 'V-A1', '1000.00');
+      const final = await finalWith(s, 'V-FIN12', [
+        ['-1000.00', 'Avans V-A1'],
+        ['-500.00', name],
+      ]);
+      const input = {
+        documentId: final.id,
+        allocations: [
+          { account: '704', vat: 'S-21', amount: '9500.00' },
+          { account: '419', vat: 'S-21', amount: '-1000.00', advance: a1 },
+        ],
+      };
+      return { input, proposal: await s.propose('invoices.recognize', input) };
+    };
+
+    test('with every open advance settled, a line speaking of one is asked, not taken for a discount', async () => {
+      const s = await company();
+      const { input, proposal } = await settledFirst(s, 'Avans');
+      expect(codes(proposal)).toEqual(['ADVANCE_UNIDENTIFIED']);
+      expect(questions(proposal)[0]!.options).toEqual([
+        { value: 'advance', label: 'Da, regularizează un avans' },
+        { value: 'none', label: 'Nu, este o reducere de preț' },
+      ]);
+      // «Yes»: there is no advance left to settle until its invoice is booked.
+      const yes = await answer(s, proposal, ['advance']);
+      const waiting = await revise(s, proposal, input, yes);
+      expect(waiting.issues.map((issue) => [issue.code, issue.message])).toEqual([
+        [
+          'ADVANCE_DEDUCTION',
+          'Potrivit răspunsului, linia 3 („Avans”) regularizează un avans, dar această factură regularizează deja integral singurul avans deschis al partenerului în contul 419: înregistrați mai întâi factura de avans.',
+        ],
+      ]);
+      // «No», answered later: a discount.
+      const no = await answer(s, proposal, ['none']);
+      const settled = await revise(s, waiting, input, [...yes, ...no]);
+      expect(codes(settled)).toEqual([]);
+      expect(lines(settled)).toEqual([
+        'D 4111 10285.00',
+        'C 704 9500.00',
+        'C 419 -1000.00',
+        'C 4427 1785.00',
+      ]);
+      await s.post(await s.approve(settled));
+      expect(await balance(s, '419')).toEqual({ debit: '0.00', credit: '0.00' });
+    });
+
+    test('a line naming an advance the invoice already settles in full says so', async () => {
+      const s = await company();
+      const { proposal } = await settledFirst(s, 'Rest avans V-A1');
+      expect(proposal.issues.map((issue) => [issue.code, issue.message])).toEqual([
+        [
+          'ADVANCE_DEDUCTION',
+          'Linia 3 („Rest avans V-A1”), de 500.00 lei, regularizează avansul din factura V-A1, dar această factură regularizează deja integral avansul, de 1000.00 lei.',
+        ],
+      ]);
+    });
+
     test('past 19 open advances and none covering the deduction, the refusal says so', async () => {
       const s = await company();
       for (let at = 0; at < 20; at += 1)
