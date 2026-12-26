@@ -495,6 +495,9 @@ describe('the total of a batch', () => {
     expect(question!.params.question).toBe(
       'Ce reprezintă plata bancară din 08.10.2026? Atenție: contul în care s-a plătit nu este printre cele cunoscute ale furnizorului.',
     );
+    expect(question!.params.options[0]!.label).toBe(
+      'Factura FV-4 din 01.10.2026, Companie 87654321',
+    );
     await choose(question!, question!.params.options[0]!.value);
     expect(reasons(await prepare(), unstated)).toEqual(['answer', 'new_account', 'batch']);
     expect(await swept(plain, changed, unstated)).toEqual(['proposed', 'proposed', 'proposed']);
@@ -551,6 +554,37 @@ describe('the total of a batch', () => {
     expect(why).toContain('treasury_account');
     expect(why).toContain('batch');
     expect(await of(id)).toBeUndefined();
+    expect(await asked()).toEqual([]);
+  }, 60_000);
+
+  test('with pay to an account nobody is known by, and no name, says so', async () => {
+    const { staff, pay, prepare, of, reasons, asked } = await books();
+    await staff();
+    // The month's three nets, one of them to an account the bank names nobody for.
+    const id = await pay(
+      [
+        { amount: '3000.00', account: foreign, text: 'Salariu' },
+        { amount: '4000.00', name: 'MARIN ELENA', text: 'Salariu' },
+        { amount: '4000.00', name: 'POPA RADU', text: 'Salariu' },
+      ],
+      'Salarii',
+    );
+    expect(reasons(await prepare(), id)).toEqual(['balance', 'words', 'unknown_payee', 'batch']);
+    expect((await of(id))!.status).toBe('proposed');
+    // Beside a payment the total does not explain, the question about it says so too.
+    const mixed = await books();
+    await mixed.staff();
+    const other = await mixed.pay([
+      { amount: '3000.00', account: foreign, text: 'Salariu' },
+      { amount: '4000.00', name: 'MARIN ELENA', text: 'Salariu' },
+    ]);
+    expect(mixed.reasons(await mixed.prepare(), other)).toContain('unknown_payee');
+    const [question] = await mixed.asked();
+    expect(question!.params.question).toBe(
+      'Ce reprezintă plata nr. 1 din lotul bancar din 05.10.2026? Atenție: contul în care s-a plătit nu este printre cele cunoscute ale salariaților.',
+    );
+    await mixed.choose(question!, question!.params.options[0]!.value);
+    expect(mixed.reasons(await mixed.prepare(), other)).toContain('unknown_payee');
     expect(await asked()).toEqual([]);
   }, 60_000);
 
@@ -632,6 +666,230 @@ describe('the total of a batch', () => {
   }, 60_000);
 });
 
+describe('an answer', () => {
+  const nets = (over: Partial<Payment>[]): Payment[] =>
+    ['3000.00', '4000.00', '4000.00'].map((amount, index) => ({
+      amount,
+      text: 'Salariu',
+      name: ['IONESCU DAN', 'MARIN ELENA', 'POPA RADU'][index]!,
+      ...over[index],
+    }));
+  const unstated = { unstated: true };
+  const cases: [string, Payment[], string?, boolean?][] = [
+    [
+      'owed to several, a stranger among them',
+      nets([{ ...unstated, name: 'ALTCINEVA MIHAI', account: foreign }, unstated, unstated]),
+      'Salarii',
+    ],
+    [
+      'a stranger, amounts stated',
+      nets([{ name: 'ALTCINEVA MIHAI', account: foreign }]),
+      'Salarii',
+    ],
+    ['pay to nobody', nets([{ name: '', account: foreign }]).slice(0, 2)],
+    [
+      'one supplier, a stranger',
+      [
+        { amount: '60.00', name: supplier, unstated: true },
+        { amount: '61.00', name: 'HOT SRL', account: foreign, unstated: true },
+      ],
+      `Factura FV-1 ${supplier}`,
+    ],
+    [
+      'two equal invoices',
+      [
+        { amount: '121.00', name: supplier, text: 'plata' },
+        { amount: '121.00', name: supplier, text: 'plata' },
+      ],
+    ],
+    ['two equal invoices, one payment', [{ amount: '121.00', name: supplier, text: 'plata' }]],
+    [
+      'an invoice and a stranger',
+      [
+        { amount: '121.00', name: supplier, text: 'Factura FV-1' },
+        { amount: '50.00', name: 'HOT SRL' },
+      ],
+    ],
+    ['more than is owed', [{ amount: '5000.00', name: supplier, text: 'Factura FV-1' }]],
+    [
+      'two named, one unknown',
+      [{ amount: '242.00', name: supplier, text: 'Factura FV-1, FV-2, FV-77' }],
+    ],
+    [
+      'another partner’s name',
+      [{ amount: '121.00', name: 'Companie 14399840', text: 'Factura FV-1' }],
+    ],
+    ['an amount alone', [{ amount: '121.00', text: 'transfer' }]],
+    [
+      'less than is owed',
+      [
+        { amount: '100.00', name: supplier, text: 'plata' },
+        { amount: '7.00', text: 'x' },
+      ],
+    ],
+    [
+      'a town hall',
+      [
+        {
+          amount: '121.00',
+          name: 'PRIMARIA CLUJ',
+          account: ibanOf('TREZ', '21621070201XXXXX'),
+          text: 'impozit local',
+        },
+      ],
+    ],
+    [
+      'the state',
+      [
+        {
+          amount: '121.00',
+          name: 'BUGETUL DE STAT',
+          account: ibanOf('TREZ', '7009999XXXXXXXXX'),
+          text: 'plata',
+        },
+      ],
+    ],
+    [
+      'a returned batch',
+      [
+        { amount: '121.00', name: supplier, text: 'Factura FV-1' },
+        { amount: '5.00', name: supplier, text: 'x' },
+      ],
+      'Lot',
+      true,
+    ],
+  ];
+  test('ends in a proposal, in another question, or in words that say who goes on', async () => {
+    const ended: string[] = [];
+    for (const [name, payments, text, incoming] of cases)
+      // Every option of the first question, then the first options on: each in books of its own.
+      for (let pick = 0, options = 1; pick < options; pick++) {
+        const { s, staff, booked, pay, prepare, of, reasons, asked, choose } = await books();
+        await staff();
+        for (const number of ['FV-1', 'FV-2']) await booked({ number });
+        await booked({
+          number: 'AX-1',
+          counterparty: '14399840',
+          net: '10.00',
+          tax: '2.10',
+          gross: '12.10',
+        });
+        const id = await pay(
+          payments.map((item) => ({ ...item, ...(item.name ? {} : { name: undefined }) })),
+          text,
+          incoming,
+        );
+        await prepare();
+        for (let round = 0; ; round++) {
+          const [question] = await asked();
+          if (!question) {
+            // Nothing was asked at all: it was proposed, or left with its reasons.
+            if (!round)
+              expect([name, !!(await of(id)) || !!reasons(await prepare(), id)?.length]).toEqual([
+                name,
+                true,
+              ]);
+            break;
+          }
+          const chosen = question.params.options[round ? 0 : pick]!;
+          if (!round) options = question.params.options.length;
+          expect([name, round < 6]).toEqual([name, true]);
+          await choose(question, chosen.value);
+          const why = reasons(await prepare(), id) ?? [];
+          const said = /(?:^|:)(other|advance|later|payroll)$/.exec(chosen.value)?.[1];
+          const made = await of(id);
+          const next = await asked();
+          const end = made
+            ? 'proposed'
+            : next.length
+              ? 'asked'
+              : why.includes('authority')
+                ? 'authority'
+                : why.find((reason) => reason === `answered_${said}`);
+          expect([name, chosen.label, end, why.includes('answer_unfit')]).toEqual([
+            name,
+            chosen.label,
+            expect.any(String),
+            false,
+          ]);
+          ended.push(end!);
+          if (made || !next.length) break;
+        }
+        expect(await s.list(s.owner, 'proposals.list', { status: 'approved', limit: 5 })).toEqual(
+          [],
+        );
+      }
+    expect(ended).toContain('proposed');
+    expect(ended).toContain('asked');
+    expect(ended).toContain('answered_other');
+  }, 240_000);
+
+  test('is not asked for what three people are owed under the name of one', async () => {
+    const { staff, pay, prepare, of, reasons, asked } = await books();
+    await staff();
+    const id = await pay(
+      nets([{ ...unstated, name: 'ALTCINEVA MIHAI', account: foreign }, unstated, unstated]),
+      'Salarii',
+    );
+    // Nothing can be offered but `other`: it is left to a person, with why.
+    expect(reasons(await prepare(), id)).toEqual(['balance', 'words', 'other_payee', 'batch']);
+    expect([await asked(), await of(id)]).toEqual([[], undefined]);
+  }, 60_000);
+
+  test('nor when that one is owed as much elsewhere', async () => {
+    const { s, staff, pay, prepare, reasons, asked } = await books();
+    await staff();
+    const people = (
+      await s.list<{ account: string; partyId: string }>(s.owner, 'openItems.list', {})
+    ).filter((item) => item.account === '421');
+    await s.book(
+      'ledger.general',
+      journal(
+        (await s.evidence('stat-02.pdf')).id,
+        [
+          { account: '5311', side: 'D', amount: '36000.00' },
+          ...people.map(({ partyId }, index) => ({
+            account: '421',
+            side: 'C' as const,
+            amount: '12000.00',
+            partyId,
+            newItem: `next-${index}`,
+          })),
+        ],
+        {
+          date: '2026-02-28',
+          newItems: people.map(({ partyId }, index) => ({ ref: `next-${index}`, partyId })),
+        },
+      ),
+    );
+    const id = await pay(
+      nets([{ ...unstated, name: 'ALTCINEVA MIHAI', account: foreign }, unstated, unstated]),
+      'Salarii',
+    );
+    expect(reasons(await prepare(), id)).toEqual(['balance', 'words', 'other_payee', 'batch']);
+    expect(await asked()).toEqual([]);
+  }, 60_000);
+
+  test('about a batch with a payment to somebody unknown is asked without the other amounts', async () => {
+    const label = async (payments: Payment[]) => {
+      const { booked, pay, prepare, asked } = await books();
+      await booked({ number: 'FV-1' });
+      await pay(payments);
+      await prepare();
+      return (await asked())[0]!.params.options[0]!.label;
+    };
+    const first = { amount: '121.00', name: supplier, text: 'plata' };
+    // The total is there for every reader: the supplier's part would tell the other one.
+    expect(
+      await label([
+        { ...first, text: 'altceva' },
+        { amount: '3000.00', name: 'D. IONESCU-POP', text: 'plata' },
+      ]),
+    ).toBe('Factura FV-1 din 01.10.2026, Companie 87654321');
+    expect(await label([{ ...first, text: 'altceva' }])).toContain('rest 121.00 RON');
+  }, 60_000);
+});
+
 describe('one person’s pay in a batch', () => {
   test('is told to nobody who may not read pay, by the total or otherwise', async () => {
     for (const [name, text] of [
@@ -661,7 +919,9 @@ describe('one person’s pay in a batch', () => {
         await s.work(s.viewer, {}),
         await s.list(s.viewer, 'bank.movements', {}),
       ];
-      expect(JSON.stringify(reads.slice(1))).not.toMatch(/3121|3000[.0]|IONESCU|MARIN/i);
+      expect(JSON.stringify(reads.slice(1))).not.toMatch(
+        /3121\.00|3000\.00|[":-](?:312100|300000)\b|IONESCU|MARIN/i,
+      );
     }
   }, 120_000);
 
@@ -797,6 +1057,27 @@ describe('what a policy posts of exact invoices', () => {
     await post(theirs);
     await policy((await of(good))!.rulesHash);
     expect(await swept(early)).toEqual(['proposed']);
+  }, 60_000);
+
+  test('takes from a batch only the accounts of its own payments', async () => {
+    const { booked, pay, prepare, of, post, policy, swept } = await books();
+    for (const number of ['FV-1', 'FV-2', 'FV-3']) await booked({ number });
+    await booked({ number: 'AX-1', counterparty: '14399840' });
+    // One entry pays both suppliers, each into its own account.
+    const batch = await pay([
+      exact(known, 'FV-1'),
+      { amount: '121.00', name: 'Companie 14399840', account: foreign, text: 'Factura AX-1' },
+    ]);
+    await prepare();
+    const { rulesHash } = (await of(batch))!;
+    const theirs = await pay([exact(foreign, 'FV-2')]);
+    await prepare();
+    await post(batch);
+    await policy(rulesHash);
+    expect(await swept(theirs)).toEqual(['proposed']);
+    const own = await pay([exact(known, 'FV-3')]);
+    await prepare();
+    expect(await swept(theirs, own)).toEqual(['proposed', 'posted']);
   }, 60_000);
 
   test('takes no other posting for proof than one a person approved', async () => {

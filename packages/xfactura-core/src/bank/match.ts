@@ -172,6 +172,8 @@ export const matchReasons = [
   'new_account',
   /** The bank states the account paid into, but it could not be read as one. */
   'account_unread',
+  /** Pay went to an account no employee is known by, and the bank names nobody. */
+  'unknown_payee',
   /** A payment of the entry went to somebody else than the one its total would settle. */
   'other_payee',
   /** Of the partner's items for this money, the only one already due. */
@@ -959,21 +961,25 @@ function contradicted(
  * not be read (`account_unread`), or that the supplier is not known by it (`new_account`). It is
  * known by those a person approved a payment into before; until then, by one that every invoice of
  * its that states an account gives, and no other partner's. An invoice is a sign, never a proof: a
- * changed account is how payments are diverted, also on an invoice that looks like the others. */
+ * changed account is how payments are diverted, also on an invoice that looks like the others. Of
+ * pay, that nothing says whom it went to but an account no employee is known by (`unknown_payee`). */
 export function accountWarnings(
   line: BankLine,
   booking: Booking,
   context: MatchContext,
 ): MatchReason[] {
   if (booking.kind !== 'settle' || line.amountMinor >= 0n) return [];
-  const paid = new Set(
-    context.positions.flatMap((item) =>
-      /^40/.test(item.account) && booking.allocations.some((part) => part.openItem === item.id)
-        ? [item.partyId]
-        : [],
-    ),
+  const settled = context.positions.filter((item) =>
+    booking.allocations.some((part) => part.openItem === item.id),
   );
-  if (!paid.size) return [];
+  const paid = new Set(settled.flatMap((item) => (/^40/.test(item.account) ? [item.partyId] : [])));
+  if (!paid.size)
+    return settled.some((item) => payAccounts.test(item.account)) &&
+      line.counterpartyAccount &&
+      !line.counterparty &&
+      !partnersOf(line, context).ids.size
+      ? ['unknown_payee']
+      : [];
   if (accountUnread(line, context.ownAccounts)) return ['account_unread'];
   const iban = counterpartyIban(line, context.ownAccounts);
   if (!iban) return [];

@@ -302,8 +302,9 @@ describe('presets and the list of grants', () => {
     expect((await list()).get('Lung')!.lastCommandAt).toBeNull();
     await s.invoke(s.owner, 'agents.revoke', { id: revoked.id });
     now += 2 * 86_400_000;
-    const states = async () => [...(await list()).values()].map((row) => row.status);
-    expect(await states()).toEqual(['expired', 'revoked', 'active']);
+    const statuses = async () =>
+      Object.fromEntries([...(await list()).values()].map((row) => [row.name, row.status]));
+    expect(await statuses()).toEqual({ Scurt: 'expired', Revocat: 'revoked', Lung: 'active' });
     // The issuer leaves and comes back: their grants stay ended, as authorization has it.
     await s.invoke(s.owner, 'company.revoke', { userId: s.reviewer.actorId });
     expect((await list()).get('Lung')!.status).toBe('ended');

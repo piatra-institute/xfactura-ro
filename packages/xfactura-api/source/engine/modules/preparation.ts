@@ -588,6 +588,15 @@ export class Preparation {
       run.standing.add(key);
       return;
     }
+    // Asked and answered already, and the answer books nothing on the books as they are now: the
+    // same question would bring nothing else, so the movement is left, and says so.
+    if (!open && subject.kind === 'movement' && same.some((item) => item.answerId)) {
+      run.result.left.push({
+        subject: `${subject.kind}:${subject.id}`,
+        reasons: [...reasons, 'answer_unfit'],
+      });
+      return;
+    }
     if (open?.askedBy === SYSTEM_PRINCIPAL) await this.takeBack(run, open.id);
     else if (open) return;
     const asked = await this.questions.ask(run.actor, this.commands.ids(), {
@@ -2007,7 +2016,9 @@ export class Preparation {
       candidates.length === 1 ? candidates[0]! : null,
       match.reasons,
     ) as MatchReason[];
-    return () => this.askMovement(run, line, { outcome: 'ask', reasons, candidates }, context);
+    const unknown = payments.some((own) => !partnersOf(own, context).ids.size);
+    return () =>
+      this.askMovement(run, line, { outcome: 'ask', reasons, candidates }, context, { unknown });
   }
 
   /**
@@ -2151,12 +2162,19 @@ export class Preparation {
           {
             outcome: 'ask',
             reasons: [
-              ...new Set([...match.reasons, ...(apart(own) ? (['other_payee'] as const) : [])]),
+              ...new Set([
+                ...match.reasons,
+                ...(candidates.length === 1 ? accountWarnings(own, candidates[0]!, context) : []),
+                ...(apart(own) ? (['other_payee'] as const) : []),
+              ]),
             ],
             candidates,
           },
           { ...context, positions: left },
-          { part, pay },
+          {
+            batch: { part, pay },
+            unknown: open.some((item) => !partnersOf(item.line, context).ids.size),
+          },
         ),
     };
   }
@@ -2338,13 +2356,32 @@ export class Preparation {
     return rest === 0n && allocations.length ? { kind: 'settle', allocations } : null;
   }
 
+  /** Whether choosing a value books the candidate it stands for: money of one partner, all of it. */
+  private offers(value: string, booking: Booking, line: BankLine, context: MatchContext) {
+    if (booking.kind !== 'settle') return true;
+    const partners = new Set(
+      [...context.positions, ...(context.customs ?? [])]
+        .filter((item) => booking.allocations.some((part) => part.openItem === item.id))
+        .map((item) => item.partyId),
+    );
+    return partners.size === 1 && this.answered(value, line, context) !== null;
+  }
+
   private async askMovement(
     run: Run,
     line: BankLine,
     match: Extract<Match, { outcome: 'ask' }>,
     context: Awaited<ReturnType<Preparation['context']>>,
-    /** The payment of a batch it is about, and whether the batch pays salaries. */
-    batch?: { part: number; pay: boolean },
+    {
+      batch,
+      unknown,
+    }: {
+      /** The payment of a batch it is about, and whether the batch pays salaries. */
+      batch?: { part: number; pay: boolean };
+      /** One of the entry's payments went to nobody the books know, maybe as pay: amounts beside
+       * the entry's total, which every reader sees, would tell it. */
+      unknown?: boolean;
+    } = {},
   ) {
     const paid = line.amountMinor < 0n;
     const partners = partnersOf(line, context).ids;
@@ -2360,7 +2397,9 @@ export class Preparation {
     const options = new Map<string, Choice>();
     for (const booking of match.candidates) {
       const value = this.valueOf(booking, line, context);
-      if (!value) continue;
+      // Offered is only what choosing it books: not what several partners are owed, which no value
+      // says, nor what the money does not fit.
+      if (!value || !this.offers(value, booking, line, context)) continue;
       const party = (id: string) => short(context.names.get(id) ?? 'un salariat', 80);
       let label: string;
       if (booking.kind === 'account')
@@ -2387,13 +2426,13 @@ export class Preparation {
           context.positions.find((position) => position.id === booking.allocations[0]!.openItem)!;
         const number = item.documentId ? numbers.get(item.documentId) : undefined;
         label = value.startsWith('named:')
-          ? `Facturile indicate în textul plății, ${party(item.partyId)}, în total ${formatMoney(abs(line.amountMinor), line.currency)} ${line.currency}`
+          ? `Facturile indicate în textul plății, ${party(item.partyId)}${unknown ? '' : `, în total ${formatMoney(abs(line.amountMinor), line.currency)} ${line.currency}`}`
           : booking.allocations.length > 1
             ? `Sumele nedecontate cu ${party(item.partyId)}, în ordinea scadenței`
             : // What an employee is owed is pay, which not every reader may see.
               /^42/.test(item.account) || !context.names.has(item.partyId)
               ? `${/^421/.test(item.account) ? 'Salariu de plată' : 'Sumă datorată unui salariat'}, din ${romanianDate(item.date)} (${item.account})`
-              : `${number ? `Factura ${short(maskCnpText(number), 60)}` : customs ? 'Datorie în vamă' : 'Sumă nedecontată'} din ${romanianDate(item.date)}, ${party(item.partyId)}, rest ${formatMoney(item.outstandingMinor, item.currency)} ${item.currency}${number && item.due ? `, scadentă la ${romanianDate(item.due)}` : ''}${number ? '' : ` (${item.account})`}`;
+              : `${number ? `Factura ${short(maskCnpText(number), 60)}` : customs ? 'Datorie în vamă' : 'Sumă nedecontată'} din ${romanianDate(item.date)}, ${party(item.partyId)}${unknown ? '' : `, rest ${formatMoney(item.outstandingMinor, item.currency)} ${item.currency}`}${number && item.due ? `, scadentă la ${romanianDate(item.due)}` : ''}${number ? '' : ` (${item.account})`}`;
       }
       options.set(value, { value, label: short(label, 200) });
       if (options.size >= maxOptions - 2) break;
@@ -2440,7 +2479,7 @@ export class Preparation {
     await this.ask(
       run,
       { kind: 'movement', id: line.id },
-      `Ce reprezintă ${what}?${match.reasons.includes('new_account') ? ' Atenție: contul în care s-a plătit nu este printre cele cunoscute ale furnizorului.' : ''}${match.reasons.includes('account_unread') ? ' Atenție: extrasul indică pentru beneficiar un cont care nu a putut fi citit.' : ''}`,
+      `Ce reprezintă ${what}?${match.reasons.includes('new_account') ? ' Atenție: contul în care s-a plătit nu este printre cele cunoscute ale furnizorului.' : ''}${match.reasons.includes('account_unread') ? ' Atenție: extrasul indică pentru beneficiar un cont care nu a putut fi citit.' : ''}${match.reasons.includes('unknown_payee') ? ' Atenție: contul în care s-a plătit nu este printre cele cunoscute ale salariaților.' : ''}`,
       [...options.values(), other].map((option) =>
         batch ? { ...option, value: `part:${batch.part}:${option.value}` } : option,
       ),

@@ -19,6 +19,8 @@ const matched: Record<MatchReason, string> = {
     'Atenție: contul în care s-a plătit nu este printre cele cunoscute ale furnizorului. Verificați-l cu furnizorul înainte de aprobare.',
   account_unread:
     'Atenție: extrasul indică pentru beneficiar un cont care nu a putut fi citit. Verificați-l înainte de aprobare.',
+  unknown_payee:
+    'Atenție: o plată a mers într-un cont care nu este printre cele cunoscute ale salariaților, iar extrasul nu numește beneficiarul. Verificați-l înainte de aprobare.',
   other_payee: 'O plată din lot a mers către altcineva decât cel căruia i s-ar deconta totalul.',
   due: 'Dintre sumele egale ale partenerului, este singura ajunsă la scadență.',
   batch: 'Banca a înregistrat mai multe plăți împreună; fiecare a fost identificată separat.',
