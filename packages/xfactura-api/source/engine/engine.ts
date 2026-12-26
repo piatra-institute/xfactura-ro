@@ -221,6 +221,7 @@ import {
   templateView,
 } from './modules/templates';
 import { Autonomy, demotionProjector, policyRequestInput } from './modules/autonomy';
+import { Preparation, preparationInput, preparationView } from './modules/preparation';
 import {
   absencesInput,
   absencesView,
@@ -648,6 +649,9 @@ export class Engine {
   readonly jobs: Jobs;
   /** What follows each company's audit log in the worker: the `project` consumer. */
   readonly consumers: Consumers;
+  /** Follows the log apart from `consumers`: what it prepares reads what they keep current. */
+  readonly preparing: Consumers;
+  readonly preparation: Preparation;
   readonly positions: Positions;
   readonly sales: Sales;
   readonly invoicerImport: InvoicerImport;
@@ -1099,6 +1103,18 @@ export class Engine {
         treatments: () => this.proposals.allTreatments(),
       },
     );
+    this.preparation = new Preparation(
+      db,
+      this.commands,
+      objects,
+      this.proposals,
+      this.templates,
+      this.questions,
+      this.work,
+    );
+    this.jobs.add(this.preparation.job());
+    this.preparing = new Consumers(db);
+    this.preparing.add(this.preparation.consumer());
     this.operations.add(...this.catalogue());
   }
 
@@ -2146,6 +2162,24 @@ export class Engine {
         input: ok({ agentId: id.optional() }).strict(),
         output: agentPerformanceView,
         run: (actor, _, input) => this.templates.agentPerformance(actor, input),
+      }),
+      define({
+        id: 'books.prepare',
+        description:
+          'Pregătește acum tot ce rezultă din facturile și extrasele primite: propune înregistrările care rezultă din registre, întreabă unde sunt mai multe explicații și spune de ce a lăsat restul. Nu aprobă nimic: aprobă o persoană sau o politică ce permite anume astfel de propuneri.',
+        summary:
+          'Prepares now what documents, bank movements and ended months lead to: proposes what one sound explanation supports, asks where several fit, returns what waits or was left and why. People decide; safe to repeat.',
+        toolset: 'books',
+        dataClasses: ['books', 'evidence', 'tax'],
+        reversible: true,
+        externalEffect: false,
+        permission: 'write',
+        agent: true,
+        effect: 'prepare',
+        approval: 'none',
+        input: preparationInput,
+        output: preparationView,
+        run: (actor, key, input) => this.preparation.request(actor, key, input),
       }),
       define({
         id: 'automation.pause',

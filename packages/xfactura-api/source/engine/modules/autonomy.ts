@@ -287,7 +287,13 @@ export class Autonomy {
     );
     if (!any) return true;
     for (const event of events) {
-      if (event.actorId === SYSTEM_PRINCIPAL && event.operation !== 'policies.applied') continue;
+      // The system's own pauses and sweeps show nothing; what it proposes (`books.prepare`) and what
+      // a policy posts do.
+      if (
+        event.actorId === SYSTEM_PRINCIPAL &&
+        !/^(policies\.applied|.+\.(propose|revise))$/.test(event.operation)
+      )
+        continue;
       const proposalIds = event.refs.filter((ref) => ref.kind === 'proposal').map((ref) => ref.id);
       // A reversal of an entry a policy posted.
       if (/^ledger\.reverse\.(propose|revise)$/.test(event.operation))
@@ -441,6 +447,7 @@ export class Autonomy {
           input,
           evaluated: current,
           work: { createdBy: version.createdBy, agentId: version.agentId },
+          reasons: version.basis ? ((JSON.parse(version.basis) as Basis).reasons ?? []) : [],
         });
         const trigger: DemotionTrigger | null =
           !partner && (failing.includes('knownParty') || failing.includes('parties'))

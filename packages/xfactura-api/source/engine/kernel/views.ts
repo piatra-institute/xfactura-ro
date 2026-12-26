@@ -333,6 +333,9 @@ export const proposalView = z.object({
         }),
       ),
       template: z.object({ id: z.string(), version: z.number() }).optional(),
+      /** Why the engine prepared the version (`books.prepare`), as codes: `reasonLabels` of core
+       * bank/reasons words them. */
+      reasons: z.array(z.string()).optional(),
     })
     .nullable(),
   /** The version's input as its treatment read it, what `proposals.revise` starts from: on

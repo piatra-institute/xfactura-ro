@@ -9,6 +9,7 @@ import type { PartyIdentities } from '../db/identity';
 import { agentGrants, audit, commands, memberships, type Role } from '../db/schema';
 import { auditRefs, refsOf } from './events';
 import type { Seal } from './personal';
+import { SYSTEM_PRINCIPAL, systemOperations } from './principals';
 
 export type Permission = 'read' | 'write' | 'review' | 'manage';
 /** The classes a person reads only under a role that may record them (`Commands.disclosable`). */
@@ -62,6 +63,19 @@ export async function authorize(
   agentAllowed: (operation: string) => boolean,
   now: number,
 ): Promise<Access> {
+  // The engine itself is no member and has no credentials: only its own code acts as it, within
+  // the operations it may use, reading as whoever may propose.
+  if (actor.actorId === SYSTEM_PRINCIPAL) {
+    requireCondition(
+      !actor.agentId &&
+        systemOperations.has(operation) &&
+        (permission === 'read' || permission === 'write'),
+      'FORBIDDEN',
+      'Nu aveți permisiunea necesară pentru această acțiune.',
+      403,
+    );
+    return { role: 'reviewer', epoch: 0 };
+  }
   const [member] = await tx
     .select()
     .from(memberships)

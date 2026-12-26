@@ -645,6 +645,35 @@ describe('personal data', () => {
     expect((await listed({ token: health.token })).value).toEqual({ absences: sick });
   });
 
+  test('books.prepare over REST and MCP: an agent granted only it runs it, and proposes nothing itself', async () => {
+    const agent = await grant(['books.prepare']);
+    const empty = { paused: false, proposed: [], revised: [], complete: true };
+    expect(await ok(await capability('books.prepare', {}, { token: agent.token }))).toMatchObject(
+      empty,
+    );
+    const client = await mcp(agent.token);
+    try {
+      const run = await client.callTool({
+        name: 'capabilities.invoke',
+        arguments: { id: 'books.prepare', input: {}, idempotencyKey: randomUUID() },
+      });
+      expect(run.isError).not.toBe(true);
+      expect(run.structuredContent).toMatchObject(empty);
+    } finally {
+      await client.close();
+    }
+    const refused = await capability(
+      'proposals.propose',
+      { treatment: 'ledger.general', input: {} },
+      { token: agent.token },
+    );
+    expect([refused.status, JSON.stringify(await refused.json())]).toEqual([
+      403,
+      expect.stringContaining('AGENT_SCOPE'),
+    ]);
+    expect((await capability('books.prepare', {}, { cookie: await viewer() })).status).toBe(403);
+  });
+
   // An agent's own extraction became personal once the document it recorded named an individual
   // by CNP, and evidence.read refused it without saying why.
   test('re-reading an extraction over REST: the refusal says which classes and why', async () => {

@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import type { ActionView } from 'xfactura-api/contracts';
+import { reasonLabels } from 'xfactura-core/bank/reasons';
 import { ApiError, companyPath, field } from './api';
 import {
   presentEffect,
@@ -450,6 +451,16 @@ export function ProposalCard({
           Registrele s-au schimbat de la evaluarea acestei versiuni: revizuiește propunerea înainte
           de aprobare.
         </p>
+      ) : null}
+      {proposal.basis?.reasons?.length ? (
+        <div>
+          <p className="acc-hint">Propusă automat de xFactura, pentru că:</p>
+          <ul className="acc-review-notes">
+            {proposal.basis.reasons.map((reason) => (
+              <li key={reason}>{reasonLabels[reason] ?? 'Motiv nespecificat.'}</li>
+            ))}
+          </ul>
+        </div>
       ) : null}
       {unreviewed.length ? (
         <p className="acc-hint">

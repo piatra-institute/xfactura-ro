@@ -16,7 +16,7 @@ function seams(file: string, name: string, replacements: [string, string][], imp
 
 // Only the existing synthetic scenario helper and the worker's two loops are transformed: the
 // scenario's register is observed and each invocation is attributed to its operation, each
-// projector and job the worker runs to its name. All writers, rules and engine operations run
+// projector, consumer and job the worker runs to its name. All writers, rules and engine operations run
 // unchanged.
 plugin({
   name: 'synthetic rule read observer',
@@ -59,6 +59,12 @@ plugin({
           [
             'const result = await handler.run(job, lease);',
             'const result = await observeRun(handler.kind, () => handler.run(job, lease));',
+          ],
+          // A consumer that works by itself (`preparation`); the projectors inside `project` keep
+          // their own names.
+          [
+            'if (await consumer.handle(companyId, events))',
+            'if (await observeRun(consumer.name, () => consumer.handle(companyId, events)))',
           ],
         ],
         'observeRun',

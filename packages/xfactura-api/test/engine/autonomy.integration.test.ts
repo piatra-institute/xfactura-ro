@@ -1137,6 +1137,42 @@ describe('templates', () => {
     expect(again.paused.map((item) => item.trigger)).toEqual(['new_party']);
   });
 
+  test('what the engine itself proposes from a template demotes its policy as an agent’s does', async () => {
+    const { s, worker, invoice, propose, reviewed, policies } = await setup();
+    const template = await reviewed('templates.request', {
+      name: 'Toate serviciile',
+      scope: { treatment: 'invoices.recognize', documentKind: 'invoice.received' },
+      mapping: { account: '626' },
+    });
+    const templateId = (template.executed.result as { templateId: string }).templateId;
+    const sample = await propose((await invoice('F-1', '2026-03-01')).id);
+    await s.post(await s.approve(sample));
+    await s.invoke(s.reviewer, 'policies.create', {
+      name: 'Servicii cunoscute',
+      treatments: ['invoices.recognize'],
+      rulesHashes: [sample.rulesHash],
+      preconditions: [
+        { kind: 'template', id: templateId, version: 1 },
+        { kind: 'withinObserved', factor: '1.50' },
+      ],
+      validFrom: '2026-01-01',
+      expiresAt: s.expiresIn(30),
+    });
+    await worker();
+    const { id } = await invoice('F-2', '2026-03-02', '1210.00');
+    await s.engine.preparing.runOnce();
+    const made = (await s.list<ProposalView>(s.owner, 'proposals.list')).find(
+      (item) => item.subject === `document:${id}`,
+    );
+    expect(made).toMatchObject({
+      status: 'proposed',
+      createdBy: 'system',
+      basis: { template: { id: templateId } },
+    });
+    await worker();
+    expect((await policies()).map((item) => item.paused)).toEqual([true]);
+  });
+
   test('one supplier’s graduated policy ignores other suppliers, and still meets its own amounts', async () => {
     const { s, agent, worker, invoice, propose, reviewed, policies } = await setup();
     const first = await invoice('F-1', '2026-03-01');

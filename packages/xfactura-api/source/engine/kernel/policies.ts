@@ -4,6 +4,7 @@ import { requireCondition } from 'xfactura-core/errors';
 import { canonical } from 'xfactura-core/hash';
 import { parseMoney, parseScaled } from 'xfactura-core/money';
 import { authorities } from 'xfactura-core/documents/schemas';
+import { preparedKindOf, preparedKinds } from 'xfactura-core/bank/match';
 import { effectAmount, effectParties } from 'xfactura-core/templates';
 import type { Transaction } from '../db/database';
 import {
@@ -18,6 +19,7 @@ import {
 import { criteriaOf, pausedScopes, sweepAfter } from './automation';
 import type { Actor, Commands } from './commands';
 import { selfApproval, type Segregation, type Work } from './controls';
+import { SYSTEM_PRINCIPAL } from './principals';
 import type { Evaluated } from './proposals';
 
 const decimal = z.string().regex(/^(0|[1-9]\d{0,15})(\.\d{1,2})?$/);
@@ -27,10 +29,27 @@ const decimal = z.string().regex(/^(0|[1-9]\d{0,15})(\.\d{1,2})?$/);
  * (an `ack` issue) is posted only if an `acknowledges` condition names its code, as a person
  * names it when approving; `noWarnings` refuses every warning. `info` issues need neither. An
  * extracted document (read by an agent from a PDF or a photo) is never posted unless a
- * `sourceAuthority` condition allows `extracted`.
+ * `sourceAuthority` condition allows `extracted`. What the engine proposed in its own name is never
+ * posted unless a `prepared` condition names its kind, within its amount; a policy with one posts
+ * nothing else.
  */
 export const preconditionSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('noWarnings') }).strict(),
+  /** The proposal is the engine's own (`books.prepare`), of one of these kinds, each up to its
+   * amount in lei: a fee named by the bank's code, a transfer between the company's accounts, or
+   * invoices named by their exact numbers and paid exactly. */
+  z
+    .object({
+      kind: z.literal('prepared'),
+      allow: z
+        .array(z.object({ reason: z.enum(preparedKinds), maxAmount: decimal }).strict())
+        .min(1)
+        .max(preparedKinds.length)
+        .refine((items) => new Set(items.map((item) => item.reason)).size === items.length, {
+          message: 'Fiecare motiv se indică o singură dată.',
+        }),
+    })
+    .strict(),
   z
     .object({
       kind: z.literal('acknowledges'),
@@ -139,6 +158,8 @@ export type Candidate = {
   evaluated: Evaluated;
   /** Who the version was created in the name of, and through which grant. */
   work: Work;
+  /** Why the engine prepared it (its basis's `reasons`); none for anybody else's. */
+  reasons: readonly string[];
 };
 
 /** What only the templates know: whether an input is what a template version makes of its
@@ -454,7 +475,7 @@ export class PostingPolicies {
    * The conditions of a policy a version fails, by kind (empty when the policy may post it),
    * the implicit ones included: every warning acknowledged (`acknowledges`), and no extracted
    * document, nor a movement transcribed without verified citations, unless allowed
-   * (`sourceAuthority`).
+   * (`sourceAuthority`), and nothing the engine prepared unless named (`prepared`).
    */
   async failing(tx: Transaction, companyId: string, policy: PolicyRow, candidate: Candidate) {
     const { evaluated } = candidate;
@@ -476,6 +497,17 @@ export class PostingPolicies {
       failed.add('sourceAuthority');
     const amount = effectAmount(effect);
     const parties = effectParties(effect);
+    const own = candidate.work.createdBy === SYSTEM_PRINCIPAL;
+    const prepared = conditions.find((condition) => condition.kind === 'prepared');
+    if (own || prepared) {
+      const kind = preparedKindOf(
+        candidate.treatmentId,
+        candidate.reasons,
+        effect.lines.map((line) => line.account),
+      );
+      const allowance = own && prepared?.allow.find((item) => item.reason === kind);
+      if (!allowance || amount > parseMoney(allowance.maxAmount, 'RON')) failed.add('prepared');
+    }
     for (const condition of conditions) {
       switch (condition.kind) {
         case 'noWarnings':
@@ -484,6 +516,7 @@ export class PostingPolicies {
           break;
         case 'acknowledges':
         case 'sourceAuthority':
+        case 'prepared':
           break;
         case 'maxLineAmount': {
           const limit = parseMoney(condition.amount, 'RON');

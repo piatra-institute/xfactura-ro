@@ -8,15 +8,21 @@ import { roleAllows } from './commands';
 /**
  * Segregation of duties, the company's `controls.segregation` fact:
  * - `off`, the default (a company of one person): whoever may review approves anything;
- * - `on`: nobody approves a proposal version they created themselves, without an agent, nor an
- *   action they requested themselves;
+ * - `on`: nobody approves a proposal version they created themselves, without an agent, or whose
+ *   content they chose by answering a `choice` it cites, nor an action they requested themselves;
  * - `strict`: as `on`, and nobody approves what an agent did under a grant they issued.
  * A posting policy approves in advance, so its approver is held to the same rule.
  */
 export type Segregation = 'off' | 'on' | 'strict';
 
-/** Work someone may approve: who it was created in the name of, and through which agent grant. */
-export type Work = { createdBy: string; agentId: string | null };
+/** Work someone may approve: who it was created in the name of, through which agent grant, and who
+ * gave the answers to a `choice` it cites. What such a person chose is what is booked, so they
+ * count as an author, whoever wrote the version. */
+export type Work = {
+  createdBy: string;
+  agentId: string | null;
+  answeredBy?: readonly string[];
+};
 
 /**
  * The segregation in force on a date. The database reads it the same way (the `segregation`
@@ -57,7 +63,9 @@ export async function segregationOn(
 
 /** Whether segregation forbids `person` approving `work`. */
 export function selfApproval(level: Segregation, person: string, work: Work) {
-  if (level === 'off' || person !== work.createdBy) return false;
+  if (level === 'off') return false;
+  if (work.answeredBy?.includes(person)) return true;
+  if (person !== work.createdBy) return false;
   return level === 'strict' || work.agentId === null;
 }
 
@@ -66,11 +74,14 @@ const segregationMessages = {
     own: 'Separarea atribuțiilor: versiunea se aprobă de altă persoană decât cea care a creat-o.',
     agent:
       'Separarea strictă a atribuțiilor: propunerea unui agent nu se aprobă de persoana care i-a emis accesul.',
+    answer:
+      'Separarea atribuțiilor: propunerea urmează răspunsul dumneavoastră, așa că o aprobă altă persoană.',
   },
   action: {
     own: 'Separarea atribuțiilor: acțiunea se aprobă de altă persoană decât cea care a cerut-o.',
     agent:
       'Separarea strictă a atribuțiilor: acțiunea cerută de un agent nu se aprobă de persoana care i-a emis accesul.',
+    answer: 'Separarea atribuțiilor: acțiunea urmează răspunsul dumneavoastră.',
   },
 };
 
@@ -84,7 +95,9 @@ export function requireSegregated(
   requireCondition(
     !selfApproval(level, person, work),
     'SEGREGATION',
-    segregationMessages[kind][work.agentId === null ? 'own' : 'agent'],
+    segregationMessages[kind][
+      work.answeredBy?.includes(person) ? 'answer' : work.agentId === null ? 'own' : 'agent'
+    ],
     403,
     { segregation: level },
   );

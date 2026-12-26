@@ -50,6 +50,9 @@ const inert = new Set([
   'automation.criteria.record',
   'automation.demoted',
   'policies.swept',
+  'books.prepare',
+  'books.prepare.note',
+  'books.prepared',
 ]);
 export const mayChangeBooks = (action: string) =>
   !inert.has(action) && !/\.(propose|revise|request)$/.test(action);

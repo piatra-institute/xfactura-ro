@@ -67,7 +67,9 @@ import {
   requireSegregated,
   segregationOn,
   type Segregation,
+  type Work,
 } from './controls';
+import { SYSTEM_PRINCIPAL } from './principals';
 import {
   documentBookingRows,
   firstOrdinaryEntry,
@@ -109,19 +111,30 @@ const positionId = z.uuid();
 
 /** What a proposal relies on beyond the books: the questions whose answers it cites, and the
  * template that made its input (by id; the version kept is the template's current one). */
-export type BasisInput = { answers: string[]; template?: string | undefined };
+export type BasisInput = {
+  answers: string[];
+  template?: string | undefined;
+  /** Why the engine prepared the version (core bank/reasons): only its own code gives them. */
+  reasons?: readonly string[] | undefined;
+};
 export type TemplateRef = { id: string; version: number };
-export type Basis = { answers: string[]; template?: TemplateRef };
+export type Basis = { answers: string[]; template?: TemplateRef; reasons?: string[] };
 
 /** The basis a version keeps: its answers' questions, sorted and once each, and the template;
- * null without either. */
+ * with the engine's reasons for a version it prepared; null without any. */
 export function basisOf(
-  input: { answers?: string[] | undefined } | null | undefined,
+  input:
+    { answers?: string[] | undefined; reasons?: readonly string[] | undefined } | null | undefined,
   template?: TemplateRef | null,
 ): Basis | null {
   const answers = [...new Set(input?.answers ?? [])].sort();
-  if (template) return { answers, template };
-  return answers.length ? { answers } : null;
+  const reasons = input?.reasons ?? [];
+  if (!answers.length && !template && !reasons.length) return null;
+  return {
+    answers,
+    ...(template ? { template } : {}),
+    ...(reasons.length ? { reasons: [...reasons] } : {}),
+  };
 }
 
 /** What the templates tell proposals: a template's current version, and whether an input is
@@ -988,7 +1001,10 @@ export class Proposals {
     );
     const held = template ? await this.templates!.answers(tx, companyId, template) : [];
     const cited = basisInput ?? previous;
-    const basis = basisOf({ answers: [...(cited?.answers ?? []), ...held] }, template);
+    const basis = basisOf(
+      { answers: [...(cited?.answers ?? []), ...held], reasons: basisInput?.reasons },
+      template,
+    );
     if (basisInput !== undefined) await this.requireAnswered(tx, companyId, basis);
     return basis;
   }
@@ -1092,7 +1108,13 @@ export class Proposals {
               treatmentId: treatment.id,
               input,
               evaluated,
-              work: { createdBy: actor.actorId, agentId: actor.agentId ?? null },
+              work: await this.workOf(
+                tx,
+                actor.companyId,
+                { createdBy: actor.actorId, agentId: actor.agentId ?? null },
+                evaluated.readSet,
+              ),
+              reasons: basis?.reasons ?? [],
             },
             await segregationOn(tx, actor.companyId, this.today()),
           );
@@ -1329,7 +1351,7 @@ export class Proposals {
         requireSegregated(
           await segregationOn(tx, actor.companyId, this.today()),
           actor.actorId,
-          { createdBy: row.createdBy, agentId: row.agentId },
+          await this.workOf(tx, actor.companyId, row, JSON.parse(row.readSet) as ReadSetEntry[]),
           'proposal',
         );
         const required = (JSON.parse(row.issues) as Issue[])
@@ -1498,7 +1520,11 @@ export class Proposals {
   /** Who a version was created in the name of, and through which grant. */
   async authorOf(tx: Transaction, companyId: string, member: BatchMember) {
     const [row] = await tx
-      .select({ createdBy: proposalVersions.createdBy, agentId: proposalVersions.agentId })
+      .select({
+        createdBy: proposalVersions.createdBy,
+        agentId: proposalVersions.agentId,
+        readSet: proposalVersions.readSet,
+      })
       .from(proposalVersions)
       .where(
         and(
@@ -1507,7 +1533,40 @@ export class Proposals {
           eq(proposalVersions.version, member.version),
         ),
       );
-    return row;
+    return row && this.workOf(tx, companyId, row, JSON.parse(row.readSet) as ReadSetEntry[]);
+  }
+
+  /** The work a version is, for segregation of duties: its author's, and that of whoever gave the
+   * `choice` answers it read. */
+  async workOf(
+    tx: Transaction,
+    companyId: string,
+    author: { createdBy: string; agentId: string | null },
+    readSet: readonly ReadSetEntry[],
+  ): Promise<Work> {
+    const work = { createdBy: author.createdBy, agentId: author.agentId };
+    const cited = readSet.flatMap((entry) =>
+      entry.kind === 'answer' && entry.version ? [entry.version] : [],
+    );
+    if (!cited.length) return work;
+    const rows = await tx
+      .selectDistinct({ person: questionAnswers.answeredBy })
+      .from(questionAnswers)
+      .innerJoin(
+        questions,
+        and(
+          eq(questions.companyId, questionAnswers.companyId),
+          eq(questions.id, questionAnswers.questionId),
+        ),
+      )
+      .where(
+        and(
+          eq(questionAnswers.companyId, companyId),
+          inArray(questionAnswers.id, cited),
+          eq(questions.kind, 'choice'),
+        ),
+      );
+    return { ...work, answeredBy: rows.map((row) => row.person) };
   }
 
   /**
@@ -1532,7 +1591,7 @@ export class Proposals {
     requireSegregated(
       batch.segregation,
       batch.decidedBy,
-      { createdBy: row.createdBy, agentId: row.agentId },
+      await this.workOf(tx, actor.companyId, row, JSON.parse(row.readSet) as ReadSetEntry[]),
       'proposal',
     );
     const [proposal] = await tx
@@ -1628,7 +1687,8 @@ export class Proposals {
           treatmentId: treatment.id,
           input,
           evaluated,
-          work: { createdBy: row.createdBy, agentId: row.agentId },
+          work: await this.workOf(tx, actor.companyId, row, evaluated.readSet),
+          reasons: storedBasis(row)?.reasons ?? [],
         },
         await segregationOn(tx, actor.companyId, this.today()),
         policyId,
@@ -1677,7 +1737,14 @@ export class Proposals {
       input,
       'write',
       async (tx) => {
-        await this.current(tx, actor.companyId, input.proposalId);
+        const row = await this.current(tx, actor.companyId, input.proposalId);
+        // The engine takes back only what it wrote itself.
+        requireCondition(
+          actor.actorId !== SYSTEM_PRINCIPAL || row.createdBy === SYSTEM_PRINCIPAL,
+          'FORBIDDEN',
+          'Nu aveți permisiunea necesară pentru această acțiune.',
+          403,
+        );
         await tx.insert(withdrawals).values({
           companyId: actor.companyId,
           proposalId: input.proposalId,
@@ -2401,6 +2468,7 @@ export class Proposals {
               ...(storedBasis(version)?.template
                 ? { template: storedBasis(version)!.template! }
                 : {}),
+              ...(storedBasis(version)?.reasons ? { reasons: storedBasis(version)!.reasons! } : {}),
             }
           : null,
       };

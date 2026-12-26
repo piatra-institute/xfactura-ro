@@ -23,8 +23,11 @@ export function RecordNames({ children }: { children: ReactNode }) {
     </People.Provider>
   );
 }
+/** The engine itself, which proposes and asks in its own name (`books.prepare`). */
+const engine = 'system';
 export function ActorName({ person, agent }: { person: string | null; agent?: string | null }) {
   const people = useContext(People);
+  if (person === engine && !agent) return <span>xFactura, automat</span>;
   return agent ? (
     <span>Agent: {people.agents.find((row) => row.id === agent)?.name ?? 'nume indisponibil'}</span>
   ) : (
@@ -44,6 +47,8 @@ type NamedRecord = {
   reference?: string | null;
   counterparty?: string | null;
   bookingDate?: string;
+  amount?: string | null;
+  currency?: string;
   treatment?: string;
   effect?: { description: string } | null;
 };
@@ -113,7 +118,14 @@ export function useSubjectName(subject: { kind: string; id: string }) {
   if (!name && record?.number) name = `${record.number}${record.date ? ` · ${record.date}` : ''}`;
   if (!name && record?.date) name = `Document din ${record.date}`;
   if (!name && record?.bookingDate)
-    name = [record.counterparty, record.reference, record.bookingDate].filter(Boolean).join(' · ');
+    name = [
+      record.amount && `${record.amount} ${record.currency ?? ''}`.trim(),
+      record.counterparty,
+      record.reference,
+      record.bookingDate,
+    ]
+      .filter(Boolean)
+      .join(' · ');
   if (subject.kind === 'company') name = company.name;
   if (subject.kind === 'evidence') name = evidence.find((file) => file.id === subject.id)?.filename;
   if (subject.kind === 'profile')

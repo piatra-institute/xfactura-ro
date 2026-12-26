@@ -3,8 +3,9 @@ import { createEngine } from './runtime';
 /*
  * The accounting worker: one loop that queues due schedules, runs one job of a known kind
  * (`export`, …) and gives each consumer of the audit log (`project`: the proposals' staleness)
- * the companies it is behind on. Any number of workers may run: leases, slot-derived job ids
- * and forward-only cursors keep them from doing the same work twice.
+ * the companies it is behind on. Once those are current, `preparing` proposes and asks what the
+ * new documents, movements and postings lead to. Any number of workers may run: leases,
+ * slot-derived job ids and forward-only cursors keep them from doing the same work twice.
  */
 const { db, engine } = await createEngine();
 let stop = false;
@@ -16,7 +17,9 @@ while (!stop) {
     await engine.jobs.enqueueDue();
     const ran = await engine.jobs.runOne();
     const projected = await engine.consumers.runOnce();
-    if (!ran && !projected) await Bun.sleep(1000);
+    // What it prepares reads the checks the projectors keep.
+    const prepared = !projected && (await engine.preparing.runOnce());
+    if (!ran && !projected && !prepared) await Bun.sleep(1000);
   } catch (error) {
     console.error(
       `Accounting worker: ${error instanceof Error ? error.message : 'unavailable'}; retrying.`,

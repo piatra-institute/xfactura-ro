@@ -84,6 +84,7 @@ import { auditHead } from './events';
 import { documentBooked, entryStands, holdsSubject } from './ledger';
 import type { OperationRegistry } from './operations';
 import { SYSTEM_PRINCIPAL } from './principals';
+import { waitMessages } from './waits';
 import { closedMonths, type CloseCheck } from './periods';
 import { groupLinkKinds } from './sources';
 import type { ProposalChange, ProposalView } from './views';
@@ -2144,6 +2145,8 @@ const documentsDetector: Detector = {
       .orderBy(asc(documents.id))
       .limit(page.limit + 1);
     const { page: chosen, next } = paged(rows, page.limit, (row) => row.id);
+    const waits = await waitMessages(tx, companyId);
+    const wait = (id: string) => (waits.has(id) ? ` ${waits.get(id)}` : '');
     return {
       items: chosen.map((row): Draft => {
         const receipt = row.kind === 'receipt.received';
@@ -2231,7 +2234,7 @@ const documentsDetector: Detector = {
           period: monthOf(row.date),
           message: receipt
             ? `Bonul fiscal ${row.number ?? row.id} din ${row.date} nu este înregistrat.`
-            : `Documentul (${documentKindName(row.kind)}) ${row.number ?? row.id} din ${row.date} nu are o propunere de înregistrare.`,
+            : `Documentul (${documentKindName(row.kind)}) ${row.number ?? row.id} din ${row.date} nu are o propunere de înregistrare.${wait(`document:${row.id}`)}`,
           details: {
             kind: row.kind,
             number: row.number,
@@ -2515,6 +2518,9 @@ const bankDetector: Detector = {
     // may not reads it as salaries, without the person, the reference and one person's amount,
     // and may not take its step (`needs`), so that it waits on a person.
     const salaries = await salaryMovements(tx, companyId, chosen);
+    // What the engine's preparation waits for, once it looked at the movement.
+    const waits = await waitMessages(tx, companyId);
+    const wait = (id: string) => (waits.has(id) ? ` ${waits.get(id)}` : '');
     return {
       items: chosen.map((row): Draft => {
         const salary = salaries.get(row.id);
@@ -2533,7 +2539,7 @@ const bankDetector: Detector = {
           severity: 'warn',
           due: null,
           period: monthOf(row.bookingDate),
-          message: `Mișcarea bancară din ${row.bookingDate} (${row.reference}) nu este explicată.`,
+          message: `Mișcarea bancară din ${row.bookingDate} (${row.reference}) nu este explicată.${wait(`movement:${row.id}`)}`,
           details,
           labels: {
             treasuryAccountId: idLabel('Cont de trezorerie', 'treasuryAccount'),
@@ -2556,7 +2562,7 @@ const bankDetector: Detector = {
             ? {
                 withheld: {
                   classes: payClasses,
-                  message: `${salaryPayment} din ${row.bookingDate} nu este explicată: o explică cine poate citi datele salariale (un proprietar, un revizor sau un agent a cărui permisiune acoperă datele salariale și de personal).`,
+                  message: `${salaryPayment} din ${row.bookingDate} nu este explicată: o explică cine poate citi datele salariale (un proprietar, un revizor sau un agent a cărui permisiune acoperă datele salariale și de personal).${wait(`movement:${row.id}`)}`,
                   details: {
                     ...details,
                     amountMinor: salary.persons > 1 ? details.amountMinor : null,
