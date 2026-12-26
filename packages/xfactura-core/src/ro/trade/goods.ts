@@ -13,6 +13,7 @@ import type { RuleContext } from '../../rules';
 import type { LocalDate } from '../../time';
 import type { InvoiceDocument } from '../../ubl/invoice-document';
 import { supplierAccount } from '../chart';
+import { statedDue } from '../treatments/due';
 import { deductInvoiceVat, limitedVatShare } from '../treatments/invoices';
 import { receiveInvoiceStock, type InvoiceStock, type StockResult } from '../stock/invoices';
 
@@ -233,7 +234,7 @@ export function bookGoods(args: {
  * fixed assets (404) and other goods (401) on the same invoice. */
 export function supplierPayables(
   payables: readonly GoodsPayable[],
-  invoice: { partyId: string; documentId: string; currency: string },
+  invoice: { partyId: string; documentId: string; currency: string; dueDate?: string | undefined },
   quote: FxRate | undefined,
 ): { items: OpenItemSpec[]; lines: LineSpec[] } {
   const refOf = (index: number) =>
@@ -248,6 +249,7 @@ export function supplierPayables(
       normalSide: 'C',
       mayReverse: false,
       documentId: invoice.documentId,
+      ...statedDue(invoice),
     })),
     lines: payables.map(({ account, bani, minor }, index) => ({
       account,

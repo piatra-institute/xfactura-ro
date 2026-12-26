@@ -726,7 +726,10 @@ describe('invoices', () => {
   test("a policy posts the engine's own proposals only where it names their kind, to its amount", async () => {
     const { s, booked, statement, prepare, of } = await books();
     await booked({ number: 'FV-1001' });
-    const seed = await statement([{ amount: '-121.00', text: 'Factura FV-1001' }]);
+    // A person approves the first payment to the supplier's account.
+    const seed = await statement([
+      { amount: '-121.00', text: 'Factura FV-1001', account: supplierIban },
+    ]);
     await prepare();
     const known = (await of(seed.ids[0]!))!;
     await s.post(await s.approve(known));
@@ -746,8 +749,8 @@ describe('invoices', () => {
     for (const number of ['FV-1002', 'FV-1003', 'FV-1004']) await booked({ number });
     const partner = 'Companie 87654321';
     const made = await statement([
-      { amount: '-121.00', text: 'Factura FV-1002', name: partner },
-      { amount: '-100.00', text: 'Factura FV-1003', name: partner },
+      { amount: '-121.00', text: 'Factura FV-1002', name: partner, account: supplierIban },
+      { amount: '-100.00', text: 'Factura FV-1003', name: partner, account: supplierIban },
       { amount: '-9.00', text: 'Comision', code: 'CHRG' },
       { amount: '-60.00', text: 'Comision lunar', code: 'CHRG' },
       // The code without a word for a fee; the invoice paid by somebody else.
@@ -779,7 +782,9 @@ describe('invoices', () => {
     expect((await of(made.ids[0]!))!.entry!.policyId).toBe(id);
     // Once it stands, what it names is posted as it is proposed.
     await booked({ number: 'FV-1006' });
-    const next = await statement([{ amount: '-121.00', text: 'Factura FV-1006', name: partner }]);
+    const next = await statement([
+      { amount: '-121.00', text: 'Factura FV-1006', name: partner, account: supplierIban },
+    ]);
     await prepare();
     expect((await of(next.ids[0]!))!.status).toBe('posted');
     // Such a policy posts nobody else's proposals.
@@ -1139,7 +1144,15 @@ describe('who reads what', () => {
     ]);
     return { ...made, cnp };
   }
-  const secrets = (cnp: string) => [cnp, 'IONESCU', 'Ionescu', '4321', '5000.00', 'salariu sept'];
+  const secrets = (cnp: string) => [
+    cnp,
+    'IONESCU',
+    'Ionescu',
+    '4321.00',
+    '432100',
+    '5000.00',
+    'salariu sept',
+  ];
 
   test('a question, its answer, the audit log and the result name no pay, employee or CNP', async () => {
     const { s, cnp, asked, choose, file: _ } = await payroll();

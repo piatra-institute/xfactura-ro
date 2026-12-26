@@ -56,10 +56,8 @@ const ibanOf = (value: string | null | undefined) => {
   return isValidIban(iban) ? iban : null;
 };
 
-function numbered(text: string): Information | null {
-  const opening = /^\d{3}\s*([~+?])\s*(?:00|10|2\d)/.exec(text);
-  if (!opening) return null;
-  const separator = opening[1]!;
+/** The subfields of a field 86 by their numbers; `unsure` when the party's come twice. */
+function subfieldsOf(text: string, separator: string) {
   const fields = new Map<string, string>();
   const repeated = new Set<string>();
   let last: string | null = null;
@@ -78,6 +76,14 @@ function numbered(text: string): Information | null {
   // which of the two is the bank's is not known.
   const party = ['31', '32', '33'];
   const unsure = party.some((tag) => repeated.has(tag));
+  return { fields, unsure, party };
+}
+
+function numbered(text: string): Information | null {
+  const opening = /^\d{3}\s*([~+?])\s*(?:00|10|2\d)/.exec(text);
+  if (!opening) return null;
+  const separator = opening[1]!;
+  const { fields, unsure, party } = subfieldsOf(text, separator);
   const at = (tag: string) => (unsure && party.includes(tag) ? undefined : fields.get(tag));
   const brd = separator === '+';
   const name = brd ? (filled(at('32')) ?? filled(at('21'))) : joined([at('32'), at('33')]);
@@ -142,10 +148,10 @@ function worded(text: string): Information | null {
   };
 }
 
-/** The one Romanian IBAN other than the statement's own that a free text holds, if one alone,
+/** The one IBAN other than the statement's own that a free text holds, if one alone,
  * written as a word of its own; the bank may break a line inside it or right beside it. */
 function ibanIn(text: string, own: string) {
-  const word = /(?<![A-Z0-9])(RO\d{2}[A-Z]{4}[A-Z0-9]{16})(?![A-Z0-9])/gi;
+  const word = /(?<![A-Z0-9])([A-Z]{2}\d{2}[A-Z0-9]{11,30})(?![A-Z0-9])/gi;
   const found = new Set(
     [text, text.replace(/\n/g, '')]
       .flatMap((written) => [...written.matchAll(word)])
@@ -183,4 +189,69 @@ export function informationDetails(text: string, amount: string, own: string): D
       creditorAccount: incoming ? null : read.account,
     },
   ];
+}
+
+/** Whether a structured field 86 states the party's account in a form that is no IBAN, or states
+ * the party twice, so that which account is the bank's is not known. */
+function accountUnread(text: string) {
+  const separator = /^\d{3}\s*([~+?])/.exec(text)?.[1];
+  if (separator && numbered(text)) {
+    const { fields, unsure } = subfieldsOf(text, separator);
+    const account = filled(fields.get('31'));
+    return account !== null && (unsure || !ibanOf(account));
+  }
+  const read = worded(text);
+  return !!read && !read.account && /\/CNTP\/[^/\s]/.test(text.replace(/\n/g, ''));
+}
+
+/** A bank's words for a transfer that say nothing of what it is for. */
+const plainTransfer = new Set(
+  'plata plati incasare incasari transfer virament ordin de op bancar interbancar interbancara intrabancar intrabancara mica mare valoare lei ron'.split(
+    ' ',
+  ),
+);
+const wordsOf = (text: string): string[] => text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+
+/**
+ * The text of a movement as it is read for what the money is, from its whole reference and the
+ * remittance kept with it: of a field 86 in subfields or code words, what the payer wrote and what
+ * the bank says of the operation (`description`), without the layout, the party and the account,
+ * which the movement holds apart. Any other text is its own.
+ */
+export function entryText(
+  reference: string,
+  remittance: readonly string[] = [],
+  bankReference: string | null = null,
+): { text: string; description: string | null; accountUnread: boolean } {
+  const unread = accountUnread(reference);
+  const whole = { text: reference, description: null, accountUnread: unread };
+  const said = remittance.join('\n');
+  const separator = /^\d{3}\s*([~+?])/.exec(reference)?.[1];
+  const read = separator ? numbered(reference) : null;
+  if (separator && read) {
+    const { fields, unsure } = subfieldsOf(reference, separator);
+    if (unsure) return whole;
+    // ING's accounting entries, by its own reference: the booking text and the details of it.
+    const accounting = separator === '~' && !read.name;
+    if (accounting && !/^AC/.test(bankReference ?? '')) return whole;
+    const description = accounting
+      ? joined(['25', '21', '22', '23', '24'].map((tag) => fields.get(tag)))
+      : filled(fields.get(separator === '+' ? '20' : separator === '?' ? '00' : '61'));
+    // What follows the field in the reference (field 61's second line) ends its last subfield:
+    // often the payer's words again, else more of them.
+    const after = read.remittance?.startsWith(said) ? read.remittance.slice(said.length) : '';
+    const more = wordsOf(after).every((word) => wordsOf(said).includes(word)) ? '' : after;
+    const telling = wordsOf(description ?? '').every((word) => plainTransfer.has(word))
+      ? null
+      : description;
+    return {
+      text: [telling, said, more].filter(Boolean).join('\n'),
+      description: separator === '~' && !accounting ? null : description,
+      accountUnread: unread,
+    };
+  }
+  // A return, a charge or an exchange the bank states beside the remittance is read too.
+  return worded(reference) && said && !/\/(?:RTRN|CHGS|EXCH|PURP|ULTC|ULTD)\//.test(reference)
+    ? { text: said, description: null, accountUnread: unread }
+    : whole;
 }

@@ -178,6 +178,7 @@ export const workKinds = [
   'document.betterSource',
   'document.originsDiffer',
   'bank.unexplained',
+  'invoice.overdue',
   'spv.message',
   'evidence.unused',
   'automation.paused',

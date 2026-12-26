@@ -102,6 +102,9 @@ export function parseCamt(bytes: Uint8Array): BankStatementDocument[] {
       'Nm',
       true,
     );
+  // An account that is no IBAN is kept as the bank wrote it: that it stated one matters.
+  const accountOf = (id: XmlElement | undefined) =>
+    value(id, 'IBAN', true) ?? value(one(id, 'Othr', true), 'Id', true)?.slice(0, 500) ?? null;
   const charges = (
     node: XmlElement | undefined,
     scope: 'entry' | 'transaction',
@@ -225,8 +228,8 @@ export function parseCamt(bytes: Uint8Array): BankStatementDocument[] {
           remittance: children(remittance, 'Ustrd').map((row) => row.text.trim()),
           debtor: party(one(related, 'Dbtr', true)),
           creditor: party(one(related, 'Cdtr', true)),
-          debtorAccount: value(path(related, 'DbtrAcct', 'Id'), 'IBAN', true),
-          creditorAccount: value(path(related, 'CdtrAcct', 'Id'), 'IBAN', true),
+          debtorAccount: accountOf(path(related, 'DbtrAcct', 'Id')),
+          creditorAccount: accountOf(path(related, 'CdtrAcct', 'Id')),
         };
       });
       requireCondition(

@@ -19,6 +19,7 @@ import type { LocalDate } from '../../time';
 import { invoiceDocumentSchema } from '../../ubl/invoice-document';
 import { provisionalProrata } from '../exempt/facts';
 import { isValidCnp, isValidCui } from '../identifiers';
+import { statedDue } from '../treatments/due';
 import { chargeabilityOf, invoiceKinds } from '../treatments/invoices';
 import {
   block,
@@ -350,6 +351,7 @@ export const flatRateRecognition: Treatment<FlatRateInput> = {
         normalSide: 'C',
         mayReverse: false,
         documentId: record.id,
+        ...statedDue(body),
       };
       input.parts.forEach((value, index) =>
         lines.push({ account: value.account, side: 'D', bani: amounts[index]! }),
@@ -493,6 +495,7 @@ export const flatRateRecognition: Treatment<FlatRateInput> = {
         normalSide: 'D',
         mayReverse: false,
         documentId: record.id,
+        ...statedDue(body),
       };
       lines.push({ account: '4111', side: 'D', bani: total, openItem: item.ref, partyId });
       input.parts.forEach((value, index) =>

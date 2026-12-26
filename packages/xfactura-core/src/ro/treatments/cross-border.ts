@@ -33,6 +33,7 @@ import { supplierAccount } from '../chart';
 import { selectRate } from '../fx';
 import { euVatPrefixes } from '../geo';
 import { obligationDue } from '../obligations';
+import { statedDue } from './due';
 import { invoiceKinds } from './invoices';
 
 const block = (code: string, message: string, path?: string): Issue => ({
@@ -251,6 +252,7 @@ export const crossBorderRecognition: Treatment<CrossBorderInput> = {
       normalSide: sale ? ('D' as const) : ('C' as const),
       mayReverse: false,
       documentId: record.id,
+      ...statedDue(body),
     };
     const code = sale
       ? crossBorderCodes.sale[eu ? 'eu' : 'nonEu']

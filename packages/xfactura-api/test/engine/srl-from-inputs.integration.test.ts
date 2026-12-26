@@ -669,13 +669,13 @@ describe('the two inputs alone', () => {
         },
       },
     });
-    // Today the debt does not take the due date over.
+    // The debt takes the due date over.
     const booked = await c.book('invoices.recognize', { documentId: bought!.id, account: '628' });
     const debt = (await c.list<OpenItem>('openItems.list', { openOnly: true })).find(
       (item) => item.document === 'G-01',
     );
     expect(booked.status).toBe('posted');
-    expect(debt).toMatchObject({ balance: '-1210.00', dueDate: null });
+    expect(debt).toMatchObject({ balance: '-1210.00', dueDate: '2026-12-31' });
   }, 60_000);
 
   test('a month with invoices unbooked, no payroll and no VAT settlement is refused, each named', async () => {

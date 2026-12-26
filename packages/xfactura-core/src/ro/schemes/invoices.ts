@@ -18,6 +18,7 @@ import { questionIssue } from '../../questions/kinds';
 import type { LocalDate } from '../../time';
 import { invoiceDocumentSchema, type InvoiceDocument } from '../../ubl/invoice-document';
 import { isValidCnp, isValidCui } from '../identifiers';
+import { statedDue } from '../treatments/due';
 import { chargeabilityOf, invoiceKinds } from '../treatments/invoices';
 import {
   block,
@@ -263,6 +264,7 @@ export const marginSale: Treatment<MarginSaleInput> = {
       normalSide: 'D',
       mayReverse: false,
       documentId: record.id,
+      ...statedDue(body),
     };
     const attributes = counterpartyAttributes(body, true);
 
@@ -593,6 +595,7 @@ export const marginPurchase: Treatment<MarginPurchaseInput> = {
       normalSide: 'C',
       mayReverse: false,
       documentId: record.id,
+      ...statedDue(body),
     };
     let entry: Pick<TaxEntrySpec, 'code' | 'attributes'>;
     let summary: string;

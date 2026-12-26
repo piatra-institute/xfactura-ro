@@ -28,3 +28,9 @@ export function taxDue(
     return {};
   }
 }
+
+/** The due date an invoice states (BT-9), for the item its booking opens: what is overdue, and
+ * which of two invoices money pays first, are read from it. An invoice that states none leaves its
+ * item without one. */
+export const statedDue = (body: { dueDate?: string | undefined }) =>
+  body.dueDate ? { dueDate: body.dueDate as LocalDate } : {};

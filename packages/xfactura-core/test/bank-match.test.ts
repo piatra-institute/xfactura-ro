@@ -9,17 +9,19 @@ import {
 import {
   counterpartyIban,
   matchMovement,
+  matchParts,
   preparedKindOf,
   namesNumber,
   precedentKey,
   treasuryDestination,
-  validIban,
   type BankLine,
+  type BankPart,
   type KnownDocument,
   type Match,
   type MatchContext,
   type OpenPosition,
 } from 'xfactura-core/bank/match';
+import { isValidIban } from 'xfactura-core/ro/identifiers';
 
 /** A Romanian IBAN with correct check digits (ISO 13616). */
 function iban(bank: string, account: string) {
@@ -114,7 +116,7 @@ describe('invoice numbers in a text', () => {
 describe('accounts', () => {
   test('an account in the text counts only with valid check digits and alone', () => {
     const printed = (text: string) => counterpartyIban(line({ text }), context().ownAccounts);
-    expect(validIban(supplierIban)).toBe(true);
+    expect(isValidIban(supplierIban)).toBe(true);
     expect(printed(`catre ${supplierIban} plata`)).toBe(supplierIban);
     expect(printed(`catre ${supplierIban.replace(/^RO../, 'RO00')} plata`)).toBeNull();
     expect(printed(`${supplierIban} ${iban('INGB', '0000999900001111')}`)).toBeNull();
@@ -1339,10 +1341,216 @@ describe('what a policy may post of what was prepared', () => {
       ['precedent'],
       ['answer'],
       ['template'],
+      ['number', 'amount', 'partner_name', 'new_account'],
+      ['number', 'amount', 'partner_name', 'batch'],
+      ['number', 'amount', 'partner_name', 'due'],
+      ['bank_text', 'words'],
+      // An account only the invoice gives proves nothing.
+      ['number', 'amount', 'partner_stated_account'],
+      ['number', 'amount', 'partner_account', 'account_unread'],
+      ['number', 'amount', 'partner_account', 'other_payee'],
       [],
     ])
       expect([reasons, settle(...reasons)]).toEqual([reasons, null]);
     for (const treatment of ['tax.pay', 'vat.settle', 'tax.micro', 'invoices.recognize'])
       expect(preparedKindOf(treatment, ['number', 'amount'], ['5121', '401'])).toBeNull();
+  });
+});
+
+describe('the account a supplier asks to be paid into', () => {
+  const stated = iban('INGB', '7001');
+  const parties = (over: object) => [
+    { id: 'supplier', name: 'Mobila Test SRL', taxId: '14399840', accounts: [], ...over },
+    { id: 'other', name: 'Papetarie Nord S.R.L.', taxId: '6859662', accounts: [] },
+  ];
+  const said = { stated: [{ iban: stated, documentId: 'doc-a' }] };
+  const paid = (over: Partial<BankLine> = {}) =>
+    line({ counterparty: 'Alt Nume SRL', counterpartyAccount: stated, text: 'plata', ...over });
+  const books = (over: object) =>
+    context({
+      parties: parties(over),
+      positions: [position('a', 12_100n)],
+      documents: [invoice('a', 'FV-1')],
+    });
+
+  test('identifies it under another name; the name of another partner is asked about', () => {
+    expect(matchMovement(paid(), '5121', books(said))).toMatchObject({
+      outcome: 'match',
+      reasons: ['amount', 'partner_stated_account'],
+    });
+    expect(
+      matchMovement(paid({ counterparty: 'Papetarie Nord SRL' }), '5121', books(said)).outcome,
+    ).not.toBe('match');
+    // Paid before too, the account an invoice gives is still not a stranger's.
+    expect(matchMovement(paid(), '5121', books({ ...said, accounts: [stated] }))).toMatchObject({
+      outcome: 'match',
+      reasons: ['amount', 'partner_account'],
+    });
+    // Money received does not come from the account an invoice asks to be paid into.
+    expect(
+      matchMovement(paid({ amountMinor: 12_100n }), '5121', books(said)).reasons,
+    ).not.toContain('partner_stated_account');
+  });
+
+  test('one it was not paid into before is a warning, also when its invoice gives it', () => {
+    const reasons = (over: object, movement: Partial<BankLine> = {}) =>
+      matchMovement(
+        paid({ counterparty: 'Mobila Test SRL', text: 'FV-1', ...movement }),
+        '5121',
+        books(over),
+      ).reasons.includes('new_account');
+    expect(reasons({ ...said, accounts: [supplierIban] })).toBe(true);
+    expect(reasons({ ...said, accounts: [supplierIban, stated] })).toBe(false);
+    expect(reasons(said)).toBe(false);
+    expect(reasons(said, { counterpartyAccount: supplierIban })).toBe(true);
+    const both = [...said.stated, { iban: supplierIban, documentId: 'doc-b' }];
+    expect(reasons({ stated: both })).toBe(true);
+    // An invoice may give several accounts; nothing known says nothing.
+    expect(reasons({ stated: [...said.stated, { iban: supplierIban, documentId: 'doc-a' }] })).toBe(
+      false,
+    );
+    expect(reasons({})).toBe(false);
+  });
+});
+
+describe('an account that cannot be told', () => {
+  const warned = (over: Partial<BankLine>, parties?: MatchContext['parties']) =>
+    matchMovement(
+      line({ counterparty: 'Mobila Test SRL', text: 'FV-1', ...over }),
+      '5121',
+      context({
+        ...(parties ? { parties } : {}),
+        positions: [position('a', 12_100n)],
+        documents: [invoice('a', 'FV-1')],
+      }),
+    ).reasons;
+  test('is a warning: no IBAN, several to choose from, or one the bank’s file garbles', () => {
+    expect(warned({ counterpartyAccount: '000123456789' })).toContain('account_unread');
+    expect(warned({ accountUnread: true })).toContain('account_unread');
+    expect(warned({ text: `FV-1 ${supplierIban} DE89370400440532013000` })).toContain(
+      'account_unread',
+    );
+    expect(warned({ text: `FV-1 ${supplierIban.replace(/^RO../, 'RO00')}` })).toContain(
+      'account_unread',
+    );
+    // The company's own account is no choice, and no account at all says nothing.
+    expect(warned({ text: `FV-1 din ${ownRon} ${supplierIban}` })).not.toContain('account_unread');
+    expect(warned({})).not.toContain('account_unread');
+  });
+  test('and so is one another partner is known by', () => {
+    const shared = iban('INGB', '7001');
+    const party = (id: string, name: string) => ({
+      id,
+      name,
+      taxId: null,
+      accounts: [],
+      stated: [{ iban: shared, documentId: `doc-${id === 'supplier' ? 'a' : 'z'}` }],
+    });
+    const mine = party('supplier', 'Mobila Test SRL');
+    const theirs = party('other', 'Papetarie Nord S.R.L.');
+    expect(warned({ counterpartyAccount: shared }, [mine])).not.toContain('new_account');
+    expect(warned({ counterpartyAccount: shared }, [mine, theirs])).toContain('new_account');
+  });
+});
+
+describe('the due date', () => {
+  const two = (first: string | null, second: string | null) =>
+    matchMovement(
+      line({ counterparty: 'Mobila Test SRL', counterpartyAccount: supplierIban, text: 'plata' }),
+      '5121',
+      context({
+        positions: [
+          position('a', 12_100n, { due: first }),
+          position('b', 12_100n, { due: second }),
+        ],
+        documents: [invoice('a', 'FV-1'), invoice('b', 'FV-2')],
+      }),
+    );
+  test('of two equal invoices chooses the only one already due, and else orders the question', () => {
+    expect(two('2026-02-20', '2026-01-20')).toMatchObject({
+      outcome: 'match',
+      reasons: ['amount', 'partner_account', 'due'],
+      booking: { allocations: [{ openItem: 'b' }] },
+    });
+    for (const [first, second] of [
+      ['2026-01-19', '2026-01-18'],
+      ['2026-02-20', '2026-02-10'],
+      ['2026-02-20', '2026-01-09'],
+      [null, '2026-01-09'],
+    ] as const) {
+      const match = two(first, second);
+      if (second === '2026-01-09' && first) expect(match.outcome).toBe('match');
+      else
+        expect(match).toMatchObject({
+          outcome: 'ask',
+          candidates: [{ allocations: [{ openItem: 'b' }] }, { allocations: [{ openItem: 'a' }] }],
+        });
+    }
+  });
+});
+
+describe('a batch', () => {
+  const part = (minor: bigint | null, over: Partial<BankPart> = {}): BankPart => ({
+    amountMinor: minor,
+    text: '',
+    counterparty: 'Mobila Test SRL',
+    counterpartyAccount: supplierIban,
+    ...over,
+  });
+  const noName = { counterparty: null, counterpartyAccount: null };
+  const books = context({
+    positions: [position('a', 12_100n), position('b', 12_100n)],
+    documents: [invoice('a', 'FV-1'), invoice('b', 'FV-2')],
+  });
+  const batch = (parts: BankPart[], amountMinor = -24_200n) =>
+    matchParts(line({ amountMinor, text: 'lot' }), parts, '5121', books);
+
+  test('gives an invoice first to the payment that names it, and none twice', () => {
+    expect(batch([part(-12_100n), part(-12_100n, { text: 'FV-1' })])).toMatchObject([
+      { part: 1, match: { outcome: 'match', booking: { allocations: [{ openItem: 'b' }] } } },
+      { part: 2, match: { outcome: 'match', booking: { allocations: [{ openItem: 'a' }] } } },
+    ]);
+    // The only invoice open is the one named, also when an amount alone comes before it.
+    const one = matchParts(
+      line({ amountMinor: -24_200n, text: 'lot' }),
+      [part(-12_100n), part(-12_100n, { text: 'FV-1' })],
+      '5121',
+      context({ positions: [position('a', 12_100n)], documents: [invoice('a', 'FV-1')] }),
+    )!;
+    expect(one[1]!.match).toMatchObject({ outcome: 'match', booking: { kind: 'settle' } });
+    expect(one[0]!.match.outcome).not.toBe('match');
+    const twice = batch([part(-12_100n, { text: 'FV-1' }), part(-12_100n, { text: 'FV-1' })])!;
+    expect(twice[0]!.match.outcome).toBe('match');
+    expect(twice[1]!.match).not.toMatchObject({
+      booking: { allocations: [{ openItem: 'a' }] },
+    });
+  });
+
+  test('gives its code, its description and its account to none of its payments', () => {
+    const [first] = matchParts(
+      line({
+        amountMinor: -500n,
+        text: 'lot',
+        transactionCode: 'PMNT/MDOP/CHRG',
+        description: 'Comision',
+        accountUnread: true,
+      }),
+      [part(-300n, noName), part(-200n, noName)],
+      '5121',
+      context(),
+    )!;
+    expect(first!.line).toMatchObject({
+      transactionCode: null,
+      description: null,
+      accountUnread: false,
+    });
+    expect(first!.match.outcome).not.toBe('match');
+  });
+
+  test('is looked at whole when its payments are not all stated or are not its amount', () => {
+    expect(batch([part(-12_100n), part(null)])).toBeNull();
+    expect(batch([part(-12_100n), part(-12_000n)])).toBeNull();
+    expect(batch([part(-36_300n), part(12_100n)])).toBeNull();
+    expect(batch([part(-24_200n)])).toBeNull();
   });
 });

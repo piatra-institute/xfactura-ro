@@ -147,7 +147,8 @@ describe('presets and the list of grants', () => {
   });
 
   // What the interface says of an access (`agentAccess`, `privacyNote`) rests on this: the engine
-  // withholds what it has classified, never what a file or a free text merely says.
+  // withholds what it has classified, never what a file or a free text merely says, but for a
+  // payment whose text says it is pay.
   test('no preset keeps a file’s own words from an agent, nor a bank’s text beyond its CNPs', async () => {
     const s = await fresh();
     const { capabilities } = await s.invoke<{ capabilities: GrantableOperation[] }>(
@@ -156,6 +157,7 @@ describe('presets and the list of grants', () => {
     );
     const code = '2900501170024';
     const said = `Salariu Ionescu Maria ${code} concediu medical cod 05`;
+    const settled = `Decont Popescu Ana ${code} bilet de trimitere`;
     const uploaded = await s.evidence('adeverinta.txt', `${said} 4200,00`);
     const statement = await s.evidence(
       'extras.sta',
@@ -166,7 +168,9 @@ describe('presets and the list of grants', () => {
         ':60F:C261001RON10000,00',
         ':61:2610151015D4200,00NTRFNONREF//PLATA-1',
         `:86:${said}`,
-        ':62F:C261031RON5800,00',
+        ':61:2610161016D100,00NTRFNONREF//PLATA-2',
+        `:86:${settled}`,
+        ':62F:C261031RON5700,00',
       ].join('\n'),
     );
     await s.invoke(s.owner, 'treasury.createAccount', {
@@ -194,8 +198,11 @@ describe('presets and the list of grants', () => {
         );
       expect((await reads('evidence.list', {})).includes('adeverinta.txt')).toBe(true);
       const movements = await reads('bank.movements', {});
-      expect(movements.includes('Ionescu Maria')).toBe(true);
-      expect(movements.includes('concediu medical')).toBe(true);
+      expect(movements.includes('Popescu Ana')).toBe(true);
+      expect(movements.includes('bilet de trimitere')).toBe(true);
+      // A payment whose text says it is pay is one: only who may read pay sees whose.
+      expect(movements.includes('Ionescu Maria')).toBe(preset !== 'read');
+      expect(movements.includes('concediu medical')).toBe(preset !== 'read');
       expect(movements.includes(code)).toBe(preset !== 'read');
     }
     const without = presetScopes('read', capabilities).filter((id) => id !== 'evidence.read');

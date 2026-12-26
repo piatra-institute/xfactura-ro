@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { informationDetails } from '../src/bank/mt940-information';
+import { entryText, informationDetails } from '../src/bank/mt940-information';
 import { parseMt940 } from '../src/bank/mt940';
 import {
   checkedStatements,
@@ -213,5 +213,43 @@ describe('what the new reading leaves as it was', () => {
       counterpartyAccount: theirs,
       parts: [],
     });
+  });
+});
+
+describe('what a field 86 says the money is', () => {
+  test('is read without its layout, with the bank’s own words apart', () => {
+    expect(entryText('000+20COMISION+23Comision op 14', ['Comision op 14'])).toEqual({
+      text: 'COMISION\nComision op 14',
+      description: 'COMISION',
+      accountUnread: false,
+    });
+    // A plain transfer says nothing of what it is for; a return does.
+    expect(entryText('000+20Plata OP+23Factura 14', ['Factura 14']).text).toBe('Factura 14');
+    expect(entryText('000+20Retur plata+23Factura 14', ['Factura 14']).text).toBe(
+      'Retur plata\nFactura 14',
+    );
+    expect(entryText('805?00Comision?20administrare', ['administrare']).description).toBe(
+      'Comision',
+    );
+  });
+  test('and says when the account it states cannot be read', () => {
+    const unread = (text: string) => entryText(text).accountUnread;
+    expect(unread('000+20Plata+23Factura 1+31US12345678901234+32A SRL')).toBe(true);
+    expect(unread(`000+20Plata+23Factura 1+31${theirs}+31${other}+32A SRL`)).toBe(true);
+    expect(unread(`000+20Plata+23Factura 1+31${theirs}+32A SRL`)).toBe(false);
+    expect(unread('000+20Plata+23Factura 1+31.+32A SRL')).toBe(false);
+    expect(unread('/CNTP/US12345678901234/BIC/A SRL/X//REMI/USTD//Factura 1/')).toBe(true);
+    expect(unread(`/CNTP/${theirs}/BIC/A SRL/X//REMI/USTD//Factura 1/`)).toBe(false);
+    expect(unread('Factura 1')).toBe(false);
+  });
+  test('ING’s accounting entries are told by its reference; anything else is left whole', () => {
+    const text = '110~20AMT SNT RON 5,00~21ADMINISTRARE CONT~25COMISION';
+    expect(entryText(text, [], 'AC123').description).toBe('COMISION ADMINISTRARE CONT');
+    expect(entryText(text, [], 'PA123')).toEqual({ text, description: null, accountUnread: false });
+    for (const other of ['Comision bancar', '000 Comision', '', '000+20Comision+32A SRL+32B SRL'])
+      expect(entryText(other)).toEqual({ text: other, description: null, accountUnread: false });
+    const returned = '/RTRN/AC04//REMI/Factura 14';
+    expect(entryText(returned, ['Factura 14']).text).toBe(returned);
+    expect(entryText('/EREF/A1/REMI/Factura 14', ['Factura 14']).text).toBe('Factura 14');
   });
 });

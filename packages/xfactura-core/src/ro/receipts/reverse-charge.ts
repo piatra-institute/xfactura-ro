@@ -24,6 +24,7 @@ import { RuleGapError, type RuleContext } from '../../rules';
 import type { LocalDate } from '../../time';
 import { invoiceDocumentSchema } from '../../ubl/invoice-document';
 import { isValidCui } from '../identifiers';
+import { statedDue } from '../treatments/due';
 import { chargeabilityOf, invoiceKinds } from '../treatments/invoices';
 import {
   reverseChargeCategories,
@@ -471,6 +472,7 @@ export const reverseChargeRecognition: Treatment<ReverseChargeInput> = {
       normalSide: sale ? 'D' : 'C',
       mayReverse: false,
       documentId: record.id,
+      ...statedDue(body),
     };
     const attributes = (part: Part): Record<string, string> => ({
       documentType: body.documentType,

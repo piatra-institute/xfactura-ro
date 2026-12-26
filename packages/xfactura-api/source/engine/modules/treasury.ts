@@ -35,6 +35,7 @@ import { canonical, hashOf } from 'xfactura-core/hash';
 import { signedMoneySchema } from 'xfactura-core/values';
 import { formatMoney, isSupportedCurrency, parseMoney } from 'xfactura-core/money';
 import { monthEnd, type Month } from 'xfactura-core/time';
+import { isValidIban } from 'xfactura-core/ro/identifiers';
 import type { Transaction } from '../db/database';
 import {
   bankMappings,
@@ -956,7 +957,11 @@ export class Treasury {
           currency: movement.currency,
           reference: reference as string | null,
           counterparty: text(movement.id, movement.counterparty),
-          counterpartyAccount: movement.counterpartyAccount,
+          // An account that is no IBAN is whatever the bank wrote there.
+          counterpartyAccount:
+            movement.counterpartyAccount && isValidIban(movement.counterpartyAccount)
+              ? movement.counterpartyAccount
+              : text(movement.id, movement.counterpartyAccount),
           transactionCode: details.transactionCode || null,
           paymentReference: shown(details.paymentReference),
           counterpartyCui: shown(details.counterpartyCui),

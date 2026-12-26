@@ -23,6 +23,7 @@
     "./ubl/invoice-document": "./src/ubl/invoice-document.ts",
     "./bank/statement-document": "./src/bank/statement-document.ts",
     "./bank/mt940": "./src/bank/mt940.ts",
+    "./bank/mt940-information": "./src/bank/mt940-information.ts",
     "./bank/camt": "./src/bank/camt.ts",
     "./bank/csv": "./src/bank/csv.ts",
     "./bank/match": "./src/bank/match.ts",

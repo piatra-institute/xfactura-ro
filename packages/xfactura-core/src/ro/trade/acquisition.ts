@@ -288,7 +288,7 @@ export const euAcquisitionRecognition: Treatment<EuAcquisitionInput> = {
     const lines: LineSpec[] = goods.lines;
     const payable = supplierPayables(
       goods.payables,
-      { partyId: partyId!, documentId: record.id, currency: body.currency },
+      { partyId: partyId!, documentId: record.id, currency: body.currency, dueDate: body.dueDate },
       accounting,
     );
     lines.push(...payable.lines);

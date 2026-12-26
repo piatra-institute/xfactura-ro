@@ -273,9 +273,10 @@ describe('a batch the bank books as one entry', () => {
     await load(batch('7000.00', salaries));
     const [mine] = await movements();
     expect(mine!.parts!.map((part) => part.counterparty)).toEqual(['POPESCU ANA', 'IONESCU DAN']);
+    // One person's pay is known in it: the total less the other's payment would tell it.
     const [seen] = await movements(s.viewer);
     expect(seen).toMatchObject({
-      amount: '-7000.00',
+      amount: null,
       counterparty: 'Plată salarii',
       reference: null,
       paymentReference: null,
@@ -290,7 +291,12 @@ describe('a batch the bank books as one entry', () => {
 
   test('of people the books do not know lists its payments to no one without personal data', async () => {
     const { s, load, movements } = await setup();
-    await load(batch('7000.00', salaries));
+    await load(
+      batch(
+        '7000.00',
+        salaries.map((row, index) => ({ ...row, text: `Decont ${index + 1}` })),
+      ),
+    );
     const [seen] = await movements(s.viewer);
     expect(seen).toMatchObject({ partCount: 2, parts: null, counterparty: null });
     for (const text of ['POPESCU', 'IONESCU', accounts[0], '3000.00'])

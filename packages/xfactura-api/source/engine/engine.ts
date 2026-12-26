@@ -241,6 +241,7 @@ import { Financing, financingChecks, loansInput } from './modules/financing';
 import { cashRegister, cashRegisterInput } from './modules/cash';
 import { exportJob, Exports } from './modules/exports';
 import { openItemInput, positionListItem, positionQuery, Positions } from './modules/positions';
+import { overdueDetector } from './modules/overdue';
 import {
   archiveInput,
   archiveView,
@@ -1125,7 +1126,7 @@ export class Engine {
             (tx2, company, period) => filedD100.inputs(tx2, company, period),
             unstatedTaxNotes,
           ),
-        modules: [undeliveredDetector, this.schedules.detector()],
+        modules: [overdueDetector, undeliveredDetector, this.schedules.detector()],
         operations: () => this.operations,
         treatments: () => this.proposals.allTreatments(),
       }),

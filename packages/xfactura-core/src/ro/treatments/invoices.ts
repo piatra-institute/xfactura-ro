@@ -33,6 +33,7 @@ import {
 } from '../../money';
 import { selectRate, type AdjustmentRate } from '../fx';
 import { carryingRelease, INDEXED_LEASE_METHOD } from '../financing';
+import { statedDue } from './due';
 import { creditPartner } from './settlement';
 import { correctionPeriod, vatPeriodEnd } from '../vat-periods';
 import {
@@ -1647,6 +1648,7 @@ export const invoiceRecognition: Treatment<RecognitionInput> = {
       normalSide: direction === 'sale' ? ('D' as const) : ('C' as const),
       mayReverse: false,
       documentId: invoice.record.id,
+      ...statedDue(body),
     };
     // What each part deducts of its VAT: all, none, or the register's share for vehicles not
     // used only for the business (Codul fiscal art. 298), half up to the ban; the rest stays in

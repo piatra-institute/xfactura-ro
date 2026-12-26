@@ -30,6 +30,7 @@ import {
 } from '../../ubl/invoice-document';
 import { selectRate } from '../fx';
 import { obligationDue } from '../obligations';
+import { statedDue } from '../treatments/due';
 import { adjustmentVatRate, invoiceKinds, taxPointOf } from '../treatments/invoices';
 import { creditPartner } from '../treatments/settlement';
 import type { DistanceThreshold } from './parameters';
@@ -687,6 +688,7 @@ export const euConsumerRecognition: Treatment<EuConsumerInput> = {
         normalSide: 'D',
         mayReverse: false,
         documentId: record.id,
+        ...statedDue(body),
       });
     // A credit note reduces its original's receivable by what it still holds, at its carrying
     // amount (in euro, at the rate it is carried at: its invoice's or the last month-end

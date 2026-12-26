@@ -2,6 +2,7 @@ import { and, asc, eq, inArray, lte, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { requireCondition } from 'xfactura-core/errors';
 import { canonical } from 'xfactura-core/hash';
+import { paidBefore } from './paid-accounts';
 import { parseMoney, parseScaled } from 'xfactura-core/money';
 import { authorities } from 'xfactura-core/documents/schemas';
 import { preparedKindOf, preparedKinds } from 'xfactura-core/bank/match';
@@ -506,7 +507,14 @@ export class PostingPolicies {
         effect.lines.map((line) => line.account),
       );
       const allowance = own && prepared?.allow.find((item) => item.reason === kind);
-      if (!allowance || amount > parseMoney(allowance.maxAmount, 'RON')) failed.add('prepared');
+      const { movementId } = candidate.input as { movementId?: string };
+      if (
+        !allowance ||
+        amount > parseMoney(allowance.maxAmount, 'RON') ||
+        (kind === 'exact_invoice' &&
+          !(movementId && (await paidBefore(tx, companyId, movementId, parties))))
+      )
+        failed.add('prepared');
     }
     for (const condition of conditions) {
       switch (condition.kind) {

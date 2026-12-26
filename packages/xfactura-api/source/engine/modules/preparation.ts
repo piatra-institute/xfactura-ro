@@ -1,19 +1,28 @@
 import { and, asc, desc, eq, inArray, notExists, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import {
+  accountWarnings,
+  byAge,
   counterpartyIban,
   matchMovement,
+  matchParts,
   namedTogether,
+  otherPayee,
+  partLines,
   partnersOf,
   precedentKey,
   type BankLine,
+  type BankPart,
   type Booking,
   type KnownDocument,
   type KnownParty,
   type Match,
   type MatchContext,
+  type MatchReason,
   type OpenPosition,
 } from 'xfactura-core/bank/match';
+import { isValidIban } from 'xfactura-core/ro/identifiers';
+import { entryText } from 'xfactura-core/bank/mt940-information';
 import {
   close,
   comparable,
@@ -82,6 +91,7 @@ import { appendAudit, type Actor, type Commands } from '../kernel/commands';
 import type { AuditEvent } from '../kernel/events';
 import { Jobs, type Consumer, type JobHandler, type Lease } from '../kernel/jobs';
 import { entryStands, holdsSubject } from '../kernel/ledger';
+import { movementDetails } from '../kernel/movement-details';
 import { closedMonths } from '../kernel/periods';
 import { maskCnpText } from '../kernel/personal';
 import { SYSTEM_PRINCIPAL } from '../kernel/principals';
@@ -1461,12 +1471,16 @@ export class Preparation {
         normal_side: string;
         document_id: string | null;
         date: string;
+        due: string | null;
         minor: number | bigint;
       }>(sql`
         select o.id, o.kind, o.control_account as account, o.party_id, o.currency, o.normal_side,
           coalesce((select g.to_id from acc_document_links g where g.company_id = o.company_id
             and g.from_id = o.document_id and g.kind in ('same_as', 'same_as_confirmed')),
             o.document_id) as document_id,
+          -- An item opened before its booking kept the invoice's due date.
+          coalesce(o.due_date, (select json_extract(d.body_json, '$.dueDate') from acc_documents d
+            where d.company_id = o.company_id and d.id = o.document_id)) as due,
           oe.date, coalesce(sum(case l.side when 'D' then 1 else -1 end
             * coalesce(l.currency_minor, l.bani)), 0) as minor
         from acc_open_items o
@@ -1519,6 +1533,7 @@ export class Preparation {
         currency: row.currency,
         outstandingMinor: row.normal_side === 'D' ? minor : -minor,
         date: row.date,
+        due: row.due,
         documentId: row.document_id,
       };
     });
@@ -1530,7 +1545,7 @@ export class Preparation {
 
   private async context(
     run: Run,
-    lines: ReadonlyMap<string, { line: BankLine; treasury: string }>,
+    lines: ReadonlyMap<string, { line: BankLine; treasury: string; parts: BankPart[] }>,
     pending: ReadonlyMap<string, string>,
   ): Promise<
     MatchContext & {
@@ -1562,10 +1577,18 @@ export class Preparation {
         .select({ id: parties.id, name: parties.name, taxId: parties.taxId, kind: parties.kind })
         .from(parties)
         .where(eq(parties.companyId, run.companyId));
-      // The account a settlement booked for one partner came from or went to is that partner's.
+      // The account a settlement booked for one partner came from or went to is that partner's,
+      // once a person approved it: what a policy posted is no proof for the next.
       const accounts = new Map<string, Set<string>>();
       const booked: BookedMovement[] = [];
       const settledBy: { line: BankLine; partyId: string | null; account: string }[] = [];
+      const partyOf = new Map(
+        (
+          await tx.all<{ id: string; party_id: string }>(
+            sql`select id, party_id from acc_open_items where company_id = ${run.companyId}`,
+          )
+        ).map((row) => [row.id, row.party_id]),
+      );
       for (const row of await tx.all<{
         id: string;
         party_id: string | null;
@@ -1591,9 +1614,19 @@ export class Preparation {
         group by e.id order by e.seq`)) {
         const settled = lines.get(row.id);
         if (!settled) continue;
-        const iban = counterpartyIban(settled.line, ownAccounts);
+        const iban = Number(row.by_person) ? counterpartyIban(settled.line, ownAccounts) : null;
         if (iban && row.party_id && Number(row.partners) === 1)
           accounts.set(row.party_id, (accounts.get(row.party_id) ?? new Set()).add(iban));
+        // Of a batch, each payment's account is the partner's whose item it was booked to.
+        for (const { openItem, part } of (
+          JSON.parse(row.input_json) as { allocations?: { openItem: string; part?: number }[] }
+        ).allocations ?? []) {
+          const paid =
+            Number(row.by_person) && part && settled.parts[part - 1]?.counterpartyAccount;
+          const party = partyOf.get(openItem);
+          if (paid && isValidIban(paid) && party)
+            accounts.set(party, (accounts.get(party) ?? new Set()).add(paid));
+        }
         if (Number(row.by_person))
           settledBy.push({
             line: settled.line,
@@ -1629,6 +1662,7 @@ export class Preparation {
           partyId: documents.partyId,
           kind: documents.kind,
           lines: sql<string | null>`json_extract(${documents.body}, '$.lines')`,
+          ibans: sql<string | null>`json_extract(${documents.body}, '$.payeeIbans')`,
         })
         .from(documents)
         .where(
@@ -1639,6 +1673,13 @@ export class Preparation {
               and g.from_id = "acc_documents"."id" and g.kind in ('same_as', 'same_as_confirmed'))`,
           ),
         );
+      const stated = new Map<string, { iban: string; documentId: string }[]>();
+      for (const row of invoices)
+        if (row.partyId && row.kind === 'invoice.received' && row.ibans)
+          stated.set(row.partyId, [
+            ...(stated.get(row.partyId) ?? []),
+            ...(JSON.parse(row.ibans) as string[]).map((iban) => ({ iban, documentId: row.id })),
+          ]);
       // An individual's identifier is a keyed hash, which no text prints.
       const named = known
         .filter((row) => row.id !== authorityId)
@@ -1647,6 +1688,7 @@ export class Preparation {
           name: row.name,
           taxId: row.kind === 'ro_individual' ? null : row.taxId,
           accounts: [...(accounts.get(row.id) ?? [])],
+          stated: stated.get(row.id) ?? [],
           institution: row.kind === 'ro_public_institution',
         }));
       return {
@@ -1750,24 +1792,31 @@ export class Preparation {
         await this.db.read((tx) =>
           tx.select().from(bankMovements).where(eq(bankMovements.companyId, run.companyId)),
         )
-      ).map((row) => [
-        row.id,
-        {
-          treasury: row.treasuryAccountId,
-          line: {
-            id: row.id,
-            bookingDate: row.bookingDate,
-            amountMinor: row.amountMinor,
-            currency: row.currency,
-            text: row.reference,
-            counterparty: row.counterparty,
-            counterpartyAccount: row.counterpartyAccount,
-            transactionCode:
-              (JSON.parse(row.details) as { transactionCode?: string | null }).transactionCode ??
-              null,
-          } satisfies BankLine,
-        },
-      ]),
+      ).map((row) => {
+        const details = movementDetails(row.details);
+        return [
+          row.id,
+          {
+            treasury: row.treasuryAccountId,
+            line: {
+              id: row.id,
+              bookingDate: row.bookingDate,
+              amountMinor: row.amountMinor,
+              currency: row.currency,
+              ...entryText(row.reference, details.remittance, details.bankReference),
+              counterparty: row.counterparty,
+              counterpartyAccount: row.counterpartyAccount,
+              transactionCode: details.transactionCode ?? null,
+            } satisfies BankLine,
+            parts: (details.parts ?? []).map((part): BankPart => ({
+              amountMinor: part.amount === null ? null : parseMoney(part.amount, row.currency),
+              text: part.reference ?? '',
+              counterparty: part.counterparty,
+              counterpartyAccount: part.counterpartyAccount,
+            })),
+          },
+        ] as const;
+      }),
     );
     const context = await this.context(run, lines, pending);
     const templates = await this.active(run, ['bank.settle', 'tax.pay']);
@@ -1788,7 +1837,7 @@ export class Preparation {
       waiting.length = waited;
       left.length = leftBefore;
       const questions: (() => Promise<void>)[] = [];
-      for (const { line, treasury } of queue) {
+      for (const { line, treasury, parts } of queue) {
         if (done.has(line.id)) continue;
         if (this.full(run)) return;
         const subject = `movement:${line.id}`;
@@ -1800,6 +1849,7 @@ export class Preparation {
         const question = await this.movement(
           run,
           line,
+          parts,
           treasury,
           { ...context, ...open },
           templates,
@@ -1824,16 +1874,36 @@ export class Preparation {
   private async movement(
     run: Run,
     line: BankLine,
+    parts: readonly BankPart[],
     treasury: string,
     context: Awaited<ReturnType<Preparation['context']>>,
     templates: Awaited<ReturnType<Preparation['active']>>,
   ): Promise<(() => Promise<void>) | undefined> {
     const subject = `movement:${line.id}`;
+    if (parts.length > 1) {
+      const batch = await this.batch(run, line, parts, treasury, context, templates);
+      if (batch !== 'whole') return batch.question;
+    }
+    const payments = parts.length > 1 ? partLines(line, parts) : [];
+    /** The reasons of a booking, with what its account warns of; those of an entry of several
+     * payments say so, and carry the warnings of each. */
+    const warned = (booking: Booking | null, reasons: readonly string[]) => [
+      ...new Set([
+        ...reasons,
+        ...(booking
+          ? [line, ...payments].flatMap((own) => accountWarnings(own, booking, context))
+          : []),
+        ...(payments.length ? ['batch'] : []),
+      ]),
+    ];
+    const elsewhere = (booking: Booking) =>
+      payments.some((own) => otherPayee(own, booking, line, context));
     const book = async (
       booking: Booking,
-      reasons: string[],
+      given: string[],
       basis?: BasisInput,
     ): Promise<undefined> => {
+      const reasons = warned(booking, given);
       const made = this.bookingInput(line, booking, context.authorityId);
       if (!made) {
         run.result.waiting.push({ subject, reasons: [...reasons, 'authority'] });
@@ -1855,14 +1925,14 @@ export class Preparation {
       const booking = this.answered(answer.value, line, context);
       if (booking) return book(booking, ['answer'], { answers: [answer.questionId] });
       if (answer.value === 'other' || answer.value === 'advance') {
-        run.result.left.push({ subject, reasons: [`answered_${answer.value}`] });
+        run.result.left.push({ subject, reasons: warned(null, [`answered_${answer.value}`]) });
         return;
       }
       // What was chosen has been settled meanwhile: the movement is looked at afresh.
     }
     let match = matchMovement(line, treasury, context);
     if (match.outcome === 'wait') {
-      run.result.waiting.push({ subject, reasons: match.reasons });
+      run.result.waiting.push({ subject, reasons: warned(null, match.reasons) });
       return;
     }
     const made = (
@@ -1883,17 +1953,19 @@ export class Preparation {
         (!!own &&
           canonical(this.bookingInput(line, own.booking, context.authorityId)?.input ?? null) ===
             canonical(this.inputOf(template.treatment, template.input)));
-      if (same && template.treatment === 'tax.pay' && run.taxPending) {
+      const from = this.bookingOf(template.treatment, template.input, line);
+      const apart = !!from && elsewhere(from);
+      if (same && !apart && template.treatment === 'tax.pay' && run.taxPending) {
         run.result.waiting.push({ subject, reasons: ['template', 'earlier_tax_payment'] });
         return;
       }
-      if (same) {
+      if (same && !apart) {
         const outcome = await this.propose(
           run,
           subject,
           template.treatment,
           template.input,
-          ['template'],
+          warned(from, ['template']),
           {
             quiet: true,
             basis: { answers: [], template: template.templateId },
@@ -1903,28 +1975,190 @@ export class Preparation {
         return;
       }
       // The template and the books explain it differently: a person says which.
-      const from = this.bookingOf(template.treatment, template.input, line);
       match = {
         outcome: 'ask',
-        reasons: ['template', ...match.reasons],
+        reasons: [...(apart ? (['other_payee'] as const) : []), 'template', ...match.reasons],
         candidates: [
           ...(from ? [from] : []),
-          ...(own ? [own.booking] : match.outcome === 'ask' ? match.candidates : []),
+          ...(own && !same ? [own.booking] : match.outcome === 'ask' ? match.candidates : []),
         ],
       };
     }
+    // The total alone settles nothing one of the payments shows went to somebody else.
+    if (match.outcome === 'match' && elsewhere(match.booking))
+      match = {
+        outcome: 'ask',
+        reasons: [...match.reasons, 'other_payee'],
+        candidates: [match.booking],
+      };
     if (match.outcome === 'match') return book(match.booking, match.reasons);
     if (match.outcome === 'none') {
-      run.result.left.push({ subject, reasons: match.reasons.length ? match.reasons : ['none'] });
+      const reasons = match.reasons.length ? match.reasons : ['none'];
+      run.result.left.push({ subject, reasons: warned(null, reasons) });
       return;
     }
     const awaited = await this.awaits(run, line, match.reasons, context);
     if (awaited) {
-      run.result.waiting.push({ subject, reasons: [...match.reasons, awaited] });
+      run.result.waiting.push({ subject, reasons: warned(null, [...match.reasons, awaited]) });
       return;
     }
-    const { reasons, candidates } = match;
+    const { candidates } = match;
+    const reasons = warned(
+      candidates.length === 1 ? candidates[0]! : null,
+      match.reasons,
+    ) as MatchReason[];
     return () => this.askMovement(run, line, { outcome: 'ask', reasons, candidates }, context);
+  }
+
+  /**
+   * A batch: the payments the bank booked as one entry, each explained by itself (`matchParts`).
+   * All of them explained, it is proposed whole, each allocation naming its payment; else a person
+   * is asked about the first that is not, one at a time. `whole` when only the entry as a whole can
+   * be looked at: it does not state its payments' amounts, a template or its total explains it, or
+   * a person answered about it.
+   */
+  private async batch(
+    run: Run,
+    line: BankLine,
+    parts: readonly BankPart[],
+    treasury: string,
+    context: Awaited<ReturnType<Preparation['context']>>,
+    templates: Awaited<ReturnType<Preparation['active']>>,
+  ): Promise<'whole' | { question?: () => Promise<void> }> {
+    const subject = `movement:${line.id}`;
+    const leave = (list: 'left' | 'waiting', reasons: readonly string[]) => {
+      run.result[list].push({ subject, reasons: [...new Set([...reasons, 'batch'])] });
+      return {};
+    };
+    const said = new Map<number, { questionId: string; value: string }>();
+    for (const item of (await this.asked(run, { kind: 'movement', id: line.id }))
+      .filter((row) => row.answer && row.askedBy === SYSTEM_PRINCIPAL)
+      .sort((a, b) => (a.answeredAt ?? 0) - (b.answeredAt ?? 0))) {
+      const { value } = JSON.parse(item.answer!) as { value: string };
+      const [, part, rest] = /^part:(\d+):(.+)$/.exec(value) ?? [];
+      if (!part) return 'whole';
+      said.set(Number(part), { questionId: item.id, value: rest! });
+    }
+    if ([...said.values()].some(({ value }) => value === 'other'))
+      return leave('left', ['answered_other']);
+    const used = new Set<string>();
+    const found = matchParts(
+      line,
+      parts,
+      treasury,
+      context,
+      new Map(
+        [...said].map(([part, { questionId, value }]) => [
+          part,
+          (own, left) => {
+            const booking = this.answered(value, own, left);
+            if (booking) used.add(questionId);
+            return booking;
+          },
+        ]),
+      ),
+    );
+    if (!found) return 'whole';
+    const explained = found.flatMap(({ part, line: own, match }) =>
+      match.outcome === 'match' && match.booking.kind !== 'tax'
+        ? [{ part, own, booking: match.booking, reasons: match.reasons as string[] }]
+        : [],
+    );
+    if (explained.length === found.length) {
+      const input = { allocations: [], lines: [], opens: [] } as Record<string, object[]>;
+      for (const { part, own, booking } of explained) {
+        const made = this.bookingInput(own, booking, null)!.input as typeof input;
+        for (const key of Object.keys(input))
+          input[key]!.push(...(made[key] ?? []).map((item) => ({ ...item, part })));
+      }
+      const reasons = explained.flatMap(({ own, booking, reasons: why }) => [
+        ...(why.length ? why : ['answer']),
+        ...accountWarnings(own, booking, context),
+      ]);
+      await this.propose(
+        run,
+        subject,
+        'bank.settle',
+        this.inputOf('bank.settle', { movementId: line.id, ...input }),
+        [...new Set([...reasons, 'batch'])],
+        { quiet: true, ...(used.size ? { basis: { answers: [...used] } } : {}) },
+      );
+      return {};
+    }
+    // What the entry's total or a template would book, unless a payment went to somebody else.
+    const whole = matchMovement(line, treasury, context);
+    const templated = await this.templated(run, templates, (tx, definition) =>
+      this.templates.movementSubject(tx, run.companyId, definition, line.id),
+    );
+    const wholes = templated.length
+      ? templated.map((item) => this.bookingOf(item.treatment, item.input, line))
+      : whole.outcome === 'match'
+        ? [whole.booking]
+        : [];
+    const apart = (own: BankLine) =>
+      wholes.some((booking) => booking && otherPayee(own, booking, line, context));
+    if (wholes.length && !found.some(({ line: own }) => apart(own))) return 'whole';
+    const open = found.filter(({ part }) => !explained.some((item) => item.part === part));
+    for (const { line: own, match } of open) {
+      if (match.outcome === 'wait') return leave('waiting', match.reasons);
+      const awaited =
+        match.outcome === 'ask' ? await this.awaits(run, own, match.reasons, context) : null;
+      if (awaited) return leave('waiting', [...match.reasons, awaited]);
+    }
+    const { part, line: own, match } = open.find((item) => apart(item.line)) ?? open[0]!;
+    const answered = said.get(part)?.value;
+    if (answered && ['advance', 'payroll', 'later'].includes(answered))
+      return leave('left', [`answered_${answered}`]);
+    // A payment to the state is booked by itself (`tax.pay`), which a batch does not allow.
+    if (match.reasons.includes('treasury_account')) return leave('left', match.reasons);
+    const taken = new Map<string, bigint>();
+    for (const { booking } of explained)
+      if (booking.kind === 'settle')
+        for (const { openItem, minor } of booking.allocations)
+          taken.set(openItem, (taken.get(openItem) ?? 0n) + minor);
+    // What the other payments leave: a question offers no more than that.
+    const left = context.positions.flatMap((item) => {
+      const outstandingMinor = item.outstandingMinor - (taken.get(item.id) ?? 0n);
+      return outstandingMinor > 0n ? [{ ...item, outstandingMinor }] : [];
+    });
+    const pays = (id: string) =>
+      /^42/.test(context.positions.find((item) => item.id === id)?.account ?? '');
+    const pay = says.salary(own.text) || [...taken.keys()].some(pays);
+    // Pay nobody's name explains may be the only one of its amount still owed.
+    const owed = left.filter(
+      (item) =>
+        pay &&
+        /^421/.test(item.account) &&
+        item.outstandingMinor === abs(own.amountMinor) &&
+        item.date <= own.bookingDate,
+    );
+    const candidates: Booking[] =
+      match.outcome === 'ask' && match.candidates.length
+        ? match.candidates
+        : owed.length === 1
+          ? [
+              {
+                kind: 'settle',
+                allocations: [{ openItem: owed[0]!.id, minor: owed[0]!.outstandingMinor }],
+              },
+            ]
+          : [];
+    return {
+      question: () =>
+        this.askMovement(
+          run,
+          own,
+          {
+            outcome: 'ask',
+            reasons: [
+              ...new Set([...match.reasons, ...(apart(own) ? (['other_payee'] as const) : [])]),
+            ],
+            candidates,
+          },
+          { ...context, positions: left },
+          { part, pay },
+        ),
+    };
   }
 
   /** A treatment's input as it is stored, with its defaults. */
@@ -2092,7 +2326,7 @@ export class Preparation {
               ? item.id === first
               : kind === 'oldest' && item.partyId === first && item.date <= line.bookingDate),
       )
-      .sort((a, b) => (`${a.date}${a.id}` < `${b.date}${b.id}` ? -1 : 1));
+      .sort(byAge);
     let rest = amount;
     const allocations = [];
     for (const item of items) {
@@ -2109,6 +2343,8 @@ export class Preparation {
     line: BankLine,
     match: Extract<Match, { outcome: 'ask' }>,
     context: Awaited<ReturnType<Preparation['context']>>,
+    /** The payment of a batch it is about, and whether the batch pays salaries. */
+    batch?: { part: number; pay: boolean },
   ) {
     const paid = line.amountMinor < 0n;
     const partners = partnersOf(line, context).ids;
@@ -2153,24 +2389,34 @@ export class Preparation {
         label = value.startsWith('named:')
           ? `Facturile indicate în textul plății, ${party(item.partyId)}, în total ${formatMoney(abs(line.amountMinor), line.currency)} ${line.currency}`
           : booking.allocations.length > 1
-            ? `Cele mai vechi sume nedecontate cu ${party(item.partyId)}`
+            ? `Sumele nedecontate cu ${party(item.partyId)}, în ordinea scadenței`
             : // What an employee is owed is pay, which not every reader may see.
               /^42/.test(item.account) || !context.names.has(item.partyId)
               ? `${/^421/.test(item.account) ? 'Salariu de plată' : 'Sumă datorată unui salariat'}, din ${romanianDate(item.date)} (${item.account})`
-              : `${number ? `Factura ${short(maskCnpText(number), 60)}` : customs ? 'Datorie în vamă' : 'Sumă nedecontată'} din ${romanianDate(item.date)}, ${party(item.partyId)}, rest ${formatMoney(item.outstandingMinor, item.currency)} ${item.currency}${number ? '' : ` (${item.account})`}`;
+              : `${number ? `Factura ${short(maskCnpText(number), 60)}` : customs ? 'Datorie în vamă' : 'Sumă nedecontată'} din ${romanianDate(item.date)}, ${party(item.partyId)}, rest ${formatMoney(item.outstandingMinor, item.currency)} ${item.currency}${number && item.due ? `, scadentă la ${romanianDate(item.due)}` : ''}${number ? '' : ` (${item.account})`}`;
       }
       options.set(value, { value, label: short(label, 200) });
       if (options.size >= maxOptions - 2) break;
     }
     // Money before its invoice is an advance, which the engine does not book from the bank.
     if (
-      match.reasons.some((reason) =>
+      (match.reasons.some((reason) =>
         ['nothing_open', 'excess', 'unknown_document'].includes(reason),
-      ) &&
+      ) ||
+        (batch && !batch.pay && !options.size)) &&
       // Banknotes, a loan and pay are no advance for an invoice, nor is money of a lender or an
       // employee.
       !context.positions.some(
         (item) => /^(?:4551|42)/.test(item.account) && partners.has(item.partyId),
+      ) &&
+      // Nor is a supplier's money coming back an advance from a customer.
+      !(
+        batch &&
+        !paid &&
+        (match.reasons.includes('other_direction') ||
+          context.documents.some(
+            (item) => item.direction === 'paid' && !!item.partyId && partners.has(item.partyId),
+          ))
       ) &&
       !says.cash(line.text) &&
       !says.loan(line.text) &&
@@ -2180,12 +2426,25 @@ export class Preparation {
         value: 'advance',
         label: paid ? 'Avans plătit, urmează factura' : 'Avans încasat, urmează factura',
       });
+    if (batch && !options.size)
+      options.set(
+        'unbooked',
+        batch.pay
+          ? { value: 'payroll', label: 'Salariu care nu este încă înregistrat' }
+          : { value: 'later', label: 'Sumă care nu este încă înregistrată' },
+      );
+    const day = `${romanianDate(line.bookingDate)}${context.ordinals.get(line.id) ?? ''}`;
+    const what = batch
+      ? `${paid ? 'plata' : 'încasarea'} nr. ${batch.part} din lotul bancar din ${day}`
+      : `${paid ? 'plata' : 'încasarea'} bancară din ${day}`;
     await this.ask(
       run,
       { kind: 'movement', id: line.id },
-      `Ce reprezintă ${paid ? 'plata' : 'încasarea'} bancară din ${romanianDate(line.bookingDate)}${context.ordinals.get(line.id) ?? ''}?`,
-      [...options.values(), other],
-      match.reasons,
+      `Ce reprezintă ${what}?${match.reasons.includes('new_account') ? ' Atenție: contul în care s-a plătit nu este printre cele cunoscute ale furnizorului.' : ''}${match.reasons.includes('account_unread') ? ' Atenție: extrasul indică pentru beneficiar un cont care nu a putut fi citit.' : ''}`,
+      [...options.values(), other].map((option) =>
+        batch ? { ...option, value: `part:${batch.part}:${option.value}` } : option,
+      ),
+      batch ? [...new Set([...match.reasons, 'batch'])] : match.reasons,
     );
   }
 

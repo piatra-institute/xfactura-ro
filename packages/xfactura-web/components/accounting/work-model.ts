@@ -58,6 +58,7 @@ export const kindFamilies: Record<WorkItem['kind'], Family> = {
   'document.betterSource': 'documents',
   'document.originsDiffer': 'documents',
   'bank.unexplained': 'bank',
+  'invoice.overdue': 'deadlines',
   'spv.message': 'documents',
   'evidence.unused': 'documents',
   'automation.paused': 'rules',

@@ -1,17 +1,21 @@
 import { and, eq, inArray, sql } from 'drizzle-orm';
+import { says } from 'xfactura-core/bank/text';
 import type { Transaction } from '../db/database';
-import { bankMovements, employees, parties } from '../db/schema';
+import { bankMovements, employees, openItems, parties, questions } from '../db/schema';
 import { movementDetails } from './movement-details';
-import { payPayment, salaryPayment } from './personal';
+import { payAccount, payPayment, salaryPayment } from './personal';
 
 /*
  * Which bank movements pay pay (`payPayment`), for the views that withhold it from a reader who
  * may not read pay (6 November 2026). A movement is a payment of pay when its proposal (posted,
  * approved or proposed: its latest version, unless withdrawn) books it against 421, 423, 425 or
  * 426, paying as many people as the parties of those lines. One nobody explained yet (or only by
- * a blocked proposal) is when its counterparty is an employee: by name, or by the account a
- * payment of pay already went to; it then pays one person. An entry of several payments (a salaries
- * batch, `parts`) is one when any of them is an employee's, paying as many people as it has parts.
+ * a blocked proposal) is when its counterparty is an employee, by name or by the account a payment
+ * of pay already went to; when money paid out, to another account than the Treasury's, says that it
+ * is pay; or when a question about it offers pay that is owed. For an entry of several payments (a
+ * salaries batch, `parts`), any of them is enough. It pays as many people as the employees its
+ * payments are known to be of, and one when none is: with one person's pay in it, the total less
+ * the other payments is that pay.
  */
 
 const chunks = <T>(values: readonly T[], size = 400) =>
@@ -37,21 +41,26 @@ export function namesEmployee(counterparty: string | null, employee: readonly st
 }
 
 /** The company's employees' names, as `nameWords` splits them. */
-export async function employeeNames(tx: Transaction, companyId: string) {
+export const employeeNames = async (tx: Transaction, companyId: string) =>
+  (await employeesNamed(tx, companyId)).map(({ words }) => words);
+
+async function employeesNamed(tx: Transaction, companyId: string) {
   return (
     await tx
-      .select({ name: parties.name })
+      .select({ id: parties.id, name: parties.name })
       .from(employees)
       .innerJoin(
         parties,
         and(eq(parties.companyId, employees.companyId), eq(parties.id, employees.partyId)),
       )
       .where(eq(employees.companyId, companyId))
-  ).map((row) => nameWords(row.name));
+  ).map((row) => ({ id: row.id, words: nameWords(row.name) }));
 }
 
 type Movement = {
   id: string;
+  amountMinor: bigint;
+  reference: string;
   counterparty: string | null;
   counterpartyAccount: string | null;
   details: string;
@@ -61,6 +70,47 @@ const namedBy = (movement: Movement) => [
   movement,
   ...(movementDetails(movement.details).parts ?? []),
 ];
+
+/** The movements of these a question about which offers pay that is owed, or pay not booked yet. */
+async function askedAsPay(
+  tx: Transaction,
+  companyId: string,
+  ids: readonly string[],
+  employed: ReadonlySet<string>,
+) {
+  const offered = new Map<string, Set<string>>();
+  const found = new Set<string>();
+  for (const part of chunks(ids))
+    for (const row of await tx
+      .select({ id: questions.subjectId, params: questions.params })
+      .from(questions)
+      .where(
+        and(
+          eq(questions.companyId, companyId),
+          eq(questions.kind, 'choice'),
+          eq(questions.subjectKind, 'movement'),
+          inArray(questions.subjectId, part),
+        ),
+      )) {
+      const { options = [] } = JSON.parse(row.params) as { options?: { value: string }[] };
+      for (const { value } of options) {
+        const kept = value.replace(/^part:\d+:/, '');
+        const [, item] = /^item:(.+)$/.exec(kept) ?? [];
+        const [, account] = /^(?:open|account):(\d{3})/.exec(kept) ?? [];
+        if (kept === 'payroll' || (account && payAccount(account))) found.add(row.id);
+        const [, party] = /^(?:oldest|named):(.+)$/.exec(kept) ?? [];
+        if (party && employed.has(party)) found.add(row.id);
+        if (item) offered.set(item, (offered.get(item) ?? new Set()).add(row.id));
+      }
+    }
+  for (const part of chunks([...offered.keys()]))
+    for (const row of await tx
+      .select({ id: openItems.id, account: openItems.controlAccount })
+      .from(openItems)
+      .where(and(eq(openItems.companyId, companyId), inArray(openItems.id, part))))
+      if (payAccount(row.account)) for (const id of offered.get(row.id)!) found.add(id);
+  return found;
+}
 
 /** The movements of these that pay pay, with how many people each pays (above). */
 export async function salaryMovements(
@@ -97,7 +147,7 @@ export async function salaryMovements(
   }
   const pending = movements.filter((movement) => !explained.has(movement.id));
   if (!pending.length) return found;
-  const names = await employeeNames(tx, companyId);
+  const names = await employeesNamed(tx, companyId);
   const accounts = [
     ...new Set(
       pending.flatMap((movement) =>
@@ -105,10 +155,10 @@ export async function salaryMovements(
       ),
     ),
   ];
-  const paidTo = new Set<string>();
+  const paidTo = new Map<string, string>();
   for (const part of chunks(accounts))
-    for (const row of await tx.all<{ account: string }>(sql`
-      select distinct m.counterparty_account as account from acc_bank_movements m
+    for (const row of await tx.all<{ account: string; party: string }>(sql`
+      select distinct m.counterparty_account as account, l.party_id as party from acc_bank_movements m
       join acc_proposals p on p.company_id = m.company_id and p.subject_key = 'movement:' || m.id
       join acc_entries e on e.company_id = p.company_id and e.proposal_id = p.id
       join acc_lines l on l.company_id = e.company_id and l.entry_id = e.id
@@ -118,17 +168,54 @@ export async function salaryMovements(
           sql`, `,
         )})
         and substr(l.account, 1, 3) in ('421', '423', '425', '426')`))
-      paidTo.add(row.account);
+      paidTo.set(row.account, row.party);
+  // Of a batch, the account of each payment booked to pay.
+  if (accounts.length)
+    for (const row of await tx.all<{ details: string; input: string }>(sql`
+      select m.details_json as details, v.input_json as input from acc_bank_movements m
+      join acc_proposals p on p.company_id = m.company_id and p.subject_key = 'movement:' || m.id
+      join acc_entries e on e.company_id = p.company_id and e.proposal_id = p.id
+      join acc_proposal_versions v on v.company_id = e.company_id and v.proposal_id = p.id
+        and v.version = e.version
+      where m.company_id = ${companyId} and json_array_length(m.details_json, '$.parts') > 1
+        and exists (select 1 from acc_lines l where l.company_id = e.company_id
+          and l.entry_id = e.id and substr(l.account, 1, 3) in ('421', '423', '425', '426'))`)) {
+      const { parts = [] } = movementDetails(row.details);
+      const { allocations = [] } = JSON.parse(row.input) as {
+        allocations?: { openItem: string; part?: number }[];
+      };
+      const booked = new Map(
+        allocations.flatMap(({ openItem, part }) => {
+          const account = part && parts[part - 1]?.counterpartyAccount;
+          return account && accounts.includes(account) ? [[openItem, account] as const] : [];
+        }),
+      );
+      for (const part of chunks([...booked.keys()]))
+        for (const item of await tx
+          .select({ id: openItems.id, party: openItems.partyId, account: openItems.controlAccount })
+          .from(openItems)
+          .where(and(eq(openItems.companyId, companyId), inArray(openItems.id, part))))
+          if (payAccount(item.account)) paidTo.set(booked.get(item.id)!, item.party);
+    }
+  const asked = await askedAsPay(
+    tx,
+    companyId,
+    pending.map((movement) => movement.id),
+    new Set(names.map(({ id }) => id)),
+  );
   for (const movement of pending) {
-    const named = namedBy(movement);
-    if (
-      named.some(
-        ({ counterparty, counterpartyAccount }) =>
-          (counterpartyAccount && paidTo.has(counterpartyAccount)) ||
-          names.some((name) => namesEmployee(counterparty, name)),
-      )
-    )
-      found.set(movement.id, { persons: Math.max(1, named.length - 1) });
+    const persons = new Set<string>();
+    let pay = asked.has(movement.id);
+    for (const { counterparty, counterpartyAccount } of namedBy(movement)) {
+      const paid = counterpartyAccount ? paidTo.get(counterpartyAccount) : undefined;
+      const [named] = names.filter(({ words }) => namesEmployee(counterparty, words));
+      if (paid !== undefined || named) pay = true;
+      if (named) persons.add(named.id);
+      else if (paid) persons.add(paid);
+    }
+    const treasury = movement.counterpartyAccount?.toUpperCase().slice(4, 8) === 'TREZ';
+    if (movement.amountMinor < 0n && !treasury && says.salary(movement.reference)) pay = true;
+    if (pay) found.set(movement.id, { persons: Math.max(1, persons.size) });
   }
   return found;
 }
@@ -152,6 +239,8 @@ export async function salarySubjects(
       ...(await tx
         .select({
           id: bankMovements.id,
+          amountMinor: bankMovements.amountMinor,
+          reference: bankMovements.reference,
           counterparty: bankMovements.counterparty,
           counterpartyAccount: bankMovements.counterpartyAccount,
           details: bankMovements.details,
