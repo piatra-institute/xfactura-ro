@@ -1422,9 +1422,30 @@ describe('obligation closure', () => {
       fact('entity.form', 'pfa', '2020-01-01'),
       fact('income_tax', 'profit', '2026-01-01'),
     ];
-    const result = closure({ facts });
+    const result = closure({
+      facts: [
+        ...facts,
+        fact('cas.status', 'liable', '2020-01-01'),
+        fact('cass.exception', 'none', '2020-01-01'),
+      ],
+      books: {
+        ...noBooks,
+        incomeSources: [{ year: '2026', count: 1, real: true }],
+        holderStated: true,
+      },
+    });
     expect(result.status).toBe('ELIGIBLE');
     expect(lines(result)).toEqual(['D212 2026 applies']);
+    // Without them the return still applies, and each is asked for.
+    const unset = closure({ facts });
+    expect(unset.status).toBe('NEEDS_EVIDENCE');
+    expect(lines(unset)).toEqual(['D212 2026 applies']);
+    expect(unset.needs.map((need) => [need.fact, need.question.kind])).toEqual([
+      ['pfa.source', 'evidence.missing'],
+      ['cas.status', 'profile.fact'],
+      ['cass.exception', 'profile.fact'],
+      ['pfa.holder', 'pit.holder'],
+    ]);
     expect(result.unsupported).toEqual([]);
     // The D406 rule read the form and listed nothing: PFA, II and IF are exempt.
     expect(result.trace.find((item) => item.rule === 'obligation.d406@2026-09')?.read).toEqual(

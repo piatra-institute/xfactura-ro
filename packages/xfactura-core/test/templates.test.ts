@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import {
   applyTemplate,
   conforms,
+  withDeductions,
   defaultCriteria,
   effectAmount,
   effectFingerprint,
@@ -136,6 +137,25 @@ describe('invoices', () => {
     expect(conforms(internet, { documentId, account: '626', deduction: 'none' })).toBe(false);
   });
 
+  test('a deduction not stated is the one the books give, never any the template fixes', () => {
+    const given = { documentId, account: '626' };
+    const full = recognition({ account: '626' });
+    const none = recognition({ account: '626', deduction: 'none' });
+    const outside = { ...document(), unstated: 'none' as const };
+    expect(conforms(none, given, document())).toBe(false);
+    expect(conforms(none, given, outside)).toBe(true);
+    expect(conforms(full, given, outside)).toBe(false);
+    // Beside parts of their own the whole's deduction says nothing.
+    const parts = [{ account: '626', vat: 'S-21', amount: '100.00' }];
+    expect(
+      withDeductions(
+        'invoices.recognize',
+        { documentId, deduction: 'full', allocations: parts },
+        outside,
+      ),
+    ).toEqual({ documentId, allocations: [{ ...parts[0]!, deduction: 'none' }] });
+  });
+
   test('shares split each VAT category over accounts, exactly', () => {
     const split = recognition({
       shares: [
@@ -148,7 +168,6 @@ describe('invoices', () => {
       ok: true,
       input: {
         documentId,
-        deduction: 'full',
         allocations: [
           { account: '6022', vat: 'S-21', amount: '66.67', deduction: 'full' },
           { account: '6021', vat: 'S-21', amount: '33.33', deduction: 'limited' },

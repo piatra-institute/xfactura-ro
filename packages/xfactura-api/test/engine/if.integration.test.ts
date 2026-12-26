@@ -8,6 +8,9 @@ import {
   DukIntegrator,
   type DeclarationValidator,
 } from '../../source/engine/adapters/declaration-validator';
+import { fiscalRegisterInput, memberYear } from '../../source/engine/modules/pit';
+import { roRegister } from 'xfactura-core/ro/register';
+import { RuleContext } from 'xfactura-core/rules';
 import { iban } from './fixtures/bank';
 import { invoiceXml, type XmlInput } from './fixtures/invoice';
 import { scenario, type Scenario } from './scenario';
@@ -365,6 +368,84 @@ describe('family enterprise members', () => {
     expect(changed.enterprise).toBeNull();
   });
 
+  test('a member’s next year carries the loss their own filed return declared', async () => {
+    const { s, source, ion, certificate } = await enterprise();
+    const expense = (date: string, amount: string) =>
+      s.book('ledger.general', {
+        date,
+        purpose: 'general',
+        reference: `CH-${date}`,
+        description: 'Chirie plătită de reprezentant',
+        evidenceId: certificate,
+        lines: [
+          { account: '612', side: 'D', amount },
+          { account: '4551', side: 'C', amount, newItem: 'ion' },
+        ],
+        newItems: [{ ref: 'ion', partyId: ion.id }],
+      });
+    await expense('2025-04-10', '10000.00');
+    const answer = async (kind: string, id: string, params: unknown, value: unknown) => {
+      const question = await s.invoke<{ id: string }>(s.owner, 'questions.ask', {
+        kind,
+        subject: { kind: 'obligation', id },
+        params,
+      });
+      await s.invoke(s.owner, 'questions.answer', { questionId: question.id, value });
+    };
+    await s.invoke(s.owner, 'declarations.prepare', {
+      kind: 'D212',
+      period: '2025',
+      options: {
+        holderPartyId: ion.id,
+        taxpayer: { lastName: 'Popescu', firstName: 'Ion', address: 'Str. Morii nr. 3, Galați' },
+        member: { casStatus: 'liable', casOption: false, cassException: 'none' },
+        association: { number: '1234/2025', date: '2025-01-20' },
+        register: {
+          adjustments: [
+            {
+              sourceId: source.sourceId,
+              kind: 'in_kind',
+              amount: '2000.00',
+              description: 'Produse primite în natură',
+              evidenceId: certificate,
+            },
+          ],
+        },
+      },
+    });
+    await answer(
+      'obligation.filed',
+      'D212/2025',
+      { kind: 'D212', period: '2025' },
+      { registrationNumber: 'INTERNT-1', submittedOn: '2026-01-15', evidenceId: certificate },
+    );
+    await s.invoke(s.owner, 'years.create', {
+      kind: 'financial',
+      label: '2026',
+      from: '2026-01-01',
+      to: '2026-12-31',
+    });
+    const next = () =>
+      s.db.read((tx) =>
+        memberYear(
+          tx,
+          s.company.id,
+          fiscalRegisterInput.parse({ year: 2026 }),
+          new RuleContext(roRegister(), 'preview'),
+          ion.id,
+          { casStatus: 'liable', casOption: false, cassException: 'none' },
+        ),
+      );
+    // 60% of 10,000 − 2,000 lei.
+    const carried = await next();
+    expect(carried.issues.map((issue) => issue.code)).not.toContain('PIT_FILED_DIFFERS');
+    expect(carried.share!.losses.available).toBe('4800.00');
+    await expense('2025-05-10', '500.00');
+    expect((await next()).issues).toContainEqual(
+      expect.objectContaining({ code: 'PIT_FILED_DIFFERS', severity: 'block' }),
+    );
+  });
+
   test('without members the register is not final', async () => {
     const context = await enterprise({ agreement: false });
     await books(context);
@@ -444,7 +525,7 @@ describe('D204 and the members’ D212 from the books', () => {
   const d212 = (partyId: string, lastName: string, firstName: string) => ({
     holderPartyId: partyId,
     taxpayer: { lastName, firstName, address: 'Str. Morii nr. 3, Galați, jud. Galați' },
-    member: { casStatus: 'liable', cassException: 'none' },
+    member: { casStatus: 'liable', casOption: false, cassException: 'none' },
     association: { number: '1234/2025', date: '2025-01-20' },
   });
 
@@ -522,6 +603,24 @@ describe('D204 and the members’ D212 from the books', () => {
       // The members' D212 add up to the D204's distribution.
       expect(Number(detail(first).net) + Number(detail(second).net)).toBe(45_988);
       expect([detail(first).member.quota, detail(second).member.quota]).toEqual(['60.00', '40.00']);
+
+      // An answer about a vehicle given afterwards makes a D204 stale, like a later entry does.
+      const again = await prepare(s, 'D204', d204);
+      const { id: questionId } = await s.invoke<{ id: string }>(s.owner, 'questions.ask', {
+        kind: 'vehicle.use',
+        subject: { kind: 'vehicle', id: 'GL-10-ABC' },
+        params: {},
+      });
+      await s.invoke(s.owner, 'questions.answer', {
+        questionId,
+        value: { use: 'mixed', from: '2025-01-01' },
+      });
+      const answered = await s.invoke<ActionView>(s.owner, 'declarations.authorize.request', {
+        artifactId: again.id,
+      });
+      expect(
+        (answered.preview as { findings: { code: string }[] }).findings.map((item) => item.code),
+      ).toContain('STALE');
 
       // A later entry in the year makes the D204 stale.
       await s.book('ledger.general', {

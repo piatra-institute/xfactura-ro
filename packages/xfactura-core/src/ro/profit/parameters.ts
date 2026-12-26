@@ -308,6 +308,26 @@ const profitValues: ParameterVersion[] = [
     },
     [code('art.28'), code('norme.art.28.pct.25-27')],
   ),
+  // The year 2025 as the portal's consolidation of 2025 gives art. 28. The value from which an
+  // asset is depreciable was then set by a government decision (alin. (2) lit. b)) that is not
+  // among the sources: `ro.profit.asset_threshold` stays a gap before 2026.
+  version(
+    'ro.profit.depreciation',
+    {
+      degressive: [
+        { maxYears: 5, factor: '1.5' },
+        { maxYears: 10, factor: '2.0' },
+        { maxYears: null, factor: '2.5' },
+      ],
+      degressiveMinYears: 2,
+      acceleratedFirstYear: '50',
+      m1MonthlyCap: '1500',
+      softwareMonths: 36,
+    },
+    ['LJR/Cod-fiscal-2025:art.28(4)-(14)'],
+    '2025-01-01',
+    '2025-12-31',
+  ),
   version(
     'ro.profit.superaccelerated',
     { kind: 'allowed', firstYear: '65', subgroups: ['2.1', '2.4'] },

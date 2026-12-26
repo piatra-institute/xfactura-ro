@@ -20,6 +20,7 @@ import type { LocalDate } from '../../time';
 import { bookRelease, cashVatClauses, deferredInvoice } from '../cash-vat';
 import { selectRate } from '../fx';
 import { controlKindOf } from '../chart';
+import { holderBooks, ownerPurpose, purposeIssue } from '../pit/owner';
 
 const amount = z
   .string()
@@ -58,7 +59,8 @@ export const settlementInput = z
       .max(50)
       .default([]),
     /** A new open item of a person, in lei: an advance paid on 542, other debtors (461), an
-     * associate's money received on 4551, other creditors (462). */
+     * associate's money received on 4551, other creditors (462). For a PFA, II or IF, 4551 is the
+     * holder's account: what they put in, and what is paid out for them. */
     opens: z
       .array(
         z
@@ -67,6 +69,9 @@ export const settlementInput = z
             partyId: z.uuid(),
             amount,
             part,
+            /** For a PFA, II or IF, what a payment on 4551 paid for the holder: their own CAS and
+             * CASS, or their income tax; without it, a withdrawal. */
+            purpose: ownerPurpose.optional(),
           })
           .strict(),
       )
@@ -431,7 +436,9 @@ export const settlement: Treatment<SettlementInput> = {
   plan: (input) => ({
     movements: [input.movementId],
     openItems: [{ ids: input.allocations.map((allocation) => allocation.openItem), history: true }],
-    ...(input.opens.length ? { parties: input.opens.map((open) => open.partyId) } : {}),
+    ...(input.opens.length
+      ? { parties: input.opens.map((open) => open.partyId), profile: true }
+      : {}),
     // The card takings still in transit, by Z report (`cards`).
     ...(input.cards ? { itemLines: { prefixes: [input.cards.account] } } : {}),
   }),
@@ -599,7 +606,13 @@ export const settlement: Treatment<SettlementInput> = {
       explained += minor;
       settledBani += minor;
       // A payment starts what the person owes back (542, 461); a receipt what the company owes.
-      const debtor = open.account === '542' || open.account === '461';
+      // The holder of a PFA, II or IF takes money out as freely as they put it in.
+      const holder = holderBooks(loaded, movement.bookingDate);
+      const debtor =
+        open.account === '542' ||
+        open.account === '461' ||
+        (open.account === '4551' && holder && !received);
+      issues.push(...purposeIssue(open, holder, !received, path));
       if (debtor === received)
         issues.push(
           block(
@@ -615,7 +628,8 @@ export const settlement: Treatment<SettlementInput> = {
       const ref = `opened-${index}`;
       openItems.push({
         ref,
-        kind: debtor ? 'receivable' : 'payable',
+        // 4551 holds payables whichever way its balance stands.
+        kind: debtor && open.account !== '4551' ? 'receivable' : 'payable',
         controlAccount: open.account,
         partyId: open.partyId,
         currency: LEDGER_CURRENCY,

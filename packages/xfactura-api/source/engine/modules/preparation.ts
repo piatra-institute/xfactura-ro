@@ -106,7 +106,8 @@ import type { Templates } from './templates';
  * this is the same but for its month, else it is asked. A movement is matched by
  * `matchMovement` (core bank/match). Once a month has ended, its documents are booked and the term
  * for transmitting them has passed, its VAT settlement and micro tax follow; its depreciation and
- * deferrals need no such term. Each proposal keeps why it was made (its basis's `reasons`).
+ * deferrals need no such term. In the single-entry books of a PFA, II or IF only the VAT settlement
+ * is left of these, and payments to the State Treasury are a person's. Each proposal keeps why it was made (its basis's `reasons`).
  *
  * Running it again changes nothing: a held subject is left alone, a proposal somebody withdrew (or
  * whose posting was reversed) is not made again unless it would book something else or a person
@@ -1078,12 +1079,18 @@ export class Preparation {
       const [last] = earlier;
       if (!last) return null;
       const found = { stock: last.stock, account: last.account, answers: [] as string[] };
+      // A deduction not stated is what the books give by default (`deductionOf`).
+      const unstated =
+        kind !== 'invoice.issued' &&
+        profileAt(run.loaded, 'vat.status', run.today as LocalDate) === 'non_vat'
+          ? 'none'
+          : 'full';
       const booking = (item: (typeof earlier)[number]) =>
         item &&
         canonical({
           account: item.account,
           vehicle: item.vehicle ?? null,
-          deduction: item.deduction ?? null,
+          deduction: item.deduction ?? (item.vehicle ? null : unstated),
         });
       if (
         earlier.length < 2 ||
@@ -1165,7 +1172,7 @@ export class Preparation {
       const { documentId: _, account, deduction, ...rest } = parsed.data;
       if (
         account !== value ||
-        deduction !== 'full' ||
+        (deduction ?? 'full') !== 'full' ||
         (last !== undefined && last !== value) ||
         Object.values(rest).some((item) => item !== undefined)
       )
@@ -2131,7 +2138,10 @@ export class Preparation {
             ? 'Impozite și contribuții către ANAF (contul unic)'
             : `Plată pentru: ${taxNames(booking.to)}`;
       else if (booking.kind === 'open')
-        label = `Împrumut acordat societății de ${party(booking.partyId)} (${booking.account})`;
+        label = run.single
+          ? // 4551 holds a PFA's, II's or IF's own holder's money, which is no loan.
+            `Bani aduși în activitate de titular, ${party(booking.partyId)} (${booking.account})`
+          : `Împrumut acordat societății de ${party(booking.partyId)} (${booking.account})`;
       else {
         const customs = context.customs?.find(
           (position) => position.id === booking.allocations[0]!.openItem,
@@ -2284,14 +2294,17 @@ export class Preparation {
     for (const month of months) {
       const from = `${month}-01` as LocalDate;
       const to = monthEnd(month);
-      await step(
-        'assets.depreciate',
-        `depreciation:${month}`,
-        () => Promise.resolve({ month }),
-        {},
-        from,
-        to,
-      );
+      // Single-entry books deduct the year's fiscal depreciation in the Registrul de evidență
+      // fiscală, from the assets' cards: a month's is booked only for an asset that leaves.
+      if (!run.single)
+        await step(
+          'assets.depreciate',
+          `depreciation:${month}`,
+          () => Promise.resolve({ month }),
+          {},
+          from,
+          to,
+        );
       if (deferred)
         await step(
           'deferrals.release',

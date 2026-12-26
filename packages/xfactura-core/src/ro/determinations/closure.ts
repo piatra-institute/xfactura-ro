@@ -87,6 +87,8 @@ export interface ClosureBooks {
   payrollWithoutContractMonths: readonly string[];
   /** A PFA's, II's or IF's income sources, per year. */
   incomeSources: readonly { year: string; count: number; real: boolean }[];
+  /** Whether the holder of a PFA or II is named (`pit.holder`). */
+  holderStated?: boolean;
   /** The years (YYYY) a fixed asset was held: a card of the register, or a balance or movement
    * on a tangible asset account (21x). */
   assetYears: readonly string[];
@@ -1192,6 +1194,49 @@ export function closureRules(input: ClosureInput): ClosureRule[] {
             blockers: [],
           });
           const sources = books.incomeSources.find((item) => item.year === String(year));
+          // What the year's net income, contributions and return cannot be computed without. An
+          // IF's members state their own situation with their returns (`member`).
+          if (!sources?.count)
+            emit.need({
+              code: 'INPUT_UNKNOWN',
+              fact: 'pfa.source',
+              message:
+                'Nu este înregistrată nicio sursă de venit: activitatea (CAEN), locul, data începerii și felul în care se stabilește venitul net (sistem real sau normă de venit).',
+              question: {
+                kind: 'evidence.missing',
+                subject: { kind: 'company', id: 'company' },
+                params: {
+                  what: 'certificatul de înregistrare și certificatul constatator, din care se înregistrează sursa de venit (activitatea, locul, data începerii)',
+                },
+              },
+            });
+          if (form.value !== 'if') {
+            const end = `${year}-12-31`;
+            if (recordedAt(input.facts, 'cas.status', end) === null)
+              factNeed(
+                emit,
+                'cas.status',
+                'Nu este înregistrată situația titularului față de CAS: asigurat în sistemul public, pensionar sau asigurat într-un sistem propriu (Codul fiscal art. 150).',
+              );
+            if (recordedAt(input.facts, 'cass.exception', end) === null)
+              factNeed(
+                emit,
+                'cass.exception',
+                'Nu este înregistrat dacă titularul are o excepție de la CASS minimă, de exemplu venituri din salarii (Codul fiscal art. 174 alin. (7) și (8)).',
+              );
+            if (!books.holderStated)
+              emit.need({
+                code: 'INPUT_UNKNOWN',
+                fact: 'pfa.holder',
+                message:
+                  'Nu sunt înregistrate numele și domiciliul fiscal ale titularului, pe care le cere declarația unică.',
+                question: {
+                  kind: 'pit.holder',
+                  subject: { kind: 'company', id: 'company' },
+                  params: {},
+                },
+              });
+          }
           if (form.value === 'if' && sources?.real)
             emit.obligation({
               kind: 'D204',

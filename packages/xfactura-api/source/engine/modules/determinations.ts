@@ -61,6 +61,7 @@ import {
   taxEntries,
   stockMoves,
 } from '../db/schema';
+import { holderOf } from '../kernel/pit-marks';
 import type { Actor, Commands } from '../kernel/commands';
 import { entryStands } from '../kernel/ledger';
 import {
@@ -1393,6 +1394,7 @@ async function booksOf(
     })),
     sponsorshipMonths: await monthsOfLines(['6582']),
     payrollWithoutContractMonths: payrollTax.filter((month) => !employmentMonths.includes(month)),
+    holderStated: (await holderOf(tx, companyId)) !== null,
     incomeSources: years.map((year) => {
       const active = bySource.filter((versions) => {
         const current = versions.filter((row) => row.effectiveFrom <= `${year}-12-31`).at(-1);

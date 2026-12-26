@@ -6,6 +6,14 @@ import { supplierItem } from '../ro/stock/questions';
 import { etransportUit, goodsProof } from '../ro/trade/questions';
 import { zGoods } from '../ro/retail/questions';
 import { productionExcess } from '../ro/production/questions';
+import {
+  pitAsset,
+  pitCar,
+  pitHolder,
+  pitOrigin,
+  pitPayment,
+  pitVehicle,
+} from '../ro/pit/questions';
 import { isLocalDate } from '../time';
 
 /*
@@ -61,6 +69,11 @@ export interface QuestionKind<Params = Record<string, unknown>, Answer = unknown
    * as well). A caller who may not read them reads the question without its answer's value.
    */
   dataClasses?: readonly DataClass[];
+  /**
+   * What an `untilChanged` answer is about beyond its subject: it holds only for a request about
+   * the same, and another is a question of its own. Without it, for every request on the subject.
+   */
+  about?(params: Params): string;
   /** The period an answer holds for (`perPeriod`). */
   period?(params: Params): string;
   /**
@@ -112,7 +125,7 @@ export const normalizePlate = (plate: string) => plate.toUpperCase().replace(/[\
 const vehicleUse = define({
   id: 'vehicle.use',
   summary:
-    'Whether a road vehicle is used only for the business, which decides whether VAT on its purchase, lease, fuel and upkeep is deducted in full or 50% (Codul fiscal art. 298); exclusive use needs the vehicle log as evidence, and a vehicle over 3,500 kg or 9 seats or in an excepted use (sales agent, taxi, paid services, rental, resale) deducts in full with its proof.',
+    'Whether a road vehicle is used only for the business, which decides whether VAT on its purchase, lease, fuel and upkeep is deducted in full or 50% (Codul fiscal art. 298), and whether half of its costs is deductible for the income or profit tax (art. 68 alin. (7) lit. k), art. 25 alin. (3) lit. l)), for a company not registered for VAT too; exclusive use needs the vehicle log as evidence, and a vehicle over 3,500 kg or 9 seats or in an excepted use (sales agent, taxi, paid services, rental, resale) deducts in full with its proof.',
   holds: 'untilChanged',
   subjects: ['vehicle'],
   normalize: normalizePlate,
@@ -153,7 +166,7 @@ const vehicleUse = define({
         },
       ),
   prompt: (subject, params) =>
-    `Vehiculul ${subject.id} este folosit exclusiv în scopul activității economice${params.date ? ` la ${params.date}` : ''}? Dacă da, atașați foaia de parcurs (categoria vehiculului, scopul și locul deplasării, kilometrii parcurși, norma de consum); altfel TVA aferentă cumpărării, închirierii, leasingului și cheltuielilor cu vehiculul se deduce în proporție de 50% (Codul fiscal art. 298). Limitarea nu se aplică vehiculelor de peste 3.500 kg sau cu mai mult de 9 scaune, nici celor folosite de agenți de vânzări sau de achiziții, pentru transport de persoane cu plată, pentru servicii cu plată, pentru închiriere sau leasing ori ca mărfuri: indicați excepția și documentul care o dovedește.`,
+    `Vehiculul ${subject.id} este folosit exclusiv în scopul activității economice${params.date ? ` la ${params.date}` : ''}? Dacă da, atașați foaia de parcurs (categoria vehiculului, scopul și locul deplasării, kilometrii parcurși, norma de consum); altfel TVA aferentă cumpărării, închirierii, leasingului și cheltuielilor cu vehiculul se deduce în proporție de 50% (Codul fiscal art. 298), iar jumătate din cheltuielile cu vehiculul nu se deduce la impozitul pe venit sau pe profit (art. 68 alin. (7) lit. k), art. 25 alin. (3) lit. l)). Limitarea nu se aplică vehiculelor de peste 3.500 kg sau cu mai mult de 9 scaune, nici celor folosite de agenți de vânzări sau de achiziții, pentru transport de persoane cu plată, pentru servicii cu plată, pentru închiriere sau leasing ori ca mărfuri: indicați excepția și documentul care o dovedește.`,
   evidence: (value) => [
     ...(value.logEvidenceId ? [value.logEvidenceId] : []),
     ...(value.exceptionEvidenceId ? [value.exceptionEvidenceId] : []),
@@ -290,7 +303,7 @@ const choice = define({
   summary:
     'A question with fixed options, worded in Romanian by the agent, for a decision no other kind covers.',
   holds: 'once',
-  subjects: ['document', 'movement', 'proposal', 'evidence', 'party', 'company'],
+  subjects: ['document', 'movement', 'proposal', 'evidence', 'party', 'company', 'obligation'],
   params: z
     .object({
       question: text(500),
@@ -987,6 +1000,12 @@ export const questionKinds = {
   'etransport.uit': etransportUit,
   'retail.goods': zGoods,
   'production.excess': productionExcess,
+  'pit.vehicle': pitVehicle,
+  'pit.payment': pitPayment,
+  'pit.asset': pitAsset,
+  'pit.car': pitCar,
+  'pit.origin': pitOrigin,
+  'pit.holder': pitHolder,
 } as const;
 export type QuestionKindId = keyof typeof questionKinds;
 export const questionKindIds = Object.keys(questionKinds) as [QuestionKindId, ...QuestionKindId[]];

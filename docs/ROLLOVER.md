@@ -57,6 +57,7 @@ Generated from the [Romanian register](../packages/xfactura-core/src/ro/register
 | ro.dividend.tax_rate | dividends | beneficiary=individual | COVERED | covering: ro.dividend.tax_rate/individual/2026-01-01 | reviewedThrough=2027-06-30 | extracted | ANAF/Cod-fiscal-consolidat:art.97(7) |
 | ro.dividend.tax_rate | dividends | beneficiary=nonresident | COVERED | covering: ro.dividend.tax_rate/nonresident/2026-01-01 | reviewedThrough=2027-06-30 | extracted | ANAF/Cod-fiscal-consolidat:art.223(1); ANAF/Cod-fiscal-consolidat:art.224(4)(b); ANAF/Cod-fiscal-consolidat:art.224(5) |
 | ro.efactura.b2c | retail | · | COVERED | covering: ro.efactura.b2c/2026-06-01 | reviewedThrough=2027-06-30 | extracted | OUG120/2021-A:art.10^1(3)-(4); OUG120/2021-A:art.10^1(2); ANAF/ghid-coduri-facturi-2.9:BT-47 |
+| ro.entity.employees | pit | · | COVERED | covering: ro.entity.employees/2025-01-01 | reviewedThrough=2027-06-30 | extracted | OUG44/2008:art.17(1); OUG44/2008:art.24(2); OUG44/2008:art.28(4) |
 | ro.etransport | trade | · | COVERED | covering: ro.etransport/15/2026-01-01 | reviewedThrough=2027-06-30 | extracted | OUG41/2022:art.8; OUG41/2022:art.11; OUG132/2022:art.I.11; OUG115/2023:art.LXXIV; OUG41/2022:consolidat |
 | ro.etva.significance | etva | · | COVERED | covering: ro.etva.significance/none/2026-02-01 | reviewedThrough=2027-06-30 | extracted | OUG13/2026:art.IV |
 | ro.fx.adjustment.books | fx | · | COVERED | covering: ro.fx.adjustment.books/2016-01-01 | reviewedThrough=2027-06-30 | extracted | OMFP1802/2014:pct.319; OMFP1802/2014:pct.322 |

@@ -19,6 +19,7 @@ import {
 import { isLocalDate, parseLocalDate, type LocalDate } from '../../time';
 import { controlKindOf } from '../chart';
 import { entityFormOf, individualForms } from '../entity';
+import { holderBooks, ownerPurpose, purposeIssue } from '../pit/owner';
 import { releaseSettled, settledInvoices } from './settlement';
 
 const money = z.string().regex(/^(0|[1-9]\d{0,15})(\.\d{1,2})?$/);
@@ -143,7 +144,17 @@ export const cashInput = z
     /** A new open item of the person: an advance paid on 542, an associate's money received on
      * 4551, other debtors (461) and creditors (462). */
     opens: z
-      .array(z.object({ account: z.enum(['542', '461', '4551', '462']), amount: money }).strict())
+      .array(
+        z
+          .object({
+            account: z.enum(['542', '461', '4551', '462']),
+            amount: money,
+            /** For a PFA, II or IF, what a payment on 4551 paid for the holder: their own CAS and
+             * CASS, or their income tax; without it, a withdrawal. */
+            purpose: ownerPurpose.optional(),
+          })
+          .strict(),
+      )
       .max(5)
       .default([]),
     /** Amounts booked straight to accounts without partners. */
@@ -290,7 +301,13 @@ export const cashMovement: Treatment<CashInput> = {
     input.opens.forEach((open, index) => {
       const bani = parseMoney(open.amount, LEDGER_CURRENCY);
       total += bani;
-      const spec = opened[open.account]!;
+      // The holder of a PFA, II or IF takes money out as freely as they put it in.
+      const holder = open.account === '4551' && holderBooks(loaded, input.date as LocalDate);
+      const spec =
+        holder && !receipt
+          ? { kind: 'payable' as const, side: 'D' as const }
+          : opened[open.account]!;
+      issues.push(...purposeIssue(open, holder, !receipt, `opens.${index}`));
       // A payment starts what the person owes back (542, 461); a receipt what the company owes.
       if ((spec.side === 'D') !== !receipt)
         issues.push(

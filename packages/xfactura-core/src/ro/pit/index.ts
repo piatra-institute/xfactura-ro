@@ -3,3 +3,7 @@ export * from './parameters';
 export * from './journal';
 export * from './register';
 export * from './sources';
+export * from './doubts';
+export * from './cars';
+export * from './questions';
+export * from './owner';

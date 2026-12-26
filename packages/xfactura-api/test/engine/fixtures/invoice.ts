@@ -25,8 +25,16 @@ export type XmlInput = {
    * `net`, `tax` and `gross`). */
   taxes?: { rate: string; net: string; tax: string }[];
   /** The lines, when they are not one per category (a final invoice's negative advance line),
-   * each with its note (BT-127) and the invoices it references itself (a line BillingReference). */
-  lines?: { rate: string; net: string; name?: string; note?: string; references?: string[] }[];
+   * each with its note (BT-127), its quantity (BT-129, one unit when omitted) and the invoices it
+   * references itself (a line BillingReference). */
+  lines?: {
+    rate: string;
+    net: string;
+    name?: string;
+    note?: string;
+    quantity?: string;
+    references?: string[];
+  }[];
   /** The invoices the document references (BG-3), instead of `originalNumber`. */
   references?: { number: string; date?: string }[];
   /** Allowances on the document (BG-20); `lineNet` is then the lines' sum (BT-106). */
@@ -81,6 +89,6 @@ ${(input.allowances ?? []).map((item) => `<cac:AllowanceCharge><cbc:ChargeIndica
           .toFixed(2)}</cbc:AllowanceTotalAmount>`
       : ''
   }<cbc:PayableAmount currencyID="${currency}">${gross}</cbc:PayableAmount></cac:LegalMonetaryTotal>
-${(input.lines ?? categories).map((item, index) => `<cac:${line}><cbc:ID>${index + 1}</cbc:ID>${'note' in item && item.note ? `<cbc:Note>${item.note}</cbc:Note>` : ''}<cbc:${input.credit ? 'CreditedQuantity' : 'InvoicedQuantity'} unitCode="HUR">${item.net.startsWith('-') ? '-1' : '1'}</cbc:${input.credit ? 'CreditedQuantity' : 'InvoicedQuantity'}><cbc:LineExtensionAmount currencyID="${currency}">${item.net}</cbc:LineExtensionAmount>${'references' in item && item.references ? item.references.map((number) => `<cac:BillingReference><cac:InvoiceDocumentReference><cbc:ID>${number}</cbc:ID></cac:InvoiceDocumentReference></cac:BillingReference>`).join('') : ''}<cac:Item><cbc:Name>${'name' in item && item.name ? item.name : 'Servicii documentate'}</cbc:Name><cac:ClassifiedTaxCategory><cbc:ID>${category}</cbc:ID>${category === 'O' ? '' : `<cbc:Percent>${item.rate}</cbc:Percent>`}<cac:TaxScheme><cbc:ID>VAT</cbc:ID></cac:TaxScheme></cac:ClassifiedTaxCategory></cac:Item><cac:Price><cbc:PriceAmount currencyID="${currency}">${item.net.replace(/^-/, '')}</cbc:PriceAmount></cac:Price></cac:${line}>`).join('')}
+${(input.lines ?? categories).map((item, index) => `<cac:${line}><cbc:ID>${index + 1}</cbc:ID>${'note' in item && item.note ? `<cbc:Note>${item.note}</cbc:Note>` : ''}<cbc:${input.credit ? 'CreditedQuantity' : 'InvoicedQuantity'} unitCode="HUR">${'quantity' in item && item.quantity ? item.quantity : item.net.startsWith('-') ? '-1' : '1'}</cbc:${input.credit ? 'CreditedQuantity' : 'InvoicedQuantity'}><cbc:LineExtensionAmount currencyID="${currency}">${item.net}</cbc:LineExtensionAmount>${'references' in item && item.references ? item.references.map((number) => `<cac:BillingReference><cac:InvoiceDocumentReference><cbc:ID>${number}</cbc:ID></cac:InvoiceDocumentReference></cac:BillingReference>`).join('') : ''}<cac:Item><cbc:Name>${'name' in item && item.name ? item.name : 'Servicii documentate'}</cbc:Name><cac:ClassifiedTaxCategory><cbc:ID>${category}</cbc:ID>${category === 'O' ? '' : `<cbc:Percent>${item.rate}</cbc:Percent>`}<cac:TaxScheme><cbc:ID>VAT</cbc:ID></cac:TaxScheme></cac:ClassifiedTaxCategory></cac:Item><cac:Price><cbc:PriceAmount currencyID="${currency}">${'quantity' in item && item.quantity ? (Number(item.net) / Number(item.quantity)).toFixed(2) : item.net.replace(/^-/, '')}</cbc:PriceAmount></cac:Price></cac:${line}>`).join('')}
 </${root}>`;
 }

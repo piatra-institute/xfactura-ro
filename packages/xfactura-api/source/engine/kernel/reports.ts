@@ -47,6 +47,7 @@ import {
   singlePayroll,
   withoutPersons,
 } from './personal';
+import { markEntries } from './pit-marks';
 import { individualsByEntry, positionAccess } from './position-reads';
 import { lineSpec, loadState } from './state';
 
@@ -303,8 +304,9 @@ const chunks = <T>(values: readonly T[], size = 500) =>
     values.slice(index * size, (index + 1) * size),
   );
 
-/** Posted entries with their lines, as the single-entry projections read them. */
-async function ledgerEntries(tx: Transaction, companyId: string, ids: readonly string[]) {
+/** Posted entries with their lines, marked with what is known beyond the accounts, as the
+ * single-entry projections read them. */
+export async function ledgerEntries(tx: Transaction, companyId: string, ids: readonly string[]) {
   const found: LedgerEntry[] = [];
   for (const part of chunks([...new Set(ids)])) {
     if (!part.length) continue;
@@ -332,13 +334,18 @@ async function ledgerEntries(tx: Transaction, companyId: string, ids: readonly s
           bani: row.bani,
           openItem: row.openItemId,
           memo: row.memo,
+          ...(row.account.startsWith('5125') && row.item ? { transit: row.item } : {}),
           currency: row.currency
             ? { code: row.currency, minor: row.currencyMinor ?? 0n, rate: row.fxRate ?? '' }
             : null,
         })),
       });
   }
-  return found.sort((a, b) => a.seq - b.seq);
+  return markEntries(
+    tx,
+    companyId,
+    found.sort((a, b) => a.seq - b.seq),
+  );
 }
 
 /**
@@ -374,7 +381,8 @@ export async function loadTreasuryLedger(
   ];
   const { items, partyNames } = await itemsOf(tx, companyId, itemIds);
   const itemEntries = await entriesOfItems(tx, companyId, items);
-  return { entries: ledger, items, partyNames, itemEntries };
+  const transits = await transitsOf(tx, companyId, ledger);
+  return { entries: ledger, items, partyNames, itemEntries, transits };
 }
 
 /** Open items by id, with their partners' names. */
@@ -403,14 +411,50 @@ export async function itemsOf(tx: Transaction, companyId: string, ids: readonly 
   return { items, partyNames };
 }
 
-/** For each invoice item, every posted entry with a line on it, in posting order. */
+/** For each Z report whose card takings the entries settle, the entry that put them in transit. */
+async function transitsOf(tx: Transaction, companyId: string, ledger: readonly LedgerEntry[]) {
+  const reports = [
+    ...new Set(
+      ledger.flatMap((entry) =>
+        entry.lines.flatMap((line) => (line.transit && line.side === 'C' ? [line.transit] : [])),
+      ),
+    ),
+  ];
+  const booked: string[] = [];
+  for (const part of chunks(reports))
+    if (part.length)
+      booked.push(
+        ...(
+          await tx
+            .selectDistinct({ id: lines.entryId })
+            .from(lines)
+            .where(
+              and(
+                eq(lines.companyId, companyId),
+                like(lines.account, '5125%'),
+                eq(lines.side, 'D'),
+                inArray(lines.item, part),
+              ),
+            )
+        ).map((row) => row.id),
+      );
+  const transits = new Map<string, LedgerEntry>();
+  // Loaded in posting order: a report booked again after a reversal is read as it stands last.
+  for (const entry of await ledgerEntries(tx, companyId, booked))
+    for (const line of entry.lines)
+      if (line.transit && line.side === 'D' && line.bani > 0n) transits.set(line.transit, entry);
+  return transits;
+}
+
+/** For each invoice item, and each item a credit note may have opened for what is to be given back
+ * (461, 462, without a document), every posted entry with a line on it, in posting order. */
 export async function entriesOfItems(
   tx: Transaction,
   companyId: string,
   items: ReadonlyMap<string, LedgerItem>,
 ) {
   const documentItems = [...items.values()]
-    .filter((item) => item.documentId)
+    .filter((item) => item.documentId || /^46[12]/.test(item.controlAccount))
     .map((item) => item.id);
   const touching: { entryId: string; itemId: string | null }[] = [];
   for (const part of chunks(documentItems))
@@ -481,6 +525,7 @@ export async function cashJournalOf(
     entries: ledger.entries,
     items: ledger.items,
     itemEntries: ledger.itemEntries,
+    transits: ledger.transits,
     catalogue,
   });
   // Each treasury account's balance before the year, opening entries included.
@@ -526,11 +571,13 @@ export class Reports {
    * operation, with the currency amount in the explanation. A caller who may not read pay (an
    * agent whose reads do not cover `payroll` and `personal`, or a viewer) reads a payment of pay
    * (`payPayment`) as `Plată salarii`, `redacted`: no partner, no statement reference, and no
-   * amount when it pays one person; the monthly totals and balances stand.
+   * amount when it pays one person; the monthly totals and balances stand. A caller who may not
+   * read personal data reads the texts without CNPs (`recordTexts`, the entry one record).
    */
   cashJournal(actor: Actor, input: z.infer<typeof cashJournalInput>) {
     return this.commands.read(actor, 'pfa.journal', async (tx, access) => {
-      const pay = (await this.commands.disclosable(tx, actor, access.role))(payClasses);
+      const disclosable = await this.commands.disclosable(tx, actor, access.role);
+      const pay = disclosable(payClasses);
       requireCondition(
         await singleEntryIn(tx, actor.companyId, input.year),
         'SINGLE_ENTRY_ONLY',
@@ -577,8 +624,38 @@ export class Reports {
               return paid ? [[entry.id, paid] as const] : [];
             }),
       );
+      const partnersOf = (entry: LedgerEntry) => [
+        ...new Set(
+          entry.lines.flatMap((item) =>
+            item.openItem ? (ledger.partyNames.get(item.openItem) ?? []) : [],
+          ),
+        ),
+      ];
+      // An entry's texts to a reader without personal data, as `ledger.journal` shows them.
+      const reads = positionAccess(this.commands.identities, actor, disclosable);
+      const textsOf = (entry: LedgerEntry) => [
+        entry.description,
+        justifying.get(entry.id)?.number ?? '',
+        ...entry.lines.flatMap((item) => item.memo ?? []),
+        ...partnersOf(entry),
+      ];
+      const printing = reads.personal
+        ? []
+        : ledger.entries.filter((entry) => textsOf(entry).some(mayHoldCnp));
+      const named = await individualsByEntry(
+        tx,
+        actor.companyId,
+        printing.map((entry) => entry.id),
+      );
+      const masks = new Map(
+        printing.map((entry) => [
+          entry.id,
+          recordTexts(textsOf(entry), named.get(entry.id), reads.identityOf),
+        ]),
+      );
       const view = rows.map((row, index) => {
         const entry = byId.get(row.entryId)!;
+        const text = (value: string) => masks.get(entry.id)?.(value) ?? value;
         const line = entry.lines.find((item) => item.lineNo === row.lineNo)!;
         const cash = row.channel === 'cash' && line.memo;
         const document = cash
@@ -587,14 +664,8 @@ export class Reports {
               number: line.memo,
             }
           : (justifying.get(row.entryId) ?? null);
-        const partners = [
-          ...new Set(
-            entry.lines.flatMap((item) =>
-              item.openItem ? (ledger.partyNames.get(item.openItem) ?? []) : [],
-            ),
-          ),
-        ];
-        const described = salaries.has(row.entryId) ? salaryPayment : entry.description;
+        const partners = partnersOf(entry).map(text);
+        const described = salaries.has(row.entryId) ? salaryPayment : text(entry.description);
         const natures = row.parts.map((part) => {
           const known = natureOf(part.nature);
           if (!known)
@@ -623,9 +694,12 @@ export class Reports {
           date: row.date,
           month: row.date.slice(0, 7),
           account: row.account,
-          document,
+          document: document && {
+            ...document,
+            number: document.number && text(document.number),
+          },
           // In the explanation, amounts as the row's column shows them: what was paid is positive.
-          explanation: `${entry.description}${partners.length ? ` – ${partners.join(', ')}` : ''}: ${row.parts
+          explanation: `${text(entry.description)}${partners.length ? ` – ${partners.join(', ')}` : ''}: ${row.parts
             .map(
               (part, p) =>
                 `${natures[p]!.label.toLowerCase()} ${ron(row.direction === 'receipt' ? part.flow : -part.flow)}`,

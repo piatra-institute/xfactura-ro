@@ -49,6 +49,16 @@ export const pitLimits = z
   .strict();
 export type PitLimits = z.infer<typeof pitLimits>;
 
+/** The most people each individual form may employ at once (OUG nr. 44/2008). */
+export const employeeCaps = z
+  .object({
+    pfa: z.number().int().min(0).max(100),
+    ii: z.number().int().min(0).max(100),
+    if: z.number().int().min(0).max(100),
+  })
+  .strict();
+export type EmployeeCaps = z.infer<typeof employeeCaps>;
+
 export const normaRule = z
   .object({
     /** A norm is at least this many minimum wages in force on 1 January of the income year. */
@@ -185,6 +195,15 @@ export const pitDefinitions: ParameterDefinition[] = [
     cassOtherRule,
     'Pragurile și bazele CASS pentru veniturile din drepturi de proprietate intelectuală, cedarea folosinței bunurilor, investiții și alte surse (art. 155 alin. (1) lit. c)–h)), în salarii minime.',
   ),
+  {
+    key: 'ro.entity.employees',
+    axis: 'payroll_month_start',
+    continuity: 'block',
+    scope: [],
+    value: employeeCaps,
+    description:
+      'Numărul maxim de salariați ai unei PFA, ai unei întreprinderi individuale și ai unei întreprinderi familiale (OUG nr. 44/2008 art. 17, 24 și 28).',
+  },
   yearly(
     'ro.pit.sources',
     sourcesRule,
@@ -432,6 +451,18 @@ export const pitVersions: ParameterVersion[] = [
   // income (OPANAF nr. 2.736/2025 instr. pct. 51–52).
   income2025('ro.cass.other', { bandWages: [6, 12, 24] }, ['OPANAF2736/2025:instr.pct.51-52']),
   version('ro.cass.other', { bandWages: [6, 12, 24] }, [code('art.170(2)-(3)')]),
+  // As changed from 17 January 2017 by Legea nr. 182/2016; stated here for the engine's years.
+  // Read again on 26 December 2026 in a private consolidation of the ordinance, brought up to 25
+  // December 2026 with Legea nr. 265/2022 as its last change: the three clauses are unchanged.
+  {
+    ...version(
+      'ro.entity.employees',
+      { pfa: 3, ii: 8, if: 0 },
+      ['OUG44/2008:art.17(1)', 'OUG44/2008:art.24(2)', 'OUG44/2008:art.28(4)'],
+      '2025-01-01',
+    ),
+    reviewedThrough: date('2027-06-30'),
+  },
   // The register is kept per source (OMFP nr. 3.254/2017 art. 3 alin. (3)–(4), art. 4 alin. (1),
   // art. 5 alin. (1)); no text says how an expense serving several sources is split: the person
   // states a key, from those admitted here (`ro.pit.sources` review packet).

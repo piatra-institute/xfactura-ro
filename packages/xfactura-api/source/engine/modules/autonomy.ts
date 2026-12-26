@@ -2,7 +2,7 @@ import { and, eq, inArray, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { requireCondition } from 'xfactura-core/errors';
 import { canonical, hashOf } from 'xfactura-core/hash';
-import type { JsonValue } from 'xfactura-core/kernel';
+import { profileAt, type JsonValue } from 'xfactura-core/kernel';
 import { divRound, formatMoney, parseMoney } from 'xfactura-core/money';
 import {
   effectParties,
@@ -12,7 +12,7 @@ import {
   templateScope,
   type TemplateDefinition,
 } from 'xfactura-core/templates';
-import { bucharestDate } from 'xfactura-core/time';
+import { bucharestDate, type LocalDate } from 'xfactura-core/time';
 import type { Database, Transaction } from '../db/database';
 import { entries, postingPolicies, proposals, proposalVersions } from '../db/schema';
 import type { ActionHandler } from '../kernel/actions';
@@ -24,6 +24,7 @@ import type { JobHandler } from '../kernel/jobs';
 import type { Precondition, PolicyInput, PostingPolicies } from '../kernel/policies';
 import type { Projector } from '../kernel/projectors';
 import type { Basis, Evaluated, Proposals } from '../kernel/proposals';
+import { loadState } from '../kernel/state';
 import type { Templates } from './templates';
 
 /*
@@ -542,6 +543,9 @@ export class Autonomy {
       group by b.treatment_id, b.party_id, b.kind
       having count(*) >= 3 and count(distinct b.period) >= 2
       order by b.treatment_id, b.party_id, b.kind`);
+    // A deduction the latest posting did not state is the one the books gave it by default.
+    const { loaded } = await loadState(tx, companyId, { profile: true });
+    const unstated = profileAt(loaded, 'vat.status', '9999-12-31' as LocalDate) === 'non_vat';
     return rows.map((row) => {
       const input = JSON.parse(row.input_json) as Record<string, JsonValue>;
       // A receipt's template fixes its payment too, by card or from a cash desk: an employee's
@@ -564,7 +568,13 @@ export class Autonomy {
               ? null
               : typeof input.vehicle === 'string'
                 ? { account: input.account, vehicle: input.vehicle, ...paid }
-                : { account: input.account, deduction: input.deduction ?? 'full', ...paid };
+                : {
+                    account: input.account,
+                    deduction:
+                      input.deduction ??
+                      (unstated && row.kind !== 'invoice.issued' ? 'none' : 'full'),
+                    ...paid,
+                  };
       return {
         treatment: row.treatment_id,
         partyId: row.party_id,

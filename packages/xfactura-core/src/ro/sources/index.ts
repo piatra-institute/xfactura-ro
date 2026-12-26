@@ -1969,6 +1969,29 @@ export const clauses: readonly Clause[] = [
       'Venitul brut se înregistrează pe natura activității, fără TVA colectată; cheltuielile deductibile și deductibile limitat se înregistrează pe natura lor, fără cele peste limite, cele nedeductibile, contribuțiile sociale proprii și TVA dedusă.',
   },
   {
+    id: 'OUG44/2008:art.17(1)',
+    source: 'OUG44/2008',
+    locator: 'art. 17 alin. (1) (modificat prin Legea nr. 182/2016)',
+    status: 'located',
+    summary:
+      'PFA își desfășoară activitatea singură sau împreună cu cel mult 3 persoane, angajate cu contract individual de muncă.',
+  },
+  {
+    id: 'OUG44/2008:art.24(2)',
+    source: 'OUG44/2008',
+    locator: 'art. 24 alin. (2) (modificat prin Legea nr. 182/2016)',
+    status: 'located',
+    summary:
+      'Întreprinderea individuală poate angaja cel mult 8 salariați cu contract individual de muncă.',
+  },
+  {
+    id: 'OUG44/2008:art.28(4)',
+    source: 'OUG44/2008',
+    locator: 'art. 28 alin. (4)',
+    status: 'located',
+    summary: 'Întreprinderea familială nu poate angaja terțe persoane cu contract de muncă.',
+  },
+  {
     id: 'OUG44/2008:art.28-29',
     source: 'OUG44/2008',
     locator: 'art. 28 alin. (1) și art. 29 alin. (1)–(2) (modificat prin Legea nr. 182/2016)',
@@ -2483,6 +2506,14 @@ export const clauses: readonly Clause[] = [
     status: 'located',
     summary:
       'Persoana juridică nou-înființată poate fi microîntreprindere din primul an dacă are un salariat în 30 de zile inclusiv de la înregistrare; dacă în cursul anului nu mai îndeplinește condiția salariatului, datorează impozit pe profit din trimestrul în care condiția nu mai este îndeplinită.',
+  },
+  {
+    id: 'LJR/Cod-fiscal-2025:art.28(4)-(14)',
+    source: 'LJR/Cod-fiscal-2025',
+    locator: 'art. 28 alin. (4)–(9) și (14), în forma din 2025',
+    status: 'located',
+    summary:
+      'Amortizarea fiscală: coeficienții regimului degresiv (1,5 între 2 și 5 ani, 2,0 între 6 și 10 ani, 2,5 peste 10 ani), cel mult 50% în primul an la regimul accelerat, 3 ani pentru programele informatice și cel mult 1.500 lei pe lună pentru un autoturism din categoria M1.',
   },
   {
     id: 'LJR/Cod-fiscal-2025:art.69(3)',

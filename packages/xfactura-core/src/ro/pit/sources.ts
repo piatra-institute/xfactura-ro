@@ -1,7 +1,7 @@
 import type { Issue } from '../../kernel';
 import { allocate, formatMoney } from '../../money';
 import { addDays, type LocalDate } from '../../time';
-import { natureOf, type LimitKey, type NatureCode } from './natures';
+import { natureOf, type LimitKey, type LineMark, type NatureCode } from './natures';
 import type { SourcesRule } from './parameters';
 
 /**
@@ -64,6 +64,10 @@ export interface SourcePart {
   label?: string;
   /** Set when the item names its source itself (an adjustment). */
   sourceId?: string;
+  /** The road vehicle whose cost it is. */
+  vehicle?: LineMark['vehicle'];
+  /** For a vehicle's cost, the day its invoice was booked for. */
+  chargedOn?: LocalDate;
 }
 
 export type SharedKey =

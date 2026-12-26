@@ -4,6 +4,7 @@ import { requireCondition } from 'xfactura-core/errors';
 import { canonical, hashOf } from 'xfactura-core/hash';
 import { formatMoney, parseMoney } from 'xfactura-core/money';
 import { workingDays } from 'xfactura-core/ro/calendar';
+import { entityFormOf } from 'xfactura-core/ro/entity';
 import { isValidCnp } from 'xfactura-core/ro/identifiers';
 import { profileAt } from 'xfactura-core/kernel';
 import {
@@ -86,6 +87,7 @@ import {
 } from '../kernel/personal';
 import { entryStands } from '../kernel/ledger';
 import { loadState } from '../kernel/state';
+import { employmentContracts, requireHeadcount, runsOn, type ContractDays } from './headcount';
 import type { YearEndWorkItem } from '../kernel/work';
 import {
   causeFromRule,
@@ -791,6 +793,49 @@ export class Payroll {
     );
   }
 
+  /**
+   * The cap on employees (`requireHeadcount`) on the days a contract newly runs: all of them for a
+   * new contract, those a new version adds by moving its dates. The most people at once are on the
+   * first of those days or on one another contract starts.
+   */
+  private async checkHeadcount(
+    tx: Transaction,
+    actor: Actor,
+    input: {
+      employeeId: string;
+      startDate: string;
+      endDate?: string | undefined;
+      effectiveFrom: string;
+    },
+    last: ContractDays | undefined,
+  ) {
+    const others = (await employmentContracts(tx, actor.companyId)).filter(
+      (row) => row.contractId !== last?.contractId,
+    );
+    const terms: ContractDays = {
+      contractId: null,
+      employeeId: input.employeeId,
+      startDate: input.startDate,
+      endDate: input.endDate ?? null,
+    };
+    const days = [
+      input.startDate,
+      ...(last?.endDate ? [addDays(last.endDate as LocalDate, 1)] : []),
+      ...others.map((row) => row.startDate),
+    ].filter((day) => runsOn(terms, day) && !(last && runsOn(last, day)));
+    if (!days.length) return;
+    const { loaded } = await loadState(tx, actor.companyId, { profile: true });
+    await requireHeadcount(
+      tx,
+      actor.companyId,
+      this.rules,
+      input.effectiveFrom,
+      [...others, terms],
+      days.sort(),
+      (day) => entityFormOf(loaded.profile, day as LocalDate),
+    );
+  }
+
   /** A contract's terms: a new contract, or a new version of an existing one. */
   recordTerms(actor: Actor, key: string, input: z.infer<typeof termsInput>) {
     return this.commands.run(actor, key, 'payroll.contracts.record', input, 'write', async (tx) => {
@@ -844,6 +889,7 @@ export class Payroll {
           'O versiune nouă a contractului este a aceluiași salariat și se aplică după cea anterioară.',
         );
       }
+      if (input.kind === 'employment') await this.checkHeadcount(tx, actor, input, last);
       const seq = (last?.seq ?? 0) + 1;
       await tx.insert(employmentTerms).values({
         companyId: actor.companyId,

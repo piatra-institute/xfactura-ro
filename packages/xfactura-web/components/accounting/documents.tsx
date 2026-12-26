@@ -548,7 +548,7 @@ function DocumentBooking({
   const sale = document.kind.endsWith('.issued');
   const credit = treatment === 'invoices.credit';
   const [account, setAccount] = useState<string | null>(null);
-  const [deduction, setDeduction] = useState(credit ? 'original' : 'full');
+  const [deduction, setDeduction] = useState(credit ? 'original' : 'default');
   const [original, setOriginal] = useState<string | null>(null);
   const [problem, setProblem] = useState('');
   const [proposalId, setProposalId] = useState<string | null>(null);
@@ -599,7 +599,7 @@ function DocumentBooking({
         made.proposal = await invoke<ProposalView>(`${treatment}.propose`, {
           documentId: document.id,
           account,
-          ...(sale || deduction === 'original' ? {} : { deduction }),
+          ...(sale || ['original', 'default'].includes(deduction) ? {} : { deduction }),
           ...(credit ? { originalDocumentId: original } : {}),
         });
       },
@@ -635,7 +635,9 @@ function DocumentBooking({
         <Select
           label="Deducere TVA"
           options={[
-            ...(credit ? [{ id: 'original', label: 'Ca la factura inițială' }] : []),
+            credit
+              ? { id: 'original', label: 'Ca la factura inițială' }
+              : { id: 'default', label: 'După regimul de TVA al companiei' },
             { id: 'full', label: 'Integrală' },
             { id: 'none', label: 'Fără deducere' },
           ]}

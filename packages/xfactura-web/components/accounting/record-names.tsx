@@ -133,6 +133,8 @@ export function useSubjectName(subject: { kind: string; id: string }) {
   if (subject.kind === 'vehicle') name = `Vehicul ${subject.id}`;
   if (subject.kind === 'account') name = `Cont ${subject.id}`;
   if (subject.kind === 'year') name = `An ${subject.id}`;
+  if (subject.kind === 'assetCards') name = `Fișele mijloacelor fixe, ${subject.id}`;
+  if (subject.kind === 'vehicles') name = `Autoturismele folosite, ${subject.id}`;
   if (subject.kind === 'vatPeriod') name = `Perioada TVA ${subject.id}`;
   if (subject.kind === 'annual') name = 'Situații financiare anuale';
   if (subject.kind === 'obligation') name = `Declarația ${subject.id.replace(/[|/]/g, ' · ')}`;

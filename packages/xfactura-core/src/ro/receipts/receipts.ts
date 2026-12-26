@@ -36,7 +36,7 @@ import {
 } from '../../documents/schemas';
 import { lastKnownRate, selectRate } from '../fx';
 import type { CashLimits } from '../treatments/cash';
-import { registration } from '../treatments/invoices';
+import { deductionOf, registration } from '../treatments/invoices';
 import {
   answerCovers,
   suggestsVehicle,
@@ -113,8 +113,10 @@ export const receiptRecognitionInput = z
     /** Every rate's amount on one expense account (6xx). */
     account: z.string().regex(accountCodePattern).optional(),
     /** What the company may deduct of the VAT when the receipt is a simplified invoice: `limited`
-     * for a road vehicle not used only for the business (art. 298). */
-    deduction: deduction.default('full'),
+     * for a road vehicle not used only for the business (art. 298). When not given: none for a
+     * company not registered for VAT, what the answer about the vehicle named allows, else
+     * full. */
+    deduction: deduction.optional(),
     /** The road vehicle the expense concerns (its registration): what it deducts follows the
      * person's answer about the vehicle's use (`vehicle.use`, art. 298). */
     vehicle: registration.optional(),
@@ -127,7 +129,7 @@ export const receiptRecognitionInput = z
             rate,
             /** With VAT, as the receipt prints it. */
             amount: money,
-            deduction: deduction.default('full'),
+            deduction: deduction.optional(),
             vehicle: registration.optional(),
           })
           .strict(),
@@ -464,12 +466,14 @@ export const receiptRecognition: Treatment<ReceiptRecognitionInput> = {
       gross: ron(tax.gross),
       tax: ron(tax.tax),
     }));
+    const deductible = (part: { deduction?: Part['deduction']; vehicle?: string }) =>
+      deductionOf(part, loaded, status, taxPoint);
     const parts: Part[] = input.allocations
       ? input.allocations.map((part, index) => ({
           account: part.account,
           rate: part.rate,
           gross: ron(part.amount),
-          deduction: part.deduction,
+          deduction: deductible(part),
           ...(part.vehicle === undefined ? {} : { vehicle: part.vehicle }),
           path: `allocations.${index}`,
         }))
@@ -477,7 +481,7 @@ export const receiptRecognition: Treatment<ReceiptRecognitionInput> = {
           account: input.account!,
           rate: tax.rate,
           gross: tax.gross,
-          deduction: input.deduction,
+          deduction: deductible(input),
           ...(input.vehicle === undefined ? {} : { vehicle: input.vehicle }),
           path: null,
         }));

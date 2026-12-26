@@ -321,6 +321,7 @@ import { d204Declaration } from './modules/d204';
 import { d100Declaration } from './modules/d100';
 import { d101Declaration } from './modules/d101';
 import { Profit, profitWork, profitYearInput } from './modules/profit';
+import { pitWork } from './modules/pit-work';
 import {
   positionInput,
   reconcileInput,
@@ -868,7 +869,12 @@ export class Engine {
       this.proposals.ruleContext(tx, companyId),
     );
     this.companies = new Companies(this.commands, secret);
-    this.configuration = new Configuration(this.commands, new PartyIdentities(secret), objects);
+    this.configuration = new Configuration(
+      this.commands,
+      new PartyIdentities(secret),
+      objects,
+      (tx, companyId) => this.proposals.ruleContext(tx, companyId),
+    );
     this.agents = new Agents(this.commands, secret, () =>
       this.operations
         .grantable()
@@ -1004,7 +1010,9 @@ export class Engine {
     this.payroll = new Payroll(this.commands, secret, (tx, companyId) =>
       this.proposals.ruleContext(tx, companyId),
     );
-    this.questions = new Questions(this.commands, objects, this.clock);
+    this.questions = new Questions(this.commands, objects, this.clock, (tx, companyId) =>
+      this.proposals.ruleContext(tx, companyId),
+    );
     this.profit = new Profit(this.commands);
     this.taxAccount = new TaxAccount(
       this.commands,
@@ -1090,7 +1098,10 @@ export class Engine {
             await this.proposals.ruleContext(tx, companyId),
             (kind, period, written) => this.formatGaps.gap(kind, period, written),
           ),
-        profit: (tx, companyId, today) => profitWork(tx, companyId, today),
+        profit: async (tx, companyId, today) => [
+          ...(await profitWork(tx, companyId, today)),
+          ...(await pitWork(tx, companyId, today, await this.proposals.ruleContext(tx, companyId))),
+        ],
         vatAdjustments: async (tx, companyId, today) =>
           vatAdjustmentWork(tx, companyId, today, await this.proposals.ruleContext(tx, companyId)),
         schemes: (tx, companyId, today) => schemeWork(tx, companyId, today),

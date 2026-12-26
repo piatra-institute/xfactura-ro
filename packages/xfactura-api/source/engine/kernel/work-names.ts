@@ -372,6 +372,12 @@ export const questionKindNames: Record<string, string> = {
   'etransport.uit': 'codul UIT RO e-Transport',
   'retail.goods': 'bunurile vândute pe raportul Z',
   'production.excess': 'încadrarea pierderilor de producție',
+  'pit.vehicle': 'vehiculul căruia îi aparține cheltuiala',
+  'pit.payment': 'ce s-a achitat prin plată',
+  'pit.asset': 'încadrarea achiziției ca mijloc fix',
+  'pit.car': 'cine folosește vehiculul',
+  'pit.origin': 'proveniența mijlocului fix',
+  'pit.holder': 'datele titularului',
 };
 
 export const questionKindName = (kind: string) => questionKindNames[kind] ?? kind;
@@ -384,6 +390,8 @@ export const subjectKindNames: Record<string, string> = {
   employee: 'salariatul',
   profile: 'profilul companiei',
   year: 'anul',
+  assetCards: 'fișele mijloacelor fixe',
+  vehicles: 'autoturismele folosite',
   account: 'contul',
   obligation: 'declarația',
   vatPeriod: 'perioada de TVA',

@@ -60,12 +60,61 @@ export const questions: readonly AgentQuestion[] = [
     summary:
       "What the fiscal register needs and only the person has: each source's accounts and the key of shared expenses, a norm and its decision's date, income from outside the books.",
   },
+  {
+    kind: 'vehicle.use',
+    answeredBy: 'owner',
+    evidence: ['the vehicle log (foaia de parcurs)', 'the registration certificate'],
+    summary:
+      'How a vehicle whose costs the register deducts is used, asked of a business not registered for VAT too: half its costs are not deductible unless it is used only for the business (art. 68 alin. (7) lit. k)).',
+  },
+  {
+    kind: 'pit.vehicle',
+    answeredBy: 'owner',
+    evidence: [],
+    summary:
+      'Which vehicle a cost that looks like one and names none is for, or why it is none: one answer for all such costs from a day on, and one entry alone when it names another registration.',
+  },
+  {
+    kind: 'pit.car',
+    answeredBy: 'owner',
+    evidence: [],
+    summary:
+      'Who uses a vehicle, whether it is a passenger car and in which period, asked when a year deducts several vehicles at the limited share: one car a person (art. 68 alin. (5) lit. j)).',
+  },
+  {
+    kind: 'pit.payment',
+    answeredBy: 'owner',
+    evidence: [],
+    summary:
+      "What a payment booked as an expense paid, when it may be the holder's own CAS, CASS or income tax: they are deducted once, by the D212 (art. 118 alin. (2) lit. b)), never as an expense.",
+  },
+  {
+    kind: 'pit.asset',
+    answeredBy: 'owner',
+    evidence: [],
+    summary:
+      'Whether a purchase booked as an expense at or above the value of a fixed asset (art. 28 alin. (2) lit. b)) is one, or whether any of a year is when the rule register has no value for its dates: then it is rebooked on 21x with a card.',
+  },
+  {
+    kind: 'pit.origin',
+    answeredBy: 'owner',
+    evidence: [],
+    summary:
+      "Whether a fixed asset without a supplier's document or a payment of the business was bought for it (with the holder's own money too) or comes from the holder's personal property, whose depreciation is not deductible (art. 68 alin. (7) lit. k1)).",
+  },
+  {
+    kind: 'pit.holder',
+    answeredBy: 'owner',
+    evidence: [],
+    summary:
+      "Who holds the PFA or II (name, fiscal domicile), which the D212 takes from the answer. The obligation closure asks it, with the holder's CAS and CASS situation (`profile.fact` on cas.status and cass.exception) and the certificate behind the income source (`evidence.missing`), until each is recorded.",
+  },
 ];
 
 /** A worklist item that moves this work on, and the rules it stands for. */
 export interface PitDetector {
   /** The worklist kind (`work.list`) the item comes as. */
-  kind: 'obligation.due' | 'close.finding' | 'rule.gap';
+  kind: 'obligation.due' | 'close.finding' | 'rule.gap' | 'pit.open' | 'asset.fiscalMissing';
   /** The issue or check code inside it. */
   code: string;
   summary: string;
@@ -82,10 +131,29 @@ export const detectors: readonly PitDetector[] = [
     next: [{ operation: 'proposals.propose', by: 'agent' }],
   },
   {
+    kind: 'pit.open',
+    code: 'PIT_VEHICLE_USE',
+    summary:
+      "What the fiscal register waits on, asked as soon as it is booked: a vehicle's use, a vehicle not named (PIT_VEHICLE_UNNAMED), who uses each vehicle when there are several (PIT_VEHICLE_PERSON), cars used at the same time by fewer people (PIT_VEHICLES_PER_PERSON), where a fixed asset came from (PIT_ASSET_ORIGIN), a payment that may be the holder's own contributions or tax (PIT_OWNER_PAYMENT), a purchase that may be a fixed asset (PIT_ASSET_EXPENSE, PIT_ASSET_EXPENSED), assets without a card (PIT_ASSETS_UNCARDED). The register is not final while one is open.",
+    rules: ['ro.pit.natures', 'ro.pit.limits', 'ro.profit.asset_threshold'],
+    next: [
+      { operation: 'questions.ask', by: 'agent' },
+      { operation: 'questions.answer', by: 'human' },
+    ],
+  },
+  {
+    kind: 'asset.fiscalMissing',
+    code: 'PIT_ASSET_FISCAL',
+    summary:
+      'A means of transport without a fiscal basis: whether the 1,500 lei a month of an M1 car limit its depreciation (art. 28 alin. (14)) is a fact nobody stated.',
+    rules: ['ro.profit.depreciation'],
+    next: [{ operation: 'assets.recordFiscal', by: 'agent' }],
+  },
+  {
     kind: 'obligation.due',
     code: 'D212',
     summary:
-      'The D212 of an income year is due by 25 May of the next: the register is prepared with the attribution per source, the norms and the declared income; a blocking issue (PIT_SOURCE_UNATTRIBUTED, PIT_SHARED_KEY, PIT_NORM_SET_DATE, D212_DECLARED_TAX…) names what to ask.',
+      'The D212 of an income year is due by 25 May of the next: the register is prepared with the attribution per source, the norms and the declared income; a blocking issue (PIT_SOURCE_UNATTRIBUTED, PIT_SHARED_KEY, PIT_NORM_SET_DATE, D212_DECLARED_TAX…) names what to ask. Card takings in transit over the year’s end are a note naming both readings (PIT_CARDS_YEAR_END), and never stop the return.',
     rules: ['ro.deadline.D212', 'ro.pit.sources', 'ro.pit.norma', 'ro.cass.other'],
     next: [
       { operation: 'pfa.fiscalRegister', by: 'agent' },

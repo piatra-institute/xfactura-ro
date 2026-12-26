@@ -223,6 +223,9 @@ export type DocumentSubject = {
   /** For a mapping that names vehicles: the deduction the answer that holds about each allows
    * (`vehicleDeduction`), by the vehicle's one spelling; a vehicle without one is missing. */
   vehicles?: Readonly<Record<string, 'full' | 'limited'>>;
+  /** What a purchase that states no deduction deducts by the company's VAT status on its date:
+   * `none` for one not registered for VAT; `full` when not given. */
+  unstated?: 'full' | 'none';
 };
 /** A bank movement, with the open items it might settle: in its currency, with what is still
  * outstanding on each, positive in the item's own direction. */
@@ -455,7 +458,7 @@ function fixedFields(treatment: TemplateTreatment, mapping: unknown, input: unkn
       const fixed = recognitionMapping.parse(mapping);
       // A part naming a vehicle fixes the vehicle; its deduction is the answer's.
       const same = (
-        part: { account: string; deduction: string; vehicle?: string | undefined },
+        part: { account: string; deduction?: string; vehicle?: string | undefined },
         share: MappedPart & { account: string },
       ) =>
         share.account === part.account &&
@@ -465,12 +468,12 @@ function fixedFields(treatment: TemplateTreatment, mapping: unknown, input: unkn
           : part.vehicle === undefined && part.deduction === share.deduction);
       if ('account' in fixed)
         return same(
-          value as { account: string; deduction: string; vehicle?: string | undefined },
+          value as { account: string; deduction?: string; vehicle?: string | undefined },
           fixed,
         );
       const parts = (value.allocations ?? []) as {
         account: string;
-        deduction: string;
+        deduction?: string;
         vehicle?: string;
       }[];
       return (
@@ -534,15 +537,43 @@ export function conforms(
   subject?: TemplateSubject,
 ): boolean {
   const { treatment } = template.scope;
-  if (!fixedFields(treatment, template.mapping, input)) return false;
+  const given = withDeductions(treatment, input, subject);
+  if (!fixedFields(treatment, template.mapping, given)) return false;
   if (!subject) return true;
   const applied = applyTemplate(template, subject);
-  const parsed = parsers[treatment].safeParse(input);
+  const parsed = parsers[treatment].safeParse(given);
   return (
     applied.ok &&
     parsed.success &&
     canonical(spelled(applied.input)) === canonical(spelled(parsed.data))
   );
+}
+
+/**
+ * An input with each purchase deduction it leaves out stated: what the answer about the part's
+ * vehicle allows, else what the books give by default (`DocumentSubject.unstated`), as the
+ * treatment itself reads it (`deductionOf`). A deduction beside parts of their own says nothing,
+ * so it is dropped.
+ */
+export function withDeductions(
+  treatment: TemplateTreatment,
+  input: unknown,
+  subject?: TemplateSubject,
+): unknown {
+  if (treatment !== 'invoices.recognize' && treatment !== 'receipts.recognize') return input;
+  if (typeof input !== 'object' || input === null) return input;
+  const { vehicles, unstated = 'full' } = subject?.kind === 'document' ? subject : {};
+  const stated = (part: Record<string, unknown>) => ({
+    ...part,
+    deduction:
+      part.deduction ??
+      (typeof part.vehicle === 'string' ? vehicles?.[normalizePlate(part.vehicle)] : undefined) ??
+      unstated,
+  });
+  const { allocations, ...whole } = input as Record<string, unknown>;
+  if (!Array.isArray(allocations)) return stated(input as Record<string, unknown>);
+  const { deduction: _, ...rest } = whole;
+  return { ...rest, allocations: (allocations as Record<string, unknown>[]).map(stated) };
 }
 
 /** An input with every vehicle in its one spelling: `B-123-XFA` and `B123XFA` are one car. */

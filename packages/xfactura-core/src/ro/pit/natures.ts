@@ -114,6 +114,11 @@ export const natures = {
     label: 'Donații, sponsorizări și mecenat acordate',
     clauses: excluded,
   },
+  'excluded.owner_taxes': {
+    kind: 'excluded',
+    label: 'Contribuțiile și impozitul pe venit ale titularului',
+    clauses: [code('art.68(7)'), code('art.118(2)-(2^4)')],
+  },
   'expense.full': { kind: 'expense', label: 'Cheltuieli deductibile', clauses: deductible },
   'expense.salary': { kind: 'expense', label: 'Cheltuieli cu salariile', clauses: deductible },
   'expense.fx': {
@@ -259,6 +264,42 @@ export const natureCatalogue = z
   .min(1);
 export type NatureCatalogue = z.infer<typeof natureCatalogue>;
 
+/**
+ * What is known about a booked line beyond its account: the road vehicle its cost is for, with
+ * what the answer about its use lets deduct (null while nobody answered for its date), and the
+ * nature a person gave it.
+ */
+export interface LineMark {
+  vehicle?: { plate: string; use: 'limited' | 'full' | null };
+  /** A person said the costs of its account are no vehicle's. */
+  notVehicle?: boolean;
+  nature?: NatureCode;
+}
+
+/**
+ * An amount's nature with what is known of its line. A vehicle not used only for the business has
+ * its costs at the limited share whatever their account, and one used only for it in full, on an
+ * analytic of limited costs too (art. 68 alin. (7) lit. k)). A nature a person stated replaces an
+ * expense's or a withdrawal's, never what is none (VAT paid in the same payment).
+ */
+export function classifyMarked(
+  catalogue: NatureCatalogue,
+  account: string,
+  flow: bigint,
+  mark: LineMark | undefined,
+): NatureCode {
+  const nature = classify(catalogue, account, flow);
+  const kind = natureOf(nature)?.kind;
+  if (
+    mark?.nature &&
+    (!kind || kind === 'expense' || kind === 'limited' || nature === 'excluded.withdrawal')
+  )
+    return mark.nature;
+  if (nature === 'expense.full' && mark?.vehicle?.use === 'limited') return 'expense.vehicle';
+  if (nature === 'expense.vehicle' && mark?.vehicle?.use === 'full') return 'expense.full';
+  return nature;
+}
+
 /** The nature of an amount on an account, money in when `flow` is positive. */
 export function classify(catalogue: NatureCatalogue, account: string, flow: bigint): NatureCode {
   const segments = account.split('.').slice(1);
@@ -319,6 +360,9 @@ export const defaultCatalogue: NatureCatalogue = [
   { match: '37', nature: 'expense.full' },
   { match: '38', nature: 'expense.full' },
   { match: '409', nature: 'expense.full' },
+  // An advance for a fixed asset is part of its acquisition (art. 68 alin. (7) lit. h)).
+  { match: '4093', nature: 'asset.acquisition' },
+  { match: '4094', nature: 'asset.acquisition' },
   { match: '60', nature: 'expense.full' },
   { match: '61', nature: 'expense.full' },
   { match: '62', nature: 'expense.full' },

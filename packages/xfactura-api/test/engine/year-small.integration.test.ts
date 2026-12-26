@@ -689,12 +689,18 @@ official('a PFA in the real system, outside VAT, over FY2026', () => {
       'regime.excluded': 'none',
       'vat.eu': 'none',
     };
-    expect(before.needs.map((need) => need.fact).sort()).toEqual(Object.keys(facts).sort());
+    // The holder is asked for since the D212 takes their name and domicile from the answer.
+    expect(before.needs.map((need) => need.fact).sort()).toEqual(
+      [...Object.keys(facts), 'pfa.holder'].sort(),
+    );
     for (const need of before.needs) {
       const asked = await s.invoke<{ id: string }>(b.agent, 'questions.ask', need.question);
       await s.invoke(s.owner, 'questions.answer', {
         questionId: asked.id,
-        value: { value: facts[need.fact]!, effectiveFrom: '2024-01-15' },
+        value:
+          need.fact === 'pfa.holder'
+            ? { lastName: 'Popescu', firstName: 'Ion', address: 'Str. Exemplu nr. 1, Cluj-Napoca' }
+            : { value: facts[need.fact]!, effectiveFrom: '2024-01-15' },
       });
     }
     // Two sources, both in the real system: D212 is the year's only return until the employee.

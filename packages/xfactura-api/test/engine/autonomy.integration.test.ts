@@ -1303,3 +1303,89 @@ describe('templates', () => {
     expect(randomUUID()).toBeString();
   });
 });
+
+describe('A policy and the VAT status of the tax point', () => {
+  test('an invoice issued before the registration with its tax point after it waits for a person', async () => {
+    const s = await scenario({
+      cui: '18547290',
+      clock: () => Date.parse('2026-09-20T10:00:00Z'),
+    });
+    open.push(s);
+    for (const [axis, value, effectiveFrom] of [
+      ['vat.status', 'non_vat', '2026-01-01'],
+      ['vat.status', 'normal_vat', '2026-07-01'],
+      ['vat.period', 'monthly', '2026-07-01'],
+      ['vat.cash', 'no', '2026-07-01'],
+    ])
+      await s.invoke(s.owner, 'profile.record', { axis, value, effectiveFrom });
+    const invoice = async (number: string, date: string, taxPointDate?: string) => {
+      const evidence = await s.invoke<{ id: string }>(s.owner, 'evidence.record', {
+        filename: `${number}.xml`,
+        mediaType: 'application/xml',
+        base64: Buffer.from(
+          invoiceXml({ company: '18547290', number, date, taxPointDate }),
+        ).toString('base64'),
+      });
+      return s.invoke<{ id: string; partyId: string }>(s.owner, 'invoices.import', {
+        evidenceId: evidence.id,
+      });
+    };
+    // Booked before the registration: nothing deducted.
+    const first = await invoice('A1', '2026-05-10');
+    const sample = await s.book('invoices.recognize', { documentId: first.id, account: '626' });
+    const request = await s.invoke<ActionView>(s.owner, 'templates.request', {
+      name: 'Telefon',
+      scope: {
+        treatment: 'invoices.recognize',
+        partyId: first.partyId,
+        documentKind: 'invoice.received',
+      },
+      mapping: { account: '626', deduction: 'none' },
+    });
+    await s.invoke(s.reviewer, 'actions.approve', {
+      id: request.id,
+      previewHash: request.previewHash,
+    });
+    const template = (
+      await s.invoke<{ result: { templateId: string } }>(s.reviewer, 'actions.execute', {
+        id: request.id,
+      })
+    ).result;
+    const cite = async (number: string, date: string, taxPointDate: string) => {
+      const { id: documentId } = await invoice(number, date, taxPointDate);
+      const cited = await s.propose('invoices.recognize', {
+        documentId,
+        account: '626',
+        deduction: 'none',
+      });
+      return { documentId, cited };
+    };
+    const before = await cite('A2', '2026-06-20', '2026-06-25');
+    const after = await cite('A3', '2026-06-28', '2026-07-02');
+    await s.invoke(s.reviewer, 'policies.create', {
+      name: 'Politica de telefon',
+      treatments: ['invoices.recognize'],
+      rulesHashes: [...new Set([sample.rulesHash, before.cited.rulesHash, after.cited.rulesHash])],
+      preconditions: [{ kind: 'template', id: template.templateId, version: 1 }],
+      validFrom: '2026-01-01',
+      expiresAt: s.expiresIn(30),
+    });
+    // The deduction is left out: the template says none.
+    const revise = ({ documentId, cited }: typeof before) =>
+      s.invoke<ProposalView>(s.owner, 'proposals.revise', {
+        proposalId: cited.id,
+        version: cited.version,
+        input: { documentId, account: '626' },
+      });
+    // Both dates before the registration: the policy posts it.
+    expect((await revise(before)).status).toBe('posted');
+    // Its VAT is deductible from 2 July, which the template does not say.
+    const late = await revise(after);
+    expect(late.status).toBe('proposed');
+    expect(late.effect!.lines.map((line) => [line.account, line.amount])).toEqual([
+      ['626', '100.00'],
+      ['4426', '21.00'],
+      ['401', '121.00'],
+    ]);
+  });
+});

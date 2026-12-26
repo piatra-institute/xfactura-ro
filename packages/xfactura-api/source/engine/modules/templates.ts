@@ -2,9 +2,10 @@ import { and, asc, eq, inArray, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { requireCondition } from 'xfactura-core/errors';
 import { canonical, derivedId, hashOf } from 'xfactura-core/hash';
-import type { JsonValue } from 'xfactura-core/kernel';
+import { profileAt, type JsonValue } from 'xfactura-core/kernel';
 import { formatMoney } from 'xfactura-core/money';
 import { normalizePlate, questionKinds } from 'xfactura-core/questions/kinds';
+import { taxPointOf } from 'xfactura-core/ro/treatments/invoices';
 import { vehicleDeduction } from 'xfactura-core/ro/vehicles';
 import {
   applyTemplate,
@@ -22,7 +23,9 @@ import {
   type Posted,
   type TemplateDefinition,
   type TemplateSubject,
+  withDeductions,
 } from 'xfactura-core/templates';
+import type { LocalDate } from 'xfactura-core/time';
 import type { Database, Transaction } from '../db/database';
 import {
   bankMovements,
@@ -43,6 +46,7 @@ import { payClasses, payPayment } from '../kernel/personal';
 import type { Projector } from '../kernel/projectors';
 import { basisOf, type Proposals, type TemplateRef } from '../kernel/proposals';
 import { rootOf } from '../kernel/sources';
+import { loadState } from '../kernel/state';
 import type { StoredEffect } from '../kernel/views';
 import { standing } from './questions';
 
@@ -374,6 +378,22 @@ export class Templates {
             held.deduction,
           ]),
         );
+    const body = JSON.parse(row.body) as Partial<Parameters<typeof taxPointOf>[0]>;
+    const { loaded } = await loadState(tx, companyId, { profile: true });
+    const outside =
+      row.kind !== 'invoice.issued' &&
+      // On the tax point, as the treatments read the status.
+      profileAt(
+        loaded,
+        'vat.status',
+        body.issueDate
+          ? taxPointOf({
+              issueDate: body.issueDate,
+              taxPointDate: body.taxPointDate ?? null,
+              deliveryDate: body.deliveryDate,
+            })
+          : ('9999-12-31' as LocalDate),
+      ) === 'non_vat';
     return {
       kind: 'document',
       document: {
@@ -381,8 +401,9 @@ export class Templates {
         kind: row.kind,
         partyId: row.partyId,
         evidenceId: row.evidenceId,
-        body: JSON.parse(row.body),
+        body,
       },
+      unstated: outside ? 'none' : 'full',
       ...(plates.length ? { vehicles } : {}),
     };
   }
@@ -510,7 +531,8 @@ export class Templates {
         if (applied.reason !== 'scope') notApplicable++;
         continue;
       }
-      if (canonical(applied.input) === row.input_json) matching++;
+      const posted = withDeductions(scope.treatment, JSON.parse(row.input_json), subject);
+      if (canonical(applied.input) === canonical(posted)) matching++;
       else {
         differing++;
         if (examples.length < 10)

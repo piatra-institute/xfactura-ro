@@ -537,8 +537,9 @@ export const recognitionInput = z
      * `prorata`, of a company with mixed operations, the provisional pro-rata of a purchase for
      * both kinds of operations (art. 300 alin. (5), (11)); `full` and `none` are then the
      * purchases destined only to operations with, or without, the right of deduction (alin. (3),
-     * (4)). */
-    deduction: z.enum(['full', 'none', 'limited', 'prorata']).default('full'),
+     * (4)). When not given it follows what the books know (`deductionOf`): none for a company not
+     * registered for VAT, what the answer about the vehicle named allows, else full. */
+    deduction: z.enum(['full', 'none', 'limited', 'prorata']).optional(),
     /** The road vehicle a purchase booked on one account concerns (its registration): what it
      * deducts follows the person's answer about the vehicle's use (`vehicle.use`, art. 298). */
     vehicle: registration.optional(),
@@ -557,8 +558,8 @@ export const recognitionInput = z
             account: z.string().regex(accountCodePattern),
             vat: z.string().regex(/^(S-\d{1,2}(\.\d{1,2})?|O|E|K|G)$/),
             amount: z.string().regex(amountPattern),
-            /** Input VAT deduction of this part, for a purchase. */
-            deduction: z.enum(['full', 'none', 'limited', 'prorata']).default('full'),
+            /** Input VAT deduction of this part, for a purchase; by default as `deduction` is. */
+            deduction: z.enum(['full', 'none', 'limited', 'prorata']).optional(),
             /** The road vehicle this part of a purchase concerns (its registration). */
             vehicle: registration.optional(),
             /** The advance (its open item) a negative part on 419, 4091 or 4092 settles. */
@@ -942,15 +943,19 @@ export const invoiceRecognition: Treatment<RecognitionInput> = {
       lease?: string;
       principal?: string;
       vatExpense?: string;
-    }[] = input.allocations ?? [
-      ...vat.categories.map((item) => ({
+    }[] = (
+      input.allocations ??
+      vat.categories.map((item) => ({
         account: input.account!,
         vat: item.key,
         amount: item.base,
         deduction: input.deduction,
         ...(input.vehicle === undefined ? {} : { vehicle: input.vehicle }),
-      })),
-    ];
+      }))
+    ).map((part) => ({
+      ...part,
+      deduction: deductionOf(part, loaded, vat.status, taxPoint),
+    }));
     // A discount for paying early that a person called financial goes to 667 or 767 beside the
     // revenue or the cost, which then hold the price before it. Booked on one account, the engine
     // splits it; an allocation states it itself, as a negative part.
@@ -976,7 +981,7 @@ export const invoiceRecognition: Treatment<RecognitionInput> = {
           account: discountAccount,
           vat: key,
           amount: formatMoney(-minor, body.currency),
-          deduction: input.deduction,
+          deduction: part.deduction,
         });
       }
     // Advances: received from customers on 419, paid to suppliers on 4091 (stocks) or 4092
@@ -1960,7 +1965,10 @@ export const invoiceRecognition: Treatment<RecognitionInput> = {
           ...(categories.length === 1
             ? { category: categories[0]!.category, rate: categories[0]!.rate }
             : { categories: categories.map((category) => category.key) }),
-          deduction: direction === 'purchase' && !input.allocations ? input.deduction : null,
+          deduction:
+            direction === 'purchase' && !input.allocations
+              ? (input.deduction ?? parts[0]?.deduction ?? null)
+              : null,
           ...(input.exemption
             ? {
                 exemption: {
@@ -2049,6 +2057,24 @@ type VehicleDecision = {
   answerId: string;
   evidence: string[];
 };
+
+/**
+ * What a purchase's part deducts of its VAT: what the input says, else what the books know. A
+ * company not registered for VAT deducts none (art. 297 alin. (4) gives the right to the taxable
+ * person registered); a vehicle's cost what the person's answer about its use allows (art. 298);
+ * any other the whole. A default is checked as a stated deduction is.
+ */
+export function deductionOf<Deduction extends string>(
+  part: { deduction?: Deduction | undefined; vehicle?: string | undefined },
+  loaded: Loaded,
+  status: string | null,
+  taxPoint: LocalDate,
+): Deduction | 'full' | 'none' | 'limited' {
+  if (part.deduction !== undefined) return part.deduction;
+  if (status === 'non_vat') return 'none';
+  const found = part.vehicle ? vehicleAnswer(loaded, normalizePlate(part.vehicle)) : null;
+  return found && answerCovers(found.value, taxPoint) ? vehicleDeduction(found.value) : 'full';
+}
 
 /**
  * Codul fiscal art. 298 on a purchase: a part about a road vehicle (`vehicle`) deducts what the

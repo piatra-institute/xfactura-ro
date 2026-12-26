@@ -33,6 +33,7 @@ export const kindFamilies: Record<WorkItem['kind'], Family> = {
   'profit.unclassified': 'closing',
   'asset.fiscalMissing': 'closing',
   'profit.correction': 'closing',
+  'pit.open': 'closing',
   'annual.input': 'closing',
   'taxaccount.differs': 'bank',
   'taxaccount.undistributed': 'bank',

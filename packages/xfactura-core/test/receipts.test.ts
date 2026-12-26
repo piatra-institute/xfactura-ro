@@ -154,7 +154,10 @@ describe('receipts.recognize', () => {
     const booked = run(receiptLoaded(body), { account: '6028' });
     expect(codes(booked)).toEqual(['RECEIPT_BUYER_CODE']);
     expect(booked.effect!.taxEntries[0]!.deductibleBani).toBe(1736n);
-    const payer = run(receiptLoaded(fuel, { status: 'non_vat' }), { account: '6022' });
+    const payer = run(receiptLoaded(fuel, { status: 'non_vat' }), {
+      account: '6022',
+      deduction: 'full',
+    });
     expect(codes(payer)).toEqual(['DEDUCTION']);
     expect(payer.issues[0]!.details).toMatchObject({ reason: 'non_payer' });
     expect(
@@ -162,6 +165,11 @@ describe('receipts.recognize', () => {
         run(receiptLoaded(fuel, { status: 'non_vat' }), { account: '6022', deduction: 'none' }),
       ),
     ).toEqual(['D 6022 30000', 'C 401 30000']);
+    // Not stated, the deduction follows the company's status.
+    expect(lines(run(receiptLoaded(fuel, { status: 'non_vat' }), { account: '6022' }))).toEqual([
+      'D 6022 30000',
+      'C 401 30000',
+    ]);
   });
 
   test('several rates on one receipt: one tax entry per rate, split over accounts', () => {

@@ -48,6 +48,108 @@ export function suggestsVehicle(account: string, lines: readonly string[]): bool
   return lines.some((line) => vehicleWords.test(folded(line)) || plateLike.test(line));
 }
 
+/** Accounts of a business's costs that may be a vehicle's, for the income tax of an individual:
+ * wider than what art. 298 limits, since the limit takes every cost directly attributable to the
+ * vehicle (norme pct. 7 alin. (7) of art. 68), its insurance, taxes and tolls included, and the
+ * parking or fuel of a business trip (625). */
+const attributable = /^(6022|6024|6028|603|604|611|612|613|625|628|635|658)/;
+const attributableWords =
+  /\b(rca|casco|rovinieta|rovigneta|vigneta|itp|taxa de pod|parcare|parking|spalatorie|vulcanizare|inspectie tehnica|benzinarie|peco)\b/;
+/** The chains of filling stations, as a card payment names them on a statement. */
+const fillingStations = /\b(omv|petrom|rompetrol|mol|lukoil|socar)\b/;
+
+/** Whether a cost on this account, with these texts, looks like a vehicle's for the income tax
+ * (Codul fiscal art. 68 alin. (7) lit. k)). */
+export function suggestsVehicleCost(account: string, texts: readonly string[]): boolean {
+  if (suggestsVehicle(account, texts)) return true;
+  if (!attributable.test(account.split('.')[0]!)) return false;
+  return texts.some(
+    (text) =>
+      vehicleWords.test(folded(text)) ||
+      attributableWords.test(folded(text)) ||
+      fillingStations.test(folded(text)) ||
+      plateLike.test(text),
+  );
+}
+
+/** The registrations a text names, county code first, in their one spelling. */
+const registrations =
+  /\b(?:B|AB|AR|AG|BC|BH|BN|BT|BR|BV|BZ|CL|CS|CJ|CT|CV|DB|DJ|GL|GR|GJ|HR|HD|IL|IS|IF|MM|MH|MS|NT|OT|PH|SJ|SM|SB|SV|TR|TM|TL|VS|VL|VN)[ -]?\d{2,3}[ -]?[A-Z]{3}\b/g;
+
+/** Words that say a road vehicle and nothing else. A bare `masina` is a sewing machine too,
+ * `combustibil` heats a house, and a laundry or a lift's inspection has the words of a car's. */
+const explicitVehicle =
+  /\b(auto|autoturism\w*|autovehicul\w*|autoutilitar\w*|vehicul\w*|carburant\w*|motorin\w*|benzin\w*|anvelop(?:a|e|ele|elor)|vulcanizare|itp|rca|casco|rovinieta|rovigneta|vigneta|taxa de pod|parcare|parking|peco)\b/;
+/** A payment of a vehicle's tax or toll, as an order says it. */
+const vehicleTax =
+  /\b(?:impozit\w*|tax[ae])\s+(?:local[ea]?\s+|anual[ae]?\s+)?(?:pe\s+|pentru\s+|pt\s+|de\s+)?(?:mijloa?c\w* de transport|auto\w*|vehicul\w*|masin[ai]|pod|parcare)\b|\b(?:rovinieta|rovigneta|vigneta|parcare|parking|itp)\b/g;
+/** The name of a local tax office, which says nothing of what was paid. */
+const taxOffice =
+  /\b(?:directia|serviciul|biroul|compartimentul)(?: \w+){0,2} (?:impozite|taxe) si (?:impozite|taxe)(?: locale)?\b/g;
+/** What else a payment to an authority may be. */
+const otherDues =
+  /\b(impozit\w*|tax[ae]\w*|tva|cas|cass|cam|contribut\w*|asigurari|venit\w*|cladir\w*|teren\w*|chiri\w*|salubri\w*|gunoi\w*|amen[dz]\w*|penalit\w*|dobanz\w*|dobanda|majorar\w*|accesorii\w*|regulariz\w*|salari\w*|autoriz\w*|declarat\w*|d ?\d{3}|reclam\w*|publicit\w*)\b/;
+
+/** Whether the texts of a payment name a vehicle's tax or toll and no other due. */
+function onlyVehicleTax(texts: readonly string[]): boolean {
+  const said = folded(texts.join(' | ')).replace(taxOffice, ' ');
+  const rest = said.replace(vehicleTax, ' ');
+  return rest !== said && !otherDues.test(rest);
+}
+
+/** A cost that may be an authority's due, the holder's own included: on 635, or paid to the
+ * State Treasury. */
+export const dueToAuthority = (account: string, toTreasury: boolean) =>
+  toTreasury || account.startsWith('635');
+
+/**
+ * Whether what was said of all a vehicle's costs together may speak for this one: fuel on 6022,
+ * and what the texts say in explicit vehicle words. A bare «mașină», or letters and digits that
+ * only look like a registration, are asked about alone; so is a due to an authority, unless its
+ * texts name only the vehicle's tax.
+ */
+export function commonVehicleCost(
+  account: string,
+  texts: readonly string[],
+  toTreasury: boolean,
+): boolean {
+  if (dueToAuthority(account, toTreasury)) return onlyVehicleTax(texts);
+  if (account.startsWith('6022')) return true;
+  return texts.some((text) => {
+    const said = folded(text);
+    return explicitVehicle.test(said) || fillingStations.test(said);
+  });
+}
+
+/** Whether a due to an authority names a vehicle beside whatever else it pays: by a word, or a
+ * registration of a county (`CUI RO 123 ABC` is none). */
+export const namesVehicle = (texts: readonly string[]) =>
+  texts.some(
+    (text) =>
+      vehicleWords.test(folded(text)) ||
+      attributableWords.test(folded(text)) ||
+      (text.match(registrations) ?? []).length > 0,
+  );
+
+/** Whether the texts name a registration and none is this vehicle's: what was said of all the
+ * vehicle's costs does not speak for that one. */
+export function namesAnotherVehicle(plate: string, texts: readonly string[]): boolean {
+  const named = texts.flatMap((text) => text.match(registrations) ?? []).map(normalizePlate);
+  return named.length > 0 && !named.includes(normalizePlate(plate));
+}
+
+/** The use that holds on a date among a vehicle's answers, oldest first: the one that starts
+ * latest before it, a later answer replacing an earlier one for the same start. */
+export function vehicleUseOn(
+  answers: readonly VehicleUseAnswer[],
+  date: LocalDate,
+): 'limited' | 'full' | null {
+  let held: VehicleUseAnswer | null = null;
+  for (const answer of answers)
+    if (answerCovers(answer, date) && (!held || answer.from >= held.from)) held = answer;
+  return held ? vehicleDeduction(held) : null;
+}
+
 /** A registration in its one spelling, as the `vehicle.use` question names it. */
 export const vehicleSubject = (plate: string) => ({ kind: 'vehicle', id: normalizePlate(plate) });
 

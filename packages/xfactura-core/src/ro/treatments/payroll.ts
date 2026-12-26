@@ -13,6 +13,7 @@ import {
 import { divRound, formatMoney, parseScaled } from '../../money';
 import { RuleGapError } from '../../rules';
 import { monthEnd, monthStart, type LocalDate, type Month } from '../../time';
+import { entityFormOf, familyEmployerMessage } from '../entity';
 import { obligationDue } from '../obligations';
 import { payrollPaymentPeriod, type PayrollPeriod } from '../payroll/quarterly';
 
@@ -166,6 +167,8 @@ export const payrollRecognition: Treatment<PayrollInput> = {
     const date = (input.date as LocalDate | undefined) ?? end;
     if (profileAt(loaded, 'employer', date) !== 'yes')
       issues.push(block('EMPLOYER', 'Compania nu este înregistrată ca angajator.'));
+    if (entityFormOf(loaded.profile, date) === 'if')
+      issues.push(block('EMPLOYEES_FORM', familyEmployerMessage));
     if (loaded.parties.get(input.authorityId)?.kind !== 'ro_public_institution')
       issues.push(
         block(

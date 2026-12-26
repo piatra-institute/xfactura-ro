@@ -1012,6 +1012,93 @@ describe('a PFA', () => {
     expect(JSON.stringify(later)).not.toContain('micro');
     expect([booked, invoice]).toHaveLength(2);
   });
+
+  test('nor an II or IF is proposed what only a company books: monthly depreciation, micro tax, the result', async () => {
+    for (const form of ['pfa', 'ii', 'if']) {
+      const { s, clock, authority, spvTo, booked, invoice, statement, prepare, proposals, ...b } =
+        await books({ 'entity.form': form, 'books.system': 'single' });
+      const anaf = await authority();
+      const holder = await s.invoke<{ id: string }>(s.owner, 'parties.create', {
+        kind: 'ro_individual',
+        country: 'RO',
+        name: 'Popescu Ion',
+      });
+      const { id: evidenceId } = await s.evidence('pv.pdf');
+      await s.invoke(s.owner, 'assets.register', {
+        number: 'MF-1',
+        name: 'Server',
+        catalogCode: '2.2.9',
+        account: '214',
+        depreciationAccount: '2814',
+        value: '7200.00',
+        lifeMonths: 36,
+        fiscalLifeMonths: 36,
+        commissionedOn: '2026-10-01',
+        evidenceId,
+      });
+      // One states the deduction the other leaves to the books: they are still booked alike.
+      const first = await invoice({ number: 'FV-1' });
+      await s.book('invoices.recognize', {
+        documentId: first.id,
+        account: '628',
+        deduction: 'full',
+      });
+      await booked({ number: 'FV-2' });
+      const third = await invoice({ number: 'FV-3' });
+      const [money] = (
+        await statement([
+          { amount: '5000.00', text: 'Imprumut titular', name: 'POPESCU ION' },
+          { amount: '-5.00', text: 'Comision', code: 'CHRG' },
+          { amount: '-121.00', text: 'Plata factura FV-1', name: 'Furnizor' },
+          {
+            amount: '-300.00',
+            text: 'CAS',
+            name: 'Trezoreria',
+            account: ibanOf('TREZ', '7005503XXXXXXXXX'),
+          },
+        ])
+      ).ids;
+      clock.now = '2027-01-30';
+      await spvTo('2027-01-30T00:00:00Z');
+      await prepare();
+      // The holder's own money is offered as such, not as a loan to a company.
+      const question = (await b.asked()).find((item) => item.subject.id === money)!;
+      expect(question.params.options[0]).toEqual({
+        value: `open:4551:${holder.id}`,
+        label: 'Bani aduși în activitate de titular, Popescu Ion (4551)',
+      });
+      await b.choose(question, question.params.options[0]!.value);
+      const whose = (await b.asked()).find((item) => item.subject.id === anaf)!;
+      await b.choose(whose, 'authority');
+      const treatments = new Set<string>();
+      for (let round = 0; round < 6; round++) {
+        await prepare();
+        const made = (await proposals()).filter((item) => item.status === 'proposed');
+        if (!made.length) break;
+        for (const proposal of made) {
+          treatments.add(proposal.treatment);
+          await s.post(
+            await s.approve(
+              proposal,
+              s.reviewer,
+              proposal.issues.flatMap((issue) => (issue.severity === 'ack' ? [issue.code] : [])),
+            ),
+          );
+        }
+      }
+      expect([form, [...treatments].sort()]).toEqual([
+        form,
+        ['bank.settle', 'invoices.recognize', 'vat.settle'],
+      ]);
+      expect((await proposals()).map((item) => item.subject)).toContain(`document:${third.id}`);
+      expect(lines((await b.of(money!))!)).toEqual(['D 5121 5000.00', 'C 4551 5000.00']);
+      expect(await s.trialBalance()).toMatchObject({
+        rows: expect.not.arrayContaining([
+          expect.objectContaining({ account: expect.stringMatching(/^(121|2814|4418|457|681)/) }),
+        ]),
+      });
+    }
+  }, 60_000);
 });
 
 describe('who reads what', () => {

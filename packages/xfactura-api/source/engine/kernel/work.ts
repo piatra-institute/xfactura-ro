@@ -23,7 +23,9 @@ import {
   type LocalDate,
   type Month,
 } from 'xfactura-core/time';
+import { entityFormOf, individualForms } from 'xfactura-core/ro/entity';
 import type { Transaction } from '../db/database';
+import { loadState } from './state';
 import { answerMediaType } from '../db/invariants';
 import {
   actionDecisions,
@@ -150,6 +152,7 @@ export const workKinds = [
   'profit.unclassified',
   'asset.fiscalMissing',
   'profit.correction',
+  'pit.open',
   'annual.input',
   'taxaccount.differs',
   'taxaccount.undistributed',
@@ -1327,6 +1330,7 @@ function needsDetector(source: NeedsOf): Detector {
             : [
                 ...askSteps(need.question, Number(year ?? today.slice(0, 4))),
                 ...(record ? [record] : []),
+                ...(need.fact === 'pfa.source' ? [human('pfa.sources.record')] : []),
               ],
           cursor: need.id,
         };
@@ -1444,9 +1448,10 @@ function determinationsDetector(source: DeterminationsOf): Detector {
 // The profit tax: accounts to classify, assets without a fiscal basis, prior-year corrections not
 // carried into the corrected year (core ro/profit/agent.ts).
 
-/** An item of the profit tax module, as the worklist reads it. */
+/** An item of the profit tax module, or of an individual's fiscal register (`pit.open`), as the
+ * worklist reads it. */
 export type ProfitWorkItem = {
-  kind: 'profit.unclassified' | 'asset.fiscalMissing' | 'profit.correction';
+  kind: 'profit.unclassified' | 'asset.fiscalMissing' | 'profit.correction' | 'pit.open';
   subject: { kind: string; id: string };
   severity: 'block' | 'warn';
   year: number;
@@ -1466,7 +1471,7 @@ function profitDetector(source: ProfitWorkOf): Detector {
   const cursorOf = (item: ProfitWorkItem) => `${item.kind}|${item.subject.kind}:${item.subject.id}`;
   return {
     id: 'profit',
-    kinds: ['profit.unclassified', 'asset.fiscalMissing', 'profit.correction'],
+    kinds: ['profit.unclassified', 'asset.fiscalMissing', 'profit.correction', 'pit.open'],
     async list({ tx, companyId, today }, page) {
       const found = (await source(tx, companyId, today))
         .sort((a, b) => cursorOf(a).localeCompare(cursorOf(b)))
@@ -2522,6 +2527,7 @@ const bankDetector: Detector = {
     // What the engine's preparation waits for, once it looked at the movement.
     const waits = await waitMessages(tx, companyId);
     const wait = (id: string) => (waits.has(id) ? ` ${waits.get(id)}` : '');
+    const { loaded } = await loadState(tx, companyId, { profile: true });
     return {
       items: chosen.map((row): Draft => {
         const salary = salaries.get(row.id);
@@ -2551,9 +2557,10 @@ const bankDetector: Detector = {
             counterparty: textLabel('Partener'),
           },
           // A transfer to the State Treasury (an IBAN of bank code TREZ) pays the state: the tax
-          // account distributes it (tax.pay).
+          // account distributes it (tax.pay), except an individual's, which no treatment covers.
           next: [
-            ...(row.counterpartyAccount?.toUpperCase().slice(4, 8) === 'TREZ'
+            ...(row.counterpartyAccount?.toUpperCase().slice(4, 8) === 'TREZ' &&
+            !individualForms.includes(entityFormOf(loaded.profile, row.bookingDate as LocalDate))
               ? [propose('tax.pay', { movementId: row.id })]
               : []),
             salary ? { ...settle, needs: payClasses } : settle,

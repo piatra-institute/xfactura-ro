@@ -22,6 +22,8 @@ import { enterpriseMembers, incomeSources, parties, partyCnps } from '../db/sche
 import { loadState } from '../kernel/state';
 import { returnFormats, type ReturnFormats } from 'xfactura-core/ro/declarations/formats';
 import { verifiedFormat, type DeclarationKind, type DeclarationProblem } from './declarations';
+import { holderDetails } from 'xfactura-core/ro/pit';
+import { holderOf, pitInputs } from '../kernel/pit-marks';
 import { Sealer } from './payroll';
 import { fiscalRegisterInput, fiscalRegister, memberStatusInput, memberYear } from './pit';
 
@@ -32,18 +34,8 @@ export const d212Options = z
     /** The holder of the PFA or II: an individual partner whose CNP is recorded, sealed
      * (parties.recordCnp). */
     holderPartyId: z.uuid(),
-    taxpayer: z
-      .object({
-        lastName: z.string().trim().min(1).max(100),
-        /** The initial of the father's first name, when the holder uses one. */
-        initial: z.string().trim().min(1).max(3).optional(),
-        firstName: z.string().trim().min(1).max(100),
-        /** The fiscal domicile (adresa_c): the holder's, not the activity's seat. */
-        address: z.string().trim().min(3).max(200),
-        phone: z.string().trim().min(1).max(15).optional(),
-        email: z.string().trim().min(1).max(200).optional(),
-      })
-      .strict(),
+    /** The holder as the return names them; by default as they were stated (`pit.holder`). */
+    taxpayer: holderDetails.optional(),
     /** The account for refunds (cont_bancar). */
     iban: z.string().trim().min(15).max(34).optional(),
     /** What the fiscal register needs besides the books (pfa.fiscalRegister, without the year). */
@@ -86,7 +78,7 @@ async function sourceRows(tx: Transaction, companyId: string) {
 
 async function inputsOf(tx: Transaction, companyId: string, year: string) {
   // Every line up to the year's end (losses come from the earlier years), the profile, the
-  // asset register for fiscal depreciation, and the income sources.
+  // asset register for fiscal depreciation, the income sources, and what people stated.
   const { readSet } = await loadState(tx, companyId, {
     profile: true,
     assets: true,
@@ -108,6 +100,7 @@ async function inputsOf(tx: Transaction, companyId: string, year: string) {
     ...readSet,
     { kind: 'profile', id: 'income-sources', version: hashOf(sources) },
     { kind: 'profile', id: 'enterprise-members', version: hashOf(members) },
+    ...(await pitInputs(tx, companyId, year)),
   ];
   return inputs;
 }
@@ -237,6 +230,15 @@ export function d212Declaration(
           message:
             'Indicați numărul și data sub care acordul de constituire (contractul de asociere) a fost înregistrat la organul fiscal (rd. 7).',
         });
+      const taxpayer = options.taxpayer ?? (form === 'if' ? null : await holderOf(tx, companyId));
+      if (!taxpayer) {
+        problems.push({
+          code: 'D212_HOLDER',
+          message:
+            'Indicați numele și domiciliul fiscal ale persoanei care depune declarația sau răspundeți la întrebarea despre titular.',
+        });
+        return fail();
+      }
       if (problems.length) return fail();
 
       // The year's fiscal register, and for a member their share of it: the figures declared.
@@ -541,12 +543,12 @@ export function d212Declaration(
         },
         taxpayer: {
           cnp: sealer.open(companyId, seal!.cnpSealed),
-          lastName: options.taxpayer.lastName,
-          ...(options.taxpayer.initial ? { initial: options.taxpayer.initial } : {}),
-          firstName: options.taxpayer.firstName,
-          address: options.taxpayer.address,
-          ...(options.taxpayer.phone ? { phone: options.taxpayer.phone } : {}),
-          ...(options.taxpayer.email ? { email: options.taxpayer.email } : {}),
+          lastName: taxpayer.lastName,
+          ...(taxpayer.initial ? { initial: taxpayer.initial } : {}),
+          firstName: taxpayer.firstName,
+          address: taxpayer.address,
+          ...(taxpayer.phone ? { phone: taxpayer.phone } : {}),
+          ...(taxpayer.email ? { email: taxpayer.email } : {}),
           ...(options.iban ? { iban: options.iban } : {}),
         },
         ...(activities.length ? { activity: activities[0]! } : {}),
@@ -600,7 +602,20 @@ export function d212Declaration(
             sourceId: source.sourceId,
             name: source.name,
             method: source.norm ? 'norma' : 'sistem_real',
+            net: source.totals?.net ?? null,
+            loss: source.totals?.loss ?? null,
           })),
+          // What the register was computed with besides the books, so that the years after it read
+          // what this return declared (`filedReturns`).
+          register: {
+            adjustments: options.register.adjustments.map(({ sourceId, kind, amount }) => ({
+              sourceId,
+              kind,
+              amount,
+            })),
+            attribution: options.register.attribution ?? null,
+            eurRate: options.register.eurAnnualRate?.rate ?? null,
+          },
           declared: declaredIncome,
           member: share ? { partyId: share.partyId, quota: share.quota } : null,
           net: declared.net,

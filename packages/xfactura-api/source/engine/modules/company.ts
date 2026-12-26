@@ -13,6 +13,7 @@ import {
   booksSystems,
   entityFormOf,
   entityForms,
+  familyEmployerMessage,
   individualForms,
   type EntityForm,
 } from 'xfactura-core/ro/entity';
@@ -57,6 +58,7 @@ import {
   yearlyProfileAxes,
   type ProfileGroup,
 } from '../kernel/work-names';
+import { employmentContracts, requireHeadcount, type Rules } from './headcount';
 import { sha256 } from '../adapters/object-store';
 
 const day = z.iso.date();
@@ -372,13 +374,14 @@ export async function writeProfileFact(
   actor: Actor,
   input: ProfileFactInput,
   ids: Ids,
+  rules: Rules,
 ) {
   const [source] = await tx
     .select({ id: evidence.id })
     .from(evidence)
     .where(and(eq(evidence.companyId, actor.companyId), eq(evidence.id, input.evidenceId)));
   requireCondition(source, 'EVIDENCE', 'Documentul justificativ nu este disponibil.', 404);
-  await checkFact(tx, actor, input);
+  await checkFact(tx, actor, input, rules);
   return insertFact(tx, actor, input, ids);
 }
 
@@ -388,6 +391,7 @@ async function checkFact(
   tx: Transaction,
   actor: Actor,
   input: Omit<ProfileFactInput, 'evidenceId'>,
+  rules: Rules,
 ) {
   if (warehouseRetailAxis.test(input.axis)) {
     const [store] = await tx
@@ -401,7 +405,7 @@ async function checkFact(
       );
     requireCondition(store, 'WAREHOUSE', 'Gestiunea nu există.', 404);
   }
-  await checkForm(tx, actor.companyId, input);
+  await checkForm(tx, actor.companyId, input, rules);
   if (input.supersedesId) {
     const [superseded] = await tx
       .select()
@@ -461,12 +465,13 @@ export async function keepStatement(
  * 170/2015 art. 3), so the option is recorded as the person states it, with its document; the
  * obligation closure reports it UNSUPPORTED (PFA_DOUBLE_ENTRY) and the single-entry registers
  * refuse it. The owner's contributions concern a PFA, II or IF; the profit or micro tax regime an
- * SRL.
+ * SRL. The employees of the day a form starts, and after it, are within that form's cap.
  */
 async function checkForm(
   tx: Transaction,
   companyId: string,
   input: Pick<ProfileFactInput, 'axis' | 'value' | 'effectiveFrom'>,
+  rules: Rules,
 ) {
   const { loaded } = await loadState(tx, companyId, { profile: true });
   const facts = loaded.profile;
@@ -477,6 +482,19 @@ async function checkForm(
     entityFormOf(facts, input.effectiveFrom as LocalDate),
   );
   if (refused) throw new DomainError(refused.code, refused.message, 422);
+  if (input.axis !== 'entity.form' || input.value === 'srl') return;
+  // The contracts running from that day on must fit the new form.
+  const from = input.effectiveFrom;
+  const contracts = await employmentContracts(tx, companyId);
+  await requireHeadcount(
+    tx,
+    companyId,
+    rules,
+    from,
+    contracts,
+    [from, ...contracts.map((row) => row.startDate).filter((day) => day > from)].sort(),
+    () => input.value as EntityForm,
+  );
 }
 
 /**
@@ -490,7 +508,13 @@ export function formRefusal(
   form: EntityForm,
 ): { code: string; message: string } | null {
   const individual = (of: string) => individualForms.includes(of as EntityForm);
+  if (axis === 'employer')
+    return value === 'yes' && form === 'if'
+      ? { code: 'EMPLOYEES_FORM', message: familyEmployerMessage }
+      : null;
   if (axis === 'entity.form') {
+    if (value === 'if' && facts.findLast((fact) => fact.axis === 'employer')?.value === 'yes')
+      return { code: 'EMPLOYEES_FORM', message: familyEmployerMessage };
     if (
       !facts.every(
         (fact) => fact.axis !== 'entity.form' || individual(fact.value) === individual(value),
@@ -747,6 +771,7 @@ export class Configuration {
     private readonly identities: PartyIdentities,
     /** Where a person's statement of a fact is kept (`profile.record` without a document). */
     private readonly objects: ObjectStore,
+    private readonly rules: Rules,
   ) {}
 
   years(actor: Actor) {
@@ -955,8 +980,8 @@ export class Configuration {
     return this.commands.run(actor, key, 'profile.record', input, 'review', async (tx) => {
       const { evidenceId, ...fact } = input;
       if (evidenceId)
-        return writeProfileFact(tx, actor, { ...fact, evidenceId }, this.commands.ids);
-      await checkFact(tx, actor, fact);
+        return writeProfileFact(tx, actor, { ...fact, evidenceId }, this.commands.ids, this.rules);
+      await checkFact(tx, actor, fact, this.rules);
       const statement = await keepStatement(
         tx,
         this.objects,

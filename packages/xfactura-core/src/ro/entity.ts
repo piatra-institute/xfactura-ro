@@ -41,6 +41,10 @@ export function booksSystemOf(facts: readonly ProfileFact[], date: LocalDate): B
   return individualForms.includes(entityFormOf(facts, date)) ? 'single' : 'double';
 }
 
+/** A family enterprise employs nobody (OUG nr. 44/2008 art. 28 alin. (4)). */
+export const familyEmployerMessage =
+  'Întreprinderea familială nu poate angaja terțe persoane cu contract de muncă (OUG nr. 44/2008 art. 28 alin. (4)).';
+
 /**
  * Treatments that belong to double-entry books of a company, with why single-entry books have no
  * use for them (docs/PFA_II_IF.md §4.2): cash basis makes accruals and deferrals pointless; there is

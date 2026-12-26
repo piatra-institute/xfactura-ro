@@ -699,6 +699,146 @@ describe('Registrul-jurnal de încasări și plăți as a projection', () => {
     expect(parts(rows[0]!)).toEqual([`income.activity ${lei(5000)}`]);
   });
 
+  // A sale of 1.000 lei of services and 400 of goods, a credit note on it and the money around it.
+  const note = (date: string, off: number, back: number) =>
+    entry('VANZARI', date, [
+      ...(off ? [line(1, '4111', 'D', -off, { openItem: 'mixed' })] : []),
+      line(2, '707', 'C', -400),
+      ...(back ? [line(3, '462', 'C', back, { openItem: 'refund' })] : []),
+    ]);
+  const mixed = entry('VANZARI', '2026-11-02', [
+    line(1, '4111', 'D', 1400, { openItem: 'mixed' }),
+    line(2, '704', 'C', 1000),
+    line(3, '707', 'C', 400),
+  ]);
+  const around = (credit: LedgerEntry, ...entries: LedgerEntry[]) =>
+    journalRows({
+      entries,
+      items: new Map<string, LedgerItem>([
+        ['mixed', { id: 'mixed', controlAccount: '4111', documentId: 'F9' }],
+        ['refund', { id: 'refund', controlAccount: '462', documentId: null }],
+      ]),
+      itemEntries: new Map([
+        ['mixed', credit.lines[0]!.openItem === 'mixed' ? [mixed, credit] : [mixed]],
+        ['refund', [credit]],
+      ]),
+      catalogue: defaultCatalogue,
+    }).flatMap((row) => row.parts.map((part) => `${part.nature} ${part.account} ${part.flow}`));
+  const received = (date: string, amount: number) =>
+    entry('BANCA', date, [
+      line(1, '5121', 'D', amount),
+      line(2, '4111', 'C', amount, { openItem: 'mixed' }),
+    ]);
+  const returned = (date: string, amount: number) =>
+    entry('BANCA', date, [
+      line(1, '5121', 'C', amount),
+      line(2, '462', 'D', amount, { openItem: 'refund' }),
+    ]);
+
+  test('money returned after a credit note lowers the income it had been', () => {
+    // Paid in full, then credited: all of the note is given back.
+    expect(
+      around(note('2026-12-01', 0, 400), received('2026-11-10', 1400), returned('2026-12-05', 400)),
+    ).toEqual([
+      `income.activity 704 ${lei(1000)}`,
+      `income.activity 707 ${lei(400)}`,
+      `income.activity 707 ${lei(-400)}`,
+    ]);
+    // 1.200 of 1.400 paid: the note takes 200 off the rest and gives 200 back.
+    expect(
+      around(
+        note('2026-12-01', 200, 200),
+        received('2026-11-10', 1200),
+        returned('2026-12-05', 200),
+      ),
+    ).toEqual([
+      `income.activity 704 ${lei(1000)}`,
+      `income.activity 707 ${lei(200)}`,
+      `income.activity 707 ${lei(-200)}`,
+    ]);
+  });
+
+  test('a credit note of the next year changes nothing of what this year received', () => {
+    expect(around(note('2027-01-15', 400, 0), received('2026-12-20', 700))).toEqual([
+      `income.activity 704 ${lei(500)}`,
+      `income.activity 707 ${lei(200)}`,
+    ]);
+    // Booked in the same year it is part of the invoice.
+    expect(around(note('2026-12-28', 400, 0), received('2026-12-20', 700))).toEqual([
+      `income.activity 704 ${lei(700)}`,
+    ]);
+  });
+
+  test('a supplier’s refund lowers the expense', () => {
+    const back = entry('CUMPARARI', '2026-05-02', [
+      line(1, '628', 'D', -200),
+      line(2, '461', 'D', 200, { openItem: 'back' }),
+    ]);
+    const [row] = journalRows({
+      entries: [
+        entry('BANCA', '2026-05-10', [
+          line(1, '5121', 'D', 200),
+          line(2, '461', 'C', 200, { openItem: 'back' }),
+        ]),
+      ],
+      items: new Map([['back', { id: 'back', controlAccount: '461', documentId: null }]]),
+      itemEntries: new Map([['back', [back]]]),
+      catalogue: defaultCatalogue,
+    });
+    expect(parts(row!)).toEqual([`expense.full ${lei(200)}`]);
+  });
+
+  test('an advance for a fixed asset is no expense, and its exchange difference is one of its own', () => {
+    const [advance] = project(
+      entry('BANCA', '2026-05-10', [line(1, '5121', 'C', 1500), line(2, '4093', 'D', 1500)]),
+    );
+    expect(parts(advance!)).toEqual([`asset.acquisition ${lei(-1500)}`]);
+    const bought = entry('CUMPARARI', '2026-05-02', [
+      line(1, '2131', 'D', 10000),
+      line(2, '404', 'C', 10000, { openItem: 'press' }),
+    ]);
+    const [paid] = journalRows({
+      entries: [
+        entry('BANCA', '2026-05-20', [
+          line(1, '5124', 'C', 10200),
+          line(2, '404', 'D', 10000, { openItem: 'press' }),
+          line(3, '6651', 'D', 200),
+        ]),
+      ],
+      items: new Map([['press', { id: 'press', controlAccount: '404', documentId: 'B9' }]]),
+      itemEntries: new Map([['press', [bought]]]),
+      catalogue: defaultCatalogue,
+    });
+    expect(parts(paid!)).toEqual([`asset.acquisition ${lei(-10000)}`, `expense.fx ${lei(-200)}`]);
+  });
+
+  test('card takings are received when the acquirer pays them, the fee apart', () => {
+    const report = entry('VANZARI', '2026-06-01', [
+      line(1, '707', 'C', 1000),
+      line(2, '4427', 'C', 210),
+      line(3, '5311', 'D', 242),
+      line(4, '5125', 'D', 968, { transit: 'zreport:Z1' }),
+    ]);
+    const rows = journalRows({
+      entries: [
+        report,
+        entry('BANCA', '2026-06-03', [
+          line(1, '5121', 'D', 958),
+          line(2, '5125', 'C', 968, { transit: 'zreport:Z1' }),
+          line(3, '627', 'D', 10),
+        ]),
+      ],
+      items: new Map(),
+      itemEntries: new Map(),
+      transits: new Map([['zreport:Z1', report]]),
+      catalogue: defaultCatalogue,
+    });
+    expect(rows.map((row) => parts(row))).toEqual([
+      [`income.activity ${lei(200)}`, `vat ${lei(42)}`],
+      [`income.activity ${lei(800)}`, `vat ${lei(168)}`, `expense.full ${lei(-10)}`],
+    ]);
+  });
+
   test('cash deposited at the bank is a transfer on both registers’ sides', () => {
     const rows = project(
       entry('DIVERSE', '2026-03-13', [line(1, '5121', 'D', 300), line(2, '5311', 'C', 300)]),

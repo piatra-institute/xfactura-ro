@@ -348,9 +348,10 @@ describe('payroll.recognize: CAM on the employer’s total', () => {
     garnishments: [],
   });
   /** October 2026's posting of a run whose lines have these CAM bases, in bani. */
-  const recognize = (...bases: bigint[]) => {
+  const evaluate = (form: string, ...bases: bigint[]) => {
     const loaded = emptyLoaded([
       { axis: 'employer', value: 'yes', effectiveFrom: '2026-01-01' as LocalDate },
+      { axis: 'entity.form', value: form, effectiveFrom: '2026-01-01' as LocalDate },
     ]);
     const parties = new Map([
       [
@@ -372,11 +373,14 @@ describe('payroll.recognize: CAM on the employer’s total', () => {
         },
       ],
     ]);
-    const { effect, issues } = payrollRecognition.evaluate(
+    return payrollRecognition.evaluate(
       { runId: RUN, month: '2026-10', round: 1, authorityId: AUTHORITY },
       { ...loaded, parties, payrollRuns },
       rules(),
     );
+  };
+  const recognize = (...bases: bigint[]) => {
+    const { effect, issues } = evaluate('srl', ...bases);
     expect(issues).toEqual([]);
     return effect!.lines
       .filter((entry) => entry.account === '646' || entry.account === '436')
@@ -394,5 +398,11 @@ describe('payroll.recognize: CAM on the employer’s total', () => {
     expect(recognize(2_223n)).toEqual(['D 646 100', 'C 436 100']);
     // No base, no CAM.
     expect(recognize(0n)).toEqual([]);
+  });
+
+  test('an IF employs nobody, so its payroll is refused (OUG nr. 44/2008 art. 28 alin. (4))', () => {
+    const codes = (form: string) => evaluate(form, 2_000n).issues.map((issue) => issue.code);
+    expect(codes('if')).toEqual(['EMPLOYEES_FORM']);
+    expect(codes('pfa')).toEqual([]);
   });
 });

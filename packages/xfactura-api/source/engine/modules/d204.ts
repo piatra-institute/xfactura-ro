@@ -10,6 +10,7 @@ import type { RuleContext } from 'xfactura-core/rules';
 import type { LocalDate } from 'xfactura-core/time';
 import type { Transaction } from '../db/database';
 import { companies, enterpriseMembers, incomeSources, partyCnps } from '../db/schema';
+import { pitInputs } from '../kernel/pit-marks';
 import { loadState } from '../kernel/state';
 import { returnFormats, type ReturnFormats } from 'xfactura-core/ro/declarations/formats';
 import { verifiedFormat, type DeclarationKind, type DeclarationProblem } from './declarations';
@@ -52,7 +53,7 @@ export const d204Options = z
 
 async function inputsOf(tx: Transaction, companyId: string, year: string) {
   // The year's lines (the register), the profile, the asset register (fiscal depreciation), the
-  // income sources and the agreements.
+  // income sources, the agreements, and what people stated.
   const { readSet } = await loadState(tx, companyId, {
     profile: true,
     assets: true,
@@ -78,6 +79,7 @@ async function inputsOf(tx: Transaction, companyId: string, year: string) {
     ...readSet,
     { kind: 'profile', id: 'income-sources', version: hashOf(sources) },
     { kind: 'profile', id: 'enterprise-members', version: hashOf(members) },
+    ...(await pitInputs(tx, companyId, year)),
   ];
   return inputs;
 }

@@ -239,9 +239,23 @@ describe('recognition', () => {
     const s = await company('non_vat');
     const document = await importInvoice(s, { number: 'F-3' });
     expect(
-      codes(await s.propose('invoices.recognize', { documentId: document.id, account: '628' })),
+      codes(
+        await s.propose('invoices.recognize', {
+          documentId: document.id,
+          account: '628',
+          deduction: 'full',
+        }),
+      ),
     ).toEqual(['DEDUCTION']);
     const other = await importInvoice(s, { number: 'F-4' });
+    // Not stated, the deduction is what the company's VAT status gives: none.
+    const third = await importInvoice(s, { number: 'F-5' });
+    const unstated = await s.propose('invoices.recognize', {
+      documentId: third.id,
+      account: '628',
+    });
+    expect(codes(unstated)).toEqual([]);
+    expect(lines(unstated)).toEqual(['D 628 121.00', 'C 401 121.00']);
     const proposal = await s.propose('invoices.recognize', {
       documentId: other.id,
       account: '628',

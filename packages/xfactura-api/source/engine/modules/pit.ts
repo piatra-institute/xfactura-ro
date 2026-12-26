@@ -1,8 +1,8 @@
-import { and, asc, eq, gte, inArray, isNotNull, lte } from 'drizzle-orm';
+import { and, asc, eq, gte, inArray, isNotNull, like, lte, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { DomainError, requireCondition } from 'xfactura-core/errors';
-import { profileAt, type Issue } from 'xfactura-core/kernel';
-import { divRound, formatMoney, LEDGER_CURRENCY, parseMoney } from 'xfactura-core/money';
+import { profileAt, type AssetState, type Issue } from 'xfactura-core/kernel';
+import { formatMoney, LEDGER_CURRENCY, parseMoney } from 'xfactura-core/money';
 import { booksSystemOf, entityFormOf, individualForms } from 'xfactura-core/ro/entity';
 import {
   adjustedNorm,
@@ -11,9 +11,11 @@ import {
   cassOtherDue,
   daysBetween,
   distributeByQuota,
+  carsPerPerson,
   cassDue,
   chargeJournals,
-  classify,
+  explain,
+  classifyMarked,
   deductibleContributions,
   euroToBani,
   incomeTax,
@@ -29,6 +31,9 @@ import {
   type CassOtherRule,
   type CassRule,
   type CasStatus,
+  type LedgerEntry,
+  type LedgerLine,
+  type LimitedVehicle,
   type LossRule,
   type LossVintage,
   type NatureCatalogue,
@@ -42,12 +47,25 @@ import {
   type SourcesRule,
 } from 'xfactura-core/ro/pit';
 import { normCriteria, type NormCriterion } from 'xfactura-core/ro/declarations/d212';
+import {
+  assetDeduction,
+  basisIssues,
+  depreciationRulesOf,
+  isFiscalBasis,
+  type AssetDeduction,
+  type DepreciationRules,
+  type FiscalBasis,
+  type SuperAccelerated,
+} from 'xfactura-core/ro/profit';
+import { questionIssue } from 'xfactura-core/questions/kinds';
 import { RuleGapError, type RuleContext } from 'xfactura-core/rules';
 import { addDays, monthEnd, type LocalDate, type Month } from 'xfactura-core/time';
 import type { Transaction } from '../db/database';
 import {
-  assetEvents,
+  artifactEvents,
+  artifacts,
   assets,
+  documents,
   entries,
   evidence,
   fiscalYears,
@@ -55,11 +73,24 @@ import {
   lines,
   openItems,
   parties,
+  proposals,
+  questionAnswers,
+  questions,
 } from '../db/schema';
 import { appendAudit, type Actor, type Commands } from '../kernel/commands';
+import { entryStands } from '../kernel/ledger';
 import type { CloseCheck } from '../kernel/periods';
-import { cashJournalOf, itemsOf, loadTreasuryLedger } from '../kernel/reports';
+import { maskCnpText } from '../kernel/personal';
+import { pitAnswers } from '../kernel/pit-marks';
+import {
+  cashJournalOf,
+  entriesOfItems,
+  itemsOf,
+  ledgerEntries,
+  loadTreasuryLedger,
+} from '../kernel/reports';
 import { agreements, agreementsIn, quotaText } from './enterprise';
+import { yearDoubts } from './pit-doubts';
 import { loadState } from '../kernel/state';
 
 const day = z.iso.date();
@@ -267,7 +298,9 @@ export const fiscalRegisterInput = z
      * counted for CAS and for the CASS of independent income (art. 148 alin. (3), art. 170 alin.
      * (1)). Intellectual property is `declaredIncome`: its CASS follows art. 170 alin. (2). */
     otherIncome: z.object({ amount: money, evidenceId: z.uuid() }).strict().optional(),
-    /** Losses of a source from years before these books, as last declared. */
+    /** Losses of a source as last declared: from years before these books, or of a year in them
+     * the person takes as declared (zero for none). The years up to the latest declared one are
+     * then not computed from the books. */
     openingLosses: z
       .array(
         z
@@ -425,6 +458,24 @@ const adjustmentNatures: Record<
   },
 };
 
+/** Adjustments as parts of the register, each on its source. */
+const adjustmentParts = (
+  given: readonly Pick<
+    FiscalRegisterInput['adjustments'][number],
+    'sourceId' | 'kind' | 'amount'
+  >[],
+): SourcePart[] =>
+  given.map((item) => {
+    const kind = adjustmentNatures[item.kind];
+    return {
+      nature: kind.nature,
+      account: '',
+      flow: kind.sign * parseMoney(item.amount, LEDGER_CURRENCY),
+      date: null,
+      sourceId: item.sourceId,
+    };
+  });
+
 interface YearParams {
   rate: string;
   rounding: Rounding;
@@ -474,61 +525,440 @@ function yearParams(rules: RuleContext, income: number): YearParams {
   }
 }
 
+/** An asset as the register's messages, questions and rows name it: whoever reads them may not read
+ * a CNP someone wrote in its name. */
+const cardName = (card: Pick<AssetState, 'number' | 'name'>) =>
+  maskCnpText(`${card.number} ${card.name}`, true);
+
 /**
- * Fiscal depreciation of the year (art. 28; art. 68 alin. (4) lit. d)): straight line over each
- * asset's fiscal life, from the month after commissioning to the month before its disposal. An
- * asset disposed of in the year leaves its undepreciated value, deductible within the sale price
- * (norme pct. 7 alin. (5) lit. o)): reported for an adjustment.
+ * Fiscal depreciation of the year. A self-employed person depreciates by art. 28 (art. 68 alin. (4)
+ * lit. d); norme pct. 7 alin. (5) lit. n)), so each asset deducts what its fiscal basis gives
+ * (`assets.recordFiscal`): its method, value and life, and the 1,500 lei a month of a passenger car
+ * (art. 28 alin. (14)), which replaces for its depreciation the 50% of a vehicle's other costs
+ * (norme pct. 7 alin. (7)). An asset without a recorded basis depreciates in a straight line over
+ * its card's fiscal life, except a means of transport (2133): whether the limit binds it is a fact
+ * nobody stated, so it blocks. What the holder brought from their personal property deducts
+ * nothing (`assetOrigins`), and neither do land and goodwill, which are not depreciable (art. 28
+ * alin. (4)): their cost counts when they are sold (art. 68 alin. (4) lit. k)). An asset disposed
+ * of in the year leaves its undepreciated value, deductible within the sale price (norme pct. 7
+ * alin. (5) lit. o)): reported for an adjustment.
+ * A year in which a source changes between a norm and the real system (`changes`) is depreciated
+ * in parts, each dated in its own days, so the months on a norm deduct nothing (norme pct. 8 alin.
+ * (12) and (13)); a change within a month counts from the first whole month after it.
  */
-async function fiscalDepreciation(tx: Transaction, companyId: string, income: number) {
-  const disposals = new Map(
-    (
-      await tx
-        .select({ assetId: assetEvents.assetId, date: assetEvents.date })
-        .from(assetEvents)
-        .where(eq(assetEvents.companyId, companyId))
-    ).map((row) => [row.assetId, row.date]),
-  );
-  const month = (date: string) => year(date) * 12 + Number(date.slice(5, 7)) - 1;
+async function fiscalDepreciation(
+  tx: Transaction,
+  companyId: string,
+  rules: RuleContext,
+  income: number,
+  changes: readonly LocalDate[],
+) {
   const items: SourcePart[] = [];
   const issues: Issue[] = [];
-  for (const card of await tx
-    .select()
-    .from(assets)
-    .where(and(eq(assets.companyId, companyId), lte(assets.commissionedOn, `${income}-12-31`)))
-    .orderBy(asc(assets.number))) {
-    const disposed = disposals.get(card.id);
-    // Months of use through the end of a month index, at most the fiscal life.
-    const used = (through: number) =>
-      BigInt(Math.max(0, Math.min(card.fiscalLifeMonths, through - month(card.commissionedOn))));
-    const last = Math.min(income * 12 + 11, disposed ? month(disposed) - 1 : Infinity);
-    const share = (months: bigint) =>
-      divRound(card.valueBani * months, BigInt(card.fiscalLifeMonths), 'halfAwayFromZero');
-    const before = share(used(income * 12 - 1));
-    const through = share(used(last));
-    if (through > before)
-      items.push({
-        nature: 'expense.depreciation',
-        account: card.account,
-        flow: -(through - before),
-        date: null,
-        label: `Amortizare fiscală ${card.number} ${card.name}`,
-      });
-    if (disposed && year(disposed) === income && through < card.valueBani)
+  const year = {
+    from: `${income}-01-01` as LocalDate,
+    to: `${income}-12-31` as LocalDate,
+  };
+  const periods: { from: LocalDate; to: LocalDate; date: LocalDate }[] = [];
+  let from = year.from;
+  for (const change of [...new Set(changes)].sort()) {
+    const whole = change.endsWith('-01')
+      ? change
+      : addDays(monthEnd(change.slice(0, 7) as Month), 1);
+    if (whole > from) periods.push({ from, to: addDays(whole, -1), date: addDays(change, -1) });
+    from = whole;
+  }
+  if (from <= year.to) periods.push({ from, to: year.to, date: year.to });
+  const { loaded } = await loadState(tx, companyId, { assets: true });
+  const lives = new Map(
+    (
+      await tx
+        .select({ id: assets.id, months: assets.fiscalLifeMonths })
+        .from(assets)
+        .where(eq(assets.companyId, companyId))
+    ).map((row) => [row.id, row.months]),
+  );
+  const cards = [...loaded.assets.values()].sort((a, b) => a.number.localeCompare(b.number));
+  const inUse = cards.filter(
+    (card) =>
+      !nonDepreciable.test(card.account) &&
+      card.commissionedOn <= year.to &&
+      !(card.disposedOn && card.disposedOn < year.from),
+  );
+  const origins = await assetOrigins(tx, companyId, inUse, cards);
+  for (const card of inUse) {
+    const origin = origins.get(card.id)!;
+    if (origin !== 'purchased') {
       issues.push(
-        info(
-          'PIT_ASSET_DISPOSED',
-          `${card.number} ${card.name} a ieșit din patrimoniu la ${disposed}: valoarea rămasă neamortizată de ${lei(card.valueBani - through)} lei se deduce în limita prețului de vânzare (norme pct. 7 alin. (5) lit. o)); introduceți-o ca ajustare (undepreciated_sold).`,
+        questionIssue(
+          origin === 'personal' ? 'PIT_ASSET_PERSONAL' : 'PIT_ASSET_ORIGIN',
+          origin === 'personal'
+            ? `${cardName(card)}: potrivit răspunsului primit, bunul provine din patrimoniul personal al titularului, așa că amortizarea lui nu se deduce (Codul fiscal art. 68 alin. (7) lit. k1)).`
+            : `${cardName(card)}: din registre nu reiese dacă bunul a fost cumpărat pentru activitate sau provine din patrimoniul personal al titularului, caz în care amortizarea nu se deduce (Codul fiscal art. 68 alin. (7) lit. k1)). Până la răspuns nu se deduce nimic.`,
+          {
+            kind: 'pit.origin',
+            subject: { kind: 'asset', id: card.id },
+            params: {
+              number: maskCnpText(card.number, true),
+              name: maskCnpText(card.name, true),
+              value: lei(card.value),
+            },
+          },
+          origin === 'personal' ? 'info' : 'block',
+        ),
+      );
+      continue;
+    }
+    if (!card.fiscal && card.account.startsWith('2133')) {
+      issues.push({
+        ...block(
+          'PIT_ASSET_FISCAL',
+          `${cardName(card)}: înregistrați regimul fiscal al mijlocului de transport, cu precizarea dacă este autoturism din categoria M1: amortizarea unui autoturism se deduce într-o limită lunară (Codul fiscal art. 28 alin. (14), aplicabil potrivit art. 68 alin. (4) lit. d)).`,
+        ),
+        details: { assetId: card.id },
+      });
+      continue;
+    }
+    try {
+      let capped = 0n;
+      for (const period of periods) {
+        const deduction = cardDeduction(card, lives.get(card.id)!, rules, period);
+        if ('issues' in deduction) {
+          issues.push(...deduction.issues);
+          break;
+        }
+        capped += deduction.capped;
+        const depreciated = deduction.depreciation + deduction.full;
+        if (depreciated > 0n)
+          items.push({
+            nature: 'expense.depreciation',
+            account: card.account,
+            flow: -depreciated,
+            date: period.date,
+            label: `Amortizare fiscală ${cardName(card)}${deduction.capped > 0n ? ` (${lei(deduction.capped)} lei nu se deduc, peste plafonul autoturismelor, art. 28 alin. (14))` : ''}`,
+          });
+        if (deduction.disposal > 0n)
+          issues.push(
+            info(
+              'PIT_ASSET_DISPOSED',
+              `${cardName(card)} a ieșit din patrimoniu la ${card.disposedOn}: valoarea rămasă neamortizată de ${lei(deduction.disposal)} lei se deduce în limita prețului de vânzare (norme pct. 7 alin. (5) lit. o)); introduceți-o ca ajustare.`,
+            ),
+          );
+      }
+      // The text leads to the limit with „după caz”: applied, said, and asked of the expert
+      // (docs/PFA_II_IF.md §5).
+      if (capped > 0n)
+        issues.push(
+          info(
+            'PIT_CAR_LIMIT',
+            `${cardName(card)}: ${lei(capped)} lei nu se deduc, peste plafonul autoturismelor (Codul fiscal art. 28 alin. (14)). La el trimit, „după caz”, art. 68 alin. (4) lit. d) și normele (pct. 7 alin. (5) lit. n) și alin. (7)); plafonul s-a aplicat din prudență, iar expertul contabil îl confirmă.`,
+          ),
+        );
+    } catch (error) {
+      if (!(error instanceof RuleGapError)) throw error;
+      issues.push(
+        block(
+          'RULE_GAP',
+          `Amortizarea fiscală a ${cardName(card)} din ${income} nu se poate stabili: ${error.message}`,
+        ),
+      );
+    }
+  }
+  // An asset booked without a card would lose its depreciation in silence.
+  const booked = await tx
+    .select({
+      account: lines.account,
+      bani: sql<bigint>`sum(case ${lines.side} when 'D' then ${lines.bani} else -${lines.bani} end)`.mapWith(
+        BigInt,
+      ),
+    })
+    .from(lines)
+    .innerJoin(entries, and(eq(entries.companyId, lines.companyId), eq(entries.id, lines.entryId)))
+    .where(
+      and(
+        eq(lines.companyId, companyId),
+        or(like(lines.account, '20%'), like(lines.account, '21%')),
+        lte(entries.date, year.to),
+      ),
+    )
+    .groupBy(lines.account)
+    .orderBy(asc(lines.account));
+  for (const row of booked) {
+    if (nonDepreciable.test(row.account)) continue;
+    const carded = cards
+      .filter(
+        (card) => card.account === row.account && !(card.disposedOn && card.disposedOn <= year.to),
+      )
+      .reduce((sum, card) => sum + card.value, 0n);
+    if (row.bani > carded)
+      issues.push(
+        block(
+          'PIT_ASSETS_UNCARDED',
+          `Contul ${row.account} are imobilizări de ${lei(row.bani)} lei la ${year.to}, iar fișele mijloacelor fixe însumează ${lei(carded)} lei: înregistrați fișele lipsă, ca amortizarea lor să se deducă (Codul fiscal art. 28, art. 68 alin. (4) lit. d)).`,
         ),
       );
   }
+  issues.push(...(await soldNonDepreciable(tx, companyId, year)));
   return { items, issues };
+}
+
+/** Land and goodwill: not depreciable (art. 28 alin. (4) lit. a) and c)). The improvements of a
+ * land (2112) are (alin. (3) lit. f)). */
+const nonDepreciable = /^(211(1|\.|$)|207(1|\.|$))/;
+
+/** What left the books of land and goodwill in a year: its purchase price is deductible then, by
+ * an adjustment the person gives. */
+async function soldNonDepreciable(
+  tx: Transaction,
+  companyId: string,
+  year: { from: LocalDate; to: LocalDate },
+): Promise<Issue[]> {
+  const rows = await tx
+    .select({ account: lines.account, bani: lines.bani })
+    .from(lines)
+    .innerJoin(entries, and(eq(entries.companyId, lines.companyId), eq(entries.id, lines.entryId)))
+    .where(
+      and(
+        eq(lines.companyId, companyId),
+        eq(lines.side, 'C'),
+        or(like(lines.account, '207%'), like(lines.account, '211%')),
+        gte(entries.date, year.from),
+        lte(entries.date, year.to),
+        entryStands('"acc_entries"'),
+      ),
+    );
+  const sold = new Map<string, bigint>();
+  for (const row of rows)
+    if (nonDepreciable.test(row.account) && row.bani > 0n)
+      sold.set(row.account, (sold.get(row.account) ?? 0n) + row.bani);
+  return [...sold].sort().map(([account, bani]) => ({
+    ...info(
+      'PIT_LAND_SOLD',
+      `Din contul ${account} (${account.startsWith('207') ? 'fond comercial' : 'terenuri'}) au ieșit ${lei(bani)} lei în ${year.from.slice(0, 4)}: aceste active nu se amortizează, iar prețul lor de cumpărare se deduce la înstrăinare (Codul fiscal art. 68 alin. (4) lit. k)). Introduceți-l ca ajustare.`,
+    ),
+    details: { account, amount: lei(bani), adjustment: 'undepreciated_sold' },
+  }));
+}
+
+/**
+ * Where each fixed asset came from, which decides whether its depreciation is deductible (art. 68
+ * alin. (7) lit. k1)): what a person said (`pit.origin`), and only that makes it personal; else a
+ * purchase by its card's invoice or receipt, or by the entries that booked it. Unknown, so asked,
+ * for one booked against the holder's account (4551) or the capital (10x) without a supplier's
+ * document: the holder may have bought it for the business with their own money, or brought it from
+ * home. Unknown too for an asset of the opening balance, of entries that disagree or without any,
+ * and while the account has an unknown entry that no card of its own value explains (two laptops
+ * in one entry): any of the account's cards may then be the one it booked.
+ */
+async function assetOrigins(
+  tx: Transaction,
+  companyId: string,
+  cards: readonly AssetState[],
+  all: readonly AssetState[],
+) {
+  const origins = new Map<string, 'purchased' | 'personal' | 'unknown'>();
+  if (!cards.length) return origins;
+  const stated = (await pitAnswers(tx, companyId)).origins;
+  const withDocument = new Set(
+    (
+      await tx
+        .select({ id: assets.id })
+        .from(assets)
+        .innerJoin(
+          documents,
+          and(eq(documents.companyId, assets.companyId), eq(documents.id, assets.documentId)),
+        )
+        .where(
+          and(
+            eq(assets.companyId, companyId),
+            or(like(documents.kind, 'invoice.%'), like(documents.kind, 'receipt%')),
+          ),
+        )
+    ).map((row) => row.id),
+  );
+  const booked = new Map<string, { bani: bigint; origin: 'purchased' | 'unknown' }[]>();
+  const accounts = [...new Set(cards.map((card) => card.account))];
+  const rows = await tx
+    .selectDistinct({ id: lines.entryId, subject: proposals.subjectKey })
+    .from(lines)
+    .innerJoin(entries, and(eq(entries.companyId, lines.companyId), eq(entries.id, lines.entryId)))
+    .innerJoin(
+      proposals,
+      and(eq(proposals.companyId, entries.companyId), eq(proposals.id, entries.proposalId)),
+    )
+    .where(
+      and(
+        eq(lines.companyId, companyId),
+        inArray(lines.account, accounts),
+        eq(lines.side, 'D'),
+        entryStands('"acc_entries"'),
+      ),
+    );
+  const documented = new Set(
+    rows.filter((row) => row.subject.startsWith('document:')).map((row) => row.id),
+  );
+  for (const entry of await ledgerEntries(
+    tx,
+    companyId,
+    rows.map((row) => row.id),
+  )) {
+    const own = entry.lines.some(
+      (line) => line.side === 'C' && line.bani > 0n && /^(4551|10)/.test(line.account),
+    );
+    const origin =
+      entry.journalCode !== 'DESCHIDERE' && (documented.has(entry.id) || !own)
+        ? 'purchased'
+        : 'unknown';
+    for (const line of entry.lines)
+      if (line.side === 'D' && line.bani > 0n && accounts.includes(line.account))
+        booked.set(line.account, [
+          ...(booked.get(line.account) ?? []),
+          { bani: line.bani, origin },
+        ]);
+  }
+  /** The accounts with an unknown entry left over once each card takes one of its own value. */
+  const unexplained = new Set(
+    [...booked].flatMap(([account, items]) => {
+      const values = all.filter((card) => card.account === account).map((card) => card.value);
+      const count = (list: readonly bigint[], bani: bigint) =>
+        list.filter((value) => value === bani).length;
+      const entered = items.map((item) => item.bani);
+      return items.some(
+        (item) => item.origin === 'unknown' && count(entered, item.bani) > count(values, item.bani),
+      )
+        ? [account]
+        : [];
+    }),
+  );
+  for (const card of cards) {
+    const said = stated.get(card.id);
+    const entered = booked.get(card.account) ?? [];
+    const same = entered.filter((item) => item.bani === card.value);
+    const found = new Set((same.length ? same : entered).map((item) => item.origin));
+    origins.set(
+      card.id,
+      said ??
+        (withDocument.has(card.id) ||
+        (found.size === 1 && found.has('purchased') && !unexplained.has(card.account))
+          ? 'purchased'
+          : 'unknown'),
+    );
+  }
+  return origins;
+}
+
+/** The straight line reads none of art. 28's limits, so a year without them in the rule register
+ * still depreciates. */
+const straightLine: DepreciationRules = {
+  degressive: [],
+  degressiveMinYears: 0,
+  acceleratedFirstYear: '0',
+  m1MonthlyCap: '0',
+  softwareMonths: 0,
+};
+
+/** What an asset deducts in a year by its recorded basis, or in a straight line over its card's
+ * fiscal life; the issues of a basis its method does not admit. */
+function cardDeduction(
+  card: AssetState,
+  fiscalLifeMonths: number,
+  rules: RuleContext,
+  year: { from: LocalDate; to: LocalDate },
+): AssetDeduction | { issues: Issue[] } {
+  if (!card.fiscal) {
+    const linear: FiscalBasis = {
+      version: 0,
+      method: 'linear',
+      value: card.value,
+      lifeMonths: fiscalLifeMonths,
+      firstYearPercent: null,
+      m1: false,
+      newAsset: false,
+      evidenceId: '',
+    };
+    return assetDeduction(card, linear, year, straightLine, '0');
+  }
+  if (!isFiscalBasis(card.fiscal))
+    return {
+      issues: [
+        block(
+          'PIT_ASSET_FISCAL',
+          `${cardName(card)}: metoda de amortizare fiscală înregistrată (${card.fiscal.method}) nu este cunoscută.`,
+        ),
+      ],
+    };
+  const basis = card.fiscal;
+  const superAccelerated = () =>
+    rules.param<SuperAccelerated>(
+      'ro.profit.superaccelerated',
+      'asset_commissioning_date',
+      card.commissionedOn,
+    );
+  const depreciation = depreciationRulesOf(rules, `${year.from.slice(0, 4)}-01-01` as LocalDate);
+  const issues = basisIssues(
+    { ...card, number: maskCnpText(card.number, true) },
+    basis,
+    depreciation,
+    {
+      superAccelerated,
+      threshold: () =>
+        rules.param<string>(
+          'ro.profit.asset_threshold',
+          'asset_commissioning_date',
+          card.commissionedOn,
+        ),
+    },
+  );
+  if (issues.length) return { issues };
+  const accelerated = basis.method === 'superaccelerated' ? superAccelerated() : null;
+  const cap =
+    accelerated?.kind === 'allowed' ? accelerated.firstYear : depreciation.acceleratedFirstYear;
+  return assetDeduction(card, basis, year, depreciation, cap);
+}
+
+/**
+ * Card takings in transit (5125) over the start or the end of a year. Within a year, the day a
+ * card is accepted and the day the acquirer pays give the same income. Over its end the register
+ * keeps the bank's day, as it does within the year: norme pct. 26 alin. (12) to art. 282 gives the
+ * statement's date as a card payment's receipt, for VAT on collection, and is used by analogy
+ * (Codul fiscal art. 68 alin. (2) lit. a) says only „sumele încasate”). The other reading is the
+ * day of the Z report (OMFP nr. 170/2015 cap. III pct. 19). The note names both; the expert
+ * confirms (docs/PFA_II_IF.md §5, question 20).
+ */
+async function cardsInTransit(tx: Transaction, companyId: string, income: number) {
+  const issues: Issue[] = [];
+  for (const date of [`${income - 1}-12-31`, `${income}-12-31`]) {
+    const [row] = await tx
+      .select({
+        bani: sql<bigint>`coalesce(sum(case ${lines.side} when 'D' then ${lines.bani} else -${lines.bani} end), 0)`.mapWith(
+          BigInt,
+        ),
+      })
+      .from(lines)
+      .innerJoin(
+        entries,
+        and(eq(entries.companyId, lines.companyId), eq(entries.id, lines.entryId)),
+      )
+      .where(
+        and(eq(lines.companyId, companyId), like(lines.account, '5125%'), lte(entries.date, date)),
+      );
+    if (row && row.bani !== 0n)
+      issues.push(
+        info(
+          'PIT_CARDS_YEAR_END',
+          `Încasări cu cardul de ${lei(row.bani)} lei erau în curs de decontare la ${date} (contul 5125). Registrul le trece ca venit în ziua în care apar în extrasul de cont, deci în anul următor: așa stabilesc data încasării normele la art. 282 pct. 26 alin. (12) din Codul fiscal, o regulă de TVA aplicată aici prin analogie. După cealaltă interpretare, sunt venit în ziua raportului Z (OMFP nr. 170/2015 cap. III pct. 19). Expertul contabil confirmă interpretarea.`,
+        ),
+      );
+  }
+  return issues;
 }
 
 /**
  * What the books hold for a year besides receipts and payments: expense reports against an
- * advance (542) paid earlier in cash, deductible at the report; and invoices settled without
- * money (a compensation, a write-off), which the cash basis would miss.
+ * advance (542) paid earlier in cash, deductible at the report; invoices the holder settled from
+ * their own money (4551), and what they paid or collected for the business without an invoice,
+ * deductible or taxable that day (Codul fiscal art. 68 alin. (2), (4) lit. b)); and
+ * invoices settled without money (a compensation, a write-off), which the cash basis would miss.
  */
 async function nonCashEntries(
   tx: Transaction,
@@ -555,54 +985,70 @@ async function nonCashEntries(
   const candidates = [...new Set(touched.map((row) => row.entryId))];
   const items: SourcePart[] = [];
   const issues: Issue[] = [];
-  if (!candidates.length) return { items, issues };
-  const headers = new Map(
-    (
-      await tx
-        .select()
-        .from(entries)
-        .where(and(eq(entries.companyId, companyId), inArray(entries.id, candidates)))
-    ).map((row) => [row.id, row]),
-  );
-  const all = await tx
-    .select()
-    .from(lines)
-    .where(and(eq(lines.companyId, companyId), inArray(lines.entryId, candidates)));
-  const byEntry = Map.groupBy(all, (row) => row.entryId);
-  const { items: openItemsById } = await itemsOf(tx, companyId, [
-    ...new Set(touched.map((row) => row.itemId)),
-  ]);
-  for (const entryId of candidates) {
-    const header = headers.get(entryId)!;
-    const entryLines = byEntry.get(entryId) ?? [];
-    if (entryLines.some((line) => isTreasury(line.account))) continue;
-    if ((chargeJournals as readonly string[]).includes(header.journalCode)) continue;
-    if (header.journalCode === 'DESCHIDERE') continue;
-    const onItems = entryLines.filter((line) => line.openItemId);
-    const advance = onItems.some((line) =>
-      openItemsById.get(line.openItemId!)?.controlAccount.startsWith('542'),
-    );
-    const document = onItems.some((line) => openItemsById.get(line.openItemId!)?.documentId);
-    if (advance)
-      for (const line of entryLines.filter((item) => !item.openItemId)) {
+  const read: LedgerEntry[] = [];
+  const openItemsById = (
+    await itemsOf(tx, companyId, [...new Set(touched.map((row) => row.itemId))])
+  ).items;
+  const itemEntries = await entriesOfItems(tx, companyId, openItemsById);
+  const account = (line: LedgerLine) =>
+    (line.openItem ? openItemsById.get(line.openItem)?.controlAccount : undefined) ?? line.account;
+  for (const entry of await ledgerEntries(tx, companyId, candidates)) {
+    if (entry.lines.some((line) => isTreasury(line.account))) continue;
+    if ((chargeJournals as readonly string[]).includes(entry.journalCode)) continue;
+    if (entry.journalCode === 'DESCHIDERE') continue;
+    const onItems = entry.lines.filter((line) => line.openItem);
+    const advance = onItems.some((line) => account(line).startsWith('542'));
+    const document = onItems.some((line) => openItemsById.get(line.openItem!)?.documentId);
+    // What the holder paid from their own money (or a customer paid to them), with an invoice or
+    // without one, or an invoice paid from an advance: it is paid that day, though no account of
+    // the business moved, and the holder's part is money put in or taken out.
+    const holder = entry.lines.some((line) => account(line).startsWith('4551'));
+    if (holder || (document && advance)) {
+      read.push(entry, ...onItems.flatMap((line) => itemEntries.get(line.openItem!) ?? []));
+      for (const part of explain(
+        entry.lines,
+        { items: openItemsById, itemEntries, catalogue },
+        entry.date,
+      )) {
+        if (!natureOf(part.nature) && !part.account.startsWith('10'))
+          issues.push(
+            block(
+              'PIT_NONCASH_SETTLEMENT',
+              `O notă contabilă din ${entry.date} trece ${lei(part.flow < 0n ? -part.flow : part.flow)} lei prin contul titularului (4551) și contul ${part.account}, din care nu reiese dacă suma este venit sau cheltuială: refaceți nota pe contul de venituri sau de cheltuieli potrivit.`,
+            ),
+          );
+        else if (!part.account.startsWith('542'))
+          items.push({
+            nature: part.nature,
+            account: part.account,
+            flow: part.flow,
+            date: entry.date,
+            label: `${holder ? 'Decontat de titular' : 'Decontat din avans'}, ${entry.date}`,
+            ...(part.vehicle ? { vehicle: part.vehicle } : {}),
+          });
+      }
+    } else if (advance) {
+      read.push(entry);
+      for (const line of entry.lines.filter((item) => !item.openItem)) {
         const flow = line.side === 'C' ? line.bani : -line.bani;
         items.push({
-          nature: classify(catalogue, line.account, flow),
+          nature: classifyMarked(catalogue, line.account, flow, line.mark),
           account: line.account,
           flow,
-          date: header.date as LocalDate,
-          label: `Decont de cheltuieli: ${header.description}`,
+          date: entry.date,
+          label: `Decont de cheltuieli, ${entry.date}`,
+          ...(line.mark?.vehicle ? { vehicle: line.mark.vehicle } : {}),
         });
       }
-    else if (document)
+    } else if (document)
       issues.push(
         block(
           'PIT_NONCASH_SETTLEMENT',
-          `${header.description} (${header.date}) stinge o factură fără încasare sau plată (compensare, anulare): venitul sau cheltuiala corespunzătoare nu apar în Registrul-jurnal; introduceți-le ca ajustări.`,
+          `O notă contabilă din ${entry.date} stinge o factură fără încasare sau plată (compensare, anulare): venitul sau cheltuiala corespunzătoare nu apar în Registrul-jurnal; introduceți-le ca ajustări.`,
         ),
       );
   }
-  return { items, issues };
+  return { items, issues, read, openItems: openItemsById };
 }
 
 const view = (lines: { nature: NatureCode; label: string; bani: bigint }[]) =>
@@ -664,9 +1110,19 @@ async function yearRegisters(
   eurRate: string | null,
   attribution: Attribution | null,
 ) {
-  const { rows } = await cashJournalOf(tx, companyId, income, params.catalogue);
-  const depreciation = await fiscalDepreciation(tx, companyId, income);
+  const { rows, ledger } = await cashJournalOf(tx, companyId, income, params.catalogue);
+  const real = sources.some(hasReal);
+  const depreciation = real
+    ? await fiscalDepreciation(
+        tx,
+        companyId,
+        rules,
+        income,
+        sources.flatMap((source) => source.segments.slice(1).map((segment) => segment.from)),
+      )
+    : { items: [], issues: [] };
   const reports = await nonCashEntries(tx, companyId, income, params.catalogue);
+  const transit = real ? await cardsInTransit(tx, companyId, income) : [];
   const parts: SourcePart[] = [
     ...rows.flatMap((row) =>
       row.parts.map((part) => ({
@@ -674,6 +1130,8 @@ async function yearRegisters(
         account: part.account,
         flow: part.flow,
         date: row.date,
+        ...(part.vehicle ? { vehicle: part.vehicle } : {}),
+        ...(part.chargedOn ? { chargedOn: part.chargedOn } : {}),
       })),
     ),
     ...depreciation.items,
@@ -702,7 +1160,32 @@ async function yearRegisters(
     attribution,
     rule,
   });
-  const issues: Issue[] = [...depreciation.issues, ...reports.issues, ...attributed.issues];
+  // Expenses change nothing on a norm, so their doubts are asked for the real system only.
+  const doubts = real
+    ? await yearDoubts(
+        tx,
+        companyId,
+        rules,
+        [...ledger.entries, ...[...ledger.itemEntries.values()].flat(), ...reports.read],
+        new Map([...ledger.items, ...reports.openItems]),
+        params.catalogue,
+      )
+    : [];
+  const issues: Issue[] = [
+    ...depreciation.issues,
+    ...reports.issues,
+    ...transit,
+    ...attributed.issues,
+    ...doubts.map((doubt) => doubt.issue),
+    ...(real
+      ? carsPerPerson(
+          limitedVehicles(parts),
+          (await pitAnswers(tx, companyId)).cars,
+          await personsOf(tx, companyId, income),
+          income,
+        )
+      : []),
+  ];
   const registers = new Map<string, Attributed>();
   for (const own of attributed.sources) {
     const source = sources.find((item) => item.current.sourceId === own.sourceId)!;
@@ -723,6 +1206,63 @@ async function yearRegisters(
   }
   const normGross = new Map(attributed.sources.map((own) => [own.sourceId, own.normGross]));
   return { registers, normGross, excluded: attributed.excluded, issues, rows };
+}
+
+/** What a year's register waits on besides its own input: the issues a person or an agent settles
+ * in the books (`waiting`). None for a company without a source in the real system that year. */
+export async function openRegisterIssues(
+  tx: Transaction,
+  companyId: string,
+  rules: RuleContext,
+  income: number,
+): Promise<Issue[]> {
+  const { loaded } = await loadState(tx, companyId, { profile: true });
+  const end = `${income}-12-31` as LocalDate;
+  if (
+    !individualForms.includes(entityFormOf(loaded.profile, end)) ||
+    booksSystemOf(loaded.profile, end) !== 'single'
+  )
+    return [];
+  const active = activeIn(await sourceVersions(tx, companyId), income);
+  if (!active.some(hasReal)) return [];
+  const { unclear } = (await filedReturns(tx, companyId, null)).get(income) ?? {};
+  const year = await yearRegisters(
+    tx,
+    companyId,
+    rules,
+    income,
+    yearParams(rules, income),
+    active,
+    [],
+    null,
+    null,
+  );
+  return [...(unclear ? [unclear] : []), ...year.issues.filter((issue) => waiting.has(issue.code))];
+}
+
+/** The people whose cars count in a year: an IF's members, or the holder of a PFA or II. */
+async function personsOf(tx: Transaction, companyId: string, income: number) {
+  const inYear = agreementsIn(
+    await agreements(tx, companyId),
+    `${income}-01-01`,
+    `${income}-12-31`,
+  );
+  return Math.max(1, ...inYear.map((agreement) => agreement.members.length));
+}
+
+/** The vehicles a year deducts at the limited share, each with the days of its costs: a cost paid
+ * late is of its invoice's day. */
+function limitedVehicles(parts: readonly SourcePart[]): LimitedVehicle[] {
+  const costs = new Map<string, Set<LocalDate>>();
+  for (const part of parts) {
+    if (part.nature !== 'expense.vehicle' || !part.vehicle || !part.date) continue;
+    const { plate } = part.vehicle;
+    const day = part.chargedOn && part.chargedOn < part.date ? part.chargedOn : part.date;
+    costs.set(plate, (costs.get(plate) ?? new Set()).add(day));
+  }
+  return [...costs]
+    .sort(([a], [b]) => (a < b ? -1 : 1))
+    .map(([plate, days]) => ({ plate, costs: [...days].sort() }));
 }
 
 /** The register's rows (OMFP nr. 3.254/2017 anexa nr. 1): the elements of the computation. */
@@ -757,16 +1297,36 @@ const openingVintages = (input: FiscalRegisterInput, sourceId: string): LossVint
     .filter((item) => item.sourceId === sourceId && item.year < input.year)
     .map((item) => ({ year: item.year, bani: parseMoney(item.amount, LEDGER_CURRENCY) }));
 
-/** What blocks a year's registers per source: an amount no rule places, a key not admitted. */
-const attributionCodes = new Set([
-  'PIT_SOURCE_UNATTRIBUTED',
-  'PIT_SHARED_KEY',
-  'PIT_LIMIT_SOURCES',
+/** The facts about expenses and assets a year's register waits on: nobody stated them yet. */
+const waiting = new Set([
+  'PIT_ASSET_FISCAL',
+  'PIT_VEHICLE_USE',
+  'PIT_VEHICLE_UNNAMED',
+  'PIT_VEHICLE_PERSON',
+  'PIT_VEHICLES_PER_PERSON',
+  'PIT_OWNER_PAYMENT',
+  'PIT_ASSET_EXPENSE',
+  'PIT_ASSET_EXPENSED',
+  'PIT_ASSETS_UNCARDED',
+  'PIT_ASSET_ORIGIN',
 ]);
 
-/** Each earlier year of a real-system source in these books, with its net income or loss, or
- * why a year could not be computed. With several sources in an earlier year, the attribution
- * given for this year applies to it too. */
+/** A person's part of a year's result: all of it for a PFA or an II, a member's share by quota for
+ * an IF (null when they had none that year). */
+type Share = {
+  /** The member, whose own returns are the ones filed; null for a holder. */
+  partyId: string | null;
+  of(item: YearResult): Sums | null;
+};
+const holderShare: Share = { partyId: null, of: (item) => item };
+
+/** Each earlier year of a real-system source in these books, with the person's net income or loss,
+ * or why a year could not be computed: any issue that keeps its own register from being final. The
+ * years up to the latest one declared (`openingLosses`) are taken as declared. A year whose return
+ * was filed is computed with the adjustments, the attribution and the rate that return was prepared
+ * with, so it gives the loss that was filed; when it does not, the books changed since, and where
+ * that moves a carried loss the person states which one holds. With several sources in an earlier
+ * year not filed, the attribution given for this year applies to it too. */
 async function earlierResults(
   tx: Transaction,
   companyId: string,
@@ -775,12 +1335,16 @@ async function earlierResults(
   income: number,
   eurRate: string | null,
   attribution: Attribution | null = null,
+  declared: readonly LossVintage[] = [],
+  person: Share = holderShare,
 ) {
   const from = Math.max(
     (await firstBooksYear(tx, companyId)) ?? income,
     Number(source.startedOn.slice(0, 4)),
+    ...declared.map((item) => item.year + 1),
   );
   const all = await sourceVersions(tx, companyId);
+  const filed = await filedReturns(tx, companyId, person.partyId);
   const years: YearResult[] = [];
   const issues: Issue[] = [];
   for (let earlier = from; earlier < income; earlier++) {
@@ -800,6 +1364,8 @@ async function earlierResults(
     const active = activeIn(all, earlier);
     const own = active.find((item) => item.current.sourceId === source.sourceId);
     if (!own || !hasReal(own)) continue;
+    const returned = filed.get(earlier);
+    if (returned?.unclear) issues.push(returned.unclear);
     const year = await yearRegisters(
       tx,
       companyId,
@@ -807,48 +1373,310 @@ async function earlierResults(
       earlier,
       before,
       active,
-      [],
-      eurRate,
-      attribution,
+      adjustmentParts(returned?.adjustments ?? []),
+      returned?.eurRate ?? eurRate,
+      returned?.attribution ?? attribution,
     );
-    const blocking = year.issues.filter((issue) => attributionCodes.has(issue.code));
+    const blocking = year.issues.filter((issue) => issue.severity === 'block');
     if (blocking.length) {
       issues.push(
         block(
           'PIT_PRIOR_YEAR',
-          `Venitul net sau pierderea sursei ${source.name} din ${earlier} nu se pot stabili pe surse (${blocking.map((issue) => issue.code).join(', ')}): pierderile reportate din acel an lipsesc din calcul.`,
+          `Venitul net sau pierderea sursei ${source.name} din ${earlier} nu se pot stabili, așa că pierderile reportate din acel an lipsesc din calcul. Registrul din ${earlier} așteaptă: ${blocking[0]!.message}${blocking.length > 1 ? ` (și încă ${blocking.length - 1}).` : ''} Dacă pierderea a fost deja declarată, indicați-o așa cum apare în declarație.`,
         ),
       );
       continue;
     }
-    const result = year.registers.get(source.sourceId)!.result;
-    years.push({ year: earlier, params: before, net: result.totals.net, loss: result.totals.loss });
+    const { net, loss } = year.registers.get(source.sourceId)!.result.totals;
+    const part = person.of({ year: earlier, params: before, net, loss });
+    if (!part) continue;
+    if (returned) {
+      // By source where the return says it: a norm of that year is given with its own return, so
+      // the year's total is not known here.
+      const own = returned.sources.get(source.sourceId);
+      const sums = person.partyId === null && !own ? totalsOf(year.registers) : part;
+      const then = person.partyId === null && own ? own : returned;
+      if (sums.net !== then.net || sums.loss !== then.loss) {
+        const carried =
+          sums.loss > 0n ||
+          then.loss > 0n ||
+          [...declared.map((item) => item.bani), ...years.map((item) => item.loss)].some(
+            (bani) => bani > 0n,
+          );
+        issues.push(
+          carried
+            ? {
+                ...block(
+                  'PIT_FILED_DIFFERS',
+                  `Declarația unică depusă pentru ${earlier} cuprinde ${sumsText(then)}, iar registrul calculează acum ${sumsText(sums)}${returned.adjustments.length ? ', cu aceleași ajustări' : ''}: datele s-au schimbat după pregătirea declarației. Pierderea care se reportează din ${earlier} o stabilește titularul: indicați-o împreună cu documentul din care rezultă (declarația depusă sau declarația rectificativă).`,
+                ),
+                details: filedDetails(earlier, then, sums),
+              }
+            : filedDifference(earlier, then, sums, returned.adjustments.length > 0),
+        );
+      }
+    }
+    years.push({ year: earlier, params: before, net: part.net, loss: part.loss });
   }
   return { years, issues };
 }
+
+type Sums = { net: bigint; loss: bigint };
+/** What a filed D212 declared, and what it was prepared with besides the books. */
+interface FiledReturn extends Sums {
+  /** By source in the real system, where the return's summary names them. */
+  sources: Map<string, Sums>;
+  adjustments: Pick<FiscalRegisterInput['adjustments'][number], 'sourceId' | 'kind' | 'amount'>[];
+  attribution: Attribution | null;
+  eurRate: string | null;
+  /** The question which of two versions was the one filed. */
+  unclear?: Issue;
+}
+/** The part of a D212's summary (`d212.ts`) read here. */
+interface ReturnSummary {
+  member?: { partyId: string } | null;
+  net?: string;
+  loss?: string;
+  sources?: { sourceId: string; net?: string | null; loss?: string | null }[];
+  register?: {
+    adjustments: FiledReturn['adjustments'];
+    attribution: Attribution | null;
+    eurRate: string | null;
+  };
+}
+
+/** One version of a year's D212, as prepared. */
+interface ReturnVersion {
+  id: string;
+  /** Its place among the year's versions, from 1. */
+  nr: number;
+  createdAt: string;
+  sent: string | undefined;
+  filed: FiledReturn;
+}
+
+/** A filing a person recorded, with the version it was. */
+interface RecordedFiling {
+  submittedOn: string;
+  number: string;
+  at: string;
+  version: ReturnVersion;
+}
+
+/**
+ * What the D212 each year's holder, or a member (`partyId`), filed last declared: the latest
+ * return sent through the engine, or, for a year a person recorded as filed elsewhere, the version
+ * that stood when they recorded it. One prepared later was not the one filed. Another registration
+ * number for the same filing date, once a newer version was prepared, is either a corrected number
+ * or a corrected return: which version was filed is asked (`unclear`), and the earlier holds until
+ * a person says.
+ */
+async function filedReturns(tx: Transaction, companyId: string, partyId: string | null) {
+  const result = new Map<number, FiledReturn>();
+  const rows = await tx
+    .select({
+      period: artifacts.period,
+      id: artifacts.id,
+      createdAt: artifacts.createdAt,
+      state: artifactEvents.state,
+      detail: artifactEvents.detail,
+      at: artifactEvents.createdAt,
+    })
+    .from(artifacts)
+    .innerJoin(
+      artifactEvents,
+      and(
+        eq(artifactEvents.companyId, artifacts.companyId),
+        eq(artifactEvents.artifactId, artifacts.id),
+      ),
+    )
+    .where(and(eq(artifacts.companyId, companyId), eq(artifacts.kind, 'D212')))
+    .orderBy(asc(artifacts.createdAt), asc(artifacts.id), asc(artifactEvents.seq));
+  if (!rows.length) return result;
+  const answered = await tx
+    .select({
+      kind: questions.kind,
+      subject: questions.subjectId,
+      params: questions.params,
+      value: questionAnswers.value,
+      at: questionAnswers.createdAt,
+    })
+    .from(questions)
+    .innerJoin(
+      questionAnswers,
+      and(
+        eq(questionAnswers.companyId, questions.companyId),
+        eq(questionAnswers.questionId, questions.id),
+      ),
+    )
+    .where(
+      and(
+        eq(questions.companyId, companyId),
+        inArray(questions.kind, ['obligation.filed', 'choice']),
+        eq(questions.subjectKind, 'obligation'),
+        like(questions.subjectId, 'D212/%'),
+      ),
+    )
+    .orderBy(asc(questionAnswers.createdAt), asc(questionAnswers.seq));
+  const byId = new Map<string, typeof rows>();
+  for (const row of rows) byId.set(row.id, [...(byId.get(row.id) ?? []), row]);
+  const versions = new Map<string, ReturnVersion[]>();
+  for (const steps of byId.values()) {
+    const { id, period, createdAt } = steps[0]!;
+    const detail = steps.find((step) => step.state === 'prepared')?.detail;
+    const summary = detail ? (JSON.parse(detail) as ReturnSummary | null) : null;
+    if (!summary?.net || !summary.loss || (summary.member?.partyId ?? null) !== partyId) continue;
+    const sums = (net: string, loss: string): Sums => ({
+      net: parseMoney(net, LEDGER_CURRENCY),
+      loss: parseMoney(loss, LEDGER_CURRENCY),
+    });
+    const held = versions.get(period) ?? [];
+    versions.set(period, [
+      ...held,
+      {
+        id,
+        nr: held.length + 1,
+        createdAt,
+        sent: steps.some((step) => step.state === 'rejected')
+          ? undefined
+          : steps.find((step) => step.state === 'submitted')?.at,
+        filed: {
+          ...sums(summary.net, summary.loss),
+          sources: new Map(
+            (summary.sources ?? []).flatMap((source) =>
+              source.net && source.loss
+                ? [[source.sourceId, sums(source.net, source.loss)] as const]
+                : [],
+            ),
+          ),
+          adjustments: summary.register?.adjustments ?? [],
+          attribution: summary.register?.attribution ?? null,
+          eurRate: summary.register?.eurRate ?? null,
+        },
+      },
+    ]);
+  }
+  for (const [period, prepared] of versions) {
+    /** The version a person said was filed, of these two. */
+    const chosen = (earlier: ReturnVersion, later: ReturnVersion): string | undefined =>
+      answered
+        .filter((row) => row.kind === 'choice')
+        .filter((row) => {
+          const { options } = JSON.parse(row.params) as { options: { value: string }[] };
+          return [earlier.id, later.id].every((id) => options.some((item) => item.value === id));
+        })
+        .map((row) => (JSON.parse(row.value) as { value: string }).value)
+        .at(-1);
+    let recorded: RecordedFiling | undefined;
+    let unclear: Issue | undefined;
+    for (const row of answered) {
+      if (row.kind !== 'obligation.filed' || row.subject !== `D212/${period}`) continue;
+      const { submittedOn, registrationNumber: number } = JSON.parse(row.value) as {
+        submittedOn: string;
+        registrationNumber: string;
+      };
+      const version = prepared.filter((item) => item.createdAt <= row.at).at(-1);
+      if (!version) continue;
+      if (recorded?.submittedOn !== submittedOn) {
+        recorded = { submittedOn, number, at: row.at, version };
+        unclear = undefined;
+      } else if (recorded.number !== number) {
+        const said = version.id === recorded.version.id ? null : chosen(recorded.version, version);
+        unclear =
+          said === undefined
+            ? filedVersionIssue(period, partyId, number, recorded.version, version)
+            : undefined;
+        recorded =
+          said === version.id
+            ? { submittedOn, number, at: row.at, version }
+            : { ...recorded, number };
+      }
+    }
+    const candidates = [
+      ...prepared.flatMap((version) => (version.sent ? [{ at: version.sent, version }] : [])),
+      ...(recorded ? [recorded] : []),
+    ].sort((a, b) => (a.at === b.at ? a.version.nr - b.version.nr : a.at < b.at ? -1 : 1));
+    const last = candidates.at(-1);
+    if (last)
+      result.set(Number(period), {
+        ...last.version.filed,
+        ...(unclear && last === recorded ? { unclear } : {}),
+      });
+  }
+  return result;
+}
+
+/** Which of two versions a filing recorded again, with another number, was. */
+const filedVersionIssue = (
+  period: string,
+  partyId: string | null,
+  number: string,
+  earlier: ReturnVersion,
+  later: ReturnVersion,
+): Issue =>
+  questionIssue(
+    'PIT_FILED_VERSION',
+    `Pentru declarația unică pe ${period} s-a înregistrat, la aceeași dată a depunerii, alt număr (${maskCnpText(number, true)}), iar între timp s-a pregătit o versiune nouă: nu se știe dacă s-a corectat numărul sau s-a depus versiunea nouă. Până la răspuns se folosește versiunea ${earlier.nr}, cu ${sumsText(earlier.filed)}.`,
+    {
+      kind: 'choice',
+      subject: { kind: 'obligation', id: `D212/${period}${partyId === null ? '' : `/${partyId}`}` },
+      params: {
+        question: `Ce versiune a declarației unice pe ${period} are numărul de înregistrare ${maskCnpText(number, true)}?`,
+        options: [earlier, later].map((version) => ({
+          value: version.id,
+          label: `Versiunea ${version.nr}, cu ${sumsText(version.filed)}`,
+        })),
+      },
+    },
+  );
+
+const totalsOf = (registers: ReadonlyMap<string, Attributed>): Sums =>
+  [...registers.values()].reduce(
+    (sum, { result }) => ({
+      net: sum.net + result.totals.net,
+      loss: sum.loss + result.totals.loss,
+    }),
+    { net: 0n, loss: 0n },
+  );
+const sumsText = (sums: Sums) =>
+  sums.loss > 0n
+    ? `${sums.net > 0n ? `venit net de ${lei(sums.net)} lei și ` : ''}pierdere de ${lei(sums.loss)} lei`
+    : `venit net de ${lei(sums.net)} lei`;
+const filedDetails = (income: number, filed: Sums, computed: Sums) => ({
+  year: income,
+  filed: { net: lei(filed.net), loss: lei(filed.loss) },
+  computed: { net: lei(computed.net), loss: lei(computed.loss) },
+});
+
+/** That a year whose D212 was filed computes differently now, with the return's own adjustments
+ * (`adjusted`) or those just given. Nothing changes the return. */
+const filedDifference = (
+  income: number,
+  filed: Sums,
+  computed: Sums,
+  adjusted: boolean,
+): Issue => ({
+  ...info(
+    'PIT_FILED_DIFFERS',
+    `Declarația unică depusă pentru ${income} cuprinde ${sumsText(filed)}, iar registrul calculează acum ${sumsText(computed)}${adjusted ? ', cu aceleași ajustări' : ''}. Declarația depusă rămâne neschimbată: verificați ce s-a modificat și, dacă suma nouă este cea corectă, depuneți o declarație rectificativă.`,
+  ),
+  details: filedDetails(income, filed, computed),
+});
 
 type YearResult = { year: number; params: YearParams; net: bigint; loss: bigint };
 
 /**
  * The losses carried into a year (art. 118 alin. (4)–(5)): those declared before the books, then
- * each earlier year's, offset in turn against the next years' net income. `share` is the person's
- * part of each year's result: all of it for a PFA or an II, a member's distributed share for an
- * IF (null when the person had none that year).
+ * each earlier year's (the person's part of it), offset in turn against the next years' net
+ * income.
  */
-function carriedLosses(
-  opening: LossVintage[],
-  years: readonly YearResult[],
-  share: (item: YearResult) => { net: bigint; loss: bigint } | null = (item) => item,
-) {
-  let vintages = opening;
-  for (const item of years) {
-    const part = share(item);
-    if (!part) continue;
-    vintages = part.loss
-      ? [...vintages, { year: item.year, bani: part.loss }]
-      : offsetLosses(item.year, part.net, vintages, item.params.loss, item.params.rounding)
+function carriedLosses(opening: LossVintage[], years: readonly YearResult[]) {
+  let vintages = opening.filter((item) => item.bani > 0n);
+  for (const item of years)
+    vintages = item.loss
+      ? [...vintages, { year: item.year, bani: item.loss }]
+      : offsetLosses(item.year, item.net, vintages, item.params.loss, item.params.rounding)
           .remaining;
-  }
   return vintages;
 }
 
@@ -1048,15 +1876,11 @@ export async function fiscalRegister(
 
   // The real-system sources: this year's registers, and the losses each source's earlier years
   // carry (art. 118 alin. (4): per source).
-  const extra: SourcePart[] = input.adjustments.map((item) => {
-    const kind = adjustmentNatures[item.kind];
+  const extra = adjustmentParts(input.adjustments).map((part, index) => {
+    const { kind, description } = input.adjustments[index]!;
     return {
-      nature: kind.nature,
-      account: '',
-      flow: kind.sign * parseMoney(item.amount, LEDGER_CURRENCY),
-      date: null,
-      label: `${kind.label}: ${item.description}`,
-      sourceId: item.sourceId,
+      ...part,
+      label: `${adjustmentNatures[kind].label}: ${maskCnpText(description, true)}`,
     };
   });
   const year = await yearRegisters(
@@ -1094,8 +1918,12 @@ export async function fiscalRegister(
           input.year,
           eurRate,
           attribution,
+          openingVintages(input, current.sourceId),
         );
-        issues.push(...earlier.issues);
+        // Several sources may wait on the same earlier year.
+        for (const issue of earlier.issues)
+          if (!issues.some((item) => item.code === issue.code && item.message === issue.message))
+            issues.push(issue);
         vintages = carriedLosses(openingVintages(input, current.sourceId), earlier.years);
       }
       const losses = offsetLosses(
@@ -1380,6 +2208,49 @@ export async function fiscalRegister(
       issues,
       parameters: [...rules.used.keys()].sort(),
     };
+  }
+
+  // The year's return, when filed: compared with what it was prepared with, unless the caller gives
+  // adjustments of their own, so what only the adjustments explain is no change of the books.
+  const filed = (await filedReturns(tx, companyId, null)).get(input.year);
+  if (filed) {
+    if (filed.unclear) issues.push(filed.unclear);
+    const shown = totalsOf(year.registers);
+    shown.net += norms;
+    const differs = (sums: Sums) => sums.net !== filed.net || sums.loss !== filed.loss;
+    if (differs(shown)) {
+      const adjusted = !input.adjustments.length && filed.adjustments.length > 0;
+      let same = shown;
+      if (adjusted) {
+        same = totalsOf(
+          (
+            await yearRegisters(
+              tx,
+              companyId,
+              rules,
+              input.year,
+              params,
+              active,
+              adjustmentParts(filed.adjustments),
+              eurRate ?? filed.eurRate,
+              attribution ?? filed.attribution,
+            )
+          ).registers,
+        );
+        same.net += norms;
+      }
+      issues.push(
+        differs(same)
+          ? filedDifference(input.year, filed, same, adjusted)
+          : {
+              ...info(
+                'PIT_FILED_ADJUSTED',
+                `Declarația unică depusă pentru ${input.year} cuprinde ${sumsText(filed)}, cu ajustările date la pregătirea ei. Registrul de aici este calculat fără ele: ${sumsText(shown)}. Pentru a-l vedea ca în declarație, dați aceleași ajustări.`,
+              ),
+              details: filedDetails(input.year, filed, shown),
+            },
+      );
+    }
   }
 
   // The owner's contributions and the tax.
@@ -1881,17 +2752,8 @@ export async function memberYear(
   const loss = parseMoney(share.loss, LEDGER_CURRENCY);
   // The member's losses: declared before the books, then their shares of the earlier years.
   const versions = (await sourceVersions(tx, companyId)).get(source.sourceId)!;
-  const earlier = await earlierResults(
-    tx,
-    companyId,
-    rules,
-    versionAt(versions, `${input.year}-12-31`) ?? versions[0]!,
-    input.year,
-    input.eurAnnualRate?.rate ?? null,
-  );
-  issues.push(...earlier.issues);
   const all = await agreements(tx, companyId);
-  const vintages = carriedLosses(openingVintages(input, source.sourceId), earlier.years, (item) => {
+  const shareOf = (item: YearResult): Sums | null => {
     const inYear = agreementsIn(all, `${item.year}-01-01`, `${item.year}-12-31`);
     const holder = inYear[0]?.members.findIndex((row) => row.partyId === partyId) ?? -1;
     if (inYear.length !== 1) {
@@ -1909,7 +2771,21 @@ export async function memberYear(
       net: distributeByQuota(item.net, quotas)[holder]!,
       loss: distributeByQuota(item.loss, quotas)[holder]!,
     };
-  });
+  };
+  const opening = openingVintages(input, source.sourceId);
+  const earlier = await earlierResults(
+    tx,
+    companyId,
+    rules,
+    versionAt(versions, `${input.year}-12-31`) ?? versions[0]!,
+    input.year,
+    input.eurAnnualRate?.rate ?? null,
+    null,
+    opening,
+    { partyId, of: shareOf },
+  );
+  issues.push(...earlier.issues);
+  const vintages = carriedLosses(opening, earlier.years);
   const losses = offsetLosses(input.year, net, vintages, params.loss, params.rounding);
   const person = personTax(params, {
     realNet: net,

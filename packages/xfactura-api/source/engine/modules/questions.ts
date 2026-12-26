@@ -19,6 +19,7 @@ import { roleAllows, type Access, type Actor, type Commands } from '../kernel/co
 import { openAnswer, sealAnswer } from '../kernel/personal';
 import { q } from '../kernel/work';
 import { keepStatement, profileFactInput, writeProfileFact } from './company';
+import type { Rules } from './headcount';
 
 /*
  * Questions to people. An agent asks (`questions.ask`) what the books depend on and nobody
@@ -207,7 +208,8 @@ function view(asked: Asked): QuestionView {
  * holds for these parameters (by the kind's lifetime), and the open question, if any.
  * - `once`: an answer to the same parameters;
  * - `perPeriod`: an answer for the same period;
- * - `untilChanged`: the latest answer, whatever the parameters.
+ * - `untilChanged`: the latest answer, whatever the parameters, but for a kind that says what its
+ *   answer is about (`about`).
  * The subject is read as its kind spells it (`B-123-XFA` is the vehicle `B123XFA`).
  */
 export async function standing(
@@ -232,8 +234,9 @@ export async function standing(
     .orderBy(asc(questions.createdAt), asc(questions.id));
   const asked = await load(tx, companyId, rows);
   const holds = (item: Asked) => {
-    if (kind.holds === 'untilChanged') return true;
+    if (kind.holds === 'untilChanged' && !kind.about) return true;
     const earlier = kind.params.parse(JSON.parse(item.row.params));
+    if (kind.holds === 'untilChanged') return kind.about!(earlier) === kind.about!(params);
     if (kind.holds === 'perPeriod') return kind.period!(earlier) === kind.period!(params);
     return hashOf(earlier) === hashOf(params);
   };
@@ -255,7 +258,8 @@ export class Questions {
   constructor(
     private readonly commands: Commands,
     private readonly objects: ObjectStore,
-    private readonly clock: () => number = Date.now,
+    private readonly clock: () => number,
+    private readonly rules: Rules,
   ) {}
 
   /** A command's question as its caller reads it (`shownQuestion`), stored or new. */
@@ -436,6 +440,7 @@ export class Questions {
                 actor,
                 profileFactInput.parse({ ...fact, evidenceId }),
                 this.commands.ids,
+                this.rules,
               )
             ).id,
           );
