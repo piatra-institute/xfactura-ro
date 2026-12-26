@@ -1,5 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import type { Effect, Evaluation, ProfileFact } from '../src/kernel';
+import { dutyLines } from '../src/ro/trade/duties';
+import { crossBorderInput, crossBorderRecognition } from '../src/ro/treatments/cross-border';
 import { RuleContext } from '../src/rules';
 import { roRegister } from '../src/ro/register';
 import { d406VatTaxCode } from '../src/ro/saft/tax-codes';
@@ -161,6 +163,53 @@ describe('goods.euSupply', () => {
     expect(taxes(evaluation.effect)).toEqual(['output EX-IC 1000000 0 0 2026-11-15 2026-11']);
   });
 
+  test('in a currency: the base at the rate of the tax point, not of the dispatch', () => {
+    // 1.000,00 EUR left on 30 September (5,0000), invoiced on 14 October (5,1000).
+    const euro = {
+      ...goodsInvoice({
+        direction: 'sale',
+        number: 'IC-9',
+        issueDate: '2026-10-14',
+        deliveryDate: '2026-09-30',
+        currency: 'EUR',
+        category: 'K',
+        reason: 'VATEX-EU-IC',
+        partner,
+        lines: ['1000.00'],
+      }),
+      vatCurrency: 'RON',
+      vatAccountingTotal: '0.00',
+    };
+    const loaded = withVies(
+      tradeLoaded(euro, 'sale', {
+        rates: [
+          { currency: 'EUR', date: '2026-09-29', rate: '5.0000' },
+          { currency: 'EUR', date: '2026-10-13', rate: '5.1000' },
+          { currency: 'EUR', date: '2026-10-14', rate: '5.2000' },
+        ],
+      }),
+      'DE123456788',
+      '2026-09-30',
+    );
+    const evaluation = euSupplyRecognition.evaluate(
+      euSupplyInput.parse({
+        documentId: TRADE_IDS.invoice,
+        account: '707',
+        arrangement: 'standard',
+        viesDocumentId: TRADE_IDS.vies,
+        transport: presumedTransport('DE', '2026-09-30'),
+      }),
+      loaded,
+      rules(),
+    );
+    expect(codes(evaluation)).toEqual(['info TRANSPORT_PRESUMED', 'info D390_REQUIRED']);
+    expect(taxes(evaluation.effect)).toEqual(['output EX-IC 510000 0 0 2026-10-14 2026-10']);
+    expect(evaluation.effect!.taxEntries[0]!.currency).toMatchObject({
+      rate: '5.1000',
+      baseMinor: 100_000n,
+    });
+  });
+
   test('an invalid code, a late check, a triangle and missing transport', () => {
     const invalid = withVies(
       tradeLoaded(supply('2026-10-09'), 'sale'),
@@ -260,6 +309,128 @@ describe('goods.euAcquisition', () => {
       'D 4426 213780',
     ]);
     expect(taxes(evaluation.effect)![0]).toBe('output AIC-21 1018000 213780 0 2026-11-15 2026-11');
+  });
+
+  test('fixed assets are owed on 404, apart from the goods on the same invoice', () => {
+    const book = (extra: Record<string, unknown>) =>
+      euAcquisitionRecognition.evaluate(
+        euAcquisitionInput.parse({ ...input, account: undefined, ...extra }),
+        tradeLoaded(invoice('2026-10-07'), 'purchase', { rates }),
+        rules(),
+      );
+    const machine = book({ account: '2131' });
+    expect(lines(machine.effect)!.slice(0, 2)).toEqual(['D 2131 1014000', 'C 404 1014000']);
+    expect(machine.effect!.openItems.map((item) => [item.ref, item.controlAccount])).toEqual([
+      ['counterparty', '404'],
+    ]);
+    const both = book({
+      allocations: [
+        { account: '2131', amount: '1500.00' },
+        { account: '6028', amount: '500.00' },
+      ],
+    });
+    expect(lines(both.effect)!.slice(0, 4)).toEqual([
+      'D 2131 760500',
+      'D 6028 253500',
+      'C 404 760500',
+      'C 401 253500',
+    ]);
+    expect(both.effect!.lines[3]!.currency!.minor).toBe(50_000n);
+  });
+
+  test('a car deducts half (art. 298), and is asked about when it is not named', () => {
+    const book = (extra: Record<string, unknown>) =>
+      euAcquisitionRecognition.evaluate(
+        euAcquisitionInput.parse({ ...input, account: '2133', ...extra }),
+        tradeLoaded(invoice('2026-10-07'), 'purchase', { rates }),
+        rules(),
+      );
+    expect(codes(book({}))).toEqual(['ack VEHICLE_UNNAMED']);
+    // A forklift, or a car not registered yet, has no number to give: the deduction is confirmed.
+    const unnamed = book({}).issues[0]!;
+    expect(unnamed.path).toBe('vehicle');
+    expect(unnamed.message).toContain('încă neînmatriculat');
+    expect(unnamed.message).not.toMatch(/\b(vehicle|deduction)\b/);
+    expect(codes(book({ deduction: 'none' }))).toEqual([]);
+    expect(codes(book({ vehicle: 'B-123-XFA' }))).toEqual(['block VEHICLE_USE']);
+    const half = book({ deduction: 'limited' });
+    // 2.129,40 lei of VAT: 1.064,70 deducted, 1.064,70 in the car's cost.
+    expect(lines(half.effect)).toEqual([
+      'D 2133 1120470',
+      'C 404 1014000',
+      'C 4427 212940',
+      'D 4426 106470',
+    ]);
+    expect(taxes(half.effect)![1]).toBe('input AIC-21 1014000 212940 106470 2026-10-07 2026-10');
+    const answered = tradeLoaded(invoice('2026-10-07'), 'purchase', { rates });
+    (answered.answers as Map<string, unknown>).set('a', {
+      answerId: 'a',
+      questionId: 'q',
+      kind: 'vehicle.use',
+      subject: { kind: 'vehicle', id: 'B123XFA' },
+      value: { use: 'mixed', from: '2026-10-01' },
+      answeredAt: '2026-10-08T00:00:00Z',
+      evidenceId: 'e',
+    });
+    const named = (deduction: string) =>
+      codes(
+        euAcquisitionRecognition.evaluate(
+          euAcquisitionInput.parse({ ...input, account: '2133', vehicle: 'B-123-XFA', deduction }),
+          answered,
+          rules(),
+        ),
+      );
+    expect(named('full')).toEqual(['block VEHICLE_DEDUCTION']);
+    expect(named('limited')).toEqual([]);
+  });
+
+  test('an intangible bought as a service abroad is owed on 404, an expense on 401', () => {
+    const owed = (account: string) => {
+      const evaluation = crossBorderRecognition.evaluate(
+        crossBorderInput.parse({
+          documentId: TRADE_IDS.invoice,
+          account,
+          supply: 'services_general_rule',
+        }),
+        tradeLoaded(
+          goodsInvoice({
+            direction: 'purchase',
+            number: 'DE-90',
+            issueDate: '2026-10-07',
+            currency: 'EUR',
+            category: 'O',
+            partner,
+            lines: ['1000.00'],
+          }),
+          'purchase',
+          { rates },
+        ),
+        rules(),
+      );
+      return [
+        evaluation.effect?.lines[1]!.account,
+        evaluation.effect?.openItems[0]!.controlAccount,
+      ];
+    };
+    expect(owed('208')).toEqual(['404', '404']);
+    expect(owed('628')).toEqual(['401', '401']);
+  });
+
+  test('goods missing at the reception of an invoice in a currency are refused', () => {
+    const evaluation = euAcquisitionRecognition.evaluate(
+      euAcquisitionInput.parse({
+        ...input,
+        account: '371',
+        stock: {
+          warehouseId: TRADE_IDS.cmr,
+          lines: [{ line: '1', itemId: TRADE_IDS.carrier, quantity: '10', received: '8' }],
+        },
+      }),
+      tradeLoaded(invoice('2026-10-07'), 'purchase', { rates }),
+      rules(),
+    );
+    expect(codes(evaluation)).toEqual(['block STOCK_DIFFERENCE_CURRENCY']);
+    expect(evaluation.effect).toBeNull();
   });
 
   test('refused: VAT charged by the supplier, a supplier without a code, a non-payer', () => {
@@ -397,6 +568,301 @@ describe('goods.import', () => {
       'output IMP-DEF-21 467000 98070 0 2026-10-06 2026-10',
       'input IMP-DEF-21 467000 98070 98070 2026-10-06 2026-10',
     ]);
+  });
+
+  test('each good takes the duty of its line of the declaration, or a share by value', () => {
+    // Two goods of 1.000,00 USD each at 4,5000; the duty of 900,00 lei is the second's.
+    const two = goodsInvoice({
+      direction: 'purchase',
+      number: 'CN-9',
+      issueDate: '2026-10-01',
+      currency: 'USD',
+      category: 'O',
+      partner: { name: 'Shenzhen Ltd', taxId: 'CN91440300', country: 'CN' },
+      lines: ['1000.00', '1000.00'],
+    });
+    const line = (duty: string, vatBase: string, vat: string, customsValue = '4550.00') => ({
+      description: `Utilaj cu taxa ${duty}`,
+      commodity: '84798997',
+      customsValue,
+      duty,
+      otherTaxes: '0.00',
+      ancillary: '0.00',
+      vatBase,
+      vatRate: '21',
+      vat,
+    });
+    const loaded = (
+      declared = [line('0.00', '4550.00', '955.50'), line('900.00', '5450.00', '1144.50')],
+    ) =>
+      withDeclaration(
+        tradeLoaded(two, 'purchase', {
+          rates: [
+            { currency: 'USD', date: '2026-09-30', rate: '4.5000' },
+            { currency: 'USD', date: '2026-10-01', rate: '4.6000' },
+          ],
+        }),
+        {
+          ...declaration({ mode: 'paid' }),
+          invoices: [{ number: 'CN-9', currency: 'USD', amount: '2000.00' }],
+          lines: declared,
+          totals: {
+            customsValue: '9100.00',
+            duty: '900.00',
+            otherTaxes: '0.00',
+            vatBase: '10000.00',
+            vat: '2100.00',
+          },
+        } as never,
+      );
+    const parts = (lineIds: boolean) => ({
+      account: undefined,
+      allocations: [
+        { account: '2131', amount: '1000.00', ...(lineIds ? { lines: ['1'] } : {}) },
+        { account: '2132', amount: '1000.00', ...(lineIds ? { lines: ['2'] } : {}) },
+      ],
+    });
+    const run = (extra: Record<string, unknown>, world = loaded()) =>
+      importRecognition.evaluate(input(extra), world, rules());
+    // Equal values and nothing else to tell them apart: either order fits, so by value.
+    const alike = run(parts(true));
+    expect(lines(alike.effect)!.slice(0, 2)).toEqual(['D 2131 495000', 'D 2132 495000']);
+    const paired = run({
+      ...parts(true),
+      declarationLines: [
+        { line: '1', declared: 1 },
+        { line: '2', declared: 2 },
+      ],
+    });
+    expect(lines(paired.effect)!.slice(0, 3)).toEqual([
+      'D 2131 450000',
+      'D 2132 540000',
+      'C 404 900000',
+    ]);
+    expect(paired.issues.find((issue) => issue.code === 'IMPORT_DUTY_COST')!.message).toContain(
+      'după liniile declarației vamale',
+    );
+    // The pairs given the other way round, and VAT not deducted, by its declared line.
+    const crossed = run({
+      ...parts(true),
+      deduction: 'none',
+      declarationLines: [
+        { line: '1', declared: 2 },
+        { line: '2', declared: 1 },
+      ],
+    });
+    expect(lines(crossed.effect)!.slice(0, 2)).toEqual(['D 2131 654450', 'D 2132 545550']);
+    const given = [
+      { line: '1', declared: 1 },
+      { line: '2', declared: 2 },
+    ];
+    expect(codes(run({ ...parts(false), declarationLines: given }))).toContain('block DUTY_PART');
+    expect(
+      codes(run({ ...parts(true), declarationLines: [{ line: '1', declared: 2 }] })),
+    ).toContain('block DECLARATION_LINES');
+    // Lines whose values do not agree in order: by value, and the reviewer is told.
+    const uneven = run(
+      parts(true),
+      loaded([
+        line('0.00', '6550.00', '1375.50', '6550.00'),
+        line('900.00', '3450.00', '724.50', '2550.00'),
+      ]),
+    );
+    expect(lines(uneven.effect)!.slice(0, 2)).toEqual(['D 2131 495000', 'D 2132 495000']);
+    expect(uneven.issues.find((issue) => issue.code === 'IMPORT_DUTY_COST')).toMatchObject({
+      path: 'declarationLines',
+      message: expect.stringContaining('indicați corespondența dintre linii'),
+    });
+  });
+
+  test('freight on the invoice takes no duty and needs no line named', () => {
+    const invoice = goodsInvoice({
+      direction: 'purchase',
+      number: 'CN-9',
+      issueDate: '2026-10-01',
+      currency: 'USD',
+      category: 'O',
+      partner: { name: 'Shenzhen Ltd', taxId: 'CN91440300', country: 'CN' },
+      lines: ['1000.00', '3000.00', '200.00'],
+    });
+    const declared = (customsValue: string, duty: string, vatBase: string, vat: string) => ({
+      description: 'Utilaj',
+      commodity: '84798997',
+      customsValue,
+      duty,
+      otherTaxes: '0.00',
+      ancillary: '0.00',
+      vatBase,
+      vatRate: '21',
+      vat,
+    });
+    const evaluation = importRecognition.evaluate(
+      input({
+        account: undefined,
+        allocations: [
+          { account: '2131', amount: '1000.00', lines: ['1'] },
+          { account: '2132', amount: '3000.00', lines: ['2'] },
+          { account: '624', amount: '200.00' },
+        ],
+        declarationLines: [
+          { line: '1', declared: 1 },
+          { line: '2', declared: 2 },
+        ],
+      }),
+      withDeclaration(
+        tradeLoaded(invoice, 'purchase', {
+          rates: [
+            { currency: 'USD', date: '2026-09-30', rate: '4.5000' },
+            { currency: 'USD', date: '2026-10-01', rate: '4.6000' },
+          ],
+        }),
+        {
+          ...declaration({ mode: 'paid' }),
+          invoices: [{ number: 'CN-9', currency: 'USD', amount: '4200.00' }],
+          lines: [
+            declared('4777.50', '100.00', '4877.50', '1024.28'),
+            declared('14332.50', '900.00', '15232.50', '3198.83'),
+          ],
+          totals: {
+            customsValue: '19110.00',
+            duty: '1000.00',
+            otherTaxes: '0.00',
+            vatBase: '20110.00',
+            vat: '4223.11',
+          },
+        } as never,
+      ),
+      rules(),
+    );
+    expect(codes(evaluation).filter((code) => code.startsWith('block'))).toEqual([]);
+    expect(lines(evaluation.effect)!.slice(0, 5)).toEqual([
+      'D 2131 460000',
+      'D 2132 1440000',
+      'D 624 90000',
+      'C 404 1800000',
+      'C 401 90000',
+    ]);
+  });
+
+  describe('which declared line an invoice line’s duties come from', () => {
+    /** Duties by invoice line, or null when spread by value; declared: [value, duty, code]. */
+    const duties = (
+      nets: string[],
+      declared: [string, string, string?][],
+      options: {
+        given?: { line: string; declared: number }[];
+        codes?: Record<string, string>;
+      } = {},
+    ) => {
+      const result = dutyLines(
+        goodsInvoice({
+          direction: 'purchase',
+          number: 'CN-9',
+          issueDate: '2026-10-01',
+          currency: 'USD',
+          category: 'O',
+          partner: { name: 'Shenzhen Ltd', taxId: 'CN91440300', country: 'CN' },
+          lines: nets,
+        }),
+        {
+          lines: declared.map(([customsValue, duty, commodity = '84798997']) => ({
+            description: 'Bun',
+            commodity,
+            customsValue,
+            duty,
+            otherTaxes: '0.00',
+            ancillary: '0.00',
+            vatRate: '21',
+          })),
+        } as never,
+        options.given,
+        0n,
+        new Map(Object.entries(options.codes ?? {}).map(([id, code]) => [id, [code]])),
+      );
+      return { ...result, costs: result.costs && Object.fromEntries(result.costs) };
+    };
+
+    test('paired in order only when no other line of another rate fits', () => {
+      // Values far apart: each fits its own.
+      expect(
+        duties(
+          ['1000.00', '3000.00'],
+          [
+            ['4550.00', '0.00'],
+            ['13650.00', '900.00'],
+          ],
+        ).costs,
+      ).toEqual({ '1': 0n, '2': 90_000n });
+      // Sensors and cases at 1.000 and 1.005, declared the other way round.
+      const close = duties(
+        ['1000.00', '1005.00'],
+        [
+          ['4572.75', '900.00'],
+          ['4550.00', '0.00'],
+        ],
+      );
+      expect([close.costs, close.asks]).toEqual([null, true]);
+      // The same rate on both: any pairing gives the same.
+      expect(
+        duties(
+          ['1000.00', '1005.00'],
+          [
+            ['4550.00', '455.00'],
+            ['4572.75', '457.28'],
+          ],
+        ).costs,
+      ).toEqual({ '1': 45_500n, '2': 45_728n });
+    });
+
+    test('the stock item’s CN code tells close values apart, or refuses the order', () => {
+      const declared: [string, string, string][] = [
+        ['4550.00', '0.00', '8542319000'],
+        ['4550.00', '900.00', '39269097'],
+      ];
+      expect(
+        duties(['1000.00', '1000.00'], declared, { codes: { '1': '85423190', '2': '39269097' } })
+          .costs,
+      ).toEqual({ '1': 0n, '2': 90_000n });
+      expect(
+        duties(['1000.00', '1000.00'], declared, { codes: { '1': '39269097', '2': '85423190' } })
+          .costs,
+      ).toBeNull();
+    });
+
+    test('a discount takes no duty and a line left out takes none', () => {
+      const discounted = duties(
+        ['1000.00', '3000.00', '-100.00'],
+        [
+          ['4550.00', '100.00'],
+          ['13195.00', '900.00'],
+        ],
+        {
+          given: [
+            { line: '1', declared: 1 },
+            { line: '2', declared: 2 },
+            { line: '3', declared: 2 },
+          ],
+        },
+      );
+      expect(discounted.costs).toEqual({ '1': 10_000n, '2': 90_000n, '3': 0n });
+      const freight = duties(
+        ['1000.00', '3000.00', '200.00'],
+        [
+          ['4550.00', '100.00'],
+          ['13650.00', '900.00'],
+        ],
+        {
+          given: [
+            { line: '1', declared: 1 },
+            { line: '2', declared: 2 },
+          ],
+        },
+      );
+      expect(freight.issues).toEqual([]);
+      expect(freight.costs).toEqual({ '1': 10_000n, '2': 90_000n, '3': 0n });
+      expect(freight.how).toContain('fără taxe vamale în cost');
+      expect(freight.how).toContain('(linia 3)');
+    });
   });
 
   test("the declaration's arithmetic, and a declaration for another invoice", () => {

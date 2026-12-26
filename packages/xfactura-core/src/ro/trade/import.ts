@@ -28,10 +28,12 @@ import { invoiceDocumentSchema } from '../../ubl/invoice-document';
 import { selectRate } from '../fx';
 import { euVatPrefixes } from '../geo';
 import { invoiceStockInput, invoiceStockQuery } from '../stock/invoices';
-import { invoiceKinds } from '../treatments/invoices';
+import { invoiceKinds, registration } from '../treatments/invoices';
+import { goodsVehicleIssues } from '../vehicles';
 import { tradeCodes } from './codes';
 import { customsDeclarationSchema, customsDocumentKind } from './documents';
-import { bookGoods, goodsParts } from './goods';
+import { dutyLines } from './duties';
+import { bookGoods, deductedVat, goodsDeduction, importParts, supplierPayables } from './goods';
 import type { ImportRule } from './parameters';
 
 /*
@@ -67,9 +69,22 @@ export const importInput = z
     /** The customs declaration of import (`customs.declaration`, procedure import). */
     declarationId: z.uuid(),
     account: z.string().regex(accountCodePattern).optional(),
-    allocations: goodsParts.optional(),
-    /** Whether the import VAT is deducted (art. 297–299): `none` puts it in the cost. */
-    deduction: z.enum(['full', 'none']),
+    allocations: importParts.optional(),
+    /** The declaration's line (from 1) each invoice line is on, for its duties to enter that
+     * line's cost; a line not listed (freight, a service) takes none. Without it the lines are
+     * paired in order when their values and CN codes fit and no other declared line would. */
+    declarationLines: z
+      .array(
+        z.object({ line: z.string().min(1).max(100), declared: z.int().min(1).max(500) }).strict(),
+      )
+      .min(1)
+      .max(1000)
+      .optional(),
+    /** What the import VAT deducts (art. 297–299): what it does not is in the cost. */
+    deduction: goodsDeduction,
+    /** The road vehicle the goods are or concern (its registration): what they deduct follows
+     * the person's answer about its use (`vehicle.use`, art. 298). */
+    vehicle: registration.optional(),
     /** The customs authority the duties and the VAT paid at customs are owed to. */
     authorityId: z.uuid(),
     /** For VAT not paid at customs: the deferral certificate (art. 326 alin. (4) lit. a)). */
@@ -78,7 +93,7 @@ export const importInput = z
   })
   .strict()
   .refine((input) => (input.account === undefined) !== (input.allocations === undefined), {
-    message: 'Indicați fie contul, fie repartizarea pe conturi (allocations).',
+    message: 'Indicați fie contul, fie repartizarea pe conturi.',
   });
 export type ImportInput = z.infer<typeof importInput>;
 
@@ -254,6 +269,17 @@ export const importRecognition: Treatment<ImportInput> = {
           'certificateEvidenceId',
         ),
       );
+    issues.push(
+      ...goodsVehicleIssues({
+        deduction: input.deduction,
+        vehicle: input.vehicle,
+        accounts: input.allocations?.map((part) => part.account) ?? [input.account!],
+        descriptions: body.lines.map((line) => line.description),
+        documentId: record.id,
+        taxPoint,
+        loaded,
+      }),
+    );
     if (issues.some((issue) => issue.severity === 'block')) return { effect: null, issues };
     const rate = lineRates[0]!;
 
@@ -298,7 +324,15 @@ export const importRecognition: Treatment<ImportInput> = {
     const duty = bani(declaration.totals.duty) + bani(declaration.totals.otherTaxes);
     const vat = bani(declaration.totals.vat);
     const base = bani(declaration.totals.vatBase);
-    const deducted = input.deduction === 'full' ? vat : 0n;
+    const deducted = deductedVat(vat, input.deduction, rules, taxPoint);
+    const codes = new Map<string, string[]>();
+    for (const row of input.stock?.lines ?? []) {
+      const code = loaded.stockItems.get(row.itemId)?.nc8;
+      if (code) codes.set(row.line, [...(codes.get(row.line) ?? []), code]);
+    }
+    const duties = dutyLines(body, declaration, input.declarationLines, vat - deducted, codes);
+    issues.push(...duties.issues);
+    if (issues.some((issue) => issue.severity === 'block')) return { effect: null, issues };
     const partyId = record.partyId ?? undefined;
     const goods = bookGoods({
       body,
@@ -307,6 +341,7 @@ export const importRecognition: Treatment<ImportInput> = {
       ...(input.stock ? { stock: input.stock } : {}),
       net,
       cost: duty + (vat - deducted),
+      ...(duties.costs ? { lineCosts: duties.costs } : {}),
       loaded,
       rules,
       date: taxPoint,
@@ -316,37 +351,24 @@ export const importRecognition: Treatment<ImportInput> = {
     });
     issues.push(...goods.issues);
     if (duty)
-      issues.push(
-        ack(
+      issues.push({
+        ...ack(
           'IMPORT_DUTY_COST',
-          `Taxele vamale (${formatMoney(duty, LEDGER_CURRENCY)} lei) intră în costul bunurilor (OMFP nr. 1.802/2014, funcțiunea contului 446), repartizate proporțional cu valoarea lor: confirmați.`,
+          `Taxele vamale (${formatMoney(duty, LEDGER_CURRENCY)} lei) intră în costul bunurilor (OMFP nr. 1.802/2014, funcțiunea contului 446), repartizate ${duties.how}. Confirmați.`,
         ),
-      );
+        ...(duties.asks ? { path: 'declarationLines' } : {}),
+      });
     if (issues.some((issue) => issue.severity === 'block')) return { effect: null, issues };
     const lines: LineSpec[] = goods.lines;
-    const item: OpenItemSpec = {
-      ref: 'counterparty',
-      kind: 'payable',
-      controlAccount: '401',
-      partyId: partyId!,
-      currency: body.currency,
-      normalSide: 'C',
-      mayReverse: false,
-      documentId: record.id,
-    };
-    lines.push({
-      account: '401',
-      side: 'C',
-      bani: net,
-      openItem: item.ref,
-      partyId,
-      ...(quote
-        ? { currency: { code: body.currency, minor: netMinor, rateId: quote.id, rate: quote.rate } }
-        : {}),
-    });
+    const payable = supplierPayables(
+      goods.payables,
+      { partyId: partyId!, documentId: record.id, currency: body.currency },
+      quote,
+    );
+    lines.push(...payable.lines);
     // The customs debt: the duties, and the VAT paid at customs, one item of the authority.
     const customs = duty + (deferred ? 0n : vat);
-    const openItems: OpenItemSpec[] = [item];
+    const openItems: OpenItemSpec[] = [...payable.items];
     if (customs) {
       openItems.push({
         ref: 'customs',
@@ -408,18 +430,26 @@ export const importRecognition: Treatment<ImportInput> = {
       lines.push({ account: '4427', side: 'C', bani: vat });
       taxEntries.push(entry(code, 'output', { ledgerBani: vat, line: lines.length - 1 }));
       if (deducted) {
-        lines.push({ account: '4426', side: 'D', bani: vat });
+        lines.push({ account: '4426', side: 'D', bani: deducted });
         taxEntries.push(
-          entry(code, 'input', { deductibleBani: vat, ledgerBani: vat, line: lines.length - 1 }),
+          entry(code, 'input', {
+            deductibleBani: deducted,
+            ledgerBani: deducted,
+            line: lines.length - 1,
+          }),
         );
       } else taxEntries.push(entry(code, 'input', {}));
     } else {
       // Paid at customs (art. 326 alin. (3)): deductible on rd. 24–25.
       const code = tradeCodes.importPaid(rate);
       if (deducted) {
-        lines.push({ account: '4426', side: 'D', bani: vat });
+        lines.push({ account: '4426', side: 'D', bani: deducted });
         taxEntries.push(
-          entry(code, 'input', { deductibleBani: vat, ledgerBani: vat, line: lines.length - 1 }),
+          entry(code, 'input', {
+            deductibleBani: deducted,
+            ledgerBani: deducted,
+            line: lines.length - 1,
+          }),
         );
       } else taxEntries.push(entry(code, 'input', {}));
     }
@@ -447,6 +477,8 @@ export const importRecognition: Treatment<ImportInput> = {
           invoiceRate: rule.invoiceRate,
           ...(quote ? { rate: quote.rate } : {}),
           deduction: input.deduction,
+          ...(input.vehicle ? { vehicle: input.vehicle } : {}),
+          ...(duties.pairs ? { declarationLines: duties.pairs } : {}),
           ...(goods.stock ? { stock: goods.stock.details } : {}),
           clauses: [
             `${CODE}:art.285(1)-(2)`,

@@ -3,14 +3,17 @@ import {
   accountCodePattern,
   vatPeriodOf,
   type Evaluation,
+  type FxRate,
   type Issue,
   type JsonValue,
   type ReadPlan,
   type Treatment,
 } from '../../kernel';
+import { convertMinor, isSupportedCurrency, LEDGER_CURRENCY } from '../../money';
 import { RuleGapError, type RuleContext } from '../../rules';
 import { addDays, isLocalDate, type LocalDate } from '../../time';
 import { invoiceDocumentSchema, type InvoiceDocument } from '../../ubl/invoice-document';
+import { selectRate } from '../fx';
 import { euVatPrefixes } from '../geo';
 import { invoiceStockInput } from '../stock/invoices';
 import { invoiceKinds, invoiceRecognition, recognitionInput } from '../treatments/invoices';
@@ -89,7 +92,7 @@ export const euSupplyInput = z
   })
   .strict()
   .refine((input) => (input.account === undefined) !== (input.allocations === undefined), {
-    message: 'Indicați fie contul, fie repartizarea pe conturi (allocations).',
+    message: 'Indicați fie contul, fie repartizarea pe conturi.',
   });
 export type EuSupplyInput = z.infer<typeof euSupplyInput>;
 
@@ -180,7 +183,17 @@ export const euSupplyRecognition: Treatment<EuSupplyInput> = {
       profile: true,
     };
   },
-  followUp: (input, loaded) => invoiceRecognition.followUp?.(recognitionOf(input), loaded) ?? null,
+  followUp(input, loaded) {
+    const base = invoiceRecognition.followUp?.(recognitionOf(input), loaded) ?? null;
+    const parsed = invoiceDocumentSchema.safeParse(loaded.documents.get(input.documentId)?.body);
+    if (!parsed.success || parsed.data.currency === LEDGER_CURRENCY) return base;
+    // The rate of the tax point too: the invoice's date, or the 15th of the month after the
+    // supply when it was issued later.
+    const { currency, issueDate, deliveryDate } = parsed.data;
+    const supplied = (deliveryDate ?? input.supplyDate ?? issueDate) as LocalDate;
+    const until = [issueDate, fifteenthAfter(supplied, 15)].sort()[0]! as LocalDate;
+    return { ...base, fx: [...(base?.fx ?? []), { currency, until }] };
+  },
   evaluate(input, loaded, rules): Evaluation {
     const record = loaded.documents.get(input.documentId);
     if (!record || record.kind !== invoiceKinds.sale)
@@ -305,6 +318,14 @@ export const euSupplyRecognition: Treatment<EuSupplyInput> = {
         { clauses: [`${CODE}:art.294(2^1)`, `${CODE}:art.325(1)`] },
       ),
     );
+    // The base in lei at the rate of the tax point (art. 290 alin. (2)), which the recognition took
+    // on the supply's date.
+    let quote: FxRate | undefined;
+    if (body.currency !== LEDGER_CURRENCY && isSupportedCurrency(body.currency)) {
+      const selected = selectRate(loaded, rules, body.currency, exigibility, 'vat');
+      if ('code' in selected) issues.push(selected);
+      else quote = selected;
+    }
     if (!recognized.effect || issues.some((issue) => issue.severity === 'block'))
       return { effect: null, issues };
 
@@ -313,6 +334,15 @@ export const euSupplyRecognition: Treatment<EuSupplyInput> = {
       ...recognized.effect,
       taxEntries: recognized.effect.taxEntries.map((entry) => ({
         ...entry,
+        ...(quote && entry.currency
+          ? {
+              baseBani: convertMinor(entry.currency.baseMinor, body.currency, {
+                rate: quote.rate,
+                multiplier: quote.multiplier,
+              }),
+              currency: { ...entry.currency, rateId: quote.id, rate: quote.rate },
+            }
+          : {}),
         taxPoint: exigibility,
         exigibility,
         taxPeriod,

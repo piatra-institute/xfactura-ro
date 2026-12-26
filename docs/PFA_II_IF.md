@@ -438,7 +438,7 @@ See §1.5: an annual table per source.
   - columns by cash or bank and by side;
   - monthly totals.
 - **Nature of each receipt or payment:**
-  - a payment settling an open item takes the nature of the document that created the item, **pro rata** for partial payments, split into net and VAT by the original's lines;
+  - a payment settling an open item takes the nature of the document that created the item, **pro rata** for partial payments, split into net and VAT by the original's lines; when one purchase owes several debts (the supplier on 404 and 401, the customs authority for an import), each payment takes its own part;
   - payments on accounts without partners take the account's nature;
   - FX differences on settlement are folded into the receipt's lei amount, since cash basis measures income at the receipt rate.
 - **Fiscal register:** the year's cash-basis natures by source, plus non-cash items (fiscal depreciation, in-kind, withdrawals), minus non-deductibles, with the annual limits applied. Prepared as an artifact like a declaration.

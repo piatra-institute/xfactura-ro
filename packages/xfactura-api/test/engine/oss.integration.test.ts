@@ -8,6 +8,7 @@ import type { ActionView } from '../../source/engine/kernel/actions';
 import { workKinds } from '../../source/engine/kernel/work';
 import type { ProposalView } from '../../source/engine/kernel/views';
 import { invoiceXml, type XmlInput } from './fixtures/invoice';
+import { pdfDocument, show } from './fixtures/pdf';
 import { journal, scenario, type Scenario } from './scenario';
 
 // A synthetic e-commerce SRL selling online courses and e-newspaper subscriptions to consumers in
@@ -25,6 +26,7 @@ const bnr = `<?xml version="1.0" encoding="utf-8"?>
 <Cube date="2026-09-04"><Rate currency="EUR">5.0800</Rate></Cube>
 <Cube date="2026-10-09"><Rate currency="EUR">5.0900</Rate></Cube>
 <Cube date="2026-10-19"><Rate currency="EUR">5.1000</Rate></Cube>
+<Cube date="2026-10-23"><Rate currency="EUR">5.1000</Rate></Cube>
 </Body></DataSet>`;
 
 const open: Scenario[] = [];
@@ -561,6 +563,148 @@ describe('an e-commerce SRL selling to consumers in other Member States', () => 
     ).find((item) => item.account === '462')!;
     expect(refund).toMatchObject({ currency: 'EUR' });
   });
+
+  test("a VAT payment settles the domestic VAT alone; the Union scheme's VAT is paid in euro from its own movement", async () => {
+    const { s, record, propose, post, file, anaf } = await company();
+    await record('vat.distance', 'destination', '2026-01-01');
+    await record('vat.oss', 'union', '2026-04-01');
+    await record('tax.facilities', 'none', '2026-01-01');
+    // German VAT owed in euro: 76 € at 5.0500 = 383,80 lei; and from a sale invoiced in lei, 190 lei.
+    const inEuro = await propose(sale('EB-E', '2026-05-12', 'DE', '400.00', '19', '76.00'));
+    expect(lines(inEuro.proposal)).toEqual(['D 4111 2403.80', 'C 704 2020.00', 'C 4423 383.80']);
+    await post(inEuro.proposal);
+    const inLei = await propose({
+      ...sale('EB-L', '2026-05-20', 'DE', '1000.00', '19', '190.00'),
+      currency: 'RON',
+    });
+    expect(lines(inLei.proposal)).toEqual(['D 4111 1190.00', 'C 704 1000.00', 'C 4423 190.00']);
+    await post(inLei.proposal);
+    // Romanian VAT of the quarter: 1.000 lei × 21% = 210 lei.
+    const domestic = await s.invoke<{ id: string }>(s.owner, 'invoices.import', {
+      evidenceId: await file(
+        'RO-1.xml',
+        invoiceXml({
+          company: cui,
+          direction: 'sale',
+          number: 'RO-1',
+          date: '2026-08-10',
+          net: '1000.00',
+          tax: '210.00',
+          gross: '1210.00',
+        }),
+      ),
+    });
+    await s.book('invoices.recognize', { documentId: domestic.id, account: '704' });
+    const settled = await s.book('vat.settle', {
+      period: '2026-Q3',
+      date: '2026-09-30',
+      authorityId: anaf.id,
+      evidenceId: (await s.evidence('decont-q3.pdf')).id,
+    });
+    expect(lines(settled)).toEqual(['D 4427 210.00', 'C 4423 210.00']);
+
+    // The tax account shows the scheme's VAT on its own, in euro where it is held in euro, and
+    // ANAF's statement of the domestic account is compared without it.
+    const position = async () =>
+      (
+        await s.invoke<{ items: Record<string, unknown>[] }>(s.owner, 'taxaccount.position', {
+          date: '2026-09-30',
+        })
+      ).items
+        .map(
+          (item) =>
+            `${item.type} ${item.period} ${item.due} ${item.balance} ${item.currency} ${item.balanceCurrency}`,
+        )
+        .sort();
+    expect(await position()).toEqual([
+      'oss 2026-Q2 2026-07-31 190.00 EUR null',
+      'oss 2026-Q2 2026-07-31 383.80 EUR 76.00',
+      'vat 2026-Q3 2026-10-26 210.00 RON null',
+    ]);
+    const texts = ['SITUATIE SINTETICA', `CUI: ${cui}`, 'Data: 30.09.2026', 'TVA: 210.00'];
+    const statement = await s.invoke<{ id: string }>(s.owner, 'evidence.record', {
+      filename: 'situatie.pdf',
+      mediaType: 'application/pdf',
+      base64: Buffer.from(
+        pdfDocument([
+          { content: texts.map((text, index) => show(72, 780 - index * 20, text)).join('\n') },
+        ]),
+      ).toString('base64'),
+    });
+    await s.invoke(s.owner, 'documents.record', {
+      evidenceId: statement.id,
+      kind: 'tax.statement',
+      body: {
+        title: 'Situație sintetică',
+        taxpayer: { name: 'Exemplu Digital SRL', taxId: cui },
+        asOf: '2026-09-30',
+        rows: [{ label: 'TVA', obligation: 'vat', balance: '210.00' }],
+      },
+      citations: {
+        asOf: { page: 1, line: 3, text: texts[2] },
+        'taxpayer.taxId': { page: 1, line: 2, text: texts[1] },
+        'rows.0.balance': { page: 1, line: 4, text: texts[3] },
+      },
+    });
+    expect(
+      await s.invoke<{ matched: boolean; differences: number }>(
+        s.owner,
+        'taxaccount.reconcile',
+        {},
+      ),
+    ).toMatchObject({ matched: true, differences: 0 });
+    expect(await s.work(s.owner, { kinds: ['taxaccount.differs'] })).toEqual([]);
+
+    const pay = async (name: string, iban: string, currency: string, account: string) => {
+      const amount = currency === 'EUR' ? '76,00' : '210,00';
+      await s.invoke(s.owner, 'treasury.createAccount', {
+        kind: 'bank',
+        name,
+        iban,
+        currency,
+        ledgerAccount: account,
+        openedOn: '2026-01-01',
+      });
+      await s.invoke(s.owner, 'bank.import', {
+        evidenceId: await file(
+          `extras-${currency}.sta`,
+          `:20:OCT2026\n:25:${iban}\n:28C:001/001\n:60F:C261001${currency}1000,00\n:61:2610261026D${amount}NTRFNONREF//TVA-${currency}\n:86:Plata TVA TVA-${currency}\n:62F:C261031${currency}${currency === 'EUR' ? '924,00' : '790,00'}`,
+          'text/plain',
+        ),
+        financialYearId: s.year.id,
+      });
+      const all = await s.list<{ id: string; reference: string }>(s.owner, 'bank.movements', {});
+      return all.find((item) => item.reference.includes(`TVA-${currency}`))!.id;
+    };
+    const lei = await pay('Cont curent', 'RO49AAAA1B31007593840000', 'RON', '5121');
+    const paid = await s.book('tax.pay', { movementId: lei, authorityId: anaf.id, to: 'vat' });
+    // The scheme's items, due on 31 July and so older than the settlement's VAT, are not touched,
+    // in euro or in lei.
+    expect(lines(paid)).toEqual(['D 4423 210.00', 'C 5121 210.00']);
+    const owed = async () =>
+      (
+        await s.list<{ id: string; account: string; balance: string; currency: string }>(
+          s.owner,
+          'openItems.list',
+          {},
+        )
+      ).filter((item) => item.account === '4423');
+    expect((await owed()).map((item) => item.currency).sort()).toEqual(['EUR', 'RON']);
+
+    // The euro debt from the euro account: 76 € at 5.1000 = 387,60 lei, against 383,80 carried.
+    const euro = await pay('Cont euro', 'RO13BBBB1B31007593840001', 'EUR', '5124');
+    const oss = await s.book('bank.settle', {
+      movementId: euro,
+      allocations: [
+        {
+          openItem: (await owed()).find((item) => item.currency === 'EUR')!.id,
+          amount: '76.00',
+        },
+      ],
+    });
+    expect(lines(oss)).toEqual(['C 5124 387.60', 'D 4423 383.80', 'D 6651 3.80']);
+    expect((await owed()).map((item) => item.currency)).toEqual(['RON']);
+  }, 60_000);
 
   test('an unbooked invoice to an EU consumer is proposed as invoices.euConsumer', async () => {
     const { s, file } = await company();

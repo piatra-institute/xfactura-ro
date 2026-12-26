@@ -29,6 +29,7 @@ import {
   type Month,
 } from '../../time';
 import { invoiceDocumentSchema } from '../../ubl/invoice-document';
+import { supplierAccount } from '../chart';
 import { selectRate } from '../fx';
 import { euVatPrefixes } from '../geo';
 import { obligationDue } from '../obligations';
@@ -244,7 +245,7 @@ export const crossBorderRecognition: Treatment<CrossBorderInput> = {
     const item = {
       ref: 'counterparty',
       kind: sale ? ('receivable' as const) : ('payable' as const),
-      controlAccount: sale ? '4111' : '401',
+      controlAccount: sale ? '4111' : supplierAccount(input.account),
       partyId: partyId!,
       currency: body.currency,
       normalSide: sale ? ('D' as const) : ('C' as const),
@@ -332,7 +333,7 @@ export const crossBorderRecognition: Treatment<CrossBorderInput> = {
         }
         lines.push({ account: input.account, side: 'D', bani: net });
         lines.push({
-          account: '401',
+          account: item.controlAccount,
           side: 'C',
           bani: net,
           openItem: item.ref,
@@ -398,7 +399,7 @@ export const crossBorderRecognition: Treatment<CrossBorderInput> = {
       const deducted = input.deduction === 'full' ? tax : 0n;
       lines.push({ account: input.account, side: 'D', bani: net });
       lines.push({
-        account: '401',
+        account: item.controlAccount,
         side: 'C',
         bani: net,
         openItem: item.ref,

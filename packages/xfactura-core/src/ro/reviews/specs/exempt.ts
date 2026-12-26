@@ -153,7 +153,12 @@ function stockCase(
     );
     const vat =
       item.kind === 'stock'
-        ? stockVat({ account: '371', valueBani: bani(item.value), rate: item.rate })
+        ? stockVat({
+            account: '371',
+            valueBani: bani(item.value),
+            rate: item.rate,
+            vatIncluded: item.event === 'registration',
+          })
         : unusedServiceVat(bani(item.vat), {
             value: bani(item.value),
             depreciated: bani(item.depreciated),
@@ -205,8 +210,8 @@ export const stockAdjustmentSpec: ReviewSpec = {
     ),
     stockCase(
       'Înregistrare cu stoc cumpărat la 19%',
-      'La înregistrarea în scopuri de TVA, inventarul arată materiale de 5.000,00 lei cumpărate în iulie 2025, cu cota de 19%, fără deducere.',
-      { kind: 'stock', value: '5000', rate: '19', event: 'registration' },
+      'La înregistrarea în scopuri de TVA, inventarul arată materiale de 5.950,00 lei cumpărate în iulie 2025, cu cota de 19%: 5.000,00 lei și TVA nededusă de 950,00 lei, cuprinsă în costul lor.',
+      { kind: 'stock', value: '5950', rate: '19', event: 'registration' },
     ),
     stockCase(
       'Program informatic neamortizat',

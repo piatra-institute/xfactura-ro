@@ -280,6 +280,7 @@ export const stockAccountsSpec: ReviewSpec = {
   gaps: [
     'Compensarea lipsurilor cu plusurile (OMF nr. 2.861/2009 pct. 40 alin. (3)–(5)) nu este construită: lipsurile și plusurile se înregistrează separat.',
     'Diferențele la recepție (lipsa pretinsă furnizorului pe 461, plusul nefacturat pe 408) urmează practica, nu un text: OMFP nr. 2.634/2015 (anexele 2–3, normele NIR) nu este disponibil.',
+    'TVA a bunurilor lipsă la recepție: motorul deduce integral TVA de pe factură, iar nota de credit a furnizorului o ajustează (art. 299 alin. (1) lit. a): bunuri livrate „ori urmează să îi fie livrate”). Cealaltă citire deduce doar TVA a bunurilor primite și ține restul pe 4428 până la livrare sau până la nota de credit; este mai prudentă când furnizorul nu mai livrează diferența.',
     'Prețul cu amănuntul (378, 4428) nu este construit.',
   ],
 };

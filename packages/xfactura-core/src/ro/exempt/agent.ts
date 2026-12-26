@@ -35,7 +35,7 @@ export const documentTypes: readonly AgentDocumentType[] = [
     id: 'prorata.computation',
     title: 'Documentul cu metoda de calcul a pro ratei definitive',
     summary:
-      'The computation of the definitive pro-rata attached to the return of the year-end adjustment (art. 300 alin. (8)): `vat.proRata.compute` gives it; it is the evidence of `vat.proRata`.',
+      'The computation of the definitive pro-rata attached to the return of the year-end adjustment (art. 300 alin. (8)): `vat.proRata.compute` gives it; it is the evidence of `vat.proRata`. It names the sales left out (`excluded`: capital goods sold, supplies to oneself; `accessory`: accessory financial and real-estate operations, alin. (7)) and the capital goods of earlier years, those deducted under a pro-rata (`goods`) and those not (`goodsWithoutProrata`). A year whose definitive equals its provisional is recorded too, without an entry.',
     evidenceFor: ['vat.proRata'],
   },
   {

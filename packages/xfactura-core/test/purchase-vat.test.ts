@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import {
+  type AssetState,
   type Evaluation,
   type Loaded,
   type OpenItemState,
@@ -873,19 +874,28 @@ describe('a fixed asset sold', () => {
       originTaxEntry: null,
       attributes,
     });
-    const { supplies } = prorataYear(
-      [
-        entry(1, 'S-21', 100_00n),
-        entry(2, 'EX-292', 300_00n),
-        entry(3, 'S-21', 900_00n, { assets: uuid(9) }),
-      ],
-      2026,
-      new Set(),
-    );
-    expect(supplies).toMatchObject({
+    const suppliesWith = (account: string) =>
+      prorataYear(
+        [
+          entry(1, 'S-21', 100_00n),
+          entry(2, 'EX-292', 300_00n),
+          entry(3, 'S-21', 900_00n, { assets: uuid(9) }),
+        ],
+        2026,
+        new Set(),
+        new Map(),
+        new Map([[uuid(9), { id: uuid(9), account, catalogCode: '2.1' } as AssetState]]),
+      ).supplies;
+    expect(suppliesWith('2131')).toMatchObject({
       withDeduction: 100_00n,
       withoutDeduction: 300_00n,
       excluded: 900_00n,
+    });
+    // A building is left out only as an accessory operation, with its analysis (lit. c)).
+    expect(suppliesWith('212')).toMatchObject({
+      withDeduction: 1000_00n,
+      withoutDeduction: 300_00n,
+      excluded: 0n,
     });
   });
 });

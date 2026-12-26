@@ -141,10 +141,20 @@ function scopeIssues(loaded: Loaded, date: LocalDate): Issue[] {
   return [];
 }
 
+/** Whether an item is the consumer states' VAT under the Union scheme. */
+export const isUnionScheme = (item: OpenItemState) =>
+  item.origin?.treatmentId === 'invoices.euConsumer';
+/** Whether an item of the authority is outside the tax account in lei: the consumer states' VAT
+ * under the Union scheme, on 4423 like the domestic VAT but owed in euro to a special account
+ * (Codul fiscal art. 315 alin. (12)–(13)), whatever the currency of its sale; and any other item
+ * in a currency. A payment in euro settles it item by item (`bank.settle`). */
+export const outsideTaxAccount = (item: OpenItemState) =>
+  isUnionScheme(item) || item.currency !== LEDGER_CURRENCY;
+
 /** The authority's items: the obligations it is owed and what it owes back. */
 function authorityItems(loaded: Loaded, authorityId: string) {
   const items = [...loaded.openItems.values()].filter(
-    (item) => item.partyId === authorityId && item.balanceBani !== 0n,
+    (item) => item.partyId === authorityId && item.balanceBani !== 0n && !outsideTaxAccount(item),
   );
   return {
     payable: items.filter((item) => item.kind === 'tax.payable' && item.balanceBani < 0n),

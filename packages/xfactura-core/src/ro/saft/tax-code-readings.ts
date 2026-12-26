@@ -254,8 +254,8 @@ export const d406UnreadTaxCodeGroups: readonly D406UnreadGroup[] = Object.freeze
   ),
   group(
     'no-engine-operation',
-    'Half or pro-rata deductions of acquisitions whose treatments deduct in full or not at all (AIC, IMP, IMP-DEF, RC-EU-SERV, RC-NONEU-SERV, TI-A: trade/acquisition.ts, trade/import.ts, treatments/cross-border.ts, receipts/reverse-charge.ts): Achizitii ded 50% rows 12, 15, 17, 20, 27, 30, 32, 35, 37, 40, 59, 62 and Achizitii baserate rows 17–21, 27–41, 47–53, 59–63.',
-    '340201 340204 340301 340304 340501 340504 340601 340604 340701 340704 341201 341204 360201',
+    'Half deductions of acquisitions whose treatments deduct in full or not at all, or at 19% (AIC, IMP and IMP-DEF at 21% deduct half on a road vehicle), and pro-rata deductions of them (AIC, IMP, IMP-DEF, RC-EU-SERV, RC-NONEU-SERV, TI-A: trade/acquisition.ts, trade/import.ts, treatments/cross-border.ts, receipts/reverse-charge.ts): Achizitii ded 50% rows 12, 15, 17, 27, 30, 32, 37, 40, 59 and Achizitii baserate rows 17–21, 27–41, 47–53, 59–63.',
+    '340201 340301 340304 340501 340504 340601 340701 340704 341201 360201',
     '360202 360203 360204 360205 360501 360502 360503 360504 360505 360601 360602 360603 360604',
     '360605 360701 360702 360703 360704 360705 360901 360902 360903 360904 360905 360906 360907',
     '361201 361202 361203 361204 361205',

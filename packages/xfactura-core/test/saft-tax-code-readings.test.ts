@@ -393,11 +393,11 @@ describe('D406 VAT TaxCode readings', () => {
     expect(byReason).toEqual({
       inactive: 100,
       regularization: 53,
-      'no-engine-operation': 168,
+      'no-engine-operation': 165,
       informative: 2,
       'union-scheme': 2,
     });
-    expect(Object.keys(vatTaxCodes).length - listed.length).toBe(182);
+    expect(Object.keys(vatTaxCodes).length - listed.length).toBe(185);
     expect(d406UnreadTaxCode('310340')?.reason).toBe('union-scheme');
     expect(d406UnreadTaxCode('301102')).toBeUndefined();
     expect(d406UnreadTaxCode('999999')).toBeUndefined();

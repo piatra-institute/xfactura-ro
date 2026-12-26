@@ -811,8 +811,9 @@ export function d406UnionSchemeTax(
  * an import whose VAT was paid at customs (IMP-<rate>, D300 24/25; 3012xx, 3512xx) is an
  * acquisition. Supplies keep V2's codes (EX-IC 310301, EX-EXPORT 310313). The codes are rows
  * 17–21, 32–36 and 59–63 of each sheet; an import at 9% is D300 rd. 25.1 from 01.08.2025 (rd. 25
- * until 31.07.2025), one at 5% rd. 26. The treatments deduct in full or not at all, so the
- * Achizitii ded 50% and Achizitii baserate rows of these operations have no row here.
+ * until 31.07.2025), one at 5% rd. 26. A road vehicle's (art. 298) are on Achizitii ded 50%
+ * (3402xx, 3406xx, 3412xx), here at 21%: the 11% rows are marked inactive; none is deducted under a
+ * pro-rata, so the Achizitii baserate rows of these operations have no row here.
  */
 export const d406TradeCodes: readonly D406VatCodeRow[] = (
   [
@@ -837,6 +838,7 @@ export const d406TradeCodes: readonly D406VatCodeRow[] = (
     [
       ['full', full],
       ['none', none],
+      ...(rate === '21' ? ([['half', `34${full.slice(2)}`]] as const) : []),
     ] as const
   ).map(([deduction, taxCode]) => ({
     direction: 'input',

@@ -36,14 +36,14 @@ export const documentTypes: readonly AgentDocumentType[] = [
     title:
       'Factura furnizorului din alt stat membru pentru bunuri (fără TVA, cu codul RO al firmei)',
     summary:
-      'An intra-community acquisition of goods: recognized with `goods.euAcquisition`, the goods into stock (the NIR), the VAT self-assessed 4426 = 4427 at the invoice or the 15th of the next month (art. 284), D300 rd. 5 and 20, D390 A.',
+      'An intra-community acquisition of goods: recognized with `goods.euAcquisition`, the goods into stock (the NIR), the VAT self-assessed 4426 = 4427 at the invoice or the 15th of the next month (art. 284), D300 rd. 5 and 20, D390 A. A fixed asset is owed on 404; a car deducts what the answer about its use allows (`vehicle`, `deduction: limited`, art. 298).',
     evidenceFor: ['goods.euAcquisition'],
   },
   {
     id: 'customs.import',
     title: 'Declarația vamală de import (DVI) cu MRN, valoarea în vamă, taxele vamale și TVA',
     summary:
-      'Recorded with `documents.record` (kind `customs.declaration`, procedure import, each field cited); read by `goods.import` with the supplier’s invoice: duties into the goods’ cost, import VAT paid at customs or deferred.',
+      'Recorded with `documents.record` (kind `customs.declaration`, procedure import, each field cited); read by `goods.import` with the supplier’s invoice: duties into the goods’ cost by the declaration’s own lines (`declarationLines` says which invoice line is on which, freight left out; needed when values and CN codes do not tell the lines apart), import VAT paid at customs or deferred.',
     evidenceFor: ['documents.record', 'goods.import'],
   },
   {

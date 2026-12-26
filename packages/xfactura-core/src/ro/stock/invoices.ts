@@ -95,6 +95,9 @@ export interface StockInvoiceLine {
   key: string;
   /** In the document's currency, minor units: only the weights matter. */
   net: bigint;
+  /** What enters this line's cost beside its price, in lei, when known by line (an import's
+   * duties): its part's value holds it. */
+  cost?: bigint;
 }
 
 /** What a part of the invoice the treatment booked is: its account and VAT category key, and the
@@ -170,10 +173,12 @@ function splitParts(
     const line = lines[part.line]!;
     const signed = line.side === 'D' ? line.bani : -line.bani;
     const weights = members.map((entry) => byId.get(entry.row.line)!.net);
+    const own = members.map((entry) => byId.get(entry.row.line)!.cost ?? 0n);
+    const common = signed - own.reduce((sum, bani) => sum + bani, 0n);
     const shares = weights.some((weight) => weight !== 0n)
-      ? allocate(signed, weights)
+      ? allocate(common, weights)
       : weights.map(() => 0n);
-    members.forEach((entry, i) => (entry.value = shares[i]!));
+    members.forEach((entry, i) => (entry.value = shares[i]! + own[i]!));
   });
   return mapped;
 }
@@ -346,7 +351,7 @@ export function receiveInvoiceStock(args: {
     issues.push(
       ack(
         'RECEIPT_DIFFERENCE',
-        `Recepția constată diferențe față de factură${shortage ? `: lipsă de ${formatLei(shortage)} lei, pretinsă furnizorului (461) până la nota lui de credit` : ''}${surplus ? `${shortage ? ';' : ':'} plus de ${formatLei(surplus)} lei, datorat furnizorului (408) până la factura lui` : ''}. Confirmați nota de recepție și constatare de diferențe.`,
+        `Recepția constată diferențe față de factură${shortage ? `: lipsă de ${formatLei(shortage)} lei, pretinsă furnizorului (461) până la nota lui de credit` : ''}${surplus ? `${shortage ? ';' : ':'} plus de ${formatLei(surplus)} lei, datorat furnizorului (408) până la factura lui` : ''}. Confirmați nota de recepție și constatare de diferențe.${shortage ? ' TVA de pe factură rămâne cea înscrisă de furnizor, inclusiv pentru bunurile lipsă: dacă acesta nu mai livrează diferența, cereți-i nota de credit, care reduce și TVA dedusă.' : ''}`,
       ),
     );
   return {

@@ -3,11 +3,13 @@ import { z } from 'zod';
 import { requireCondition } from 'xfactura-core/errors';
 import { hashOf } from 'xfactura-core/hash';
 import type { JsonValue, OpenItemState, ReadSetEntry } from 'xfactura-core/kernel';
-import { formatMoney } from 'xfactura-core/money';
+import { formatMoney, LEDGER_CURRENCY } from 'xfactura-core/money';
 import type { RuleContext } from 'xfactura-core/rules';
 import { RuleGapError } from 'xfactura-core/rules';
 import {
+  isUnionScheme,
   obligationOf,
+  outsideTaxAccount,
   reconcileStatement,
   taxDocumentKinds,
   taxTypes,
@@ -96,6 +98,11 @@ async function heldItems(
         from ${lines} b join ${entries} be on be.company_id = b.company_id and be.id = b.entry_id
         where b.company_id = ${openItems.companyId} and b.open_item_id = ${openItems.id}
           and be.date <= ${asOf}), 0)`.mapWith(BigInt),
+      minor: sql<bigint>`coalesce((select sum(case f.side when 'D' then 1 else -1 end
+          * coalesce(f.currency_minor, f.bani))
+        from ${lines} f join ${entries} fe on fe.company_id = f.company_id and fe.id = f.entry_id
+        where f.company_id = ${openItems.companyId} and f.open_item_id = ${openItems.id}
+          and fe.date <= ${asOf}), 0)`.mapWith(BigInt),
       current: sql<bigint>`coalesce((select sum(case c.side when 'D' then 1 else -1 end * c.bani)
         from ${lines} c where c.company_id = ${openItems.companyId}
           and c.open_item_id = ${openItems.id}), 0)`.mapWith(BigInt),
@@ -136,7 +143,7 @@ async function heldItems(
     mayReverse: row.item.mayReverse,
     // Classified on the balance of the day asked.
     balanceBani: row.balance,
-    balanceMinor: row.balance,
+    balanceMinor: row.item.currency === LEDGER_CURRENCY ? row.balance : row.minor,
     documentId: row.item.documentId,
     dueDate: row.item.dueDate as LocalDate | null,
     originEntryId: row.item.originEntryId,
@@ -163,7 +170,8 @@ function taxRules(rules: RuleContext, date: LocalDate) {
 }
 
 /** What the books hold for each obligation, kind and period on a day: positive owed by the
- * company, negative owed to it. */
+ * company, negative owed to it. ANAF's statement is of the domestic account in lei, so what is
+ * owed outside it (`outsideTaxAccount`) is not compared. */
 export function positionsOf(
   items: readonly HeldItem[],
   rules: RuleContext,
@@ -172,7 +180,7 @@ export function positionsOf(
   const { catalogue, accounts } = taxRules(rules, date);
   const positions = new Map<string, BookPosition>();
   for (const item of items) {
-    if (item.asOf === 0n) continue;
+    if (item.asOf === 0n || outsideTaxAccount(item)) continue;
     const account = item.controlAccount.split('.')[0]!;
     let obligation: StatementObligation;
     let kind: 'principal' | 'accessory' = 'principal';
@@ -299,11 +307,20 @@ export const positionClauses = [
   'L207/2015:art.165(1),(3)',
 ];
 
+/** The quarter a Union scheme return due on a day of the next month is for. */
+const quarterBefore = (due: LocalDate) => {
+  const [year, month] = due.split('-').map(Number) as [number, number];
+  return month === 1 ? `${year - 1}-Q4` : `${year}-Q${Math.ceil((month - 1) / 3)}`;
+};
+
 /**
  * What the company owes the state and is owed by it on a day, per open item: an obligation's
  * type, period, budget, category and due date by the rules (`obligationOf`), or a claim (a
  * refund, a payment not yet distributed); `bani` positive owed by the company to the state on an
- * obligation, by the state on a claim. Refused with the rule gap when a rule it reads is missing.
+ * obligation, by the state on a claim. The consumer states' VAT under the Union scheme is an
+ * obligation of its own (`oss`), by quarter, paid in euro to a special account (art. 315 alin.
+ * (12)–(13)): its euro amount when the item is held in euro, otherwise the return converts it.
+ * Refused with the rule gap when a rule it reads is missing.
  */
 export async function taxPosition(
   tx: Transaction,
@@ -317,6 +334,25 @@ export async function taxPosition(
   return items
     .filter((item) => item.asOf !== 0n)
     .map((item) => {
+      const inCurrency =
+        item.currency === LEDGER_CURRENCY ? null : formatMoney(-item.balanceMinor, item.currency);
+      if (isUnionScheme(item))
+        return {
+          openItem: item.id,
+          authorityId: item.partyId,
+          account: item.controlAccount,
+          claim: false,
+          type: 'oss',
+          period: item.dueDate && quarterBefore(item.dueDate),
+          budget: null,
+          category: null,
+          due: item.dueDate,
+          singleAccount: false,
+          designatable: false,
+          currency: 'EUR',
+          balanceCurrency: item.currency === 'EUR' ? inCurrency : null,
+          bani: -item.asOf,
+        };
       if (item.kind === 'tax.receivable')
         return {
           openItem: item.id,
@@ -330,6 +366,8 @@ export async function taxPosition(
           due: null,
           singleAccount: false,
           designatable: false,
+          currency: item.currency,
+          balanceCurrency: null,
           bani: item.asOf,
         };
       const obligation = obligationOf(item, catalogue, accounts, rules);
@@ -345,6 +383,8 @@ export async function taxPosition(
         due: obligation.due,
         singleAccount: !obligation.separate,
         designatable: obligation.designatable,
+        currency: item.currency,
+        balanceCurrency: inCurrency,
         bani: -item.asOf,
       };
     });

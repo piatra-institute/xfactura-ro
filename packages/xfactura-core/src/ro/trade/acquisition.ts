@@ -9,7 +9,6 @@ import {
   type Issue,
   type JsonValue,
   type LineSpec,
-  type OpenItemSpec,
   type ReadPlan,
   type TaxEntrySpec,
   type Treatment,
@@ -30,9 +29,10 @@ import { invoiceDocumentSchema } from '../../ubl/invoice-document';
 import { selectRate } from '../fx';
 import { euVatPrefixes } from '../geo';
 import { invoiceStockInput, invoiceStockQuery } from '../stock/invoices';
-import { invoiceKinds } from '../treatments/invoices';
+import { invoiceKinds, registration } from '../treatments/invoices';
+import { goodsVehicleIssues } from '../vehicles';
 import { tradeArrangements, tradeCodes } from './codes';
-import { bookGoods, goodsParts } from './goods';
+import { bookGoods, deductedVat, goodsDeduction, goodsParts, supplierPayables } from './goods';
 import type { AcquisitionRule } from './parameters';
 import { fifteenthAfter, supplyDateOf, unsupportedArrangement } from './supply';
 
@@ -79,13 +79,16 @@ export const euAcquisitionInput = z
      * 291 alin. (2) (`reducedRateBasis`), which the reviewer confirms. */
     rate: z.enum(['standard', 'reduced']),
     reducedRateBasis: z.string().trim().min(3).max(300).optional(),
-    /** Whether the self-assessed VAT is deducted (art. 297–298): `none` puts it in the cost. */
-    deduction: z.enum(['full', 'none']),
+    /** What the self-assessed VAT deducts (art. 297–298): what it does not is in the cost. */
+    deduction: goodsDeduction,
+    /** The road vehicle the goods are or concern (its registration): what they deduct follows
+     * the person's answer about its use (`vehicle.use`, art. 298). */
+    vehicle: registration.optional(),
     stock: invoiceStockInput.optional(),
   })
   .strict()
   .refine((input) => (input.account === undefined) !== (input.allocations === undefined), {
-    message: 'Indicați fie contul, fie repartizarea pe conturi (allocations).',
+    message: 'Indicați fie contul, fie repartizarea pe conturi.',
   });
 export type EuAcquisitionInput = z.infer<typeof euAcquisitionInput>;
 
@@ -229,6 +232,17 @@ export const euAcquisitionRecognition: Treatment<EuAcquisitionInput> = {
           { clauses: [`${CODE}:art.284(1)-(2)`] },
         ),
       );
+    issues.push(
+      ...goodsVehicleIssues({
+        deduction: input.deduction,
+        vehicle: input.vehicle,
+        accounts: input.allocations?.map((part) => part.account) ?? [input.account!],
+        descriptions: body.lines.map((line) => line.description),
+        documentId: record.id,
+        taxPoint: exigibility,
+        loaded,
+      }),
+    );
     if (issues.some((issue) => issue.severity === 'block')) return { effect: null, issues };
 
     // Amounts in lei: the goods at the accounting rate of the issue date; the VAT base at the
@@ -253,7 +267,7 @@ export const euAcquisitionRecognition: Treatment<EuAcquisitionInput> = {
     const net = toLei(accounting);
     const base = toLei(vatRate);
     const tax = divRound(base * parseScaled(rate, 4), 1_000_000n, 'halfAwayFromZero');
-    const deducted = input.deduction === 'full' ? tax : 0n;
+    const deducted = deductedVat(tax, input.deduction, rules, exigibility);
     const partyId = record.partyId ?? undefined;
     const goods = bookGoods({
       body,
@@ -272,26 +286,12 @@ export const euAcquisitionRecognition: Treatment<EuAcquisitionInput> = {
     issues.push(...goods.issues);
     if (issues.some((issue) => issue.severity === 'block')) return { effect: null, issues };
     const lines: LineSpec[] = goods.lines;
-    const currency = (quote: FxRate | undefined, minor: bigint) =>
-      quote ? { currency: { code: body.currency, minor, rateId: quote.id, rate: quote.rate } } : {};
-    const item: OpenItemSpec = {
-      ref: 'counterparty',
-      kind: 'payable',
-      controlAccount: '401',
-      partyId: partyId!,
-      currency: body.currency,
-      normalSide: 'C',
-      mayReverse: false,
-      documentId: record.id,
-    };
-    lines.push({
-      account: '401',
-      side: 'C',
-      bani: net,
-      openItem: item.ref,
-      partyId,
-      ...currency(accounting, netMinor),
-    });
+    const payable = supplierPayables(
+      goods.payables,
+      { partyId: partyId!, documentId: record.id, currency: body.currency },
+      accounting,
+    );
+    lines.push(...payable.lines);
     const taxPeriod = vatPeriodOf(loaded, exigibility);
     const taxCode = tradeCodes.acquisition(rate);
     const entry = (direction: 'output' | 'input', fields: Partial<TaxEntrySpec>): TaxEntrySpec => ({
@@ -335,9 +335,9 @@ export const euAcquisitionRecognition: Treatment<EuAcquisitionInput> = {
       entry('output', { ledgerBani: tax, line: lines.length - 1 }),
     ];
     if (deducted) {
-      lines.push({ account: '4426', side: 'D', bani: tax });
+      lines.push({ account: '4426', side: 'D', bani: deducted });
       taxEntries.push(
-        entry('input', { deductibleBani: tax, ledgerBani: tax, line: lines.length - 1 }),
+        entry('input', { deductibleBani: deducted, ledgerBani: deducted, line: lines.length - 1 }),
       );
     } else taxEntries.push(entry('input', {}));
     const effect: Effect = {
@@ -347,7 +347,7 @@ export const euAcquisitionRecognition: Treatment<EuAcquisitionInput> = {
       journalCode: 'CUMPARARI',
       description: `Achiziție intracomunitară ${body.number} (${supplier.country})`,
       lines,
-      openItems: [item, ...(goods.stock?.openItems ?? [])],
+      openItems: [...payable.items, ...(goods.stock?.openItems ?? [])],
       taxEntries,
       schedules: [],
       ...(goods.stock?.book ? goods.stock.book.effectPart() : {}),
@@ -360,6 +360,7 @@ export const euAcquisitionRecognition: Treatment<EuAcquisitionInput> = {
           base: formatMoney(base, LEDGER_CURRENCY),
           tax: formatMoney(tax, LEDGER_CURRENCY),
           deduction: input.deduction,
+          ...(input.vehicle ? { vehicle: input.vehicle } : {}),
           ...(goods.stock ? { stock: goods.stock.details } : {}),
           clauses: [
             `${CODE}:art.268(3)-(4)`,

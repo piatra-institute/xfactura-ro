@@ -43,6 +43,7 @@ import {
   tangibleAsset,
   type CapitalGood,
 } from '../nonpayers/regime';
+import { assetPart, assetParts, assetPurchase } from './asset-parts';
 import { invoiceKinds, taxPointOf } from './invoices';
 
 /*
@@ -501,7 +502,7 @@ const good = z
     assetId: z.uuid(),
     /** Its acquisition invoice and the VAT period its entries are in. */
     documentId: z.uuid(),
-    taxPeriod: z.string().regex(/^\d{4}-(0[1-9]|1[0-2]|Q[1-4])$/),
+    ...assetPart,
   })
   .strict();
 
@@ -544,6 +545,11 @@ export const capitalGoodsInput = z
             account: z.string().regex(/^(3[0-7]\d{0,4}|231\d{0,3})(\.[\dA-Z_-]{1,20})?$/),
             value: z.string().regex(/^(0|[1-9]\d{0,15})(\.\d{1,2})?$/),
             rate: z.string().regex(/^(0|[1-9]\d?)(\.\d{1,2})?$/),
+            /** Whether the value holds the acquisition's VAT: by default at a registration, as
+             * what a company outside VAT buys costs it the VAT too, and not at a cancellation.
+             * False for goods bought while registered before, true for those bought outside VAT
+             * and still held at a cancellation. */
+            vatIncluded: z.boolean().optional(),
           })
           .strict(),
       )
@@ -684,7 +690,12 @@ export const capitalGoodsAdjustment: Treatment<CapitalGoodsInput> = {
       ],
       profile: true,
       assets: true,
-      documents: input.saleDocumentId ? [input.saleDocumentId] : [],
+      documents: [
+        ...new Set([
+          ...(input.saleDocumentId ? [input.saleDocumentId] : []),
+          ...input.goods.map((item) => item.documentId),
+        ]),
+      ],
       taxPeriods: [
         ...new Set([
           ...[...input.goods, ...input.services, ...input.advances].map((item) => item.taxPeriod),
@@ -777,6 +788,7 @@ export const capitalGoodsAdjustment: Treatment<CapitalGoodsInput> = {
 
     // Each good's acquisition: its VAT and what was deducted of it.
     const goods: { basis: CapitalGood; asset: AssetState; prorata: boolean; rate: string }[] = [];
+    const parts = assetParts(input.goods, loaded, rules, issues);
     for (const item of input.goods) {
       const asset = loaded.assets.get(item.assetId);
       if (!asset || !tangibleAsset(asset.account)) {
@@ -785,12 +797,7 @@ export const capitalGoodsAdjustment: Treatment<CapitalGoodsInput> = {
         );
         continue;
       }
-      const entries = (loaded.taxLedger.get(`VAT|${item.taxPeriod}`)?.entries ?? []).filter(
-        (entry) =>
-          entry.direction === 'input' &&
-          entry.documentId === item.documentId &&
-          entry.code.startsWith('S-'),
-      );
+      const entries = assetPurchase(loaded, item.documentId, item.taxPeriod);
       if (!entries.length) {
         issues.push(
           block(
@@ -801,19 +808,21 @@ export const capitalGoodsAdjustment: Treatment<CapitalGoodsInput> = {
         );
         continue;
       }
+      const part = parts.get(asset.id);
+      if (!part) continue; // refused above (ASSET_VAT_SHARE)
       goods.push({
         asset,
-        prorata: entries.some((entry) => entry.attributes.prorata !== undefined),
+        prorata: part.prorata,
         // The rate of the VAT adjusted (norme pct. 78 alin. (13)), for the SAF-T code.
-        rate: entries[0]!.code.replace(/^S-/, ''),
+        rate: part.code.replace(/^S-/, ''),
         basis: {
           assetId: asset.id,
           number: asset.number,
           name: asset.name,
           immovable: immovableAsset(asset),
           acquiredOn: entries.map((entry) => entry.taxPoint).sort()[0]!,
-          vatBani: entries.reduce((sum, entry) => sum + entry.taxBani, 0n),
-          deductedBani: entries.reduce((sum, entry) => sum + entry.deductibleBani, 0n),
+          vatBani: part.vatBani,
+          deductedBani: part.deductedBani,
         },
       });
     }
@@ -1076,7 +1085,7 @@ export const capitalGoodsAdjustment: Treatment<CapitalGoodsInput> = {
           issues.push(
             block(
               'STOCK_UNLISTED',
-              `La ${input.date} contul ${row.account} are soldul ${lei(row.bani)} lei, iar inventarul indicat ${lei(stocked.get(row.account) ?? 0n)} lei: indicați stocul inventariat pe conturi (stock), cu cota TVA de la achiziție.`,
+              `La ${input.date} contul ${row.account} are soldul ${lei(row.bani)} lei, iar inventarul indicat ${lei(stocked.get(row.account) ?? 0n)} lei: indicați stocul inventariat pe conturi, cu cota TVA de la achiziție.`,
               'stock',
             ),
           );
@@ -1086,19 +1095,35 @@ export const capitalGoodsAdjustment: Treatment<CapitalGoodsInput> = {
           issues.push(
             block('STOCK_UNLISTED', `Contul ${account} nu are sold la ${input.date}.`, 'stock'),
           );
-      if (input.stock.some((line) => line.rate !== '0'))
-        issues.push(
-          warn(
+      // Outside VAT the stock's cost held the VAT not deducted; registered, it did not.
+      const holdsVat = (line: (typeof input.stock)[number]) =>
+        line.vatIncluded ?? input.event === 'registration';
+      const taxed = input.stock.filter((line) => line.rate !== '0');
+      if (taxed.length) {
+        const listOf = (included: boolean) =>
+          [
+            ...new Set(
+              taxed
+                .filter((line) => holdsVat(line) === included)
+                .map((line) => `${line.account} la ${line.rate}%`),
+            ),
+          ].join(', ');
+        const [included, apart] = [listOf(true), listOf(false)];
+        issues.push({
+          ...warn(
             'STOCK_RATE',
-            'Taxa stocurilor se ajustează la cota în vigoare la data achiziției lor (norme pct. 78 alin. (13)): confirmați cotele inventarului.',
+            `Taxa stocurilor se ajustează la cota TVA din România în vigoare la data achiziției lor (norme pct. 78 alin. (13)).${included ? ` Valoarea din registre cuprinde TVA nededusă la cumpărare, iar taxa se extrage din ea: ${included}.` : ''}${apart ? ` Valoarea din registre nu cuprinde TVA, iar taxa se calculează la ea: ${apart}.` : ''} Bunurile cumpărate fără TVA din România se trec cu cota 0. Confirmați cotele și valorile inventarului.`,
           ),
-        );
+          path: 'stock',
+        });
+      }
       const byRate = new Map<string, bigint>();
       for (const line of input.stock) {
         const vat = stockVat({
           account: line.account,
           valueBani: parseMoney(line.value, 'RON'),
           rate: line.rate,
+          vatIncluded: holdsVat(line),
         });
         if (vat !== 0n) byRate.set(line.rate, (byRate.get(line.rate) ?? 0n) + vat);
       }
@@ -1120,7 +1145,7 @@ export const capitalGoodsAdjustment: Treatment<CapitalGoodsInput> = {
           issues.push(
             block(
               'SERVICE_UNLISTED',
-              `Imobilizarea necorporală ${asset.number} ${asset.name} nu este amortizată complet: este un serviciu neutilizat (norme pct. 78 alin. (2)), indicați-o cu factura de achiziție (services).`,
+              `Imobilizarea necorporală ${asset.number} ${asset.name} nu este amortizată complet: este un serviciu neutilizat (norme pct. 78 alin. (2)), indicați-o cu factura de achiziție.`,
               'services',
             ),
           );
@@ -1189,22 +1214,24 @@ export const capitalGoodsAdjustment: Treatment<CapitalGoodsInput> = {
         }
         const openBani = open.balanceBani < 0n ? -open.balanceBani : open.balanceBani;
         listedAdvances += openBani;
-        const gross = entries.reduce((sum, entry) => sum + entry.baseBani + entry.taxBani, 0n);
         const deducted = entries.reduce((sum, entry) => sum + entry.deductibleBani, 0n);
-        const vat = advanceVat(deducted, gross, openBani);
+        // The advance's account holds the invoice's base and the VAT not deducted.
+        const held =
+          entries.reduce((sum, entry) => sum + entry.baseBani + entry.taxBani, 0n) - deducted;
+        const vat = advanceVat(deducted, held, openBani);
         if (vat === 0n) continue;
         other.push({
           key: `advance:${item.openItemId}`,
           rate: entries[0]!.code.replace(/^S-/, ''),
           bani: -vat,
-          line: `Avansul ${entries[0]!.attributes.number ?? item.documentId}: ${lei(openBani)} lei nedecontat din ${lei(gross)} lei, TVA dedusă ${lei(vat)} lei, anulată (norme pct. 83 alin. (7) lit. d)).`,
+          line: `Avansul ${entries[0]!.attributes.number ?? item.documentId}: ${lei(openBani)} lei nedecontat din ${lei(held)} lei, TVA dedusă ${lei(vat)} lei, anulată (norme pct. 83 alin. (7) lit. d)).`,
         });
       }
       if (input.event === 'deregistration' && listedAdvances !== advanceBalance)
         issues.push(
           block(
             'ADVANCE_UNLISTED',
-            `La ${input.date} avansurile plătite (4091, 4092) însumează ${lei(advanceBalance)} lei, iar cele indicate ${lei(listedAdvances)} lei: indicați fiecare avans nedecontat (advances).`,
+            `La ${input.date} avansurile plătite (4091, 4092) însumează ${lei(advanceBalance)} lei, iar cele indicate ${lei(listedAdvances)} lei: indicați fiecare avans nedecontat.`,
             'advances',
           ),
         );

@@ -76,7 +76,7 @@ export const exportInput = z
   })
   .strict()
   .refine((input) => (input.account === undefined) !== (input.allocations === undefined), {
-    message: 'Indicați fie contul, fie repartizarea pe conturi (allocations).',
+    message: 'Indicați fie contul, fie repartizarea pe conturi.',
   });
 export type ExportInput = z.infer<typeof exportInput>;
 

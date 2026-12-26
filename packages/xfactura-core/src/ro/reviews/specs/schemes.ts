@@ -667,13 +667,16 @@ export const flatRateSpec: ReviewSpec = {
     engine:
       'Cumpărătorul înregistrat în scopuri de TVA deduce compensația în cotă forfetară (8% din prețul fără taxă, înscrisă pe factura agricultorului) în perioada livrării, ca pe TVA (art. 315^1 alin. (17): „în aceleași limite și condiții aplicabile pentru deducerea TVA”), dacă agricultorul era înscris în registrul ANAF la data livrării; o declară la rândurile 27 și 31.',
     alternative:
-      'Compensația se deduce doar după ce a fost plătită agricultorului (textul spune „compensația în cotă forfetară achitată”): în perioada în care se face plata, nu în cea a livrării.',
+      'Compensația se deduce doar după ce a fost plătită agricultorului, în perioada în care se face plata, nu în cea a livrării: „compensația în cotă forfetară achitată” scriu și art. 315^1 alin. (17), și norma pct. 87^1 alin. (15), și instrucțiunile D300 pentru rândul 27. Până la plată ar sta pe 4428. Este citirea mai prudentă.',
   },
   question:
     'Compensația în cotă forfetară se deduce de cumpărător în perioada livrării, ca TVA, sau abia în perioada în care a fost plătită agricultorului („compensația achitată”, art. 315^1 alin. (17))?',
   context: [
     'ANAF/Cod-fiscal-consolidat:art.315^1(5)-(8)',
     'ANAF/Cod-fiscal-consolidat:art.297(4)',
+    'ANAF/Cod-fiscal-consolidat:art.315^1(17)-(18)',
+    'ANAF/Cod-fiscal-consolidat:norme.art.315^1.pct.87^1',
+    'OPANAF174/2026:rd.27-28',
     'OPANAF174/2026:rd.31',
     'OMFP1155/2016:anexa',
   ],

@@ -1,5 +1,10 @@
-import type { AnswerRecord, Loaded } from '../kernel';
-import { normalizePlate, questionKinds, type VehicleUseAnswer } from '../questions/kinds';
+import type { AnswerRecord, Issue, Loaded } from '../kernel';
+import {
+  normalizePlate,
+  questionIssue,
+  questionKinds,
+  type VehicleUseAnswer,
+} from '../questions/kinds';
 import type { LocalDate } from '../time';
 
 /*
@@ -83,3 +88,79 @@ export function vehicleAnswer(
 
 /** Whether an answer speaks for a date: the use it states holds from its `from`. */
 export const answerCovers = (answer: VehicleUseAnswer, date: LocalDate) => answer.from <= date;
+
+/**
+ * Art. 298 on goods bought across the border, whose whole invoice deducts one way: the vehicle
+ * named deducts what the answer about it allows (`VEHICLE_USE` asks, `VEHICLE_DEDUCTION` refuses
+ * another deduction); goods deducting the limited share, or that look like a vehicle or its
+ * costs, without one named are confirmed by the reviewer (`VEHICLE_UNNAMED`). What deducts
+ * nothing is not asked about.
+ */
+export function goodsVehicleIssues(args: {
+  deduction: 'full' | 'none' | 'limited';
+  vehicle: string | undefined;
+  accounts: readonly string[];
+  descriptions: readonly string[];
+  documentId: string;
+  taxPoint: LocalDate;
+  loaded: Loaded;
+}): Issue[] {
+  const { deduction, taxPoint } = args;
+  if (deduction === 'none') return [];
+  const issues: Issue[] = [];
+  if (deduction === 'limited' && args.accounts.length > 1)
+    issues.push({
+      code: 'LIMITED_WHOLE_INVOICE',
+      severity: 'ack',
+      message:
+        'Deducerea limitată de la art. 298 din Codul fiscal se aplică întregii facturi, deci și bunurilor care nu privesc vehiculul: confirmați că toate părțile ei îl privesc.',
+      details: { clauses: VEHICLE_CLAUSES },
+    });
+  if (args.vehicle === undefined) {
+    const seen = args.accounts.filter((account) => suggestsVehicle(account, args.descriptions));
+    if (deduction === 'limited' || seen.length)
+      issues.push({
+        code: 'VEHICLE_UNNAMED',
+        severity: 'ack',
+        message: `Factura pare să privească un vehicul rutier${seen.length ? ` (contul ${seen.join(', ')})` : ''} ori deduce TVA limitat, fără să numească vehiculul. Limitarea la 50% se aplică și achizițiilor intracomunitare și importurilor (art. 298 alin. (1) din Codul fiscal). Dacă vehiculul are număr de înmatriculare, indicați-l, ca deducerea să urmeze răspunsul despre folosirea lui. Pentru un vehicul abia cumpărat, încă neînmatriculat, sau pentru un utilaj care nu este vehicul rutier (de exemplu un stivuitor), confirmați deducerea aleasă (${deduction === 'limited' ? 'limitată' : 'integrală'}).`,
+        path: 'vehicle',
+        details: { accounts: [...new Set(seen)], clauses: VEHICLE_CLAUSES },
+      });
+    return issues;
+  }
+  const plate = normalizePlate(args.vehicle);
+  const found = vehicleAnswer(args.loaded, plate);
+  if (!found || !answerCovers(found.value, taxPoint))
+    return [
+      ...issues,
+      questionIssue(
+        'VEHICLE_USE',
+        found
+          ? `Răspunsul despre vehiculul ${plate} privește folosirea lui de la ${found.value.from}, după data exigibilității (${taxPoint}): proprietarul spune cum este folosit de la acea dată, iar propunerea se revizuiește citând răspunsul.`
+          : `Achiziția privește vehiculul ${plate}: TVA se deduce integral doar dacă vehiculul este folosit exclusiv în scopul activității economice, cu foaia de parcurs, sau dacă art. 298 nu îl limitează; altfel 50%. Întrebați proprietarul și revizuiți propunerea citând răspunsul.`,
+        {
+          kind: 'vehicle.use',
+          subject: vehicleSubject(plate),
+          params: { documentId: args.documentId, date: taxPoint },
+        },
+        'block',
+        'vehicle',
+      ),
+    ];
+  const allowed = vehicleDeduction(found.value);
+  if (deduction !== allowed)
+    issues.push({
+      code: 'VEHICLE_DEDUCTION',
+      severity: 'block',
+      message: `După răspunsul despre vehiculul ${plate}, TVA se deduce ${allowed === 'full' ? 'integral' : 'limitat, în proporția de la art. 298'}.`,
+      path: 'deduction',
+      details: {
+        vehicle: plate,
+        allowed,
+        questionId: found.record.questionId,
+        answerId: found.record.answerId,
+        clauses: VEHICLE_CLAUSES,
+      },
+    });
+  return issues;
+}

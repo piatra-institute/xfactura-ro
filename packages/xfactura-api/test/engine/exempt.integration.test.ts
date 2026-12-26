@@ -7,6 +7,9 @@ import {
   saftKitId,
 } from '../../source/engine/adapters/declaration-validator';
 import type { ProposalView } from '../../source/engine/kernel/views';
+import { defaultRegister } from '../../source/engine/engine';
+import { ParameterRegister } from 'xfactura-core/rules';
+import type { LocalDate } from 'xfactura-core/time';
 import { invoiceXml, type XmlInput } from './fixtures/invoice';
 import { journal, scenario, type Scenario } from './scenario';
 import type { Issued } from './fixtures/sales';
@@ -85,12 +88,14 @@ async function company(options: {
   facts: Record<string, [string, string]>;
   year?: number;
   saft?: boolean;
+  register?: ParameterRegister;
 }) {
   let now = Date.parse(`${options.today}T10:00:00Z`);
   const s = await scenario({
     year: options.year ?? 2026,
     cui: CUI,
     clock: () => now,
+    ...(options.register ? { register: options.register } : {}),
     ...(options.saft
       ? {
           declarationValidator: new AnafKits({ saft: new DukIntegrator(saftDist, saftKitId) }),
@@ -475,6 +480,405 @@ describe('exempt rent and the pro-rata', () => {
       (await c.s.invoke<{ posted: unknown }>(c.s.owner, 'vat.proRata.compute', { year: 2026 }))
         .posted,
     ).toBeNull();
+  });
+
+  test('a definitive equal to the provisional is recorded without an entry, and withdrawn by its storno', async () => {
+    const c = await company({
+      today: '2026-12-31',
+      facts: {
+        ...scope,
+        'vat.period': ['monthly', '2026-01-01'],
+        'vat.prorata': ['60', '2026-01-01'],
+      },
+    });
+    const sale = await c.document({
+      number: 'V-1',
+      date: '2026-10-10',
+      direction: 'sale',
+      net: '6000.00',
+      tax: '1260.00',
+      gross: '7260.00',
+      counterparty: 'RO14399840',
+    });
+    await c.book('invoices.recognize', { documentId: sale.id, account: '704' });
+    const rent = await c.exempt({
+      number: 'V-2',
+      date: '2026-10-01',
+      direction: 'sale',
+      net: '4000.00',
+      counterparty: 'RO14399840',
+      reason: 'VATEX-EU-135-1',
+    });
+    await c.book('invoices.recognize', {
+      documentId: rent.id,
+      account: '706',
+      exemption: 'art.292(2)(e)',
+    });
+    const overhead = await c.document({
+      number: 'F-2',
+      date: '2026-12-15',
+      net: '1000.00',
+      tax: '210.00',
+      gross: '1210.00',
+      counterparty: 'RO14399840',
+    });
+    await c.book('invoices.recognize', {
+      documentId: overhead.id,
+      account: '628',
+      deduction: 'prorata',
+    });
+    const waiting = async () => (await c.work()).filter((item) => item.kind === 'vat.prorata');
+    expect(await waiting()).toHaveLength(1);
+    const recorded = await c.book('vat.proRata', {
+      year: 2026,
+      date: '2026-12-31',
+      evidenceId: (await c.s.evidence('calcul-pro-rata-2026.pdf')).id,
+    });
+    expect(recorded.effect!.journalClass).toBe('memo');
+    expect(lines(recorded)).toEqual([]);
+    expect(taxes(recorded)).toEqual(['input ADJ-300 0.00 0.00']);
+    // The year no longer waits, and the return's header is the definitive.
+    expect(await waiting()).toEqual([]);
+    const december = await c.prepare('D300', '2026-12', { declarant, ...d300 });
+    expect(summary(december).proRata).toBe('60');
+    expect(summary(december).rows.R31_2 ?? 0).toBe(0);
+    validated(december);
+    // D406 has nothing to say of it: no line, no tax code asked.
+    const { partyId } = await c.s.invoke<{ partyId: string }>(c.s.owner, 'documents.get', {
+      id: sale.id,
+    });
+    await c.s.invoke(c.s.owner, 'parties.recordDetails', {
+      partyId,
+      details: {
+        name: 'Partener Exemplu SRL',
+        vatId: 'RO14399840',
+        address: { lines: ['Str. Mică 2'], city: 'Galați', subdivision: 'RO-GL', country: 'RO' },
+      },
+    });
+    await c.s.invoke(c.s.owner, 'treasury.createAccount', {
+      kind: 'bank',
+      name: 'Cont curent',
+      iban: 'RO49AAAA1B31007593840000',
+      currency: 'RON',
+      ledgerAccount: '5121',
+      openedOn: '2026-01-01',
+    });
+    const file = await c.prepare('D406', '2026-12', {
+      contact: { firstName: 'Ana', lastName: 'Popescu', phone: '0236000000' },
+    });
+    expect(file.state).not.toBe('blocked');
+    expect(JSON.stringify(file.steps)).not.toContain('SAF-T stabilit');
+    const storno = await c.s.propose('ledger.reverse', {
+      entryId: recorded.entry!.id,
+      date: '2026-12-31',
+      reason: 'Calculul pro rata se reface',
+      evidenceId: (await c.s.evidence('storno-pro-rata.pdf')).id,
+      method: 'red',
+    });
+    await c.s.post(await c.s.approve(storno));
+    expect(await waiting()).toHaveLength(1);
+  });
+
+  test('the capital goods of earlier years are prefilled from their cards, and a memorandum withdrawn in the next year stands no more', async () => {
+    // The register's rules end with 2026: two of them read a year further, as test data.
+    const base = defaultRegister();
+    const register = new ParameterRegister(
+      [...new Set(base.versions.map((item) => item.key))].map((key) => base.definition(key)),
+      base.versions.map((item) =>
+        ['ro.vat.capital_goods', 'ro.vat.prorata'].includes(item.key)
+          ? { ...item, reviewedThrough: '2027-12-31' as LocalDate }
+          : item,
+      ),
+    );
+    const c = await company({
+      register,
+      today: '2026-12-31',
+      facts: {
+        ...scope,
+        'vat.period': ['monthly', '2026-01-01'],
+        'vat.prorata': ['60', '2026-01-01'],
+      },
+    });
+    const sale = await c.document({
+      number: 'V-1',
+      date: '2026-10-10',
+      direction: 'sale',
+      net: '6000.00',
+      tax: '1260.00',
+      gross: '7260.00',
+      counterparty: 'RO14399840',
+    });
+    await c.book('invoices.recognize', { documentId: sale.id, account: '704' });
+    const rent = await c.exempt({
+      number: 'V-2',
+      date: '2026-10-01',
+      direction: 'sale',
+      net: '4000.00',
+      counterparty: 'RO14399840',
+      reason: 'VATEX-EU-135-1',
+    });
+    await c.book('invoices.recognize', {
+      documentId: rent.id,
+      account: '706',
+      exemption: 'art.292(2)(e)',
+    });
+    const machine = async (number: string, deduction: string) => {
+      const invoice = await c.document({
+        number,
+        date: '2026-11-10',
+        net: '10000.00',
+        tax: '2100.00',
+        gross: '12100.00',
+        counterparty: 'RO14399840',
+      });
+      await c.book(
+        'invoices.recognize',
+        { documentId: invoice.id, account: '2131', deduction },
+        deduction === 'full' ? ['PRORATA_DIRECT'] : [],
+      );
+      return invoice.id;
+    };
+    const card = async (number: string, commissionedOn: string, documentId?: string) =>
+      (
+        await c.s.invoke<{ id: string }>(c.s.owner, 'assets.register', {
+          number,
+          name: 'Utilaj',
+          catalogCode: '2.1.1',
+          account: '2131',
+          depreciationAccount: '2813',
+          value: '10000.00',
+          lifeMonths: 60,
+          fiscalLifeMonths: 60,
+          commissionedOn,
+          ...(documentId ? { documentId } : {}),
+          evidenceId: (await c.s.evidence(`pif-${number}.pdf`)).id,
+        })
+      ).id;
+    // Two cards from before the books, without their invoice; two bought in 2026.
+    const old = [await card('MF-1', '2025-03-01'), await card('MF-2', '2025-04-01')];
+    const mixedInvoice = await machine('F-10', 'prorata');
+    const mixed = await card('MF-3', '2026-11-15', mixedInvoice);
+    const direct = await card('MF-4', '2026-11-15', await machine('F-11', 'full'));
+    type Computed = {
+      goods: unknown[];
+      goodsWithoutProrata: string[];
+      unknown: { number: string }[];
+      posted: unknown;
+    };
+    const compute = (year: number) =>
+      c.s.invoke<Computed>(c.s.owner, 'vat.proRata.compute', { year });
+    expect(await compute(2026)).toMatchObject({
+      goods: [],
+      goodsWithoutProrata: old,
+      unknown: [{ number: 'MF-1' }, { number: 'MF-2' }],
+    });
+    // The worklist hands the step over with them, and one confirmation covers them.
+    const waiting = async () => (await c.work()).filter((item) => item.kind === 'vat.prorata');
+    const [item] = await waiting();
+    const step = (
+      item as unknown as { next: { operation: string; inputHint: Record<string, unknown> }[] }
+    ).next.find((next) => next.operation === 'vat.proRata.propose')!;
+    expect(step.inputHint).toEqual({ year: 2026, date: '2026-12-31', goodsWithoutProrata: old });
+    const recorded = await c.book(
+      'vat.proRata',
+      { ...step.inputHint, evidenceId: (await c.s.evidence('calcul-pro-rata-2026.pdf')).id },
+      ['PRORATA_GOODS_DIRECT'],
+    );
+    expect(recorded.effect!.journalClass).toBe('memo');
+    // The next year lists the one deducted under the pro-rata with its invoice and period.
+    expect(await compute(2027)).toMatchObject({
+      goods: [{ assetId: mixed, documentId: mixedInvoice, taxPeriod: '2026-11' }],
+      goodsWithoutProrata: [...old, direct],
+      unknown: [{ number: 'MF-1' }, { number: 'MF-2' }],
+    });
+    expect((await compute(2026)).posted).not.toBeNull();
+
+    // Withdrawn in January of the next year: the memorandum's storno is one too, the December
+    // return keeps what it was filed with, and 2026 waits on its adjustment again.
+    await c.s.invoke(c.s.owner, 'years.create', {
+      kind: 'financial',
+      label: '2027',
+      from: '2027-01-01',
+      to: '2027-12-31',
+    });
+    c.setToday('2027-01-20');
+    const storno = await c.s.post(
+      await c.s.approve(
+        await c.s.propose('ledger.reverse', {
+          entryId: recorded.entry!.id,
+          date: '2027-01-15',
+          reason: 'Calculul pro rata se reface',
+          evidenceId: (await c.s.evidence('storno-pro-rata.pdf')).id,
+          method: 'red',
+        }),
+      ),
+    );
+    expect(storno.effect).toMatchObject({ journalClass: 'memo', lines: [] });
+    expect((await compute(2026)).posted).toBeNull();
+    expect((await waiting()).map((row) => row.subject.id)).toContain('2026/definitive');
+  }, 60_000);
+
+  test('two laptops on one invoice: each adjusted with its own VAT, the one put into use the next year too', async () => {
+    // The register's rules end with 2026: two of them read a year further, as test data.
+    const base = defaultRegister();
+    const register = new ParameterRegister(
+      [...new Set(base.versions.map((item) => item.key))].map((key) => base.definition(key)),
+      base.versions.map((item) =>
+        ['ro.vat.capital_goods', 'ro.vat.capital_goods.minimum', 'ro.vat.prorata'].includes(
+          item.key,
+        )
+          ? { ...item, reviewedThrough: '2027-12-31' as LocalDate }
+          : item,
+      ),
+    );
+    const c = await company({
+      register,
+      today: '2026-12-31',
+      facts: {
+        ...scope,
+        'vat.period': ['monthly', '2026-01-01'],
+        'vat.prorata': ['60', '2026-01-01'],
+      },
+    });
+    const sales = async (year: number, taxed: string, tax: string, gross: string, rent: string) => {
+      const sale = await c.document({
+        number: `V-${year}`,
+        date: `${year}-12-05`,
+        direction: 'sale',
+        net: taxed,
+        tax,
+        gross,
+        counterparty: 'RO14399840',
+      });
+      await c.book('invoices.recognize', { documentId: sale.id, account: '704' });
+      const lease = await c.exempt({
+        number: `C-${year}`,
+        date: `${year}-12-05`,
+        direction: 'sale',
+        net: rent,
+        counterparty: 'RO14399840',
+        reason: 'VATEX-EU-135-1',
+      });
+      await c.book('invoices.recognize', {
+        documentId: lease.id,
+        account: '706',
+        exemption: 'art.292(2)(e)',
+      });
+    };
+    await sales(2026, '6000.00', '1260.00', '7260.00', '4000.00');
+    const invoice = await c.document({
+      number: 'F-20',
+      date: '2026-12-10',
+      net: '10000.00',
+      tax: '2100.00',
+      gross: '12100.00',
+      counterparty: 'RO14399840',
+    });
+    await c.book('invoices.recognize', {
+      documentId: invoice.id,
+      account: '2132',
+      deduction: 'prorata',
+    });
+    const laptop = async (number: string, commissionedOn: string, value: string) =>
+      (
+        await c.s.invoke<{ id: string }>(c.s.owner, 'assets.register', {
+          number,
+          name: 'Laptop',
+          catalogCode: '2.2.9',
+          account: '2132',
+          depreciationAccount: '2813',
+          value,
+          lifeMonths: 36,
+          fiscalLifeMonths: 36,
+          commissionedOn,
+          documentId: invoice.id,
+          evidenceId: (await c.s.evidence(`pif-${number}.pdf`)).id,
+        })
+      ).id;
+    // At their cost: 5.000 lei and the 40% of 1.050 lei not deducted.
+    const first = await laptop('L-1', '2026-12-15', '5420.00');
+    await c.book('vat.proRata', {
+      year: 2026,
+      date: '2026-12-31',
+      evidenceId: (await c.s.evidence('calcul-2026.pdf')).id,
+    });
+    await c.s.invoke(c.s.owner, 'years.create', {
+      kind: 'financial',
+      label: '2027',
+      from: '2027-01-01',
+      to: '2027-12-31',
+    });
+    c.setToday('2027-12-31');
+    const second = await laptop('L-2', '2027-01-10', '5420.00');
+    const computed = await c.s.invoke<{ goods: Record<string, string>[] }>(
+      c.s.owner,
+      'vat.proRata.compute',
+      { year: 2027 },
+    );
+    const goods = [first, second].map((assetId) => ({
+      assetId,
+      documentId: invoice.id,
+      taxPeriod: '2026-12',
+    }));
+    expect(computed.goods).toEqual(goods);
+    const registered = await c.s.invoke<{ goods: Record<string, unknown>[] }>(
+      c.s.owner,
+      'vat.capitalGoods.register',
+      { date: '2027-12-31' },
+    );
+    for (const good of registered.goods)
+      expect(good).toMatchObject({ base: '5000.00', vat: '1050.00', deducted: '630.00' });
+    expect(registered.goods).toHaveLength(2);
+  });
+
+  test('leaving the normal regime returns the VAT of two laptops on one invoice once', async () => {
+    const c = await company({
+      today: '2026-10-31',
+      facts: { ...scope, 'vat.period': ['monthly', '2026-01-01'] },
+    });
+    const invoice = await c.document({
+      number: 'F-21',
+      date: '2026-03-10',
+      net: '10000.00',
+      tax: '2100.00',
+      gross: '12100.00',
+      counterparty: 'RO14399840',
+    });
+    await c.book('invoices.recognize', { documentId: invoice.id, account: '2132' });
+    const goods = [];
+    for (const number of ['L-1', 'L-2'])
+      goods.push({
+        assetId: (
+          await c.s.invoke<{ id: string }>(c.s.owner, 'assets.register', {
+            number,
+            name: 'Laptop',
+            catalogCode: '2.2.9',
+            account: '2132',
+            depreciationAccount: '2813',
+            value: '5000.00',
+            lifeMonths: 36,
+            fiscalLifeMonths: 36,
+            commissionedOn: '2026-03-15',
+            documentId: invoice.id,
+            evidenceId: (await c.s.evidence(`pif-${number}.pdf`)).id,
+          })
+        ).id,
+        documentId: invoice.id,
+        taxPeriod: '2026-03',
+      });
+    await c.record('vat.status', 'non_vat', '2026-10-01');
+    const input = {
+      event: 'deregistration',
+      date: '2026-10-01',
+      postingDate: '2026-09-30',
+      goods,
+      inventoryEvidenceId: (await c.s.evidence('inventar.pdf')).id,
+      evidenceId: (await c.s.evidence('decizie-anulare.pdf')).id,
+    };
+    expect(lines(await c.s.propose('vat.capitalGoods', input))).toEqual([
+      'D 635 2100.00',
+      'C 4426 2100.00',
+    ]);
   });
 
   test('without a provisional pro-rata: the purchase asks, the closure needs it', async () => {
@@ -974,6 +1378,90 @@ describe('a cancellation of the registration with stock', () => {
       },
     });
     validated(informative);
+  });
+});
+
+describe('the change of regime with stock at cost and an open advance', () => {
+  test('a registration deducts the VAT the stock’s cost holds, not a rate on top of it', async () => {
+    const c = await company({
+      today: '2026-08-25',
+      facts: {
+        ...scope,
+        'vat.status': ['non_vat', '2020-01-01'],
+        'vat.period': ['quarterly', '2026-01-01'],
+      },
+    });
+    // Bought outside VAT: 10.000 + 2.100 lei, all of it the goods' cost. Bought while registered
+    // before, held at 10.000 since: its 2.100 lei were returned at the cancellation.
+    await c.s.book(
+      'ledger.general',
+      journal(
+        (await c.s.evidence('inventar-deschidere.pdf')).id,
+        [
+          { account: '371', side: 'D', amount: '22100.00' },
+          { account: '1012', side: 'C', amount: '22100.00' },
+        ],
+        { date: '2026-01-01', purpose: 'opening' },
+      ),
+    );
+    await c.record('vat.status', 'normal_vat', '2026-08-01');
+    const adjusted = await c.book(
+      'vat.capitalGoods',
+      {
+        event: 'registration',
+        date: '2026-08-01',
+        postingDate: '2026-08-01',
+        goods: [],
+        stock: [
+          { account: '371', value: '12100.00', rate: '21' },
+          { account: '371', value: '10000.00', rate: '21', vatIncluded: false },
+        ],
+        inventoryEvidenceId: (await c.s.evidence('inventar-2026-08-01.pdf')).id,
+        evidenceId: (await c.s.evidence('certificat-tva.pdf')).id,
+      },
+      ['STOCK_RATE'],
+    );
+    // 12.100 × 21 / 121 and 10.000 × 21%.
+    expect(lines(adjusted)).toEqual(['D 4426 4200.00', 'C 7588 4200.00']);
+    expect(taxes(adjusted)).toEqual(['input ADJ-304 0.00 4200.00']);
+    const message = adjusted.issues.find((issue) => issue.code === 'STOCK_RATE')!.message;
+    expect(message).toContain('TVA din România');
+    expect(message).toContain('nu cuprinde TVA');
+  });
+
+  test('a cancellation returns all the VAT deducted on an advance wholly open', async () => {
+    const c = await company({
+      today: '2026-08-25',
+      facts: { ...scope, 'vat.period': ['quarterly', '2026-01-01'] },
+    });
+    const advance = await c.document({
+      number: 'AV-1',
+      date: '2026-07-10',
+      net: '10000.00',
+      tax: '2100.00',
+      gross: '12100.00',
+      counterparty: 'RO14399840',
+    });
+    const booked = await c.book('invoices.recognize', {
+      documentId: advance.id,
+      allocations: [{ account: '4092', vat: 'S-21', amount: '10000.00' }],
+    });
+    expect(lines(booked)).toEqual(['D 4092 10000.00', 'D 4426 2100.00', 'C 401 12100.00']);
+    const held = (
+      await c.s.list<{ id: string; account: string }>(c.s.owner, 'openItems.list', {})
+    ).find((item) => item.account === '4092')!;
+    await c.record('vat.status', 'non_vat', '2026-08-20');
+    const adjusted = await c.book('vat.capitalGoods', {
+      event: 'deregistration',
+      date: '2026-08-20',
+      postingDate: '2026-08-31',
+      goods: [],
+      advances: [{ openItemId: held.id, documentId: advance.id, taxPeriod: '2026-Q3' }],
+      inventoryEvidenceId: (await c.s.evidence('inventar-2026-08-20.pdf')).id,
+      evidenceId: (await c.s.evidence('decizie-anulare.pdf')).id,
+    });
+    expect(lines(adjusted)).toEqual(['D 635 2100.00', 'C 4426 2100.00']);
+    expect(taxes(adjusted)).toEqual(['input ADJ-304 0.00 -2100.00']);
   });
 });
 

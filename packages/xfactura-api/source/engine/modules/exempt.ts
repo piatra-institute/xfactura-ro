@@ -1,6 +1,6 @@
 import { and, asc, eq, gte, inArray, like, lte, notLike, sql } from 'drizzle-orm';
 import { z } from 'zod';
-import { profileAt, vatPeriodOf } from 'xfactura-core/kernel';
+import { profileAt, vatPeriodOf, type AssetState } from 'xfactura-core/kernel';
 import { formatMoney, parseMoney } from 'xfactura-core/money';
 import { questionKinds } from 'xfactura-core/questions/kinds';
 import {
@@ -16,7 +16,13 @@ import {
 } from 'xfactura-core/ro/exempt';
 import { immovableAsset, tangibleAsset, type CapitalGoodsRule } from 'xfactura-core/ro/nonpayers';
 import { standingTaxEntries } from 'xfactura-core/ro/treatments/ledger';
-import { prorataYear, yearPeriods } from 'xfactura-core/ro/treatments/prorata';
+import {
+  exclusionsOf,
+  invoiceParts,
+  prorataExclusion,
+  prorataYear,
+  yearPeriods,
+} from 'xfactura-core/ro/treatments/prorata';
 import { regimeCodes } from 'xfactura-core/ro/treatments/vat-registration';
 import { RuleGapError, type RuleContext } from 'xfactura-core/rules';
 import { bucharestDate, type LocalDate } from 'xfactura-core/time';
@@ -45,7 +51,10 @@ const step = (operation: string, by: 'agent' | 'human', inputHint: WorkStep['inp
 export const prorataComputeInput = z
   .object({
     year: z.number().int().min(2016).max(2100),
-    /** The year's exempt supplies left out as accessory (art. 300 alin. (7) lit. c)). */
+    /** The year's sales of capital goods and supplies to oneself, left out (art. 300 alin. (7)
+     * lit. a)–b)). */
+    excluded: z.array(prorataExclusion).max(500).default([]),
+    /** The year's financial and real-estate operations left out as accessory (lit. c)). */
     accessory: z.array(z.uuid()).max(500).default([]),
     /** Budget sums financing exempt or out-of-scope operations, in lei (alin. (6) lit. b)). */
     subsidies: amount.default('0'),
@@ -83,8 +92,99 @@ export const prorataComputeView = z.object({
   posted: z.object({ definitive: z.string(), adjustment: z.string() }).nullable(),
   /** The last VAT period of the year, where the adjustment goes. */
   period: z.string(),
+  /** The capital goods of earlier years still in their adjustment period, by their cards, as
+   * `vat.proRata` takes them: those whose invoice in the books was deducted under a pro-rata, and
+   * the others, of which `unknown` have no invoice in the books. */
+  goods: z.array(z.object({ assetId: z.string(), documentId: z.string(), taxPeriod: z.string() })),
+  goodsWithoutProrata: z.array(z.string()),
+  unknown: z.array(z.object({ assetId: z.string(), number: z.string(), name: z.string() })),
   lines: z.array(z.string()),
 });
+
+/** The capital goods of earlier years a year's adjustment lists, from their cards' invoices. */
+async function prorataGoods(
+  tx: Transaction,
+  companyId: string,
+  year: number,
+  held: ReadonlyMap<string, AssetState>,
+  rules: RuleContext,
+): Promise<Pick<z.infer<typeof prorataComputeView>, 'goods' | 'goodsWithoutProrata' | 'unknown'>> {
+  const found = { goods: [], goodsWithoutProrata: [], unknown: [] } as Pick<
+    z.infer<typeof prorataComputeView>,
+    'goods' | 'goodsWithoutProrata' | 'unknown'
+  >;
+  let rule: CapitalGoodsRule;
+  try {
+    rule = rules.param<CapitalGoodsRule>(
+      'ro.vat.capital_goods',
+      'vat_chargeability_date',
+      `${year}-12-31` as LocalDate,
+    );
+  } catch (error) {
+    if (!(error instanceof RuleGapError)) throw error;
+    return found;
+  }
+  const due = [...held.values()].filter(
+    (asset) =>
+      tangibleAsset(asset.account) &&
+      (asset.disposedOn === null || asset.disposedOn > `${year}-12-31`) &&
+      Number(asset.commissionedOn.slice(0, 4)) +
+        (immovableAsset(asset) ? rule.immovable : rule.movable) >
+        year,
+  );
+  if (!due.length) return found;
+  // Each card's invoice and what of its VAT the books hold: not a storno, not one stornoed.
+  const rows = await tx
+    .select({
+      assetId: assets.id,
+      documentId: taxEntries.documentId,
+      taxPeriod: taxEntries.taxPeriod,
+      taxPoint: taxEntries.taxPoint,
+      prorata: sql<number>`json_extract(${taxEntries.attributes}, '$.prorata') is not null`.mapWith(
+        Boolean,
+      ),
+    })
+    .from(assets)
+    .innerJoin(
+      taxEntries,
+      and(
+        eq(taxEntries.companyId, assets.companyId),
+        eq(taxEntries.documentId, assets.documentId),
+        eq(taxEntries.direction, 'input'),
+        like(taxEntries.code, 'S-%'),
+        notLike(taxEntries.key, 'reversal:%'),
+      ),
+    )
+    .innerJoin(
+      entries,
+      and(eq(entries.companyId, taxEntries.companyId), eq(entries.id, taxEntries.entryId)),
+    )
+    .where(and(eq(assets.companyId, companyId), entryStands('"acc_entries"')))
+    .orderBy(asc(entries.seq), asc(taxEntries.taxNo));
+  for (const asset of due.sort((a, b) => a.number.localeCompare(b.number))) {
+    const own = rows.filter((row) => row.assetId === asset.id);
+    // Its invoice's year, or, without one in the books, that of its commissioning: a good of the
+    // year itself is among the year's purchases, and one invoiced before it was put into use is
+    // of the year it was invoiced in.
+    const acquired = own.map((row) => row.taxPoint).sort()[0] ?? asset.commissionedOn;
+    if (acquired >= `${year}-01-01`) continue;
+    const mixed = own.filter((row) => row.prorata);
+    const booked = mixed.find((row) => row.taxPeriod !== null);
+    // VAT on collection not yet chargeable has no period: nothing was deducted to adjust.
+    if (booked)
+      found.goods.push({
+        assetId: asset.id,
+        documentId: booked.documentId!,
+        taxPeriod: booked.taxPeriod!,
+      });
+    else {
+      found.goodsWithoutProrata.push(asset.id);
+      if (!own.length)
+        found.unknown.push({ assetId: asset.id, number: asset.number, name: asset.name });
+    }
+  }
+  return found;
+}
 
 /** The year's pro-rata as its books and facts give it. */
 export async function prorataOf(
@@ -95,12 +195,20 @@ export async function prorataOf(
 ): Promise<z.infer<typeof prorataComputeView>> {
   const { loaded } = await loadState(tx, companyId, {
     profile: true,
+    assets: true,
     taxPeriods: yearPeriods(input.year).map((period) => ({ tax: 'VAT', period })),
   });
-  const entries = yearPeriods(input.year).flatMap(
+  const yearEntries = yearPeriods(input.year).flatMap(
     (period) => loaded.taxLedger.get(`VAT|${period}`)?.entries ?? [],
   );
-  const year = prorataYear(entries, input.year, new Set(input.accessory));
+  const year = prorataYear(
+    yearEntries,
+    input.year,
+    new Set(input.accessory),
+    exclusionsOf(input.excluded),
+    loaded.assets,
+  );
+  const goods = await prorataGoods(tx, companyId, input.year, loaded.assets, rules);
   const subsidies = parseMoney(input.subsidies, 'RON');
   const definitive = definitiveProrata({ ...year.supplies, subsidies });
   const end = `${input.year}-12-31` as LocalDate;
@@ -128,11 +236,28 @@ export async function prorataOf(
   const adjustments = definitive ? prorataAdjustments(year.purchases, definitive.percent) : [];
   lines.push(...adjustments.map((item) => item.line));
   const total = adjustments.reduce((sum, item) => sum + item.bani, 0n);
-  // The adjustment that stands: neither a storno nor stornoed in the year.
-  const booked = standingTaxEntries(entries).filter(
+  // The adjustment that stands: neither a storno nor stornoed, in the year or later.
+  const candidates = standingTaxEntries(yearEntries).filter(
     (entry) =>
       entry.code === adjustmentCodes.prorata && entry.attributes.year === String(input.year),
   );
+  const standingEntries = candidates.length
+    ? new Set(
+        (
+          await tx
+            .select({ id: entries.id })
+            .from(entries)
+            .where(
+              and(
+                eq(entries.companyId, companyId),
+                inArray(entries.id, [...new Set(candidates.map((entry) => entry.entryId))]),
+                entryStands('"acc_entries"'),
+              ),
+            )
+        ).map((row) => row.id),
+      )
+    : new Set<string>();
+  const booked = candidates.filter((entry) => standingEntries.has(entry.entryId));
   let rule: unknown = null;
   try {
     rule = rules.param('ro.vat.prorata', 'vat_chargeability_date', end);
@@ -143,6 +268,18 @@ export async function prorataOf(
   if (rule && definitive)
     lines.push(
       `Ajustarea anului: ${money(total)} lei, în decontul ${vatPeriodOf(loaded, end)} (rd. 34), cu vat.proRata; pro rata definitivă devine pro rata provizorie a anului ${input.year + 1}, dacă ponderea operațiunilor nu se schimbă (art. 300 alin. (9)).`,
+    );
+  const nameOf = (id: string) => {
+    const asset = loaded.assets.get(id)!;
+    return `${asset.number} ${asset.name}`;
+  };
+  if (goods.goods.length)
+    lines.push(
+      `Mijloace fixe din anii anteriori deduse pe bază de pro rata, de ajustat (alin. (15)): ${goods.goods.map((good) => nameOf(good.assetId)).join(', ')}.`,
+    );
+  if (goods.unknown.length)
+    lines.push(
+      `Mijloace fixe din anii anteriori fără factura de achiziție în registre: ${goods.unknown.map((good) => nameOf(good.assetId)).join(', ')}. De confirmat că TVA nu li s-a dedus pe bază de pro rata.`,
     );
   return {
     year: input.year,
@@ -171,6 +308,7 @@ export async function prorataOf(
         }
       : null,
     period: vatPeriodOf(loaded, end),
+    ...goods,
     lines,
   };
 }
@@ -237,10 +375,16 @@ export async function capitalRegisterOf(
     if (!(error instanceof RuleGapError)) throw error;
   }
   const cards = await tx
-    .select({ id: assets.id, documentId: assets.documentId })
+    .select({
+      id: assets.id,
+      documentId: assets.documentId,
+    })
     .from(assets)
     .where(eq(assets.companyId, companyId));
   const documentOf = new Map(cards.map((card) => [card.id, card.documentId]));
+  const { loaded: invoices } = await loadState(tx, companyId, {
+    documents: [...new Set(cards.flatMap((card) => card.documentId ?? []))],
+  });
   const goods: z.infer<typeof registerGood>[] = [];
   for (const asset of [...loaded.assets.values()].sort((a, b) =>
     a.number.localeCompare(b.number),
@@ -284,8 +428,26 @@ export async function capitalRegisterOf(
       found.answered && parsed.success
         ? { share: parsed.data.share, from: parsed.data.from, questionId: found.answered.row.id }
         : null;
-    const vatBani = vat.reduce((sum, row) => sum + row.taxBani, 0n);
-    const deducted = vat.reduce((sum, row) => sum + row.deductibleBani, 0n);
+    // The asset's part of the invoice, shared with the other cards bought on it. When it cannot be
+    // told (`ASSET_VAT_SHARE`), the amounts are left out and only the invoice's share deducted
+    // is read.
+    const own = documentId
+      ? invoiceParts(
+          cards.flatMap((card) => {
+            const other = card.documentId === documentId ? loaded.assets.get(card.id) : undefined;
+            return other && tangibleAsset(other.account) ? [other] : [];
+          }),
+          vat.map((row) => ({
+            ...row,
+            taxPoint: row.taxPoint as LocalDate,
+            attributes: JSON.parse(row.attributes) as Record<string, string>,
+          })),
+          invoices.documents.get(documentId)?.body,
+          rules,
+        ).assets.get(asset.id)
+      : undefined;
+    const vatBani = own?.vatBani ?? vat.reduce((sum, row) => sum + row.taxBani, 0n);
+    const deducted = own?.deductedBani ?? vat.reduce((sum, row) => sum + row.deductibleBani, 0n);
     const acquiredOn = vat.map((row) => row.taxPoint).sort()[0] ?? null;
     const basis = acquiredOn
       ? {
@@ -300,9 +462,11 @@ export async function capitalRegisterOf(
       : null;
     const period = basis && rule ? periodOf(basis, rule) : null;
     const initial = basis ? initialShare(basis) : null;
-    const prorata = vat.some(
-      (row) => (JSON.parse(row.attributes) as Record<string, string>).prorata !== undefined,
-    );
+    const prorata =
+      own?.prorata ??
+      vat.some(
+        (row) => (JSON.parse(row.attributes) as Record<string, string>).prorata !== undefined,
+      );
     const year = Number(date.slice(0, 4));
     goods.push({
       assetId: asset.id,
@@ -312,9 +476,9 @@ export async function capitalRegisterOf(
       documentId,
       taxPeriod: vat[0]?.taxPeriod ?? null,
       acquiredOn,
-      base: vat.length ? money(vat.reduce((sum, row) => sum + row.baseBani, 0n)) : null,
-      vat: vat.length ? money(vatBani) : null,
-      deducted: vat.length ? money(deducted) : null,
+      base: own ? money(own.baseBani) : null,
+      vat: own ? money(vatBani) : null,
+      deducted: own ? money(deducted) : null,
       years: period?.years ?? null,
       period: period ? `${period.first}–${period.last}` : null,
       prorata,
@@ -428,7 +592,15 @@ export async function vatAdjustmentWork(
         ],
       });
     }
-    if ((exempt || mixedPurchases) && !adjusted && today >= `${year}-12-01`)
+    if ((exempt || mixedPurchases) && !adjusted && today >= `${year}-12-01`) {
+      const { loaded: register } = await loadState(tx, companyId, { assets: true });
+      const { goods, goodsWithoutProrata } = await prorataGoods(
+        tx,
+        companyId,
+        year,
+        register.assets,
+        rules,
+      );
       items.push({
         kind: 'vat.prorata',
         subject: { kind: 'prorata', id: `${year}/definitive` },
@@ -439,9 +611,15 @@ export async function vatAdjustmentWork(
         labels: { year: periodLabel('An'), rule: textLabel('Regulă') },
         next: [
           step('vat.proRata.compute', 'agent', { year }),
-          step('vat.proRata.propose', 'agent', { year, date: to }),
+          step('vat.proRata.propose', 'agent', {
+            year,
+            date: to,
+            ...(goods.length ? { goods } : {}),
+            ...(goodsWithoutProrata.length ? { goodsWithoutProrata } : {}),
+          }),
         ],
       });
+    }
   }
 
   // Capital goods whose stated use differs from the initial deduction.

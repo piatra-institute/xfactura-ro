@@ -192,13 +192,24 @@ export function remainingAdjustment(
 export interface StockLine {
   account: string;
   valueBani: bigint;
-  /** The rate in force when it was bought, in percent; 0 for what carried no deductible VAT. */
+  /** The Romanian rate in force when it was bought, in percent; 0 for what carried no such VAT. */
   rate: string;
+  /** The value holds the VAT: what was bought outside VAT is kept at what it cost, the VAT not
+   * deducted included, so the VAT is part of the value and not added to it. What was bought while
+   * registered is kept without it, after a cancellation too, which books its adjustment on 635. */
+  vatIncluded?: boolean;
 }
 
-/** The VAT of an inventory line: its value at its acquisition's rate, half up to the ban. */
-export const stockVat = (line: StockLine) =>
-  divRound(line.valueBani * parseScaled(line.rate, 4), 1_000_000n, 'halfAwayFromZero');
+/** The VAT of an inventory line, half up to the ban: its value at its acquisition's rate, or the
+ * VAT the value holds. */
+export function stockVat(line: StockLine): bigint {
+  const rate = parseScaled(line.rate, 4);
+  return divRound(
+    line.valueBani * rate,
+    1_000_000n + (line.vatIncluded ? rate : 0n),
+    'halfAwayFromZero',
+  );
+}
 
 /** The VAT of what is left of an intangible asset, a service not used (norme pct. 78 alin. (2)):
  * its acquisition's VAT in proportion to the value not yet depreciated. */
@@ -213,8 +224,10 @@ export function unusedServiceVat(
 }
 
 /** The VAT deducted on an advance still open at the change (norme pct. 83 alin. (7) lit. d)):
- * the advance invoice's deducted VAT in proportion to what is left of it. */
-export function advanceVat(deductedBani: bigint, grossBani: bigint, openBani: bigint): bigint {
-  if (grossBani <= 0n || openBani <= 0n) return 0n;
-  return divRound(deductedBani * openBani, grossBani, 'halfAwayFromZero');
+ * the advance invoice's deducted VAT in proportion to what is left of it. `heldBani` is what the
+ * invoice put on the advance's account: its base, with the VAT it did not deduct. */
+export function advanceVat(deductedBani: bigint, heldBani: bigint, openBani: bigint): bigint {
+  if (heldBani <= 0n || openBani <= 0n) return 0n;
+  if (openBani >= heldBani) return deductedBani;
+  return divRound(deductedBani * openBani, heldBani, 'halfAwayFromZero');
 }

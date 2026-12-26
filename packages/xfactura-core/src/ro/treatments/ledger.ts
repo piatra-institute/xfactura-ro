@@ -18,6 +18,7 @@ import {
 import { isSupportedCurrency, LEDGER_CURRENCY, parseMoney } from '../../money';
 import { isLocalDate, type LocalDate } from '../../time';
 import { controlKindOf } from '../chart';
+import { adjustmentCodes } from '../exempt/codes';
 import { reverseStock } from '../stock/valuation';
 import { correctionPeriod } from '../vat-periods';
 
@@ -365,6 +366,11 @@ export function standingTaxEntries<
   );
 }
 
+/** Whether an entry's tax entries only record a definitive pro-rata (`vat.proRata` with nothing to
+ * adjust): a memorandum its storno withdraws as one. */
+const recordsProrata = (entries: readonly { code: string }[]) =>
+  entries.length > 0 && entries.every((entry) => entry.code === adjustmentCodes.prorata);
+
 /** A tax entry's attributes as its storno records them: the signed ones negated. */
 export const reversedAttributes = (attributes: Readonly<Record<string, string>>) =>
   Object.fromEntries(
@@ -497,7 +503,8 @@ export const reversal: Treatment<ReversalInput> = {
       schema: moves.length ? 'effect@2' : 'effect@1',
       date: input.date,
       journalClass:
-        entry.journalClass === 'memo' && (moves.length || entry.journalCode === 'DESCHIDERE')
+        entry.journalClass === 'memo' &&
+        (moves.length || entry.journalCode === 'DESCHIDERE' || recordsProrata(entry.taxEntries))
           ? 'memo'
           : 'general',
       journalCode: entry.journalCode,

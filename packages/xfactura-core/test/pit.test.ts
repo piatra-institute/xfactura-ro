@@ -574,6 +574,96 @@ describe('Registrul-jurnal de încasări și plăți as a projection', () => {
     expect(parts(row!)).toEqual([`expense.vehicle ${lei(-552.5)}`, `vat ${lei(-52.5)}`]);
   });
 
+  describe('one purchase with several debts: each payment takes its own part', () => {
+    /** The parts of each debt paid in full, and what all of them add up to. */
+    const paid = (purchase: LedgerEntry) => {
+      const debts = purchase.lines.filter((item) => item.openItem);
+      const own = new Map(
+        debts.map((debt) => [
+          debt.openItem!,
+          { id: debt.openItem!, controlAccount: debt.account, documentId: 'F9' },
+        ]),
+      );
+      const total = new Map<string, bigint>();
+      const rows = debts.map((debt) => {
+        const [row] = journalRows({
+          entries: [
+            entry('BANCA', '2026-04-10', [
+              { ...line(1, '5121', 'C', 0), bani: debt.bani },
+              { ...line(2, debt.account, 'D', 0, { openItem: debt.openItem }), bani: debt.bani },
+            ]),
+          ],
+          items: own,
+          itemEntries: new Map(debts.map((item) => [item.openItem!, [purchase]])),
+          catalogue: defaultCatalogue,
+        });
+        for (const part of row!.parts)
+          total.set(part.account, (total.get(part.account) ?? 0n) + part.flow);
+        return row!.parts.map((part) => `${part.nature} ${part.account} ${part.flow}`);
+      });
+      return { rows, total: Object.fromEntries(total) };
+    };
+
+    test('an EU invoice on 404 and 401 with half its VAT deducted', () => {
+      // 10.000 + 2.000, VAT 2.520 half deducted: 1.260 in the cost, 1.050 and 210.
+      const { rows, total } = paid(
+        entry('CUMPARARI', '2026-04-01', [
+          line(1, '2133', 'D', 11050),
+          line(2, '6028', 'D', 2210),
+          line(3, '404', 'C', 10000, { openItem: 'a' }),
+          line(4, '401', 'C', 2000, { openItem: 'b' }),
+          line(5, '4427', 'C', 2520),
+          line(6, '4426', 'D', 1260),
+        ]),
+      );
+      expect(rows).toEqual([
+        [
+          `asset.acquisition 2133 ${lei(-11050)}`,
+          `vat 4427 ${lei(2100)}`,
+          `vat 4426 ${lei(-1050)}`,
+        ],
+        [`expense.full 6028 ${lei(-2210)}`, `vat 4427 ${lei(420)}`, `vat 4426 ${lei(-210)}`],
+      ]);
+      expect(total).toEqual({
+        '2133': lei(-11050),
+        '6028': lei(-2210),
+        '4427': lei(2520),
+        '4426': lei(-1260),
+      });
+    });
+
+    test('an import whose duty is the machine’s alone: the customs payment holds it with the VAT', () => {
+      const { rows } = paid(
+        entry('CUMPARARI', '2026-04-02', [
+          line(1, '2131', 'D', 10600),
+          line(2, '6028', 'D', 2000),
+          line(3, '404', 'C', 10000, { openItem: 'a' }),
+          line(4, '401', 'C', 2000, { openItem: 'b' }),
+          line(5, '446', 'C', 3246, { openItem: 'customs' }),
+          line(6, '4426', 'D', 2646),
+        ]),
+      );
+      expect(rows).toEqual([
+        [`asset.acquisition 2131 ${lei(-10000)}`],
+        [`expense.full 6028 ${lei(-2000)}`],
+        [`asset.acquisition 2131 ${lei(-600)}`, `vat 4426 ${lei(-2646)}`],
+      ]);
+    });
+
+    test('a deferred import owed to one supplier and to customs, its VAT half deducted', () => {
+      const { total } = paid(
+        entry('CUMPARARI', '2026-04-02', [
+          line(1, '2133', 'D', 11155),
+          line(2, '404', 'C', 10000, { openItem: 'a' }),
+          line(3, '446', 'C', 100, { openItem: 'customs' }),
+          line(4, '4427', 'C', 2110),
+          line(5, '4426', 'D', 1055),
+        ]),
+      );
+      expect(total).toEqual({ '2133': lei(-11155), '4427': lei(2110), '4426': lei(-1055) });
+    });
+  });
+
   test('a bank fee netted from a receipt is an expense within it', () => {
     const [row] = project(
       entry('BANCA', '2026-03-12', [

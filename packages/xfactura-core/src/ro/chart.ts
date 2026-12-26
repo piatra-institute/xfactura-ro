@@ -159,6 +159,12 @@ const controls: Record<string, ControlKind> = {
   '542': 'receivable',
 };
 
+/** An account of intangible or tangible fixed assets: 20x, 21x. */
+export const fixedAssetAccount = (code: string) => /^2[01]/.test(code);
+/** The account a supplier is held on: 404 for fixed assets, 401 for the rest (OMFP nr.
+ * 1.802/2014, the functions of 401 and 404). */
+export const supplierAccount = (code: string) => (fixedAssetAccount(code) ? '404' : '401');
+
 /** The control kind of an account code, inherited from its synthetic prefix. */
 export function controlKindOf(code: string): ControlKind | null {
   const synthetic = code.split('.')[0]!;

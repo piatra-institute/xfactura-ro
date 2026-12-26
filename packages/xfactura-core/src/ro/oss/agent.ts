@@ -54,6 +54,13 @@ export const documentTypes: readonly AgentDocumentType[] = [
     evidenceFor: ['declarations.prepare'],
   },
   {
+    id: 'oss.payment',
+    title: 'Dovada plății TVA datorate prin regimul special Uniune (extrasul contului în euro)',
+    summary:
+      'The payment in euro, to the special account, of a quarter’s VAT under the Union scheme (art. 315 alin. (12)–(13)): settled on the 4423 items of the sales with `bank.settle`, never with `tax.pay`, which settles domestic taxes in lei only.',
+    evidenceFor: ['bank.settle'],
+  },
+  {
     id: 'd398.receipt',
     title: 'Recipisa declarației speciale de TVA (398) depuse',
     summary:

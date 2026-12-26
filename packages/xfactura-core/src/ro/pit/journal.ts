@@ -1,6 +1,7 @@
 import type { Side } from '../../kernel';
 import { allocate, divRound } from '../../money';
 import type { LocalDate } from '../../time';
+import { chargedTo } from './charges';
 import { classify, natureOf, type NatureCatalogue, type NatureCode } from './natures';
 
 /**
@@ -83,7 +84,7 @@ export interface JournalRow {
 
 /** Money in: a debit on a treasury account, a credit on any other. */
 const treasuryFlow = (line: LedgerLine) => (line.side === 'D' ? line.bani : -line.bani);
-const counterFlow = (line: LedgerLine) => (line.side === 'C' ? line.bani : -line.bani);
+export const counterFlow = (line: LedgerLine) => (line.side === 'C' ? line.bani : -line.bani);
 const sum = (values: readonly bigint[]) => values.reduce((total, value) => total + value, 0n);
 const abs = (value: bigint) => (value < 0n ? -value : value);
 
@@ -141,10 +142,8 @@ export function composition(
   for (const entry of itemEntries) {
     if (!(chargeJournals as readonly string[]).includes(entry.journalCode)) continue;
     if (entry.lines.some((line) => isTreasury(line.account))) continue;
-    for (const line of entry.lines) {
-      if (line.openItem === item.id) continue;
-      weights.set(line.account, (weights.get(line.account) ?? 0n) + counterFlow(line));
-    }
+    for (const [line, flow] of chargedTo(entry, item.id))
+      weights.set(line.account, (weights.get(line.account) ?? 0n) + flow);
   }
   return weights;
 }

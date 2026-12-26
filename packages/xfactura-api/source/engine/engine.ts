@@ -2814,7 +2814,7 @@ export class Engine {
         description:
           'Obligațiile față de stat și creanțele asupra lui la o dată: tipul, perioada, bugetul, categoria, scadența, dacă se plătesc în contul unic, soldul.',
         summary:
-          'What the company owes the state and is owed by it on a day, per obligation: type, period, budget, category, due date, single account or not, balance.',
+          'What the company owes the state and is owed by it on a day, per obligation: type, period, budget, category, due date, single account or not, balance; VAT under the Union scheme apart (`oss`), in euro.',
         toolset: 'tax',
         dataClasses: ['books', 'tax'],
         reversible: true,
@@ -3234,7 +3234,7 @@ export class Engine {
         description:
           'Pro rata unui an (art. 300 din Codul fiscal): pro rata provizorie înregistrată, pro rata definitivă din livrările anului (cu drept de deducere, fără, excluse), TVA achizițiilor destinate ambelor feluri de operațiuni și ajustarea de la sfârșitul anului pe care o înregistrează vat.proRata.',
         summary:
-          "A year's pro-rata: the provisional recorded, the definitive the year's supplies give, the VAT of purchases for both kinds of operations and the year-end adjustment vat.proRata books.",
+          "A year's pro-rata: the provisional recorded, the definitive the year's supplies give, the VAT of purchases for both kinds of operations and the year-end adjustment vat.proRata books, with the earlier years' capital goods it lists.",
         toolset: 'tax',
         dataClasses: ['books', 'tax'],
         reversible: true,

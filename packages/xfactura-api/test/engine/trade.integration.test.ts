@@ -894,3 +894,209 @@ describe('agent-ready', () => {
 });
 
 void official;
+
+describe('a car from Germany and a supply in euro', () => {
+  test('half deducted (art. 298) and owed on 404; the supply declared at the rate of its invoice', async () => {
+    const c = await company(fakeVies(() => true));
+    const { s } = c;
+    // 20.000,00 EUR at 5,0800 = 101.600,00 lei; VAT 21.336,00, half of it, 10.668,00, in the cost.
+    const car = await c.importXml({
+      number: 'DE-CAR-1',
+      date: '2026-10-07',
+      deliveryDate: '2026-10-05',
+      direction: 'purchase',
+      currency: 'EUR',
+      category: 'K',
+      country: 'DE',
+      counterparty: 'DE123456788',
+      net: '20000.00',
+      reason: 'VATEX-EU-IC',
+      lines: [{ rate: '0', net: '20000.00', name: 'Autoturism' }],
+    });
+    const bought = await s.propose('goods.euAcquisition', {
+      documentId: car.id,
+      account: '2133',
+      arrangement: 'standard',
+      rate: 'standard',
+      deduction: 'limited',
+    });
+    expect(codes(bought)).toContain('VEHICLE_UNNAMED');
+    expect(lines(bought)).toEqual([
+      'D 2133 112268.00',
+      'C 404 101600.00',
+      'C 4427 21336.00',
+      'D 4426 10668.00',
+    ]);
+    await c.post(bought);
+    // 1.000,00 EUR left on 2 October (5,0700), invoiced on 9 October (5,0850, the banking day before).
+    const xml = exemptXml({
+      company: cui,
+      number: 'IC-EUR',
+      date: '2026-10-09',
+      deliveryDate: '2026-10-02',
+      direction: 'sale',
+      currency: 'EUR',
+      category: 'K',
+      country: 'DE',
+      counterparty: 'DE123456788',
+      net: '1000.00',
+      reason: 'VATEX-EU-IC',
+      lines: [{ rate: '0', net: '1000.00', name: 'Mostre' }],
+    });
+    // Its VAT total in lei (BT-6, BT-111).
+    const sold = await s.invoke<{ id: string; partyId: string }>(s.owner, 'invoices.import', {
+      evidenceId: await c.file(
+        'IC-EUR.xml',
+        xml
+          .replace(
+            '</cbc:DocumentCurrencyCode>',
+            '</cbc:DocumentCurrencyCode><cbc:TaxCurrencyCode>RON</cbc:TaxCurrencyCode>',
+          )
+          .replace(
+            '<cac:LegalMonetaryTotal>',
+            '<cac:TaxTotal><cbc:TaxAmount currencyID="RON">0.00</cbc:TaxAmount></cac:TaxTotal><cac:LegalMonetaryTotal>',
+          ),
+      ),
+    });
+    const checked = await s.invoke<{ documentId: string }>(s.owner, 'parties.checkVies', {
+      partyId: sold.partyId,
+    });
+    const supply = await s.propose('goods.euSupply', {
+      documentId: sold.id,
+      account: '707',
+      arrangement: 'standard',
+      viesDocumentId: checked.documentId,
+    });
+    expect(supply.issues.filter((issue) => issue.severity === 'block')).toEqual([]);
+    expect(taxes(supply)).toEqual(['output EX-IC 5085.00 0.00']);
+    await c.post(supply);
+
+    const vat = await c.prepare('D300', '2026-10', d300Options);
+    expect(summary(vat).rows).toMatchObject({
+      R1_1: 5085,
+      R5_1: 101600,
+      R5_2: 21336,
+      R28_2: 10668,
+    });
+    validated(vat);
+    const recapitulative = await c.prepare('D390', '2026-10', { declarant });
+    expect(summary(recapitulative).operations).toContainEqual(
+      expect.objectContaining({ type: 'L', base: 5085 }),
+    );
+    validated(recapitulative);
+    await s.invoke(s.owner, 'parties.recordDetails', {
+      partyId: sold.partyId,
+      details: {
+        name: 'Companie DE123456788',
+        vatId: 'DE123456788',
+        address: { lines: ['Hauptstraße 1'], city: 'Berlin', country: 'DE' },
+      },
+    });
+    const saft = await c.prepare('D406', '2026-10', {
+      contact: { firstName: 'Ana', lastName: 'Popescu', phone: '0236000000' },
+    });
+    validated(saft);
+    const { base64 } = await s.invoke<{ base64: string }>(s.owner, 'evidence.get', {
+      id: saft.evidenceId,
+    });
+    expect(Buffer.from(base64, 'base64').toString()).toContain(
+      '<nsSAFT:TaxCode>340204</nsSAFT:TaxCode>',
+    );
+  });
+});
+
+describe('an import of two goods with the duty on one', () => {
+  test('each lot takes the duty of its line of the declaration', async () => {
+    const c = await company();
+    const { s } = c;
+    // Two goods of 1.000,00 USD at 4,5000 = 4.500,00 lei each; the duty of 900,00 lei is the
+    // second's, which its CN code tells.
+    const free = await c.item('A-1', 'Senzori', 'H87', '85423190');
+    const dutiable = await c.item('B-1', 'Carcase', 'H87', '39269097');
+    const customs = await s.invoke<{ id: string }>(s.owner, 'parties.create', {
+      kind: 'ro_public_institution',
+      country: 'RO',
+      taxId: '4221306',
+      name: 'Direcția Generală a Vămilor',
+    });
+    const invoice = await c.importXml({
+      number: 'CN-20',
+      date: '2026-10-01',
+      direction: 'purchase',
+      currency: 'USD',
+      category: 'O',
+      country: 'CN',
+      counterparty: 'CN91440300',
+      net: '2000.00',
+      lines: [
+        { rate: '0', net: '1000.00', name: 'Senzori' },
+        { rate: '0', net: '1000.00', name: 'Carcase' },
+      ],
+    });
+    const declared = (
+      description: string,
+      commodity: string,
+      duty: string,
+      vatBase: string,
+      vat: string,
+    ) => ({
+      description,
+      commodity,
+      customsValue: '4550.00',
+      duty,
+      vatBase,
+      vatRate: '21',
+      vat,
+      origin: 'CN',
+    });
+    const declaration = await s.invoke<{ id: string }>(s.owner, 'documents.record', {
+      evidenceId: (await s.evidence('dvi-CN-20.pdf')).id,
+      kind: 'customs.declaration',
+      body: {
+        procedure: 'import',
+        mrn: '26RO1234567890ABCF',
+        acceptedOn: '2026-10-06',
+        office: 'Biroul vamal Constanța Sud',
+        declarant: { name: 'Exemplu Comerț SRL', taxId: cui, country: 'RO' },
+        partner: { name: 'Companie CN91440300', country: 'CN' },
+        invoices: [{ number: 'CN-20', currency: 'USD', amount: '2000.00' }],
+        exchangeRate: '4.5500',
+        lines: [
+          declared('Senzori', '8542319000', '0.00', '4550.00', '955.50'),
+          declared('Carcase', '39269097', '900.00', '5450.00', '1144.50'),
+        ],
+        totals: { customsValue: '9100.00', duty: '900.00', vatBase: '10000.00', vat: '2100.00' },
+        vatPayment: { mode: 'paid' },
+      },
+    });
+    const proposal = await s.propose('goods.import', {
+      documentId: invoice.id,
+      declarationId: declaration.id,
+      account: '371',
+      deduction: 'full',
+      authorityId: customs.id,
+      stock: {
+        warehouseId: c.warehouse.id,
+        lines: [
+          { line: '1', itemId: free.id, quantity: '100' },
+          { line: '2', itemId: dutiable.id, quantity: '100' },
+        ],
+      },
+    });
+    expect(lines(proposal)).toEqual([
+      'D 371 9900.00',
+      'C 401 9000.00',
+      'C 446 3000.00',
+      'D 4426 2100.00',
+    ]);
+    expect(
+      Object.fromEntries(
+        (proposal.effect?.stockMoves ?? []).map((move) => [
+          move.item === free.id ? 'A-1' : 'B-1',
+          move.amount,
+        ]),
+      ),
+    ).toEqual({ 'A-1': '4500.00', 'B-1': '5400.00' });
+    await c.post(proposal);
+  });
+});

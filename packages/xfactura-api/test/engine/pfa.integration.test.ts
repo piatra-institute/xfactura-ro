@@ -642,6 +642,170 @@ describe('PFA registers as projections of the ledger', () => {
     expect(JSON.stringify(close.preview)).toContain('PFA_NATURE_MISSING');
   });
 
+  test('an invoice owed on 404 and 401 weighs once in the payment, an EU one and an import with its customs debt', async () => {
+    const { s, document, person } = await pfa();
+    await s.invoke(s.owner, 'fx.importBnr', {
+      evidenceId: (
+        await s.invoke<{ id: string }>(s.owner, 'evidence.record', {
+          filename: 'bnr.xml',
+          mediaType: 'application/xml',
+          base64: Buffer.from(
+            `<?xml version="1.0" encoding="utf-8"?><DataSet xmlns="http://www.bnr.ro/xsd"><Header><Publisher>National Bank of Romania</Publisher><PublishingDate>2026-04-01</PublishingDate><MessageType>DR</MessageType></Header><Body><Subject>Reference rates</Subject><OrigCurrency>RON</OrigCurrency><Cube date="2026-04-01"><Rate currency="EUR">5.0000</Rate></Cube></Body></DataSet>`,
+          ).toString('base64'),
+        })
+      ).id,
+    });
+    const goods = {
+      date: '2026-04-01',
+      currency: 'RON',
+      net: '12000.00',
+      rate: '0',
+      tax: '0.00',
+      gross: '12000.00',
+    };
+    const allocations = [
+      { account: '2131', amount: '10000.00' },
+      { account: '6028', amount: '2000.00' },
+    ];
+    const acquired = await document({
+      ...goods,
+      number: 'DE-1',
+      deliveryDate: '2026-04-01',
+      category: 'K',
+      country: 'DE',
+      counterparty: 'DE123456788',
+    });
+    await s.book('goods.euAcquisition', {
+      documentId: acquired.id,
+      allocations,
+      arrangement: 'standard',
+      rate: 'standard',
+      deduction: 'full',
+    });
+    const imported = await document({
+      ...goods,
+      number: 'CN-1',
+      category: 'O',
+      country: 'CN',
+      counterparty: 'CN91440300',
+    });
+    const customs = await person('ro_public_institution', 'Direcția Generală a Vămilor');
+    const amounts = { customsValue: '12000.00', duty: '600.00', vatBase: '12600.00' };
+    const declaration = await s.invoke<{ id: string }>(s.owner, 'documents.record', {
+      evidenceId: (await s.evidence('dvi-CN-1.pdf')).id,
+      kind: 'customs.declaration',
+      body: {
+        procedure: 'import',
+        mrn: '26RO1234567890ABCD',
+        acceptedOn: '2026-04-02',
+        office: 'Biroul vamal Constanța Sud',
+        declarant: { name: 'Popescu Ion PFA', taxId: '12345678', country: 'RO' },
+        partner: { name: 'Companie CN91440300', country: 'CN' },
+        invoices: [{ number: 'CN-1', currency: 'RON', amount: '12000.00' }],
+        lines: [
+          {
+            description: 'Echipament și consumabile',
+            commodity: '84798997',
+            ...amounts,
+            vatRate: '21',
+            vat: '2646.00',
+          },
+        ],
+        totals: { ...amounts, vat: '2646.00' },
+        vatPayment: { mode: 'paid' },
+      },
+    });
+    const entered = await s.propose('goods.import', {
+      documentId: imported.id,
+      declarationId: declaration.id,
+      allocations,
+      deduction: 'full',
+      authorityId: customs.id,
+    });
+    await s.post(
+      await s.approve(
+        entered,
+        s.reviewer,
+        entered.issues.filter((issue) => issue.severity === 'ack').map((issue) => issue.code),
+      ),
+    );
+    await s.invoke(s.owner, 'treasury.createAccount', {
+      kind: 'bank',
+      name: 'Banca',
+      iban,
+      currency: 'RON',
+      ledgerAccount: '5121',
+      openedOn: '2026-01-01',
+    });
+    const statement = [
+      ':20:PFA042026',
+      `:25:${iban}`,
+      ':28C:001/001',
+      ':60F:C260401RON30000,00',
+      ':61:2604100410D12000,00NTRFDE-1//PAY-01',
+      ':86:Plata DE-1',
+      ':61:2604130413D12000,00NTRFCN-1//PAY-02',
+      ':86:Plata CN-1',
+      ':61:2604140414D3246,00NTRFVAMA//PAY-03',
+      ':86:Taxe vamale CN-1',
+      ':62F:C260430RON2754,00',
+    ].join('\n');
+    const { id: extract } = await s.invoke<{ id: string }>(s.owner, 'evidence.record', {
+      filename: 'aprilie.sta',
+      mediaType: 'text/plain',
+      base64: Buffer.from(statement).toString('base64'),
+    });
+    await s.invoke(s.owner, 'bank.import', { evidenceId: extract, financialYearId: s.year.id });
+    const movements = await s.list<{ id: string; bookingDate: string }>(
+      s.owner,
+      'bank.movements',
+      {},
+    );
+    const open = await s.list<{
+      id: string;
+      account: string;
+      document: string | null;
+      balance: string;
+    }>(s.owner, 'openItems.list', {});
+    for (const [day, paid] of [
+      ['2026-04-10', (item: (typeof open)[number]) => item.document === 'DE-1'],
+      ['2026-04-13', (item: (typeof open)[number]) => item.document === 'CN-1'],
+      ['2026-04-14', (item: (typeof open)[number]) => item.account.startsWith('446')],
+    ] as const)
+      await s.book('bank.settle', {
+        movementId: movements.find((item) => item.bookingDate === day)!.id,
+        allocations: open
+          .filter(paid)
+          .map((item) => ({ openItem: item.id, amount: item.balance.replace('-', '') })),
+      });
+    const book = await s.invoke<Journal>(s.owner, 'pfa.journal', { year: 2026 });
+    // Paid 12.000 + 12.000 + 3.246: assets 10.000 + 10.500, supplies 2.000 + 2.100, VAT 2.646.
+    expect(
+      book.rows.map((row) =>
+        row.natures
+          .filter((part) => part.nature !== 'vat')
+          .map((part) => `${part.nature} ${part.amount}`)
+          .sort(),
+      ),
+    ).toEqual([
+      ['asset.acquisition -10000.00', 'expense.full -2000.00'],
+      ['asset.acquisition -10000.00', 'expense.full -2000.00'],
+      ['asset.acquisition -500.00', 'expense.full -100.00'],
+    ]);
+    expect(
+      book.rows[2]!.natures.filter((part) => part.nature === 'vat').map((part) => part.amount),
+    ).toEqual(['-2646.00']);
+    expect(book.issues).toEqual([]);
+    const fiscal = await s.invoke<{
+      sources: { expenses: { nature: string; amount: string }[] }[];
+      issues: { code: string }[];
+    }>(s.owner, 'pfa.fiscalRegister', { year: 2026 });
+    expect(fiscal.sources[0]!.expenses).toMatchObject([
+      { nature: 'expense.full', amount: '4100.00' },
+    ]);
+    expect(fiscal.issues.map((issue) => issue.code)).not.toContain('PIT_NATURE_MISSING');
+  });
+
   test('Registrul-inventar at the year’s end and at the start of activity', async () => {
     const { s } = await year();
     const inventory = await s.invoke<{
