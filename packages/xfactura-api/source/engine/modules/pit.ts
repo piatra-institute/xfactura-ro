@@ -263,9 +263,9 @@ export const fiscalRegisterInput = z
     /** The income chosen as the CAS base (art. 148 alin. (2)); the least the law allows when
      * omitted. */
     casIncome: money.optional(),
-    /** The owner's other income counted for CAS and CASS, outside these books: net incomes and
-     * norms of other independent activities, intellectual property (art. 148 alin. (3), art. 170
-     * alin. (1)). */
+    /** The owner's net incomes and norms of other independent activities, outside these books,
+     * counted for CAS and for the CASS of independent income (art. 148 alin. (3), art. 170 alin.
+     * (1)). Intellectual property is `declaredIncome`: its CASS follows art. 170 alin. (2). */
     otherIncome: z.object({ amount: money, evidenceId: z.uuid() }).strict().optional(),
     /** Losses of a source from years before these books, as last declared. */
     openingLosses: z
@@ -373,13 +373,17 @@ export const fiscalRegisterInput = z
       .strict()
       .optional(),
     /** Income the person declares from outside these books, as declared: rent, investments
-     * (interest, gains) and dividends. It counts for the CASS of art. 170 alin. (2)–(3) and for
-     * the exception of art. 174 alin. (7) lit. b), never for CAS or the business's income tax. */
+     * (interest, gains), dividends and intellectual property. It counts for the CASS of art. 170
+     * alin. (2)–(3) and for the exception of art. 174 alin. (7) lit. b), never for the business's
+     * income tax; intellectual property counts for CAS too (art. 148 alin. (1), (3)), unless the
+     * person has salaries or a pension (`otherStatus`). Left out: from 2027, withdrawals from a CEI
+     * account, which art. 155 alin. (1) lit. g) no longer names. A PFA's or an II's holder only: a
+     * family enterprise has no such income. */
     declaredIncome: z
       .array(
         z
           .object({
-            kind: z.enum(['rent', 'investment', 'dividends']),
+            kind: z.enum(['rent', 'investment', 'dividends', 'intellectual_property']),
             /** The income the CASS counts (art. 170 alin. (4); OPANAF nr. 2.736/2025 instr. pct.
              * 51: rent's net income, dividends and interest paid less the tax withheld). */
             amount: money,
@@ -395,6 +399,10 @@ export const fiscalRegisterInput = z
       )
       .max(20)
       .default([]),
+    /** Whether the person had salaries or a pension in the year, whatever the amount: they owe no
+     * CAS on intellectual property with salaries (art. 150 alin. (2)) and no CASS on it with either
+     * (art. 154 alin. (1) lit. h^1)). Read only with such income, where the profile does not say. */
+    otherStatus: z.object({ salaries: z.boolean(), pension: z.boolean() }).strict().optional(),
   })
   .strict();
 type FiscalRegisterInput = z.infer<typeof fiscalRegisterInput>;
@@ -439,7 +447,10 @@ function yearParams(rules: RuleContext, income: number): YearParams {
   try {
     return {
       rate: param('ro.pit.rate'),
-      rounding: param('ro.pit.rounding'),
+      rounding: {
+        base: param('ro.pit.rounding'),
+        amount: rules.param('ro.declaration.rounding', 'reporting_period_start', at),
+      },
       loss: param('ro.pit.loss'),
       limits: param('ro.pit.limits'),
       norma: (() => {
@@ -697,7 +708,7 @@ async function yearRegisters(
     const source = sources.find((item) => item.current.sourceId === own.sourceId)!;
     if (!hasReal(source)) continue;
     const result = realSourceIncome(
-      { parts: own.parts.map((part) => ({ nature: part.nature, flow: part.flow })), nonCash: [] },
+      { parts: own.parts, nonCash: [] },
       { limits: params.limits, rounding: params.rounding, eurRate, persons: 1 },
     );
     for (const issue of result.issues)
@@ -952,6 +963,11 @@ export async function fiscalRegister(
     'SINGLE_ENTRY_ONLY',
     'Registrul de evidență fiscală se întocmește pentru o PFA, II sau IF în partidă simplă.',
   );
+  requireCondition(
+    form !== 'if' || !(input.declaredIncome.length || input.otherIncome || input.casIncome),
+    'PIT_IF_PERSONAL_INCOME',
+    'Veniturile din afara registrelor (declaredIncome, otherIncome) și venitul ales pentru CAS (casIncome) sunt ale fiecărui membru, nu ale întreprinderii familiale: scoateți-le din registru. Venitul ales se indică în situația membrului (member.casIncome); un membru cu chirii, dividende, dobânzi, drepturi de proprietate intelectuală sau alte activități le declară, împreună cu venitul net distribuit din acest registru, în declarația unică din formularul ANAF.',
+  );
   const params = yearParams(rules, input.year);
   const issues: Issue[] = [];
   const named = [
@@ -1059,6 +1075,7 @@ export async function fiscalRegister(
   let realNet = 0n;
   let recalculated = 0n;
   let norms = 0n;
+  let normsTax = 0n;
   for (const source of active) {
     const { current } = source;
     const norm = normSegment(source);
@@ -1263,7 +1280,11 @@ export async function fiscalRegister(
             ),
           );
         norms += adjusted.adjusted;
-        normRows = [{ nr: '1', element: 'Venit brut', value: lei(toLeu(gross, params.rounding)) }];
+        const normTax = incomeTax(adjusted.adjusted, params.rate, params.rounding);
+        normsTax += normTax;
+        normRows = [
+          { nr: '1', element: 'Venit brut', value: lei(toLeu(gross, params.rounding.base)) },
+        ];
         normView = {
           norm: lei(parseMoney(given.norm, LEDGER_CURRENCY)),
           increasePercent: given.increasePercent ?? null,
@@ -1278,7 +1299,7 @@ export async function fiscalRegister(
           activeDays: days,
           interruptedDays: interruptedDays(current, input.year, norm),
           adjusted: lei(adjusted.adjusted),
-          tax: lei(incomeTax(adjusted.adjusted, params.rate, params.rounding)),
+          tax: lei(normTax),
         };
       }
       if (own && norm)
@@ -1371,6 +1392,57 @@ export async function fiscalRegister(
         'Nu este înregistrată situația titularului față de CAS (cas.status): calculat ca asigurat în sistemul public (fără excepțiile de la art. 150).',
       ),
     );
+  // Contributions to a CEID account stop when the pension rights open (Legea nr. 202/2026 art. 5
+  // alin. (2)): one paid by a pensioner is not made as the law allows.
+  const pensionerAt = (date: LocalDate) =>
+    profileAt(loaded, 'cas.status', date) === 'pensioner' ||
+    profileAt(loaded, 'cass.exception', date) === 'pension';
+  const late = [...year.registers.values()]
+    .flatMap((own) => own.parts)
+    .filter((part) => part.nature === 'expense.ceid' && pensionerAt(part.date ?? end));
+  if (late.length)
+    issues.push(
+      block(
+        'PIT_CEID_PENSIONER',
+        `Contribuții CEID de ${lei(-late.reduce((sum, part) => sum + part.flow, 0n))} lei sunt plătite când titularul era deja pensionar: contribuțiile se fac numai până la deschiderea drepturilor de pensie (Legea nr. 202/2026 art. 5 alin. (2)), deci nu sunt deductibile. Treceți-le pe un cont cu analiticul PERSONAL sau, dacă plata este anterioară pensionării, corectați data de la care se aplică situația titularului.`,
+      ),
+    );
+  const property = intellectualProperty(input, status, exception);
+  issues.push(...property.issues);
+  // Art. 151 alin. (3): who becomes exempt in the year owes CAS for the months before, on a
+  // threshold and a base recalculated for them; the status at the year's end does not say it.
+  // Nothing is owed when even the whole year's gross income is below those months' threshold (one
+  // month at least, as the texts leave open whether the month of the event counts).
+  const activeFrom = active
+    .map(({ current }) => (current.startedOn > start ? current.startedOn : start))
+    .sort()[0] as LocalDate;
+  if (
+    status &&
+    status !== 'liable' &&
+    (profileAt(loaded, 'cas.status', activeFrom) ?? 'liable') === 'liable'
+  ) {
+    const since = loaded.profile
+      .filter((fact) => fact.axis === 'cas.status' && fact.effectiveFrom <= end)
+      .map((fact) => fact.effectiveFrom)
+      .filter((date) => date > activeFrom && profileAt(loaded, 'cas.status', date) !== 'liable')
+      .sort()[0]!;
+    const months = Math.max(Number(since.slice(5, 7)) - 1, 1);
+    const most =
+      [...year.registers.values()].reduce((sum, own) => sum + own.result.gross, 0n) +
+      norms +
+      property.cas +
+      (input.otherIncome ? parseMoney(input.otherIncome.amount, LEDGER_CURRENCY) : 0n);
+    if (
+      most >= params.minimumWage * BigInt(months) ||
+      profileAt(loaded, 'cas.option', end) === 'yes'
+    )
+      issues.push(
+        block(
+          'CAS_STATUS_CHANGED',
+          `Titularul a devenit exceptat de la CAS în cursul anului ${input.year}: pentru lunile anterioare, CAS se recalculează la cel puțin salariul minim înmulțit cu numărul acelor luni și nu se datorează dacă venitul lor este sub acest prag (art. 151 alin. (3)). Aplicația nu face acest calcul: stabiliți CAS împreună cu expertul contabil și depuneți declarația din formularul ANAF. Dacă excepția exista de la începutul anului, corectați data de la care se aplică (cas.status).`,
+        ),
+      );
+  }
   if (!exception)
     issues.push(
       info(
@@ -1391,18 +1463,19 @@ export async function fiscalRegister(
     realNet,
     recalculated,
     norms,
+    normsTax,
     other: input.otherIncome ? parseMoney(input.otherIncome.amount, LEDGER_CURRENCY) : 0n,
     status: status ?? 'liable',
+    intellectualProperty: property.cas,
     option: profileAt(loaded, 'cas.option', end) === 'yes',
     chosen: input.casIncome ? parseMoney(input.casIncome, LEDGER_CURRENCY) : null,
     exception: Boolean(exception && exception !== 'none'),
     declared: other
       ? {
           rule: other,
-          amount: input.declaredIncome.reduce(
-            (sum, item) => sum + parseMoney(item.amount, LEDGER_CURRENCY),
-            0n,
-          ),
+          amount: input.declaredIncome
+            .filter((item) => item.kind !== 'intellectual_property')
+            .reduce((sum, item) => sum + parseMoney(item.amount, LEDGER_CURRENCY), property.cass),
           withheld: input.declaredIncome.reduce(
             (sum, item) => sum + parseMoney(item.cassWithheld, LEDGER_CURRENCY),
             0n,
@@ -1431,6 +1504,69 @@ export async function fiscalRegister(
     issues,
     parameters: [...rules.used.keys()].sort(),
   };
+}
+
+/**
+ * The intellectual property declared that owes contributions: none of its CAS with salaries (art.
+ * 150 alin. (2)), none of its CASS with salaries or a pension (art. 154 alin. (1) lit. h^1)),
+ * whatever their amount. The profile says so only in part (`cass.exception` `salary` means at least
+ * 6 minimum wages; `none` says there is no pension but not that there is no smaller salary): what
+ * it leaves open is asked, and until then the income counts and nothing is final.
+ */
+function intellectualProperty(
+  input: FiscalRegisterInput,
+  status: CasStatus | null,
+  exception: string | null,
+) {
+  const amount = input.declaredIncome
+    .filter((item) => item.kind === 'intellectual_property')
+    .reduce((sum, item) => sum + parseMoney(item.amount, LEDGER_CURRENCY), 0n);
+  const issues: Issue[] = [];
+  if (amount === 0n) return { cas: 0n, cass: 0n, issues };
+  const stated = input.otherStatus;
+  const facts = {
+    salaries: exception === 'salary' ? true : null,
+    pension:
+      status === 'pensioner' || exception === 'pension'
+        ? true
+        : exception === 'none'
+          ? false
+          : null,
+  };
+  const salaries = facts.salaries ?? stated?.salaries ?? null;
+  const pension = facts.pension ?? stated?.pension ?? null;
+  if (
+    stated &&
+    ((facts.salaries !== null && facts.salaries !== stated.salaries) ||
+      (facts.pension !== null && facts.pension !== stated.pension))
+  )
+    issues.push(
+      block(
+        'PIT_IP_STATUS',
+        'Răspunsul despre salarii și pensie (otherStatus) contrazice situația titularului din profil (cas.status, cass.exception): corectați-l pe cel greșit.',
+      ),
+    );
+  const exemptFromCas = Boolean(status && status !== 'liable');
+  if (
+    (salaries === null && !(exemptFromCas && pension)) ||
+    (salaries === false && pension === null)
+  )
+    issues.push(
+      block(
+        'PIT_IP_STATUS',
+        'Pentru veniturile din drepturi de proprietate intelectuală, indicați dacă titularul a avut în acest an salarii sau pensie, oricât de mici (otherStatus): cu salarii nu datorează CAS pe ele (art. 150 alin. (2)), iar cu salarii sau pensie nu datorează nici CASS (art. 154 alin. (1) lit. h^1)). Până la răspuns, contribuțiile sunt calculate ca și cum nu ar avea.',
+      ),
+    );
+  else if (salaries || pension)
+    issues.push(
+      info(
+        'PIT_IP_EXCLUDED',
+        salaries
+          ? 'Titularul are venituri din salarii: pentru drepturile de proprietate intelectuală nu datorează CAS (art. 150 alin. (2)) și nici CASS (art. 154 alin. (1) lit. h^1)). Legea nu spune dacă salariul trebuie să fi existat tot anul: dacă l-a avut numai o parte din an, confirmați cu expertul contabil.'
+          : 'Titularul are venituri din pensii: pentru drepturile de proprietate intelectuală nu datorează CASS (art. 154 alin. (1) lit. h^1)).',
+      ),
+    );
+  return { cas: salaries ? 0n : amount, cass: salaries || pension ? 0n : amount, issues };
 }
 
 /** A source of the register's result: its real-system part, its norm, or both. */
@@ -1482,7 +1618,7 @@ const excludedLine = (part: SourcePart) => ({
 /**
  * A person's contributions and income tax for the year (art. 118, 148, 170, 174, 69^2): CAS and
  * CASS on the cumulated net incomes and norms, the share of each deducted from the real system's
- * recalculated net income, 10% on the taxable income and on the norms; and the CASS of the income
+ * recalculated net income, 10% on the taxable income and on each norm; and the CASS of the income
  * the person declares from outside the books (art. 170 alin. (2)–(3)), which also lifts the CASS
  * minimum of the independent income when due on at least 6 minimum wages (art. 174 alin. (7) lit.
  * b)).
@@ -1493,7 +1629,11 @@ function personTax(
     realNet: bigint;
     recalculated: bigint;
     norms: bigint;
+    /** The tax of each norm, added: every norm is its own subsection of the declaration. */
+    normsTax: bigint;
     other: bigint;
+    /** Counted for CAS with the independent income, never in its CASS (art. 170 alin. (1)–(2)). */
+    intellectualProperty: bigint;
     status: CasStatus;
     option: boolean;
     chosen: bigint | null;
@@ -1502,8 +1642,9 @@ function personTax(
   },
 ) {
   const cumulated = input.realNet + input.norms + input.other;
+  const casCumulated = cumulated + input.intellectualProperty;
   const cas = casDue(
-    { cumulated, status: input.status, option: input.option, chosen: input.chosen },
+    { cumulated: casCumulated, status: input.status, option: input.option, chosen: input.chosen },
     {
       minimumWage: params.minimumWage,
       rate: params.casRate,
@@ -1546,19 +1687,18 @@ function personTax(
     {
       realNet: input.realNet,
       recalculated: input.recalculated,
-      cas: { due: cas.due, cumulated },
+      cas: { due: cas.due, cumulated: casCumulated },
       cass: { due: cass.due, minimumDifference: cass.minimumDifference, cumulated },
     },
     params.rounding,
   );
   const taxable = input.recalculated - deducted.cas - deducted.cass;
   const realTax = incomeTax(taxable, params.rate, params.rounding);
-  const normaTax = input.norms > 0n ? incomeTax(input.norms, params.rate, params.rounding) : 0n;
   return {
     issues,
     contributions: {
       minimumWage: lei(params.minimumWage),
-      cumulated: lei(cumulated),
+      cumulated: lei(casCumulated),
       cas: {
         status: input.status,
         threshold: lei(cas.threshold),
@@ -1568,6 +1708,7 @@ function personTax(
         deductible: lei(deducted.cas),
       },
       cass: {
+        cumulated: lei(cumulated),
         base: lei(cass.base),
         cap: lei(cass.cap),
         due: lei(cass.due),
@@ -1589,8 +1730,8 @@ function personTax(
       recalculated: lei(input.recalculated),
       taxable: lei(taxable > 0n ? taxable : 0n),
       real: lei(realTax),
-      norma: lei(normaTax),
-      total: lei(realTax + normaTax),
+      norma: lei(input.normsTax),
+      total: lei(realTax + input.normsTax),
     },
   };
 }
@@ -1683,7 +1824,8 @@ function distribute(
 
 export const memberStatusInput = z
   .object({
-    /** The member's situation for CAS at the year's end (art. 148, 150). */
+    /** The member's situation for CAS over the whole year (art. 148, 150): one that changed within
+     * it recalculates the threshold and the base (art. 151 alin. (3)), which is not computed. */
     casStatus: z.enum(['liable', 'pensioner', 'own_system']),
     /** The member opted to pay CAS below the threshold (art. 148 alin. (4)). */
     casOption: z.boolean().default(false),
@@ -1763,7 +1905,9 @@ export async function memberYear(
     realNet: net,
     recalculated: losses.recalculated,
     norms: 0n,
+    normsTax: 0n,
     other: 0n,
+    intellectualProperty: 0n,
     status: member.casStatus,
     option: member.casOption,
     chosen: member.casIncome ? parseMoney(member.casIncome, LEDGER_CURRENCY) : null,

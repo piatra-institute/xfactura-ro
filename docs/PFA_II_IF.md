@@ -50,7 +50,7 @@ Not obtained: OMFP 1040/2004 (repealed); OPANAF 90/2022 (D204); the annual budge
   1. **Sistem real** (art. 68): gross income minus deductible expenses, on single-entry books. Default; mandatory for liberal professions and for non-nomenclator activities.
   2. **Normă de venit** (art. 69): for activities in the nomenclator (OMFP 925/2017 as amended by OMF 1960/2025), except liberal professions.
   3. **Accommodation services** (art. 68^3, from 2026): 30% flat expenses, final 10% tax; only the income part of the fiscal register.
-- **Tax rate:** 10% (art. 64 alin. (1) lit. a)). Amounts rounded to the leu, 50 bani down (art. 66; norme pct. 4).
+- **Tax rate:** 10% (art. 64 alin. (1) lit. a)). Incomes, expenses and tax bases are rounded to the leu, 50 bani down (art. 66; norme pct. 4); the tax, CAS and CASS from 50 bani up (OUG 59/2005 art. 1 alin. (1)), as D212 computes them (`math.round`), and one leu when they are below a leu (the same paragraph; the consolidation's note disputes it, an expert question). Each norm is taxed, then the taxes are added.
 - **Fiscal period:** calendar year (art. 65).
 
 ### 1.2 Sistem real: gross income (art. 68 alin. (2)–(3); norme pct. 7)
@@ -221,7 +221,7 @@ EUR limits are converted at **BNR's average rate of the year of payment** (norme
 
 **Minimum wage used:** the one in force on **1 January of the income year**, even if it changes during the year (art. 135^1 alin. (3)).
 - For income of 2025 and of **2026**: **4,050 lei** (HG 1506/2024, still in force on 1.01.2026).
-- HG 146/2026 (4,325 lei from 1.07.2026) does **not** change the 2026 bases. It decides 2027's only if no other act sets the minimum wage by 1.01.2027 [unverified].
+- HG 146/2026 (4,325 lei from 1.07.2026) does **not** change the 2026 bases. It sets 2027's: 4,325 lei is the wage in force on 1 January 2027, and a rise within 2027 does not change that year's bases (art. 135^1 alin. (3)).
 
 | | Rule | Income 2025 (D212 filed 2026) | Income 2026 (D212 by 25.05.2027) |
 |---|---|---|---|
@@ -570,25 +570,25 @@ CHECK constraints: CAEN four digits; `real_basis` exactly when the method is `si
 | Key | 2025 | 2026 | Clauses |
 |---|---|---|---|
 | `ro.pit.rate` | gap | 10% | art. 64 alin. (1) lit. a), art. 69^2 |
-| `ro.pit.rounding` | gap | leu, ≤ 50 bani dropped | art. 66 |
+| `ro.pit.rounding` | as 2026 | incomes, expenses and tax bases: leu, ≤ 50 bani dropped; the tax and contributions follow `ro.declaration.rounding` | art. 66 |
 | `ro.pit.loss` | gap | 70%, 5 years; losses before 2024: 7 years | art. 118 alin. (4)–(5); OPANAF 2736/2025 instr. rd. 6 |
-| `ro.pit.limits` | gap | 2% protocol, 5% scholarships, 5% social, 5% professional, 50% vehicles, 4,000 EUR associations, 400 EUR pensions/occupational/PEPP/health/ETF, 100 EUR sport | art. 68 alin. (5)–(7); norme pct. 7 alin. (6)–(7) |
+| `ro.pit.limits` | as 2026, without occupational pensions, PEPP and investments (null: the deduction did not exist) | 2% protocol, 5% scholarships, 5% social, 5% professional, 50% vehicles, 4,000 EUR associations, 400 EUR pensions/occupational/PEPP/health/ETF, 100 EUR sport; occupational pensions, PEPP and investments only when paid from 1 March 2026 (`newLimitsFrom`), the whole year from 2027 | art. 68 alin. (5)–(7); norme pct. 7 alin. (6)–(7); OUG 8/2026 art. 6 pct. 27–28, art. 10 alin. (6)–(10) |
 | `ro.pit.norma` | gap | floor 12 minimum wages; real above 25,000 EUR | art. 69 alin. (3), (9); L239/2025 art. XII pct. 6, art. XIII |
-| `ro.pit.natures` | gap | the nature catalogue (§7.2) | art. 68 alin. (2)–(7); OMFP 3254/2017 art. 4–5; OMFP 170/2015 cap. V |
-| `ro.min_wage.contributions` | 4,050 | 4,050 (closed; 2027 is `NO_VERSION`) | HG 1506/2024 art. 1; HG 146/2026 art. 1; art. 135^1 alin. (3) |
+| `ro.pit.natures` | as 2026 | the nature catalogue (§7.2); `*.CEID` not deductible before 2027 (`excluded.ceid`), in full from 2027 (`expense.ceid`) | art. 68 alin. (2)–(7); OMFP 3254/2017 art. 4–5; OMFP 170/2015 cap. V; L202/2026 art. 19 pct. 2 (2027) |
+| `ro.min_wage.contributions` | 4,050 | 4,050; 4,325 for 2027 (each year closed) | HG 1506/2024 art. 1; HG 146/2026 art. 1; art. 135^1 alin. (3) |
 | `ro.cas.rate` | gap | 25% | art. 138 lit. a) |
 | `ro.cas.independent` | gap | threshold 12, bases 12/24 wages | art. 148 alin. (1)–(4), art. 150 alin. (1); L239/2025 pct. 18 |
 | `ro.cass.rate` | gap | 10% | art. 156 |
 | `ro.cass.independent` | min 6, cap 60 wages | min 6, cap 72 wages | art. 170 alin. (1), 174; L239/2025 pct. 19, art. XIII; OPANAF 2736/2025 instr. pct. 47.1 (2025) |
 | `ro.fx.rate_date.accounting` | | now scoped `books`: `single` = `before` (last banking day before the operation) | OMFP 170/2015 cap. III pct. 18 |
 
-Open-ended 2026 versions are reviewed through 2026-12-31, so 2027 is `BEYOND_HORIZON`; the minimum wage closes on 2026-12-31, so 2027 is `NO_VERSION`. New registered sources: OMFP170/2015, OMFP3254/2017, L239/2025, OPANAF2736/2025, OUG44/2008 (all with the snapshot hashes of §0).
+Open-ended versions are reviewed through 2027-06-30, so the income of 2027 is computed and 2028 is `BEYOND_HORIZON`; the minimum wage has one version per year, so 2028 is `NO_VERSION`. Legea 202/2026 is registered without a copy (its clause is `pending`). New registered sources: OMFP170/2015, OMFP3254/2017, L239/2025, OPANAF2736/2025, OUG44/2008 (all with the snapshot hashes of §0).
 
 **Blocks:** on single-entry books, proposals of `accruals.*`, `deferrals.*`, `fx.revalue`, `year.closeResult`, `year.legalReserve`, `year.transferResult`, `dividends.*` and `tax.micro` carry the blocking issue `SINGLE_ENTRY_EXCLUDED` (core `singleEntryExcluded`, checked in `Proposals.evaluate` at the entry's date). `declarations.prepare` refuses S1005 with `SINGLE_ENTRY_EXCLUDED`, and `obligations.calendar` no longer lists S1005 for such years.
 
 ### 7.2 P1: the registers as projections
 
-**Natures** (core `ro/pit/natures.ts`): kinds `income`, `expense`, `limited`, `excluded`, `asset`, `vat`, `transfer`, `advance`. The catalogue maps account prefixes (longest wins) and analytic tags (win over prefixes: `*.PROTOCOL`, `*.VEH50`, `*.SOCIAL`, `*.BURSE`, `*.CONTRIBPROF`, `*.ASOCPROF`, `*.PENSIE`, `*.PENSIEOCUP`, `*.PEPP`, `*.SANATATE`, `*.SPORT`, `*.ETF`, `*.PERSONAL`, `*.SPONSOR`, `*.TITULAR`) to a nature, with a separate nature for money paid out where it differs (4551 contribution/withdrawal, 16x/519 loan/repayment).
+**Natures** (core `ro/pit/natures.ts`): kinds `income`, `expense`, `limited`, `excluded`, `asset`, `vat`, `transfer`, `advance`. The catalogue maps account prefixes (longest wins) and analytic tags (win over prefixes: `*.PROTOCOL`, `*.VEH50`, `*.SOCIAL`, `*.BURSE`, `*.CONTRIBPROF`, `*.ASOCPROF`, `*.PENSIE`, `*.PENSIEOCUP`, `*.PEPP`, `*.SANATATE`, `*.SPORT`, `*.ETF`, `*.CEID`, `*.PERSONAL`, `*.SPONSOR`, `*.TITULAR`) to a nature, with a separate nature for money paid out where it differs (4551 contribution/withdrawal, 16x/519 loan/repayment).
 
 **Attribution** (core `ro/pit/journal.ts`), for each posted line on 5121, 5124, 5311, 5314 (and analytics):
 
@@ -606,9 +606,9 @@ A line no rule classifies is `unclassified`; an invoice whose composition cannot
 
 ### 7.3 P2: Registrul de evidență fiscală
 
-Core `ro/pit/register.ts`: `realSourceIncome` (gross income; expenses in full or within art. 68's limits in the article's order, the alin. (6) base before protocol and scholarships; excluded items listed apart; totals rounded per art. 66), `adjustedNorm`, `offsetLosses`, `casDue`, `cassDue`, `deductibleContributions`, `incomeTax`.
+Core `ro/pit/register.ts`: `realSourceIncome` (gross income; expenses in full or within art. 68's limits in the article's order, the alin. (6) base before protocol and scholarships; excluded items listed apart; totals rounded per art. 66; an amount paid for a deduction not yet in force is not deducted, `PIT_LIMIT_NOT_IN_FORCE`; one without its payment date under a limit dated within the year blocks, `PIT_LIMIT_DATE`; CEID contributions name the conditions of Legea 202/2026, `PIT_CEID_CONDITIONS`), `adjustedNorm`, `offsetLosses`, `casDue`, `cassDue`, `deductibleContributions`, `incomeTax`.
 
-Operation `pfa.fiscalRegister` {year, eurAnnualRate?, casIncome?, otherIncome?, openingLosses[], adjustments[], norms[]} (`modules/pit.ts`): for the year's single source, the journal's natures plus non-cash items (fiscal straight-line depreciation over the fiscal life from the asset register; expense reports against 542; adjustments with evidence); losses from `openingLosses` and from the books' earlier years, simulated year by year; CAS and CASS from the profile; deductible contributions; taxable income and tax. It returns the register rows, the excluded items, the contributions, the tax, every issue and the parameter versions used. Blocking issues mean the figures are not final.
+Operation `pfa.fiscalRegister` {year, eurAnnualRate?, casIncome?, otherIncome?, openingLosses[], adjustments[], norms[]} (`modules/pit.ts`): for the year's single source, the journal's natures plus non-cash items (fiscal straight-line depreciation over the fiscal life from the asset register; expense reports against 542; adjustments with evidence); losses from `openingLosses` and from the books' earlier years, simulated year by year; CAS and CASS from the profile (a holder who became exempt from CAS within the year blocks, `CAS_STATUS_CHANGED`: art. 151 alin. (3) recalculates the threshold and the base for the months before, which is not computed; not raised when the whole year's gross income, norms and other income counted are below those months' threshold and no option was made; a CEID contribution paid by a pensioner blocks, `PIT_CEID_PENSIONER`); deductible contributions; taxable income and tax. It returns the register rows, the excluded items, the contributions, the tax, every issue and the parameter versions used. Blocking issues mean the figures are not final.
 
 ### 7.4 Tests and oracles
 
@@ -622,7 +622,7 @@ Operation `pfa.fiscalRegister` {year, eurAnnualRate?, casIncome?, otherIncome?, 
 - **Q3 (IF):** an IF is handled as one taxpayer with one source; members, quotas and D204 are P4. Per-person euro limits count one person.
 - **Q4 (partial payments):** pro rata to the invoice's composition, net and VAT.
 - **Q5 (FX):** single-entry books book at the previous banking day's rate; the realized difference goes to the income or expense settled; differences without an invoice are income (`income.fx`) or a deductible expense (`expense.fx`).
-- **Q9:** CAS and CASS deducted in proportion to the real-system net income within the cumulated income; the person's other income is an input (`otherIncome`), zero when not given.
+- **Q9:** CAS and CASS deducted in proportion to the real-system net income within the cumulated income; the person's other independent activities are an input (`otherIncome`), zero when not given; intellectual property is declared apart (`declaredIncome`), counted for CAS and for the CASS of art. 170 alin. (2) unless the person had salaries or a pension (`otherStatus`).
 - **Q14:** employer contributions deducted in full, flagged `PIT_EMPLOYER_LIMIT`.
 - **Q15:** salaries, withheld contributions and tax (421, 431x, 444) are salary expense when paid; 436 an employer contribution.
 - **Not modelled, reported instead:** several sources in a year (`PIT_SOURCES_MULTIPLE`), a mid-year change of method (`PIT_METHOD_CHANGE`), a norm alongside another activity (`PIT_NORMA_MIXED`), invoices settled without money (`PIT_NONCASH_SETTLEMENT`), assets disposed of (`PIT_ASSET_DISPOSED`, the undepreciated value as an adjustment), the 5,000 lei fixed-asset threshold (question 12: the asset register decides), a missing owner status (`CAS_STATUS_UNSTATED`, `CASS_EXCEPTION_UNSTATED`).
@@ -639,7 +639,7 @@ Built 30 October 2026. Every value is still `extracted`.
 - J13.0.1 enforces the XSD (attribute names and types, the CAEN Rev. 2 list, `situatie_optiune` A–F, non-negative amounts), the CNP's control digit, the namespace by period (an_r 2024 is refused with another namespace) and the rules R1, R4 (`totalPlata_A`), R6.2, R7, R8, R10 and `Rcass_estimat`. It does **not** enforce the structure's arithmetic (a wrong CAS, CASS, tax or `dif_de_plata` passes), and it does **not** enforce `an_r = 2025`: an_r 2026 and 2027 pass in namespace v11. §3.1's "it validates income of 2024 only" holds only because the 2026 form's new attributes (`initiala_c`, `cass_anuala_ai`, `den_venit`…) are unknown to its XSD.
 - The web form (V-1.8.10) writes the XML in its browser code and posts it to a server check (`actionValidare`) that is not public. Its structure for our case was read from the bundle (SHA-256 e93cef76…): root, `oblig_realizat`, `cap11` and `oblig_estimat` attribute lists and order, the zeros it writes, the weights rounded to 4 decimals and printed with 5, `impozit11` not written for 1016, `forma_org` 4 replacing `mod_forma_org`, `bifa_succesor` gone, the constants `Number("4050")`, 6/12/24/60 wages, 25%, 10%, and 70% for losses.
 
-**Core** `ro/declarations/d212.ts`: `d212Format(year)` (2024 → an_r 2025, D212_A1.0.3, validator J13.0.1; 2025 → an_r 2026, the web form's structure, no validator; other years null), `calculateD212`, `writeD212`, `checkD212`. The model holds the fiscal register's amounts in whole lei; the writer derives only what the form derives (net or loss, recalculated income, the weights, Section 4's taxable income, Section 7). `checkD212` carries the structure's controls against the constants each structure states (minimum wage 3,300 for 2024 and 4,050 for 2025; CAS bands and bases; CASS minimum, cap and the minimum's difference; 70% of the net income for losses; Section 4; the option's 24,300 / 2,430 lei). An amount that differs only because the form rounds 50 bani up and art. 66 drops them is a warning (`D212_ROUNDING`); any other difference is an error.
+**Core** `ro/declarations/d212.ts`: `d212Format(year)` (2024 → an_r 2025, D212_A1.0.3, validator J13.0.1; 2025 → an_r 2026, the web form's structure, no validator; other years null), `calculateD212`, `writeD212`, `checkD212`. The model holds the fiscal register's amounts in whole lei; the writer derives only what the form derives (net or loss, recalculated income, the weights, Section 4's taxable income, Section 7). `checkD212` carries the structure's controls against the constants each structure states (minimum wage 3,300 for 2024 and 4,050 for 2025; CAS bands and bases; CASS minimum, cap and the minimum's difference; 70% of the net income for losses; Section 4; the option's 24,300 / 2,430 lei). The tax and the contributions equal the structure's to the leu. A loss offset one leu less because art. 66 drops 50 bani, a norm one leu off and the weights' one leu of taxable income are warnings (`D212_ROUNDING`); any other difference is an error.
 
 **Engine** `modules/d212.ts`, kind `D212`, period = the income year: prepared from `pfa.fiscalRegister`'s computation and the profile. Options: the holder (`holderPartyId`, an individual partner whose CNP is sealed through `parties.recordCnp`), their name, initial and domicile, phone and e-mail, the IBAN for refunds, the register's own inputs (`register`, without the year), the CASS option of Chapter II (situation B after a loss, C after a zero net income; base and CASS from `ro.cass.option`, `ro.min_wage.contributions` and `ro.cass.rate` of the filing year) and `rectifies` (income, option, both). The read set is every line up to the year's end (losses come from earlier years), the profile, the asset register and the income sources' versions. `DeclarationKind.officialValidation(period)` is new: false for the 2025 income, so its return is never sent to DUKIntegrator, `declarations.validate` refuses it (`NO_OFFICIAL_VALIDATOR`) and authorization stays blocked (`NOT_VALIDATED`): it is filed through the web form. The CNP appears only in the XML.
 
@@ -651,7 +651,7 @@ Built 30 October 2026. Every value is still `extracted`.
 
 **Choices to confirm (expert contabil):**
 
-- Rounding: the register rounds per art. 66 (50 bani dropped), the form's controls round half up; a return where they differ is written with the register's figure and a warning.
+- Rounding: the tax bases drop 50 bani (art. 66), the tax and contributions round them up (OUG 59/2005 art. 1), as the form does; a loss offset or a norm where the form's rounding differs is written with the register's figure and a warning.
 - Section 4 rows 2–3: in the 2024 structure the register's deductions, capped at the recalculated income (art. 118 alin. (2^4); the structure's rd.1 ≥ rd.2 + rd.3); in the 2025 form the weighted 4.1/4.2 amounts, uncapped, as the form writes them. The taxable income and the tax are the same.
 - The 2025 form's zeros and absences for a loss, for income below 12 wages and for a pensioner (`statut` 2; `statut` 5 for an own system) are read from its code, not confirmed by ANAF: the manual oracle (typing the same data into the form and comparing the XML) is still to be run. `den_caen` (the form's CAEN title) is not written; `adresa_c` is, though the form has no field for it.
 - The fiscal register's PIT parameters for 2024 and 2025 are not in the register: sourcing them (the 2024 instructions, OPANAF nr. 1929/2025, were not read) is what unblocks those years in production.
@@ -663,7 +663,8 @@ Built 30 October 2026. Every value is still `extracted`.
   - `ro.pit.loss`, from rd. 6;
   - `ro.cas.rate` and `ro.cas.independent`, from pct. 43 and 46;
   - `ro.cass.rate`, from pct. 47.1.
-- **Carried from the 2026 consolidated text:** `ro.pit.rounding` (art. 66) and `ro.pit.limits` / `ro.pit.natures` (art. 68 alin. (2)–(7)). They are taken as unchanged because none of OUG 156/2024, Legea 141/2025, Legea 239/2025 (which changes only art. 68 alin. (1)) or Legea 204/2026 amends those paragraphs. The expert confirms.
+- **From the Code as it stood in 2025:** the euro limits of `ro.pit.limits` (art. 68 alin. (5)), before OUG 8/2026 added occupational pensions, PEPP and investments.
+- **Carried from the 2026 consolidated text:** `ro.pit.rounding` (art. 66), the other limits of `ro.pit.limits` and `ro.pit.natures` (art. 68 alin. (2)–(7)). They are taken as unchanged because none of OUG 156/2024, Legea 141/2025, Legea 239/2025 (which changes only art. 68 alin. (1)) or Legea 204/2026 amends those paragraphs. The expert confirms.
 - **Effect:** the D212 for 2025 income is prepared from the engine's own register, no longer from test values.
 - **Still gaps:**
   - 2024 income;
@@ -838,9 +839,11 @@ Also downloaded and read, not registered (no parameter cites them): OPANAF 1783/
 - *What the texts say:*
   - CASS on rent, investments and dividends is due from 6 minimum wages, on 6, 12 or 24 wages by the band reached (art. 170 alin. (2)–(3); OPANAF 2736/2025 instr. pct. 51–52).
   - It lifts the CASS minimum on independent income (art. 174 alin. (7) lit. b)).
-  - It never counts for CAS.
+  - It never counts for CAS. Intellectual property owes the same CASS (art. 170 alin. (2)) and does count for CAS (art. 148 alin. (1), (3)), unless the person has salaries or, for the CASS, a pension (art. 150 alin. (2), art. 154 alin. (1) lit. h^1)), whatever their amount.
 - *Built:*
-  - Input `declaredIncome[]` (kind rent, investment or dividends; amount; CASS withheld; whether the tax is final at source; evidence).
+  - Input `declaredIncome[]` (kind rent, investment, dividends or intellectual property; amount; CASS withheld; whether the tax is final at source; evidence).
+  - Input `otherStatus {salaries, pension}`: whether the person had salaries or a pension in the year. `cass.exception` `salary` or `pension` and `cas.status` `pensioner` settle it from the profile; `none` leaves a salary below 6 minimum wages open. With intellectual property and an open fact, or an answer against the profile, the register is not final (`PIT_IP_STATUS`); an exclusion applied is noted (`PIT_IP_EXCLUDED`).
+  - A family enterprise refuses `declaredIncome`, `otherIncome` and `casIncome` (`PIT_IF_PERSONAL_INCOME`): they are a member's.
   - The new parameter `ro.cass.other` (bands 6/12/24) and core `cassOtherDue`.
   - The register returns `declared` (`declared: true`) and `contributions.cassOther`, and derives the art. 174 alin. (7) lit. b) exception (`CASS_EXCEPTION_DECLARED`).
   - The web form's D212 writes Section 3.2.2 as its code does:
@@ -850,7 +853,8 @@ Also downloaded and read, not registered (no parameter cites them): OPANAF 1783/
 - *Refused:*
   - declared income whose tax is not final at source (`D212_DECLARED_TAX`): its own subsection, for example rent from an individual (1015), is not written;
   - Section 3.2.2 in the 2024 structure (`D212_DECLARED`);
-  - other independent income outside the books (`otherIncome`, `D212_OTHER_INCOME`), as before.
+  - other independent income outside the books (`otherIncome`, `D212_OTHER_INCOME`), as before;
+  - intellectual property (`D212_INTELLECTUAL_PROPERTY`): its subsection is not written.
 - *Tests:* the integration test's 30,000 lei of dividends give band 1, base 24,300 and CASS 2,430, and appear in the XML and in the summary, marked declared. Rent with `taxSettled: false` is refused.
 
 **4. The 2025 rules for income norms: sourced.**

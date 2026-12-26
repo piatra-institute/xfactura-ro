@@ -30,12 +30,14 @@ export const accessoryRates = z
 export type AccessoryRates = z.infer<typeof accessoryRates>;
 
 /** `ro.taxaccount.decision_due`: art. 156 alin. (1): what a decision establishes is due on the
- * `first` day of the next month when communicated by the `split` day, else on the `second`. */
+ * `first` day of the next month when communicated by the `split` day, else on the `second`; a day
+ * off moves it to the next working day (art. 75, by Codul de procedură civilă art. 181). */
 export const decisionDue = z
   .object({
     split: z.number().int().min(1).max(31),
     first: z.number().int().min(1).max(28),
     second: z.number().int().min(1).max(28),
+    nonWorking: z.literal('next_working_day'),
   })
   .strict();
 export type DecisionDue = z.infer<typeof decisionDue>;
@@ -110,7 +112,7 @@ const version = (
   value,
   from: date(from),
   to: to === null ? null : date(to),
-  reviewedThrough: date('2026-12-31'),
+  reviewedThrough: to === null ? date('2027-06-30') : date('2026-12-31'),
   knowledgeDate: null,
   status: 'extracted',
   clauses,
@@ -169,8 +171,12 @@ const clauses551 = [
 ];
 
 export const taxAccountVersions: ParameterVersion[] = [
-  // The nomenclator as OPANAF nr. 551/2021 replaced its annex (MO nr. 377 of 12.04.2021); OPANAF
-  // nr. 1.985/2022 and 170/2023 add none of the types the engine books. VAT and the work
+  // The nomenclator as OPANAF nr. 551/2021 replaced its annex (MO nr. 377 of 12.04.2021). OPANAF
+  // nr. 1.985/2022 adds poz. 35^1 and 40^1, the CAS and CASS the employer bears for part-time
+  // employees (Codul fiscal art. 146 alin. (5^9), art. 168 alin. (6^1)): also in the single
+  // account, but the employer's own debt, while payroll books them within 4315 and 4316 with what
+  // it withheld, so here they take the withheld category (the `ro.taxaccount.distribution` packet).
+  // OPANAF nr. 170/2023 adds none of the types the engine books. VAT and the work
   // insurance contribution are not in it: each is paid into its own account.
   version(
     'ro.taxaccount.obligations',
@@ -232,8 +238,8 @@ export const taxAccountVersions: ParameterVersion[] = [
   ),
   version(
     'ro.taxaccount.decision_due',
-    { split: 15, first: 5, second: 20 },
-    [`${CPF}:art.156(1)`],
+    { split: 15, first: 5, second: 20, nonWorking: 'next_working_day' },
+    [`${CPF}:art.156(1)`, 'ANAF/Cod-procedura-fiscala-2019:art.75', 'L134/2010-A:art.181(2)'],
     '2016-01-01',
   ),
 ];

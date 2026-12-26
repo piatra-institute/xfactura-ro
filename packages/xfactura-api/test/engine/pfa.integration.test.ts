@@ -432,12 +432,15 @@ describe('PFA profile and income sources', () => {
       'ro.fx.rate_date.accounting/single/2024-01-01',
       'ro.min_wage.contributions/2025-01-01',
       'ro.min_wage.contributions/2026-01-01',
+      'ro.min_wage.contributions/2027-01-01',
       'ro.pit.limits/2025-01-01',
       'ro.pit.limits/2026-01-01',
+      'ro.pit.limits/2027-01-01',
       'ro.pit.loss/2025-01-01',
       'ro.pit.loss/2026-01-01',
       'ro.pit.natures/2025-01-01',
       'ro.pit.natures/2026-01-01',
+      'ro.pit.natures/2027-01-01',
       'ro.pit.norma/2025-01-01',
       'ro.pit.norma/2026-01-01',
       'ro.pit.rate/2025-01-01',
@@ -735,8 +738,8 @@ describe('PFA registers as projections of the ledger', () => {
         'ro.cass.independent/2026-01-01',
       ]),
     );
-    // 2027 has no minimum wage in the register yet: the year is not computed.
-    expect((await s.refused(s.invoke(s.owner, 'pfa.fiscalRegister', { year: 2027 })))?.code).toBe(
+    // 2028 waits for its own acts: the year is not computed.
+    expect((await s.refused(s.invoke(s.owner, 'pfa.fiscalRegister', { year: 2028 })))?.code).toBe(
       'RULE_GAP',
     );
   });

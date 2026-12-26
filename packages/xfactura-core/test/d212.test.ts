@@ -440,30 +440,47 @@ describe('D212 for the income of 2024: D212_A1.0.3', () => {
 });
 
 describe('D212 controls', () => {
-  test('the Code drops 50 bani, the form rounds them up: a warning for the expert', () => {
-    // 45,045 lei: 10% is 4,504.50 lei. Art. 66 gives 4,504, the form's math.round 4,505.
+  test('contributions of half a leu go up as the form computes them: one leu less is refused', () => {
+    // 45,045 lei: 10% is 4,504.50 lei, 4,505 by OUG nr. 59/2005 and the form's math.round.
     const half = declaration({
       activity: { ...activity, gross: 50_000, deductible: 4955 },
       cas: null,
-      cass: { base: 45_045, due: 4504, minimumDifference: 0 },
-      tax: { deductibleCas: 0, deductibleCass: 4504, due: 4054 },
+      cass: { base: 45_045, due: 4505, minimumDifference: 0 },
+      tax: { deductibleCas: 0, deductibleCass: 4505, due: 4054 },
     });
-    expect(errors(half)).toEqual([]);
-    expect(warnings(half)).toEqual(['D212_ROUNDING']);
-    expect(errors({ ...half, cass: { base: 45_045, due: 4500, minimumDifference: 0 } })).toEqual([
+    expect(checkD212(half)).toEqual([]);
+    expect(errors({ ...half, cass: { base: 45_045, due: 4504, minimumDifference: 0 } })).toEqual([
       'D212_CASS',
     ]);
     // CAS of 25%: 48,602 × 25% = 12,150.50 lei.
-    expect(
-      warnings(
+    const cas = (due: number) =>
+      errors(
         declaration({
           activity: { ...activity, gross: 60_000, deductible: 11_398 },
-          cas: { base: 48_602, due: 12_150 },
+          cas: { base: 48_602, due },
           cass: { base: 48_602, due: 4860, minimumDifference: 0 },
-          tax: { deductibleCas: 12_150, deductibleCass: 4860, due: 3159 },
+          tax: { deductibleCas: due, deductibleCass: 4860, due: 3159 },
         }),
-      ),
-    ).toEqual(['D212_ROUNDING']);
+      );
+    expect(cas(12_151)).toEqual([]);
+    expect(cas(12_150)).toEqual(['D212_CAS']);
+  });
+
+  test('a tax or contribution below one leu is declared as one leu (OUG nr. 59/2005 art. 1)', () => {
+    // 3 lei: 10% is 30 bani, of CASS and of tax.
+    const small = (cass: number, tax: number) =>
+      errors(
+        declaration({
+          activity: { ...activity, gross: 1003, deductible: 1000 },
+          cas: null,
+          cassException: true,
+          cass: { base: 3, due: cass, minimumDifference: 0 },
+          tax: { deductibleCas: 0, deductibleCass: 0, due: tax },
+        }),
+      );
+    expect(small(1, 1)).toEqual([]);
+    expect(small(0, 1)).toEqual(['D212_CASS']);
+    expect(small(1, 0)).toEqual(['D212_SECTION4']);
   });
 
   test('contributions the income calls for, at the structure’s bases', () => {

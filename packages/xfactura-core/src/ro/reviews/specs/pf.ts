@@ -23,6 +23,10 @@ import { lei } from './world';
  */
 
 const rules = (register: ParameterRegister) => new RuleContext(register, 'preview');
+const roundingAt = (context: RuleContext, at: LocalDate): Rounding => ({
+  base: context.param('ro.pit.rounding', 'fiscal_year_start', at),
+  amount: context.param('ro.declaration.rounding', 'reporting_period_start', at),
+});
 const blocked = (error: unknown): CaseOutcome => {
   if (!(error instanceof RuleGapError)) throw error;
   return { summary: 'Blocat: RULE_GAP', lines: [error.message] };
@@ -143,7 +147,7 @@ function sharedNet(
     const at = '2026-01-01' as LocalDate;
     const rule = context.param<SourcesRule>('ro.pit.sources', 'fiscal_year_start', at);
     const limits = context.param<PitLimits>('ro.pit.limits', 'fiscal_year_start', at);
-    const rounding = context.param<Rounding>('ro.pit.rounding', 'fiscal_year_start', at);
+    const rounding = roundingAt(context, at);
     const segments = [{ method: 'sistem_real' as const, from: at, to: '2026-12-31' as LocalDate }];
     const part = (account: string, amount: string) => ({
       nature: (amount.startsWith('-') ? 'expense.full' : 'income.activity') as never,
@@ -281,7 +285,7 @@ function memberNorms(
       context.param<string>('ro.min_wage.contributions', 'fiscal_year_start', at),
       'RON',
     );
-    const rounding = context.param<Rounding>('ro.pit.rounding', 'fiscal_year_start', at);
+    const rounding = roundingAt(context, at);
     const rate = context.param<string>('ro.pit.rate', 'fiscal_year_start', at);
     const floor = wage * BigInt(rule.floorWages);
     const whole = parseMoney(norm, 'RON');

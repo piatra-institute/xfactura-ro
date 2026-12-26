@@ -601,7 +601,7 @@ describe('company.summary', () => {
     });
     expect(summary.taxReason).toBeNull();
     // Beyond the rules' reviewed horizon the position is not computed: null, and why.
-    const later = await s.invoke<Summary>(s.owner, 'company.summary', { date: '2027-06-30' });
+    const later = await s.invoke<Summary>(s.owner, 'company.summary', { date: '2027-07-01' });
     expect(later.tax).toBeNull();
     expect(later.taxReason).toMatchObject({
       code: 'RULE_GAP',

@@ -10,6 +10,7 @@ import {
   distributeSeparate,
   obligationOf,
   reconcileStatement,
+  type DecisionDue,
   type Obligation,
   type ObligationCatalogue,
   type TaxAccounts,
@@ -114,6 +115,33 @@ describe('the distribution of a payment to the single account', () => {
     expect(distribute(bani('500.00'), '2026-11-20' as LocalDate, [], at('2026-11-20'))).toEqual(
       expect.objectContaining({ allocations: [], undistributed: bani('500.00') }),
     );
+  });
+
+  test('a remainder short of a later month’s obligations is held, their split unknown (pct. 8.1–9.1)', () => {
+    const paid = (amount: string, date: string, owedLater: Obligation[]) =>
+      distribute(bani(amount), date as LocalDate, owedLater, at(date));
+    const january = () => [
+      owed('salary_tax', '1000.00', '2027-01-25'),
+      owed('cas', '3000.00', '2027-01-25'),
+    ];
+    const short = paid('2000.00', '2026-12-10', january());
+    expect(short).toMatchObject({
+      allocations: [],
+      undistributed: bani('2000.00'),
+      heldFor: '2027-01-25',
+    });
+    // Covered in full, or one obligation type alone, or due in the payment's own month: settled.
+    expect(paid('4000.00', '2026-12-10', january())).toMatchObject({
+      undistributed: 0n,
+      heldFor: null,
+    });
+    expect(
+      shares(paid('400.00', '2026-12-10', [owed('salary_tax', '1000.00', '2027-01-25')])),
+    ).toEqual({ 'salary_tax:2027-01:later': '400.00' });
+    expect(shares(paid('2000.00', '2027-01-10', january()))).toEqual({
+      'salary_tax:2027-01:later': '500.00',
+      'cas:2027-01:later': '1500.00',
+    });
   });
 
   test('designated obligations first; separate ones and those without a due date left out', () => {
@@ -239,10 +267,21 @@ describe('the obligations the books hold (ro.taxaccount.obligations)', () => {
 
 describe('decisions', () => {
   test('due on the 5th or the 20th of the next month by the communication day (art. 156)', () => {
-    const due = { split: 15, first: 5, second: 20 };
-    expect(decisionDueDate('2026-11-15' as LocalDate, due)).toBe('2026-12-05' as LocalDate);
-    expect(decisionDueDate('2026-11-16' as LocalDate, due)).toBe('2026-12-20' as LocalDate);
-    expect(decisionDueDate('2026-12-20' as LocalDate, due)).toBe('2027-01-20' as LocalDate);
+    const dueOf = (date: string) =>
+      decisionDueDate(
+        date as LocalDate,
+        rules.param<DecisionDue>(
+          'ro.taxaccount.decision_due',
+          'accounting_transaction_date',
+          date as LocalDate,
+        ),
+      ) as string;
+    expect(dueOf('2026-10-15')).toBe('2026-11-05');
+    expect(dueOf('2026-10-16')).toBe('2026-11-20');
+    expect(dueOf('2026-12-20')).toBe('2027-01-20');
+    // Moved off a day off (art. 75): 5 December 2026 is a Saturday, 20 December a Sunday.
+    expect(dueOf('2026-11-15')).toBe('2026-12-07');
+    expect(dueOf('2026-11-16')).toBe('2026-12-21');
   });
 
   test('interest and penalties recomputed in whole lei', () => {

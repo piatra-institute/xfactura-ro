@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import type { ParameterDefinition, ParameterVersion } from '../../rules';
 import { parseLocalDate as date } from '../../time';
-import { defaultCatalogue, natureCatalogue } from './natures';
+import { catalogue2027, catalogueBefore2027, natureCatalogue } from './natures';
 
 const percent = z.string().regex(/^(0|[1-9]\d{0,2})(\.\d{1,4})?$/);
 const lei = z.string().regex(/^[1-9]\d{0,15}$/);
@@ -33,14 +33,18 @@ export const pitLimits = z
      * the business; depreciation is outside it. */
     vehiclePercent: percent,
     /** Annual amounts in euro per person (lit. g), g^1), g^2), h), p), r), s)), converted at BNR's
-     * average rate of the year of payment (norme pct. 7 alin. (6)). */
+     * average rate of the year of payment (norme pct. 7 alin. (6)). Null: the deduction does not
+     * exist for the income of that year. */
     associationEur: eur,
     pensionEur: eur,
-    occupationalPensionEur: eur,
-    peppEur: eur,
+    occupationalPensionEur: eur.nullable(),
+    peppEur: eur.nullable(),
     healthEur: eur,
     sportEur: eur,
-    etfEur: eur,
+    etfEur: eur.nullable(),
+    /** The occupational pension, PEPP and investment limits count only what was paid from this day
+     * (OUG nr. 8/2026 art. 10 alin. (7) and (10)); null when they cover the whole year. */
+    newLimitsFrom: z.iso.date().nullable(),
   })
   .strict();
 export type PitLimits = z.infer<typeof pitLimits>;
@@ -129,7 +133,7 @@ export const pitDefinitions: ParameterDefinition[] = [
   yearly(
     'ro.pit.rounding',
     z.enum(['leu_half_down']),
-    'Rotunjirea sumelor la leu: fracțiunile de până la 50 de bani inclusiv se neglijează.',
+    'Rotunjirea la leu a veniturilor, cheltuielilor și bazelor de calcul ale impozitului: fracțiunile de până la 50 de bani inclusiv se neglijează.',
   ),
   yearly(
     'ro.pit.loss',
@@ -213,7 +217,7 @@ const version = (
   value,
   from: date(from),
   to: to === null ? null : date(to),
-  reviewedThrough: to === null ? date('2026-12-31') : null,
+  reviewedThrough: to === null ? date('2027-06-30') : null,
   knowledgeDate: null,
   status: 'extracted',
   clauses,
@@ -223,7 +227,8 @@ const version = (
  * Income of 2025 (the D212 filed in 2026): the values the instructions of OPANAF nr. 2736/2025
  * state for it, and art. 66 and 68 alin. (2)–(7) as consolidated for 2026. No amendment to these
  * was found in OUG nr. 156/2024, Legea nr. 141/2025, Legea nr. 239/2025 (which changes only art.
- * 68 alin. (1), for art. 68^3) or Legea nr. 204/2026; the expert confirms.
+ * 68 alin. (1), for art. 68^3) or Legea nr. 204/2026; the euro limits are those of the Code as it
+ * stood in 2025, before OUG nr. 8/2026 added three. The expert confirms.
  */
 const income2025 = (key: string, value: ParameterVersion['value'], clauses: string[]) =>
   version(key, value, clauses, '2025-01-01', '2025-12-31');
@@ -262,30 +267,19 @@ export const pitVersions: ParameterVersion[] = [
       healthEur: '400',
       sportEur: '100',
       etfEur: '400',
+      newLimitsFrom: '2026-03-01',
     },
-    [code('art.68(5)-(6)'), code('art.68(7)'), code('norme.art.68.pct.7(6)-(7)')],
+    [
+      code('art.68(5)-(6)'),
+      code('art.68(7)'),
+      code('norme.art.68.pct.7(6)-(7)'),
+      'OUG8/2026:art.6.pct.27-28',
+      'OUG8/2026:art.10(6)-(10)',
+    ],
+    '2026-01-01',
+    '2026-12-31',
   ),
-  version('ro.pit.norma', { floorWages: 12, floorWage: 'january_1', realAboveEur: '25000' }, [
-    code('art.69(3),(9)'),
-    'L239/2025:art.XII.pct.6',
-    'L239/2025:art.XIII',
-  ]),
-  // Income of 2025: art. 69 alin. (3) before Legea nr. 239/2025 (the portal's 2025 consolidated
-  // Code; the new wording applies from the income of 2026, art. XIII alin. (2) lit. b)), and alin.
-  // (9) as OUG nr. 128/2024 rewrote it from the income of 2025.
-  income2025('ro.pit.norma', { floorWages: 12, floorWage: 'when_set', realAboveEur: '25000' }, [
-    'LJR/Cod-fiscal-2025:art.69(3)',
-    'OUG128/2024:art.I.pct.1',
-  ]),
-  version('ro.pit.natures', defaultCatalogue, [
-    code('art.68(2)-(3)'),
-    code('art.68(4)'),
-    code('art.68(5)-(6)'),
-    code('art.68(7)'),
-    'OMFP3254/2017:art.4-5',
-    'OMFP170/2015:cap.V.14-1-1',
-  ]),
-  income2025(
+  version(
     'ro.pit.limits',
     {
       scholarshipPercent: '5',
@@ -300,10 +294,78 @@ export const pitVersions: ParameterVersion[] = [
       healthEur: '400',
       sportEur: '100',
       etfEur: '400',
+      newLimitsFrom: null,
     },
     [code('art.68(5)-(6)'), code('art.68(7)'), code('norme.art.68.pct.7(6)-(7)')],
+    '2027-01-01',
   ),
-  income2025('ro.pit.natures', defaultCatalogue, [
+  version('ro.pit.norma', { floorWages: 12, floorWage: 'january_1', realAboveEur: '25000' }, [
+    code('art.69(3),(9)'),
+    'L239/2025:art.XII.pct.6',
+    'L239/2025:art.XIII',
+  ]),
+  // Income of 2025: art. 69 alin. (3) before Legea nr. 239/2025 (the portal's 2025 consolidated
+  // Code; the new wording applies from the income of 2026, art. XIII alin. (2) lit. b)), and alin.
+  // (9) as OUG nr. 128/2024 rewrote it from the income of 2025.
+  income2025('ro.pit.norma', { floorWages: 12, floorWage: 'when_set', realAboveEur: '25000' }, [
+    'LJR/Cod-fiscal-2025:art.69(3)',
+    'OUG128/2024:art.I.pct.1',
+  ]),
+  version(
+    'ro.pit.natures',
+    catalogueBefore2027,
+    [
+      code('art.68(2)-(3)'),
+      code('art.68(4)'),
+      code('art.68(5)-(6)'),
+      code('art.68(7)'),
+      'OMFP3254/2017:art.4-5',
+      'OMFP170/2015:cap.V.14-1-1',
+    ],
+    '2026-01-01',
+    '2026-12-31',
+  ),
+  // From the income of 2027, contributions to a CEID savings and investment account (art. 68 alin.
+  // (4^3), Legea nr. 202/2026).
+  version(
+    'ro.pit.natures',
+    catalogue2027,
+    [
+      code('art.68(2)-(3)'),
+      code('art.68(4)'),
+      code('art.68(5)-(6)'),
+      code('art.68(7)'),
+      'L202/2026:art.19.pct.2',
+      'OMFP3254/2017:art.4-5',
+      'OMFP170/2015:cap.V.14-1-1',
+    ],
+    '2027-01-01',
+  ),
+  income2025(
+    'ro.pit.limits',
+    {
+      scholarshipPercent: '5',
+      protocolPercent: '2',
+      socialPercent: '5',
+      professionalPercent: '5',
+      vehiclePercent: '50',
+      associationEur: '4000',
+      pensionEur: '400',
+      occupationalPensionEur: null,
+      peppEur: null,
+      healthEur: '400',
+      sportEur: '100',
+      etfEur: null,
+      newLimitsFrom: null,
+    },
+    [
+      'LJR/Cod-fiscal-2025:art.68(5)',
+      code('art.68(5)-(6)'),
+      code('art.68(7)'),
+      code('norme.art.68.pct.7(6)-(7)'),
+    ],
+  ),
+  income2025('ro.pit.natures', catalogueBefore2027, [
     code('art.68(2)-(3)'),
     code('art.68(4)'),
     code('art.68(5)-(6)'),
@@ -312,7 +374,8 @@ export const pitVersions: ParameterVersion[] = [
     'OMFP170/2015:cap.V.14-1-1',
   ]),
   // The minimum wage on 1 January: HG nr. 146/2026 raised it from 1 July 2026, which does not
-  // change the 2026 bases (art. 135^1 alin. (3)). 2027 has no version until its act is read.
+  // change the 2026 bases (art. 135^1 alin. (3)); 4,325 lei is the wage in force on 1 January 2027
+  // and holds for that whole income year, whatever wage follows within it.
   version(
     'ro.min_wage.contributions',
     '4050',
@@ -326,6 +389,13 @@ export const pitVersions: ParameterVersion[] = [
     ['HG1506/2024:art.1', 'HG146/2026:art.1', code('art.135^1(3)')],
     '2026-01-01',
     '2026-12-31',
+  ),
+  version(
+    'ro.min_wage.contributions',
+    '4325',
+    ['HG146/2026:art.1', code('art.135^1(3)')],
+    '2027-01-01',
+    '2027-12-31',
   ),
   version('ro.cas.rate', '25', [code('art.138(a)')]),
   version('ro.cas.independent', { thresholdWages: 12, lowerBaseWages: 12, upperBaseWages: 24 }, [

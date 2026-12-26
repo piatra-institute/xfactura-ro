@@ -5,8 +5,10 @@ import {
   casDue,
   cassDue,
   classify,
+  catalogue2027,
   defaultCatalogue,
   deductibleContributions,
+  dueInLei,
   distributeByQuota,
   incomeTax,
   journalRows,
@@ -25,11 +27,13 @@ import {
   type LedgerLine,
   type LossRule,
   type PitLimits,
+  type Rounding,
 } from '../src/ro/pit';
 import { clause } from '../src/ro/sources';
 import { ParameterRegister, RuleContext } from '../src/rules';
 import type { LocalDate } from '../src/time';
 
+const rounding: Rounding = { base: 'leu_half_down', amount: 'half_up_leu' };
 const lei = (value: number) => BigInt(Math.round(value * 100));
 const day = (value: string) => value as LocalDate;
 const register = () => new ParameterRegister(pitDefinitions, pitVersions);
@@ -37,27 +41,27 @@ const yearly = <T>(key: string, year: number) =>
   new RuleContext(register(), 'preview').param<T>(key, 'fiscal_year_start', day(`${year}-01-01`));
 
 describe('PFA parameters', () => {
-  test('every income year resolves from the register, 2027 has no minimum wage yet', () => {
+  test('every income year to 2027 resolves from the register, at the wage of its 1 January', () => {
     expect(register().check()).toEqual([]);
-    expect(yearly<string>('ro.min_wage.contributions', 2026)).toBe('4050');
     expect(yearly<string>('ro.min_wage.contributions', 2025)).toBe('4050');
+    // 4,325 lei from 1 July 2026 (HG nr. 146/2026) leaves 2026's bases as they are and sets 2027's.
+    expect(yearly<string>('ro.min_wage.contributions', 2026)).toBe('4050');
+    expect(yearly<string>('ro.min_wage.contributions', 2027)).toBe('4325');
     expect(yearly<CassRule>('ro.cass.independent', 2025).maximumWages).toBe(60);
     expect(yearly<CassRule>('ro.cass.independent', 2026).maximumWages).toBe(72);
-    expect(
-      register().resolve('ro.min_wage.contributions', {
-        axis: 'fiscal_year_start',
-        date: day('2027-01-01'),
-        mode: 'preview',
-      }),
-    ).toMatchObject({ ok: false, gap: { reason: 'NO_VERSION' } });
-    // Open-ended values stop at their review horizon instead of carrying on unreviewed.
-    expect(
-      register().resolve('ro.pit.rate', {
-        axis: 'fiscal_year_start',
-        date: day('2027-01-01'),
-        mode: 'preview',
-      }),
-    ).toMatchObject({ ok: false, gap: { reason: 'BEYOND_HORIZON' } });
+    expect(yearly<CassRule>('ro.cass.independent', 2027).maximumWages).toBe(72);
+    // 2028 waits for its own acts: open-ended values stop at their review horizon.
+    for (const [key, reason] of [
+      ['ro.min_wage.contributions', 'NO_VERSION'],
+      ['ro.pit.rate', 'BEYOND_HORIZON'],
+    ] as const)
+      expect(
+        register().resolve(key, {
+          axis: 'fiscal_year_start',
+          date: day('2028-01-01'),
+          mode: 'preview',
+        }),
+      ).toMatchObject({ ok: false, gap: { reason } });
     // Nothing reviewed: posting and filing refuse the values.
     expect(
       register().resolve('ro.pit.rate', {
@@ -80,6 +84,52 @@ describe('PFA parameters', () => {
     expect(classify(defaultCatalogue, '1621', -100n)).toBe('excluded.repayment');
     expect(classify(defaultCatalogue, '2131', -100n)).toBe('asset.acquisition');
     expect(classify(defaultCatalogue, '8035', -100n)).toBe('unclassified');
+  });
+
+  test('CEID contributions are an expense from the income of 2027, named and not deducted before (art. 68 alin. (4^3))', () => {
+    const at = (year: number) => yearly<typeof defaultCatalogue>('ro.pit.natures', year);
+    expect(at(2027)).toEqual(catalogue2027);
+    expect(classify(at(2027), '6588.CEID', -100n)).toBe('expense.ceid');
+    expect(natures['expense.ceid'].kind).toBe('expense');
+    for (const year of [2025, 2026])
+      expect(classify(at(year), '6588.CEID', -100n)).toBe('excluded.ceid');
+    // Through a source's net income: nothing in 2026; in 2027 in full, with the act's conditions.
+    const deducted = (year: number) => {
+      const source = realSourceIncome(
+        {
+          parts: [
+            { nature: 'income.activity', flow: lei(10000) },
+            { nature: classify(at(year), '6588.CEID', -100n), flow: lei(-1500) },
+          ],
+          nonCash: [],
+        },
+        {
+          limits: yearly<PitLimits>('ro.pit.limits', year),
+          rounding,
+          eurRate: null,
+          persons: 1,
+        },
+      );
+      return [source.totals.deductible, source.issues];
+    };
+    expect(deducted(2026)).toEqual([
+      0n,
+      [
+        expect.objectContaining({
+          code: 'PIT_LIMIT_NOT_IN_FORCE',
+          severity: 'info',
+          message: expect.stringContaining('nu era prevăzută de lege pentru acest an'),
+        }),
+      ],
+    ]);
+    const [amount, issues] = deducted(2027);
+    expect(amount).toBe(lei(1500));
+    expect(issues).toEqual([
+      expect.objectContaining({ code: 'PIT_CEID_CONDITIONS', severity: 'info' }),
+    ]);
+    const [notice] = issues as { message: string }[];
+    for (const part of ['art. 3)', 'art. 5 alin. (2)', 'art. 7 alin. (1) lit. c)', 'nu este încă'])
+      expect(notice!.message).toContain(part);
   });
 
   test('a PFA keeps single-entry books unless it records otherwise; an SRL double entry', () => {
@@ -107,7 +157,7 @@ describe('the norms’ worked examples (oracles)', () => {
         // The example predates the floor of 12 minimum wages on 1 January (Legea nr. 239/2025).
         floor: null,
       },
-      'leu_half_down',
+      rounding,
     );
     expect(result).toMatchObject({
       increase: lei(5750),
@@ -115,7 +165,7 @@ describe('the norms’ worked examples (oracles)', () => {
       adjusted: lei(11500),
       issues: [],
     });
-    expect(incomeTax(result.adjusted, '10', 'leu_half_down')).toBe(lei(1150));
+    expect(incomeTax(result.adjusted, '10', rounding)).toBe(lei(1150));
   });
 
   test('art. 118: 60.000 − 45.000 + 30.000 − 6.250 CAS = 38.750 lei, tax 3.875 lei (norme pct. 35 alin. (9))', () => {
@@ -127,16 +177,15 @@ describe('the norms’ worked examples (oracles)', () => {
       lei(60000),
       [{ year: 2017, bani: lei(45000) }],
       example,
-      'leu_half_down',
+      rounding,
     );
     expect(veneers.recalculated).toBe(lei(15000));
     const taxable = veneers.recalculated + lei(30000) - lei(6250);
     expect(taxable).toBe(lei(38750));
-    expect(incomeTax(taxable, '10', 'leu_half_down')).toBe(lei(3875));
+    expect(incomeTax(taxable, '10', rounding)).toBe(lei(3875));
     // The carpentry loss of 12.000 lei is carried to the next years, untouched.
     expect(
-      offsetLosses(2019, 0n, [{ year: 2018, bani: lei(12000) }], example, 'leu_half_down')
-        .remaining,
+      offsetLosses(2019, 0n, [{ year: 2018, bani: lei(12000) }], example, rounding).remaining,
     ).toEqual([{ year: 2018, bani: lei(12000) }]);
   });
 });
@@ -160,16 +209,17 @@ const limits: PitLimits = {
   healthEur: '400',
   sportEur: '100',
   etfEur: '400',
+  newLimitsFrom: '2026-03-01',
 };
 const casOf = (cumulated: number, extra: Partial<Parameters<typeof casDue>[0]> = {}) =>
   casDue(
     { cumulated: lei(cumulated), status: 'liable', option: false, chosen: null, ...extra },
-    { minimumWage: wage, rate: '25', rule: cas, rounding: 'leu_half_down' },
+    { minimumWage: wage, rate: '25', rule: cas, rounding },
   );
 const cassOf = (cumulated: number, exception = false) =>
   cassDue(
     { cumulated: lei(cumulated), exception },
-    { minimumWage: wage, rate: '10', rule: cass, rounding: 'leu_half_down' },
+    { minimumWage: wage, rate: '10', rule: cass, rounding },
   );
 
 describe('fixtures built from the texts (not expert-reviewed)', () => {
@@ -198,7 +248,7 @@ describe('fixtures built from the texts (not expert-reviewed)', () => {
       lei(60000),
       [{ year: 2025, bani: lei(45000) }],
       current,
-      'leu_half_down',
+      rounding,
     );
     expect(veneers).toMatchObject({ offset: lei(42000), recalculated: lei(18000) });
     expect(veneers.remaining).toEqual([{ year: 2025, bani: lei(3000) }]);
@@ -214,12 +264,12 @@ describe('fixtures built from the texts (not expert-reviewed)', () => {
         cas: { due: contributions.cas.due, cumulated },
         cass: { due: contributions.cass.due, minimumDifference: 0n, cumulated },
       },
-      'leu_half_down',
+      rounding,
     );
     expect(deducted).toEqual({ cas: lei(12150), cass: lei(9000) });
     const taxable = recalculated - deducted.cas - deducted.cass;
     expect(taxable).toBe(lei(26850));
-    expect(incomeTax(taxable, '10', 'leu_half_down')).toBe(lei(2685));
+    expect(incomeTax(taxable, '10', rounding)).toBe(lei(2685));
   });
 
   test('deducted contributions: only the real system’s share, never the CASS minimum’s difference', () => {
@@ -231,7 +281,7 @@ describe('fixtures built from the texts (not expert-reviewed)', () => {
           cas: { due: 0n, cumulated: lei(20000) },
           cass: { due: lei(2430), minimumDifference: lei(430), cumulated: lei(20000) },
         },
-        'leu_half_down',
+        rounding,
       ),
     ).toEqual({ cas: 0n, cass: lei(2000) });
     // Half the cumulated income from a normă: half the CAS is deducted.
@@ -243,7 +293,7 @@ describe('fixtures built from the texts (not expert-reviewed)', () => {
           cas: { due: lei(24300), cumulated: lei(100000) },
           cass: { due: lei(10000), minimumDifference: 0n, cumulated: lei(100000) },
         },
-        'leu_half_down',
+        rounding,
       ),
     ).toEqual({ cas: lei(12150), cass: lei(5000) });
   });
@@ -254,14 +304,14 @@ describe('fixtures built from the texts (not expert-reviewed)', () => {
       { year: 2020, bani: lei(5000) },
       { year: 2024, bani: lei(20000) },
     ];
-    const year2026 = offsetLosses(2026, lei(10000), vintages, current, 'leu_half_down');
+    const year2026 = offsetLosses(2026, lei(10000), vintages, current, rounding);
     // 2018's loss is past its 7 years (2019–2025); 2020's is used first.
     expect(year2026.available).toBe(lei(25000));
     expect(year2026.offset).toBe(lei(7000));
     expect(year2026.remaining).toEqual([{ year: 2024, bani: lei(18000) }]);
     expect(year2026.expired).toEqual([]);
     // In 2029, 2024's loss is used for the last time; what is left of it is lost.
-    const year2029 = offsetLosses(2029, lei(10000), year2026.remaining, current, 'leu_half_down');
+    const year2029 = offsetLosses(2029, lei(10000), year2026.remaining, current, rounding);
     expect(year2029).toMatchObject({ offset: lei(7000), remaining: [] });
     expect(year2029.expired).toEqual([{ year: 2024, bani: lei(11000) }]);
   });
@@ -282,7 +332,7 @@ describe('fixtures built from the texts (not expert-reviewed)', () => {
           { nature: 'expense.depreciation', flow: lei(-1000), label: 'Amortizare fiscală' },
         ],
       },
-      { limits, rounding: 'leu_half_down', eurRate: null, persons: 1 },
+      { limits, rounding, eurRate: null, persons: 1 },
     );
     // Base: 100.000 − 20.000 − 2.000 (vehicles) − 1.000 (depreciation) = 77.000; protocol 1.540.
     expect(source.base).toBe(lei(77000));
@@ -308,10 +358,75 @@ describe('fixtures built from the texts (not expert-reviewed)', () => {
           ],
           nonCash: [],
         },
-        { limits, rounding: 'leu_half_down', eurRate, persons: 1 },
+        { limits, rounding, eurRate, persons: 1 },
       );
     expect(health(null).issues.map((issue) => issue.code)).toEqual(['PIT_EUR_RATE']);
     expect(health('5.0000').totals.deductible).toBe(lei(2000));
+  });
+
+  test('occupational pension, PEPP and investments: not in 2025, from 1 March in 2026, all of 2027', () => {
+    const paid = (year: number, nature: 'expense.etf' | 'expense.pension', dates: string[]) => {
+      const source = realSourceIncome(
+        {
+          parts: [
+            { nature: 'income.activity', flow: lei(10000), date: day(`${year}-01-10`) },
+            ...dates.map((date) => ({ nature, flow: lei(-1500), date: day(date) })),
+          ],
+          nonCash: [],
+        },
+        {
+          limits: yearly<PitLimits>('ro.pit.limits', year),
+          rounding,
+          eurRate: '5.0000',
+          persons: 1,
+        },
+      );
+      return [source.totals.deductible, source.issues.map((issue) => issue.code)];
+    };
+    // 400 euro × 5 lei = 2,000 lei.
+    expect(paid(2025, 'expense.etf', ['2025-05-01'])).toEqual([0n, ['PIT_LIMIT_NOT_IN_FORCE']]);
+    expect(paid(2026, 'expense.etf', ['2026-02-28', '2026-03-01'])).toEqual([
+      lei(1500),
+      ['PIT_LIMIT_NOT_IN_FORCE'],
+    ]);
+    expect(paid(2026, 'expense.etf', ['2026-02-28'])).toEqual([0n, ['PIT_LIMIT_NOT_IN_FORCE']]);
+    expect(paid(2026, 'expense.etf', ['2026-03-01', '2026-04-01'])).toEqual([lei(2000), []]);
+    expect(paid(2027, 'expense.etf', ['2027-01-05'])).toEqual([lei(1500), []]);
+    // Voluntary pensions had their limit before: January's payment counts.
+    expect(paid(2026, 'expense.pension', ['2026-01-15'])).toEqual([lei(1500), []]);
+    expect(paid(2025, 'expense.pension', ['2025-01-15'])).toEqual([lei(1500), []]);
+  });
+
+  test('without its payment date, an amount under a limit dated within the year is not deducted and blocks', () => {
+    const source = (year: number, dated: boolean, nonCash: boolean) => {
+      const result = realSourceIncome(
+        {
+          parts: [
+            { nature: 'income.activity', flow: lei(10000), date: day(`${year}-01-10`) },
+            { nature: 'expense.etf', flow: lei(-500), date: day(`${year}-03-02`) },
+            ...(dated || nonCash
+              ? []
+              : [{ nature: 'expense.etf' as const, flow: lei(-700), date: null }]),
+          ],
+          nonCash: nonCash ? [{ nature: 'expense.etf', flow: lei(-700), label: 'Fără plată' }] : [],
+        },
+        {
+          limits: yearly<PitLimits>('ro.pit.limits', year),
+          rounding,
+          eurRate: '5.0000',
+          persons: 1,
+        },
+      );
+      return [
+        result.totals.deductible,
+        result.issues.map((issue) => `${issue.severity} ${issue.code}`),
+      ];
+    };
+    expect(source(2026, true, false)).toEqual([lei(500), []]);
+    expect(source(2026, false, false)).toEqual([lei(500), ['block PIT_LIMIT_DATE']]);
+    expect(source(2026, false, true)).toEqual([lei(500), ['block PIT_LIMIT_DATE']]);
+    // The whole year counts in 2027: the date decides nothing.
+    expect(source(2027, false, false)).toEqual([lei(1200), []]);
   });
 
   test('a norm below 12 minimum wages is refused; part of a year is prorated over 365 days', () => {
@@ -324,7 +439,7 @@ describe('fixtures built from the texts (not expert-reviewed)', () => {
           activeDays,
           floor: wage * 12n,
         },
-        'leu_half_down',
+        rounding,
       );
     expect(norm(40000, null).issues.map((issue) => issue.code)).toEqual(['PIT_NORM_FLOOR']);
     expect(norm(73000, 73).adjusted).toBe(lei(13140));
@@ -338,9 +453,46 @@ describe('fixtures built from the texts (not expert-reviewed)', () => {
     expect(() => distributeByQuota(lei(10.5), [5000, 5000])).toThrow(RangeError);
   });
 
-  test('rounding to the leu drops up to 50 bani (art. 66)', () => {
+  test('a base drops up to 50 bani (art. 66); a tax or contribution goes up from 50 (OUG nr. 59/2005)', () => {
     expect(toLeu(lei(10.5))).toBe(lei(10));
     expect(toLeu(lei(10.51))).toBe(lei(11));
+    expect(dueInLei(lei(10.49))).toBe(lei(10));
+    expect(dueInLei(lei(10.5))).toBe(lei(11));
+    // A sum owed below one leu is one leu; nothing owed stays nothing; a deducted share is not owed.
+    expect([dueInLei(0n), dueInLei(1n), dueInLei(99n), dueInLei(101n)]).toEqual([
+      0n,
+      lei(1),
+      lei(1),
+      lei(1),
+    ]);
+    expect(incomeTax(lei(3), '10', rounding)).toBe(lei(1));
+    expect(cassOf(3, true).due).toBe(lei(1));
+    expect(
+      deductibleContributions(
+        {
+          realNet: lei(1),
+          recalculated: lei(1),
+          cas: { due: 0n, cumulated: lei(10) },
+          cass: { due: lei(1), minimumDifference: 0n, cumulated: lei(10) },
+        },
+        rounding,
+      ).cass,
+    ).toBe(0n);
+    // 45,045 × 10% = 4,504.50 lei of CASS and of tax; 48,602 × 25% = 12,150.50 lei of CAS.
+    expect(cassOf(45_045).due).toBe(lei(4505));
+    expect(incomeTax(lei(45_045), '10', rounding)).toBe(lei(4505));
+    expect(casOf(60_000, { chosen: lei(48_602) }).due).toBe(lei(12_151));
+    expect(
+      deductibleContributions(
+        {
+          realNet: lei(30_000),
+          recalculated: lei(30_000),
+          cas: { due: 0n, cumulated: lei(60_000) },
+          cass: { due: lei(6001), minimumDifference: 0n, cumulated: lei(60_000) },
+        },
+        rounding,
+      ).cass,
+    ).toBe(lei(3001));
   });
 });
 

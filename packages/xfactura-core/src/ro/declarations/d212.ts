@@ -288,15 +288,22 @@ function isDate(date: string | undefined): date is string {
 /** YYYY-MM-DD as zz.ll.aaaa. */
 const formDate = (date: string) => `${date.slice(8, 10)}.${date.slice(5, 7)}.${date.slice(0, 4)}`;
 
-/** amount × percent / 100 rounded half up, as the structures write it (math.round), and whether
- * the exact value is half a leu: there the Code's rounding (art. 66: up to 50 bani dropped)
- * gives one leu less. */
+/** amount × percent / 100 rounded half up, as the structures write it (math.round) and
+ * OUG nr. 59/2005 art. 1 rounds taxes and contributions, and whether the exact value is half a leu:
+ * there the rounding of a tax base (art. 66: up to 50 bani dropped) gives one leu less. */
 function percentOf(amount: number, percent: number) {
   const hundredths = BigInt(amount) * BigInt(percent);
   const whole = hundredths / 100n;
   const rest = hundredths % 100n;
   return { value: Number(rest >= 50n ? whole + 1n : whole), half: rest === 50n };
 }
+
+/** A tax or contribution owed: the same, one below a leu being a leu (OUG nr. 59/2005 art. 1 alin.
+ * (1)). */
+const owedOf = (amount: number, percent: number) => {
+  const { value, half } = percentOf(amount, percent);
+  return { value: amount > 0 ? Math.max(value, 1) : value, half };
+};
 
 /** A weight rd.1/rd.2 in hundred-thousandths: to 5 decimals (2025), or to 4 printed with 5
  * (the web form's `Math.round(1e4*r/n)/1e4` then `toFixed(5)`). */
@@ -1005,9 +1012,10 @@ const isEmail = (value: string) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value.trim(
 /**
  * The structure's controls for the case written, in Romanian: the identification, the activity's
  * dates and amounts, the CAS and CASS bands, bases and rates, Section 4 and the option, against
- * the constants the structure states. A rounding that differs only because the structure rounds
- * half a leu up and the Code's art. 66 drops it is a warning for the expert contabil; any other
- * disagreement is an error. The cases not written are errors.
+ * the constants the structure states. The tax and the contributions are the structure's to the leu.
+ * The loss offset, a tax base, may be one leu less where the Code's art. 66 drops half a leu: a
+ * warning for the expert contabil; any other disagreement is an error. The cases not written are
+ * errors.
  */
 export function checkD212(model: D212): D212Check[] {
   const checks: D212Check[] = [];
@@ -1160,6 +1168,15 @@ export function checkD212(model: D212): D212Check[] {
     else error(code, path, `${label}: ${given} lei, iar structura dă ${expected.value} lei.`);
   };
 
+  /** A tax or contribution is exactly what the structure computes. */
+  const asComputed = (
+    code: string,
+    path: string,
+    given: number,
+    expected: { value: number },
+    label: string,
+  ) => rounded(code, path, given, { value: expected.value, half: false }, label);
+
   // Losses: rd.6 is the smaller of the carried losses and 70% of the source's net income.
   activitiesOf(model).forEach(({ item: activity, path }, index) => {
     const own = per[index]!.net;
@@ -1252,11 +1269,11 @@ export function checkD212(model: D212): D212Check[] {
             : Number((BigInt(norm.adjusted) * BigInt(days) * 2n + 365n) / 730n),
           `Venitul net anual (rd. 9, ${days} de zile din 365)`,
         );
-      rounded(
+      asComputed(
         'D212_NORMA',
         `${path}.tax`,
         norm.tax,
-        percentOf(norm.net, controls.taxPercent),
+        owedOf(norm.net, controls.taxPercent),
         `Impozitul pe normă (${controls.taxPercent}% din rd. 9.1)`,
       );
     }
@@ -1293,11 +1310,11 @@ export function checkD212(model: D212): D212Check[] {
         'cas.base',
         `Baza CAS este cel puțin ${least} lei (${band === 2 ? controls.casWages[1] : controls.casWages[0]} salarii minime).`,
       );
-    rounded(
+    asComputed(
       'D212_CAS',
       'cas.due',
       model.cas.due,
-      percentOf(model.cas.base, controls.casPercent),
+      owedOf(model.cas.base, controls.casPercent),
       `CAS datorată (${controls.casPercent}% din bază)`,
     );
   } else if (model.casStatus === 'liable' && band > 0)
@@ -1325,16 +1342,16 @@ export function checkD212(model: D212): D212Check[] {
         'cass.base',
         `Baza CASS este ${base} lei: venitul net, între ${model.cassException ? 0 : minimum} și ${cap} lei.`,
       );
-    rounded(
+    asComputed(
       'D212_CASS',
       'cass.due',
       model.cass.due,
-      percentOf(model.cass.base, controls.cassPercent),
+      owedOf(model.cass.base, controls.cassPercent),
       `CASS datorată (${controls.cassPercent}% din bază)`,
     );
-    const own = percentOf(Math.min(net, cap), controls.cassPercent);
+    const own = owedOf(Math.min(net, cap), controls.cassPercent);
     const difference = model.cass.base > net ? model.cass.due - own.value : 0;
-    if (Math.abs(model.cass.minimumDifference - difference) > (own.half ? 1 : 0))
+    if (model.cass.minimumDifference !== difference)
       error(
         'D212_CASS',
         'cass.minimumDifference',
@@ -1369,11 +1386,14 @@ export function checkD212(model: D212): D212Check[] {
           'tax',
           `Venitul net impozabil al registrului (${registered} lei) diferă cu un leu de cel dat de ponderile formularului (${weighed} lei), din rotunjirea contribuțiilor deductibile.`,
         );
-      rounded(
+      // The tax follows the register's taxable income, which may be one leu from the form's.
+      const tax = owedOf(section4.taxable, controls.taxPercent);
+      const own = owedOf(registered, controls.taxPercent);
+      asComputed(
         'D212_SECTION4',
         'tax.due',
         model.tax.due,
-        percentOf(section4.taxable, controls.taxPercent),
+        model.tax.due === own.value ? own : tax,
         `Impozitul (${controls.taxPercent}% din venitul net impozabil)`,
       );
     } else if (model.tax.due !== 0)
@@ -1403,11 +1423,11 @@ export function checkD212(model: D212): D212Check[] {
           `Baza CASS pentru veniturile de ${total} lei este ${base} lei (${band ? `${controls.cassOtherWages[band - 1]} salarii minime` : 'sub pragul de 6 salarii minime'}).`,
         );
       else if (base > 0)
-        rounded(
+        asComputed(
           'D212_CASS_OTHER',
           'cassOther.due',
           other.due,
-          percentOf(base, controls.cassPercent),
+          owedOf(base, controls.cassPercent),
           `CASS pe veniturile declarate (${controls.cassPercent}% din bază)`,
         );
       else if (other.due !== 0)

@@ -329,6 +329,27 @@ describe('family enterprise members', () => {
     expect(register.contributions).toBeNull();
     expect(register.tax).toBeNull();
 
+    // A member's income from outside the books is not the enterprise's: refused, never dropped.
+    const declaredIncome = [
+      {
+        kind: 'rent',
+        amount: '30000.00',
+        cassWithheld: '0',
+        taxSettled: true,
+        description: 'Chirie apartament',
+        evidenceId: agreement,
+      },
+    ];
+    for (const personal of [
+      { declaredIncome },
+      { otherIncome: { amount: '1000.00', evidenceId: agreement } },
+      { casIncome: '60000.00' },
+    ])
+      expect(
+        (await s.refused(s.invoke(s.owner, 'pfa.fiscalRegister', { year: 2025, ...personal })))
+          ?.code,
+      ).toBe('PIT_IF_PERSONAL_INCOME');
+
     // An addendum in the course of the year: the distribution by periods is not available.
     await s.invoke(s.owner, 'if.members.record', {
       effectiveFrom: '2025-07-01',
@@ -487,7 +508,7 @@ describe('D204 and the members’ D212 from the books', () => {
         dif_de_plata: '5242',
       });
       // Popescu Maria: 18,395 lei, under 6 minimum wages: CASS on 24,300 lei (2,430), the CASS
-      // on her own income (1,839 lei, 50 bani dropped) deducted; tax 1,656.
+      // on her own income (1,839.50 lei, 1,840) deducted; tax 1,656.
       const second = await prepare(s, 'D212', d212(maria.id, 'Popescu', 'Maria'));
       const secondXml = await xmlOf(s, second);
       expect(values(secondXml, 'cap11')[0]).toMatchObject({ venit_net_anual: '18395' });
@@ -536,6 +557,22 @@ describe('D204 and the members’ D212 from the books', () => {
     expect(await refused('D212', withoutContract)).toBe('D212_ASSOCIATION');
     const stranger = await person('Ionescu Dan', '1990101170056');
     expect(await refused('D212', d212(stranger.id, 'Ionescu', 'Dan'))).toBe('PIT_IF_MEMBER');
+    const withRent = {
+      ...d212(ion.id, 'Popescu', 'Ion'),
+      register: {
+        declaredIncome: [
+          {
+            kind: 'rent',
+            amount: '30000.00',
+            cassWithheld: '0',
+            taxSettled: true,
+            description: 'Chirie apartament',
+            evidenceId: context.agreement,
+          },
+        ],
+      },
+    };
+    expect(await refused('D212', withRent)).toBe('PIT_IF_PERSONAL_INCOME');
     // A PFA files no D204.
     const pfa = await scenario({ year: 2025 });
     open.push(pfa);

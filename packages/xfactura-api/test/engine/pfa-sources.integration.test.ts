@@ -400,18 +400,19 @@ describe('a change of method within the year, and 2026', () => {
     });
     expect(other).toMatchObject({ sourceId: repairs.sourceId, totals: { net: '10000.00' } });
     expect(codes(result)).toContain('PIT_METHOD_CHANGE');
-    // 35,000 + 24,795 = 59,795 cumulated: CAS 12,150; CASS 5,979 (5,979.50, art. 66). The real
-    // system's 35,000 / 59,795 of each: 7,112 and 3,500; 24,388 taxable, 2,439; the norm 2,479.
+    // 35,000 + 24,795 = 59,795 cumulated: CAS 12,150; CASS 5,980 (5,979.50, up). The real
+    // system's 35,000 / 59,795 of each: 7,112 and 3,500; 24,388 taxable, 2,439; the norm 2,480
+    // (2,479.50).
     expect(result.contributions).toMatchObject({
       cumulated: '59795.00',
       cas: { due: '12150.00', deductible: '7112.00' },
-      cass: { due: '5979.00', deductible: '3500.00' },
+      cass: { due: '5980.00', deductible: '3500.00' },
     });
     expect(result.tax).toMatchObject({
       taxable: '24388.00',
       real: '2439.00',
-      norma: '2479.00',
-      total: '4918.00',
+      norma: '2480.00',
+      total: '4919.00',
     });
     // The D212 for 2026 income has no structure yet: ANAF has published none.
     expect((await s.refused(prepare(input)))?.code).toBe('FORMAT_GAP');
@@ -442,5 +443,231 @@ describe('a change of method within the year, and 2026', () => {
       cas: { base: '97200.00', due: '24300.00' },
       cass: { base: '291600.00', due: '29160.00' },
     });
+  });
+
+  /** One software source in the real system from 1 January `year`, with 60,000 lei received. */
+  async function software(year: number, accounts: string[] = []) {
+    const context = await person(year, accounts);
+    await context.source({
+      effectiveFrom: `${year}-01-01`,
+      name: 'Dezvoltare software',
+      caen: '6201',
+      place: 'Str. Exemplu nr. 1, Cluj-Napoca',
+      authorization: { number: 'F12/5/2024', date: '2024-12-20' },
+      startedOn: `${year}-01-01`,
+      method: 'sistem_real',
+      realBasis: 'required',
+    });
+    await context.bank(`${year}-05-10`, '704', '60000.00');
+    return context;
+  }
+
+  test('ETF purchases of 2026 are deducted when paid from 1 March (OUG nr. 8/2026 art. 10)', async () => {
+    const { bank, register, certificate } = await software(2026, ['628.ETF']);
+    await bank('2026-02-20', '628.ETF', '-500.00');
+    await bank('2026-03-02', '628.ETF', '-700.00');
+    const result = await register({
+      eurAnnualRate: { rate: '5.0000', evidenceId: certificate },
+    });
+    expect(result.sources[0]!.totals).toMatchObject({ deductible: '700.00', net: '59300.00' });
+    expect(codes(result)).toContain('PIT_LIMIT_NOT_IN_FORCE');
+  });
+
+  test('a pension obtained in the year stops the CAS: its recalculation is not guessed (art. 151 alin. (3))', async () => {
+    const { s, register, prepare, certificate } = await software(2025);
+    const retired = (effectiveFrom: string) =>
+      s.invoke(s.owner, 'profile.record', {
+        axis: 'cas.status',
+        value: 'pensioner',
+        effectiveFrom,
+        evidenceId: certificate,
+      });
+    await retired('2025-07-01');
+    const changed = await register({});
+    expect(changed.issues).toContainEqual(
+      expect.objectContaining({ code: 'CAS_STATUS_CHANGED', severity: 'block' }),
+    );
+    expect(JSON.stringify(await s.refused(prepare({})))).toContain('CAS_STATUS_CHANGED');
+  });
+
+  test('intellectual property counts for the CAS threshold, its CASS by its own bands (art. 148, 170)', async () => {
+    const { s, register, prepare, certificate } = await software(2025);
+    const declaredIncome = [
+      {
+        kind: 'intellectual_property',
+        amount: '40000.00',
+        cassWithheld: '0',
+        taxSettled: true,
+        description: 'Drepturi de autor, impozit reținut la sursă',
+        evidenceId: certificate,
+      },
+    ];
+    const otherStatus = { salaries: false, pension: false };
+    const result = await register({ declaredIncome, otherStatus });
+    expect(result.final).toBe(true);
+    // 60,000 + 40,000 reach 24 wages (97,200): CAS 24,300. CASS on the activity's 60,000 alone,
+    // 6,000; on the 40,000, the 6-wage band (24,300): 2,430. The activity's 60% share of the CAS
+    // is deducted, 14,580: 60,000 − 14,580 − 6,000 = 39,420 taxable, tax 3,942.
+    expect(result.contributions).toMatchObject({
+      cumulated: '100000.00',
+      cas: { base: '97200.00', due: '24300.00', deductible: '14580.00' },
+      cass: { cumulated: '60000.00', due: '6000.00', deductible: '6000.00' },
+      cassOther: { band: 1, base: '24300.00', due: '2430.00' },
+    });
+    expect(result.tax).toMatchObject({ real: '3942.00' });
+    expect(JSON.stringify(await s.refused(prepare({ declaredIncome, otherStatus })))).toContain(
+      'D212_INTELLECTUAL_PROPERTY',
+    );
+  });
+
+  test('intellectual property owes no CAS with salaries, no CASS with salaries or a pension (art. 150, 154)', async () => {
+    const { s, register, certificate } = await software(2025);
+    const declaredIncome = [
+      {
+        kind: 'intellectual_property',
+        amount: '40000.00',
+        cassWithheld: '0',
+        taxSettled: true,
+        description: 'Drepturi de autor, impozit reținut la sursă',
+        evidenceId: certificate,
+      },
+    ];
+    const record = (axis: string, value: string) =>
+      s.invoke(s.owner, 'profile.record', {
+        axis,
+        value,
+        effectiveFrom: '2025-01-01',
+        evidenceId: certificate,
+      });
+    const due = (result: Register) => [
+      result.final,
+      result.contributions!.cas.due,
+      result.contributions!.cassOther!.due,
+    ];
+    // The profile says there is no exception: a smaller salary is unknown, so nothing is final.
+    const unknown = await register({ declaredIncome });
+    expect(due(unknown)).toEqual([false, '24300.00', '2430.00']);
+    expect(unknown.issues).toContainEqual(
+      expect.objectContaining({ code: 'PIT_IP_STATUS', severity: 'block' }),
+    );
+    // A small salary, stated: the activity's 60,000 alone, on 12 wages.
+    const small = await register({
+      declaredIncome,
+      otherStatus: { salaries: true, pension: false },
+    });
+    expect(due(small)).toEqual([true, '12150.00', '0.00']);
+    expect(codes(small)).toContain('PIT_IP_EXCLUDED');
+    // An answer against the profile, which says there is no pension.
+    const against = await register({
+      declaredIncome,
+      otherStatus: { salaries: false, pension: true },
+    });
+    expect(against.final).toBe(false);
+    // A pension: still counted for CAS while the person is insured, not for CASS.
+    await record('cass.exception', 'pension');
+    expect(
+      due(await register({ declaredIncome, otherStatus: { salaries: false, pension: true } })),
+    ).toEqual([true, '24300.00', '0.00']);
+    expect((await register({ declaredIncome })).final).toBe(false);
+    // Salaries of at least 6 wages: the profile settles it.
+    await record('cass.exception', 'salary');
+    expect(due(await register({ declaredIncome }))).toEqual([true, '12150.00', '0.00']);
+    // A pensioner: exempt from CAS, and from CASS on this income.
+    await record('cass.exception', 'none');
+    await record('cas.status', 'pensioner');
+    expect(due(await register({ declaredIncome }))).toEqual([true, '0.00', '0.00']);
+  });
+
+  test('two norms: each is taxed, then the taxes are added, in the register and in the D212', async () => {
+    const { s, source, register, prepare, certificate } = await person(2025, ['704.A', '704.B']);
+    const norm = (name: string, number: string) =>
+      source({
+        effectiveFrom: '2025-01-01',
+        name,
+        caen: '9602',
+        place: 'Str. Exemplu nr. 1, Cluj-Napoca',
+        authorization: { number, date: '2024-12-20' },
+        startedOn: '2025-01-01',
+        method: 'norma',
+      });
+    const first = await norm('Coafor A', 'F1');
+    const second = await norm('Coafor B', 'F2');
+    const input = {
+      norms: [first, second].map(({ sourceId }) => ({
+        sourceId,
+        norm: '50005.00',
+        setOn: '2025-01-05',
+        evidenceId: certificate,
+      })),
+      attribution: {
+        accounts: [
+          { match: '704.A', sourceId: first.sourceId },
+          { match: '704.B', sourceId: second.sourceId },
+        ],
+        shared: [],
+        evidenceId: certificate,
+      },
+    };
+    // 10% of 50,005 is 5,000.50 lei: 5,001 each, 10,002 together (10,001 on the sum).
+    const result = await register(input);
+    expect(result.tax).toMatchObject({ norma: '10002.00', total: '10002.00' });
+    const artifact = await prepare(input);
+    expect(JSON.parse(artifact.steps[0]!.detail!)).toMatchObject({ tax: '10002.00' });
+    expect(await xmlOf(s, artifact)).toContain('oblimpoz_real_total="10002"');
+  });
+
+  test('CEID contributions of 2027 are deducted with their conditions, not when paid by a pensioner', async () => {
+    const { s, bank, register, certificate } = await software(2027, ['6588.CEID']);
+    await bank('2027-02-10', '6588.CEID', '-1000.00');
+    await bank('2027-08-10', '6588.CEID', '-500.00');
+    const result = await register({});
+    expect(result.sources[0]!.totals).toMatchObject({ deductible: '1500.00' });
+    expect(codes(result)).toContain('PIT_CEID_CONDITIONS');
+    expect(codes(result)).not.toContain('PIT_CEID_PENSIONER');
+    await s.invoke(s.owner, 'profile.record', {
+      axis: 'cass.exception',
+      value: 'pension',
+      effectiveFrom: '2027-07-01',
+      evidenceId: certificate,
+    });
+    const retired = await register({});
+    expect(retired.final).toBe(false);
+    // August's contribution alone: February's was paid before the pension.
+    expect(retired.issues).toContainEqual(
+      expect.objectContaining({
+        code: 'PIT_CEID_PENSIONER',
+        severity: 'block',
+        message: expect.stringContaining('500.00 lei'),
+      }),
+    );
+  });
+
+  test('a status changed in the year blocks only when its earlier months could owe CAS (art. 151 alin. (3))', async () => {
+    const { s, source, bank, register, certificate } = await person(2025, []);
+    await source({
+      effectiveFrom: '2025-01-01',
+      name: 'Dezvoltare software',
+      caen: '6201',
+      place: 'Str. Exemplu nr. 1, Cluj-Napoca',
+      authorization: { number: 'F12/5/2024', date: '2024-12-20' },
+      startedOn: '2025-01-01',
+      method: 'sistem_real',
+      realBasis: 'required',
+    });
+    await bank('2025-05-10', '704', '20000.00');
+    const retired = (effectiveFrom: string) =>
+      s.invoke(s.owner, 'profile.record', {
+        axis: 'cas.status',
+        value: 'pensioner',
+        effectiveFrom,
+        evidenceId: certificate,
+      });
+    // From July: 6 months × 4,050 = 24,300 lei, above the whole year's 20,000.
+    await retired('2025-07-01');
+    const below = await register({});
+    expect(codes(below)).not.toContain('CAS_STATUS_CHANGED');
+    expect(below).toMatchObject({ final: true, contributions: { cas: { due: '0.00' } } });
+    await bank('2025-06-10', '704', '4300.00');
+    expect(codes(await register({}))).toContain('CAS_STATUS_CHANGED');
   });
 });

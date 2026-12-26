@@ -493,6 +493,67 @@ describe('payments to the single account', () => {
       expect.objectContaining({ type: 'undistributed', balance: '300.00' }),
     ]);
   });
+
+  test('a sum short of several obligations: ANAF’s statement splits it, or a person confirms the proportion', async () => {
+    const { s, anaf, fact, owe, movement } = await company([
+      { day: '10', side: 'D', amount: '2000.00', ref: 'TAX-PARTE', text: 'Plata contul unic' },
+    ]);
+    await fact('tax.facilities', 'none');
+    const salary = await owe('444', '1000.00', '2026-12-28', '2026-11-05');
+    const cas = await owe('4315', '3000.00', '2026-12-28', '2026-11-05');
+    const paid = await s.propose('tax.pay', {
+      movementId: movement('TAX-PARTE').id,
+      authorityId: anaf,
+      to: 'single',
+    });
+    expect(lines(paid)).toEqual(['D 4482 2000.00', 'C 5121 2000.00']);
+    expect(paid.issues).toContainEqual(
+      expect.objectContaining({
+        code: 'TAX_UNDISTRIBUTED',
+        message: expect.stringContaining('scadente la 28.12.2026'),
+      }),
+    );
+    await s.post(await s.approve(paid));
+    const input = { authorityId: anaf, date: '2026-12-29' };
+    // Without the statement: the proportion, 500 and 1,500, to be acknowledged.
+    const split = await s.propose('tax.distribute', input);
+    expect(lines(split)).toEqual(['D 444 500.00', 'D 4315 1500.00', 'C 4482 2000.00']);
+    expect(split.issues).toEqual([
+      expect.objectContaining({ code: 'TAX_PROPORTIONAL_SPLIT', severity: 'ack' }),
+    ]);
+    // With it: what ANAF settled, the rest left undistributed, nothing to acknowledge.
+    const { id: evidenceId } = await s.evidence('fisa-pe-platitor.pdf');
+    let round = 1;
+    const settled = (rows: [string, string][]) => ({
+      ...input,
+      round: ++round,
+      statement: { evidenceId, settled: rows.map(([openItem, amount]) => ({ openItem, amount })) },
+    });
+    const refusal = async (rows: [string, string][], date = '2026-12-29') => {
+      const proposal = await s.propose('tax.distribute', { ...settled(rows), date });
+      expect(proposal.effect).toBeNull();
+      return codes(proposal);
+    };
+    expect(await refusal([[salary, '1000.01']])).toEqual(['TAX_STATEMENT_SETTLED']);
+    expect(await refusal([[cas, '2000.01']])).toEqual(['TAX_STATEMENT_SETTLED']);
+    expect(
+      await refusal([
+        [cas, '100.00'],
+        [cas, '100.00'],
+      ]),
+    ).toEqual(['TAX_STATEMENT_SETTLED']);
+    expect(await refusal([[cas, '100.00']], '2026-12-20')).toEqual(['TAX_STATEMENT_SETTLED']);
+    const stated = await s.propose(
+      'tax.distribute',
+      settled([
+        [salary, '700.00'],
+        [cas, '1200.00'],
+      ]),
+    );
+    expect(stated.issues).toEqual([]);
+    expect(lines(stated)).toEqual(['D 444 700.00', 'D 4315 1200.00', 'C 4482 1900.00']);
+    await s.post(await s.approve(stated));
+  });
 });
 
 describe("ANAF's statement of the account", () => {
@@ -687,9 +748,15 @@ describe('ANAF decisions', () => {
     expect(lines(proposal)).toEqual(['D 6581 5.00', 'C 4481 5.00', 'D 6581 4.00', 'C 4481 4.00']);
     // Communicated on the 20th: due on 20 December (art. 156 alin. (1) lit. b)).
     expect(proposal.effect!.openItems.map((item) => item.dueDate)).toEqual([
-      '2026-12-20',
-      '2026-12-20',
+      // 20 December 2026 is a Sunday.
+      '2026-12-21',
+      '2026-12-21',
     ]);
+    expect(proposal.effect!.explanation.summary).toContain('de plată până la 21.12.2026');
+    // The move to the working day has its own texts.
+    const cited = (proposal.effect!.explanation.details as { clauses: string[] }).clauses;
+    expect(cited).toContain('ANAF/Cod-procedura-fiscala-2019:art.75');
+    expect(cited).toContain('L134/2010-A:art.181(2)');
     expect(codes(proposal).sort()).toEqual(['SOURCE_EXTRACTED', 'TAX_DECISION_AMOUNT']);
     const posted = await s.post(
       await s.approve(proposal, s.reviewer, ['SOURCE_EXTRACTED', 'TAX_DECISION_AMOUNT']),

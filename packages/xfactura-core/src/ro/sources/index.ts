@@ -16,6 +16,7 @@ import { tradeClauses, tradeSources } from './trade';
 import { retailClauses, retailSources } from './retail';
 import { productionClauses, productionSources } from './production';
 import { creditClauses } from './credit';
+import { pitClauses, pitSources } from './pit';
 
 /**
  * Where the engine's Romanian rules come from. A source is a legal act or an official
@@ -1026,6 +1027,7 @@ export const legalSources: readonly LegalSource[] = [
   ...tradeSources,
   ...retailSources,
   ...productionSources,
+  ...pitSources,
 ];
 
 export const clauses: readonly Clause[] = [
@@ -2294,7 +2296,7 @@ export const clauses: readonly Clause[] = [
     locator: 'art. 1 alin. (1), modificat prin Legea nr. 15/2006, și nota C.T.C.E. de sub el',
     status: 'located',
     summary:
-      'Impozitele, taxele, contribuțiile și celelalte sume datorate bugetului general consolidat se stabilesc la nivel de leu, fără subdiviziuni: fracțiunile sub 50 de bani prin reducere, cele de 50 de bani sau mai mari prin majorare. Fraza despre sumele sub un leu, întregite la un leu, este dată de nota consolidării ca inaplicabilă după respingerea OUG nr. 181/2005.',
+      'Impozitele, taxele, contribuțiile și celelalte sume datorate bugetului general consolidat se stabilesc la nivel de leu, fără subdiviziuni: fracțiunile sub 50 de bani prin reducere, cele de 50 de bani sau mai mari prin majorare. Sumele sub un leu se întregesc la un leu, cu excepția celor reținute la sursă, altele decât cele aferente veniturilor salariale; nota consolidării C.T.C.E. dă fraza ca inaplicabilă după respingerea OUG nr. 181/2005, deși ea stă în alin. (1) prin Legea nr. 15/2006.',
   },
   {
     id: 'L141/2025:rates',
@@ -2615,6 +2617,7 @@ export const clauses: readonly Clause[] = [
   ...retailClauses,
   ...productionClauses,
   ...creditClauses,
+  ...pitClauses,
 ];
 
 const sourceById = new Map(legalSources.map((source) => [source.id, source]));

@@ -13,11 +13,13 @@ import {
 import { divRound, formatMoney, LEDGER_CURRENCY, parseMoney } from '../../money';
 import { questionIssue } from '../../questions/kinds';
 import { RuleGapError, type RuleContext } from '../../rules';
-import { parseLocalDate, type LocalDate } from '../../time';
+import { addDays, parseLocalDate, type LocalDate } from '../../time';
 import { Amount } from '../../values';
+import { workingDaysBetween } from '../calendar';
 import {
   distribute,
   distributeSeparate,
+  roDate,
   type AdvanceRule,
   type Distribution,
   type DistributionOrder,
@@ -282,7 +284,7 @@ function obligationsFor(
  */
 export const taxPayment: Treatment<TaxPaymentInput> = {
   id: 'tax.pay',
-  version: 1,
+  version: 2,
   description:
     'Plata către stat (contul unic sau contul bugetar al unei obligații), distribuită pe obligații în ordinea legală; restituirile primite.',
   input: taxPaymentInput,
@@ -506,7 +508,9 @@ export const taxPayment: Treatment<TaxPaymentInput> = {
         issues.push(
           info(
             'TAX_UNDISTRIBUTED',
-            `Rămân nedistribuiți ${lei(distribution.undistributed)} lei: nicio obligație din registre nu îi preia. Se distribuie (tax.distribute) când obligațiile devin scadente; pentru suma plătită înaintea declarării nu se datorează accesorii (art. 173 alin. (3)).`,
+            distribution.heldFor
+              ? `Rămân nedistribuiți ${lei(distribution.undistributed)} lei: nu acoperă toate obligațiile scadente la ${roDate(distribution.heldFor)}, iar împărțirea lor pe bugete se face după ponderi care nu se cunosc din registre. După scadență, luați din fișa pe plătitor sumele stinse și indicați-le la distribuire (tax.distribute, statement); fără ele, împărțirea proporțională se confirmă.`
+              : `Rămân nedistribuiți ${lei(distribution.undistributed)} lei: nicio obligație din registre nu îi preia. Se distribuie (tax.distribute) când obligațiile devin scadente; pentru suma plătită înaintea declarării nu se datorează accesorii (art. 173 alin. (3)).`,
           ),
         );
       }
@@ -546,7 +550,7 @@ export const taxPayment: Treatment<TaxPaymentInput> = {
       taxEntries: [],
       schedules: [],
       explanation: {
-        summary: `${received ? 'Încasare de la buget' : 'Plată către buget'} de ${lei(total)} lei din ${date}.`,
+        summary: `${received ? 'Încasare de la buget' : 'Plată către buget'} de ${lei(total)} lei din ${roDate(date)}.`,
         details,
       },
     };
@@ -560,6 +564,18 @@ export const taxDistributionInput = z
     /** The day of the distribution: obligations due by then take the money paid earlier. */
     date: localDate,
     round: z.number().int().min(1).max(99).default(1),
+    /** What ANAF settled, as the statement of the account („fișa pe plătitor”) shows it: each
+     * obligation with the sum these payments extinguished. The rest stays undistributed. */
+    statement: z
+      .object({
+        evidenceId: z.uuid(),
+        settled: z
+          .array(z.object({ openItem: z.uuid(), amount }).strict())
+          .min(1)
+          .max(100),
+      })
+      .strict()
+      .optional(),
   })
   .strict();
 export type TaxDistributionInput = z.infer<typeof taxDistributionInput>;
@@ -568,11 +584,14 @@ export type TaxDistributionInput = z.infer<typeof taxDistributionInput>;
  * Distributes payments to the single account not yet distributed (4482, oldest first) over the
  * obligations due by a date, in the order of a payment's distribution: what the books hold once
  * a return is filed after the payment (OPANAF nr. 1.613/2018 pct. 8–10: the sums kept
- * undistributed settle the obligations registered later, by the payments' age).
+ * undistributed settle the obligations registered later, by the payments' age). ANAF splits what a
+ * month's end finds unsettled by budget weights the books do not know: the sums its statement shows
+ * are taken as they are, with the statement as evidence; without them, a sum that does not cover
+ * obligations of several types is split in proportion and a person acknowledges it.
  */
 export const taxDistribution: Treatment<TaxDistributionInput> = {
   id: 'tax.distribute',
-  version: 1,
+  version: 2,
   description:
     'Distribuirea plăților în contul unic încă nedistribuite pe obligațiile scadente, în ordinea legală.',
   input: taxDistributionInput,
@@ -583,6 +602,7 @@ export const taxDistribution: Treatment<TaxDistributionInput> = {
   dataClasses: ['books', 'tax'],
   subject: (input) => `tax.distribute:${input.authorityId}:${input.date}:${input.round}`,
   plan: (input) => ({
+    ...(input.statement ? { evidence: [input.statement.evidenceId] } : {}),
     parties: [input.authorityId],
     openItems: [{ partyId: input.authorityId, openOnly: true, origins: true }],
     profile: true,
@@ -614,10 +634,50 @@ export const taxDistribution: Treatment<TaxDistributionInput> = {
     const obligations = obligationsFor(loaded, input.authorityId, rules, taxes).filter(
       (item) => !item.separate,
     );
-    const distribution = distribute(available, input.date, obligations, {
-      order: taxes.order,
-      advance: { beyondDue: 'undistributed' },
-    });
+    let distribution: Distribution;
+    if (input.statement) {
+      const settled = settledByStatement(input.statement.settled, obligations, input.date);
+      issues.push(...settled.issues);
+      if (!loaded.evidence.has(input.statement.evidenceId))
+        issues.push(
+          block('EVIDENCE', 'Fișa pe plătitor nu este disponibilă.', 'statement.evidenceId'),
+        );
+      const total = settled.allocations.reduce((sum, item) => sum + item.bani, 0n);
+      if (total > available)
+        issues.push(
+          block(
+            'TAX_STATEMENT_SETTLED',
+            `Sumele stinse după fișa pe plătitor (${lei(total)} lei) depășesc plățile nedistribuite (${lei(available)} lei).`,
+            'statement.settled',
+          ),
+        );
+      if (issues.some((issue) => issue.severity === 'block')) return { effect: null, issues };
+      distribution = {
+        allocations: settled.allocations,
+        undistributed: available - total,
+        heldFor: null,
+        trace: settled.allocations.map(
+          (item) =>
+            `Fișa pe plătitor arată stinsă obligația ${describe(item.obligation)}: ${lei(item.bani)} lei.`,
+        ),
+      };
+    } else {
+      distribution = distribute(available, input.date, obligations, {
+        order: taxes.order,
+        advance: { beyondDue: 'undistributed' },
+      });
+      const due = obligations.filter(
+        (item) => item.budget && item.owed > 0n && item.due !== null && item.due <= input.date,
+      );
+      const owed = due.reduce((sum, item) => sum + item.owed, 0n);
+      if (available < owed && new Set(due.map((item) => `${item.type}:${item.category}`)).size > 1)
+        issues.push(
+          ack(
+            'TAX_PROPORTIONAL_SPLIT',
+            `Plățile nedistribuite (${lei(available)} lei) nu acoperă obligațiile scadente (${lei(owed)} lei) și se împart aici proporțional (art. 163 alin. (3)–(5)). ANAF împarte sumele rămase la sfârșitul lunii plății după ponderi pe bugete care nu se cunosc din registre (OPANAF nr. 1.613/2018 pct. 8.1–9.1). Indicați sumele stinse din fișa pe plătitor (statement) sau confirmați împărțirea proporțională.`,
+          ),
+        );
+    }
     const distributed = available - distribution.undistributed;
     if (distributed === 0n)
       return {
@@ -648,16 +708,17 @@ export const taxDistribution: Treatment<TaxDistributionInput> = {
       date: input.date,
       journalClass: 'general',
       journalCode: 'IMPOZITE',
-      description: `Distribuirea plăților în contul unic la ${input.date}`,
+      description: `Distribuirea plăților în contul unic la ${roDate(input.date)}`,
       lines,
       openItems: [],
       taxEntries: [],
       schedules: [],
       explanation: {
-        summary: `Plăți nedistribuite de ${lei(available)} lei: ${lei(distributed)} lei stinse la ${input.date}.`,
+        summary: `Plăți nedistribuite de ${lei(available)} lei: ${lei(distributed)} lei stinse la ${roDate(input.date)}.`,
         details: {
           distribution: distributionDetails(distribution),
           left: lei(distribution.undistributed),
+          ...(input.statement ? { statement: input.statement.evidenceId } : {}),
           trace: distribution.trace,
           clauses: [...clauses.single, ...clauses.advance],
         },
@@ -666,6 +727,56 @@ export const taxDistribution: Treatment<TaxDistributionInput> = {
     return { effect, issues };
   },
 };
+
+/** The obligations the statement shows settled, checked against the books: owed, paid into the
+ * single account, due by the day of the distribution, each within what it owes. */
+function settledByStatement(
+  settled: readonly { openItem: string; amount: string }[],
+  obligations: readonly Obligation[],
+  date: LocalDate,
+) {
+  const issues: Issue[] = [];
+  const allocations: Distribution['allocations'] = [];
+  settled.forEach((row, index) => {
+    const path = `statement.settled.${index}`;
+    const obligation = obligations.find((item) => item.id === row.openItem);
+    const bani = parseMoney(row.amount, LEDGER_CURRENCY);
+    if (!obligation || !obligation.budget)
+      issues.push(
+        block(
+          'TAX_STATEMENT_SETTLED',
+          'Obligația indicată nu este datorată autorității sau nu se plătește în contul unic.',
+          path,
+        ),
+      );
+    else if (allocations.some((item) => item.obligation.id === row.openItem))
+      issues.push(
+        block(
+          'TAX_STATEMENT_SETTLED',
+          `${describe(obligation)} apare de două ori: indicați o singură sumă pentru fiecare obligație.`,
+          path,
+        ),
+      );
+    else if (bani <= 0n || bani > obligation.owed)
+      issues.push(
+        block(
+          'TAX_STATEMENT_SETTLED',
+          `${describe(obligation)}: suma stinsă este mai mare decât zero și cel mult cât se datorează (${lei(obligation.owed)} lei).`,
+          path,
+        ),
+      );
+    else if (obligation.due !== null && obligation.due > date)
+      issues.push(
+        block(
+          'TAX_STATEMENT_SETTLED',
+          `${describe(obligation)} are scadența la ${roDate(obligation.due)}: distribuiți suma la această dată sau după ea.`,
+          path,
+        ),
+      );
+    else allocations.push({ obligation, bani, stage: 'designated', on: date });
+  });
+  return { issues, allocations };
+}
 
 export const taxDecisionInput = z
   .object({
@@ -688,13 +799,19 @@ export const taxDecisionInput = z
   .strict();
 export type TaxDecisionInput = z.infer<typeof taxDecisionInput>;
 
-/** The due date of what a decision communicated on `date` establishes (art. 156 alin. (1)). */
+/** The due date of what a decision communicated on `date` establishes (art. 156 alin. (1)), moved
+ * to the next working day when it falls on a day off (art. 75; Codul de procedură civilă art. 181
+ * alin. (2)). */
 export function decisionDueDate(date: LocalDate, rule: DecisionDue): LocalDate {
   const year = Number(date.slice(0, 4));
   const month = Number(date.slice(5, 7));
   const next = month === 12 ? { year: year + 1, month: 1 } : { year, month: month + 1 };
   const day = Number(date.slice(8, 10)) <= rule.split ? rule.first : rule.second;
-  return `${next.year}-${String(next.month).padStart(2, '0')}-${String(day).padStart(2, '0')}` as LocalDate;
+  let due =
+    `${next.year}-${String(next.month).padStart(2, '0')}-${String(day).padStart(2, '0')}` as LocalDate;
+  if (rule.nonWorking === 'next_working_day')
+    while (!workingDaysBetween(due, due).length) due = addDays(due, 1);
+  return due;
 }
 
 /** An accessory recomputed from the decision's base and days at the daily rate, in whole lei
@@ -716,7 +833,7 @@ export function accessoryOf(base: string, days: number, ratePercent: string): bi
  */
 export const taxDecision: Treatment<TaxDecisionInput> = {
   id: 'tax.decision',
-  version: 1,
+  version: 2,
   description:
     'Decizia ANAF înregistrată din document: dobânzi, penalități, diferențe stabilite, amenzi, rambursări și compensări.',
   input: taxDecisionInput,
@@ -987,7 +1104,7 @@ export const taxDecision: Treatment<TaxDecisionInput> = {
       explanation: {
         summary: memo
           ? `Decizia aprobă ${decision.totals.amount} lei; încasarea se înregistrează din extrasul de cont (tax.pay).`
-          : `Decizia ${decision.number}, comunicată la ${date}: ${decision.totals.amount} lei${openItems.length ? `, de plată până la ${due}` : ''}.`,
+          : `Decizia ${decision.number}, comunicată la ${roDate(date)}: ${decision.totals.amount} lei${openItems.length ? `, de plată până la ${roDate(due)}` : ''}.`,
         details: {
           decision: decision.decision,
           number: decision.number,
@@ -996,6 +1113,8 @@ export const taxDecision: Treatment<TaxDecisionInput> = {
           checked,
           clauses: [
             'L207/2015:art.156(1)',
+            'ANAF/Cod-procedura-fiscala-2019:art.75',
+            'L134/2010-A:art.181(2)',
             'L207/2015:art.173(1),(4)-(5)',
             'L207/2015:art.174(1),(5)',
             'L207/2015:art.176(1)-(2)',

@@ -267,7 +267,7 @@ export const advanceSpec: ReviewSpec = {
     ),
   ],
   gaps: [
-    'Metodologia (pct. 8.1–10.1) trece sumele rămase nedistribuite la sfârșitul lunii în conturile în curs de distribuire ale bugetelor, după ponderi bugetare, și le compensează în luna următoare; registrele nu urmăresc aceste conturi intermediare: rezultatul final (obligațiile stinse) este cel comparat cu fișa pe plătitor.',
+    'Metodologia (pct. 8.1–10.1) trece sumele rămase nedistribuite la sfârșitul lunii în conturile în curs de distribuire ale bugetelor, după ponderi bugetare, și le compensează în luna următoare; registrele nu urmăresc aceste conturi intermediare: rezultatul final (obligațiile stinse) este cel comparat cu fișa pe plătitor. Când plata nu acoperă toate obligațiile scadente într-o lună ulterioară, împărțirea lor depinde de aceste ponderi: suma rămâne nedistribuită.',
   ],
 };
 

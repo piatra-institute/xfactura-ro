@@ -30,7 +30,8 @@ export const documentTypes: readonly AgentDocumentType[] = [
   },
   {
     id: 'income.statement',
-    title: 'Documente pentru veniturile din afara activității (chirii, dividende, dobânzi)',
+    title:
+      'Documente pentru veniturile din afara activității (chirii, dividende, dobânzi, drepturi de proprietate intelectuală)',
     summary:
       'Contracts, broker or bank statements and the payer’s certificates of the income the person declares for the CASS of art. 170 alin. (2)–(3), with the CASS and tax withheld.',
     evidenceFor: ['pfa.fiscalRegister.declaredIncome'],
@@ -50,7 +51,7 @@ export const questions: readonly AgentQuestion[] = [
     answeredBy: 'owner',
     evidence: ['pfa.authorization', 'pfa.double_entry.option'],
     summary:
-      "The person's facts the books cannot compute: the legal form, the books system, the CAS status and the CASS exception at 31 December.",
+      "The person's facts the books cannot compute: the legal form, the books system, the CAS status with the date it changed, and the CASS exception at 31 December.",
   },
   {
     kind: 'evidence.missing',
@@ -95,7 +96,7 @@ export const detectors: readonly PitDetector[] = [
     kind: 'rule.gap',
     code: 'RULE_GAP',
     summary:
-      'A year without its rules (the 2024 income, 2027): the register and the D212 stop, never computed with a value that may be wrong.',
+      'A year without its rules (the 2024 income, a year past the review horizon): the register and the D212 stop, never computed with a value that may be wrong.',
     rules: ['ro.pit.rate', 'ro.pit.norma', 'ro.cass.independent'],
     next: [],
   },

@@ -42,8 +42,11 @@ export type DistributionOrder = z.infer<typeof distributionOrder>;
 /**
  * `ro.taxaccount.advance`: what a payment does beyond the obligations due on its date.
  * `at_due_date`: it stays in the single account and settles the obligations the books hold as
- * each falls due, in the same order, each due date in turn; `undistributed`: it stays as a
- * payment not yet distributed until a distribution on a later date.
+ * each falls due, in the same order, each due date in turn. What is left at the end of the
+ * payment's month moves to the budgets by weights the Ministry of Finance sets (OPANAF nr.
+ * 1.613/2018 pct. 8.1–9.1), which the books do not know: when it does not cover several
+ * obligations due in a later month, their split stays open and the money undistributed.
+ * `undistributed`: it stays as a payment not yet distributed until a distribution on a later date.
  */
 export const advanceRule = z
   .object({ beyondDue: z.enum(['at_due_date', 'undistributed']) })
@@ -63,10 +66,15 @@ export interface Distribution {
   allocations: Allocation[];
   /** What no obligation the books hold takes: a payment not yet distributed. */
   undistributed: bigint;
+  /** The due date in a later month whose obligations what is left only partly covers, when their
+   * split depends on the budgets' weights; null when nothing is held back for that. */
+  heldFor: LocalDate | null;
   /** The steps, in Romanian, for the explanation. */
   trace: string[];
 }
 
+/** zz.ll.aaaa. */
+export const roDate = (date: string) => date.split('-').reverse().join('.');
 const lei = (bani: bigint) => `${formatMoney(bani, LEDGER_CURRENCY)} lei`;
 const label = (obligation: Obligation) =>
   `${obligation.type === 'fine' ? 'amendă' : obligation.type === 'other' ? obligation.account : taxTypeLabels[obligation.type]}${obligation.period ? ` ${obligation.period}` : ''}${obligation.category === 'accessory' ? ' (accesorii)' : ''}`;
@@ -193,6 +201,7 @@ export function distribute(
   const allocations: Allocation[] = [];
   const owed = new Map(obligations.map((item) => [item.id, item.owed]));
   let left = amount;
+  let heldFor: LocalDate | null = null;
   for (const [id, bani] of designations) {
     const item = obligations.find((candidate) => candidate.id === id);
     if (!item || bani <= 0n) continue;
@@ -219,18 +228,27 @@ export function distribute(
       .map((on) => ({ on, set: eligible.filter((item) => item.due === on) }));
     for (const { on, set } of later) {
       if (left === 0n) break;
-      trace.push(`La scadența din ${on}:`);
+      const total = set.reduce((sum, item) => sum + item.owed, 0n);
+      const types = new Set(set.map((item) => `${item.type}:${item.category}`));
+      if (on.slice(0, 7) > date.slice(0, 7) && left < total && types.size > 1) {
+        heldFor = on;
+        trace.push(
+          `La scadența din ${roDate(on)} se datorează ${lei(total)}, iar din plată mai rămân ${lei(left)}: la sfârșitul lunii plății, suma trece pe bugete după ponderile stabilite de Ministerul Finanțelor (OPANAF nr. 1.613/2018 pct. 8.1–9.1), care nu se cunosc din registre, deci nu se împarte acum pe obligații.`,
+        );
+        break;
+      }
+      trace.push(`La scadența din ${roDate(on)}:`);
       for (const [item, bani] of distributeAt(left, set, rules.order, trace)) {
         allocations.push({ obligation: item, bani, stage: 'later', on });
         left -= bani;
       }
     }
   }
-  if (left > 0n)
+  if (left > 0n && !heldFor)
     trace.push(
       `Rămân nedistribuiți ${lei(left)}: nicio obligație din registre nu îi preia${rules.advance.beyondDue === 'undistributed' ? ' la data plății' : ''}.`,
     );
-  return { allocations, undistributed: left, trace };
+  return { allocations, undistributed: left, heldFor, trace };
 }
 
 /**
@@ -277,5 +295,5 @@ export function distributeSeparate(
     `Plata în contul bugetar al obligației stinge întâi obligațiile principale, apoi accesoriile, în ordinea vechimii (art. 165 alin. (1) lit. a)).`,
   );
   if (left > 0n) trace.push(`Rămân plătiți în plus ${lei(left)}.`);
-  return { allocations, undistributed: left, trace };
+  return { allocations, undistributed: left, heldFor: null, trace };
 }

@@ -14,7 +14,7 @@ import {
   type NormCriterion,
 } from 'xfactura-core/ro/declarations/d212';
 import { entityFormOf } from 'xfactura-core/ro/entity';
-import { percentOf, toLeu, type CassOptionRule } from 'xfactura-core/ro/pit';
+import { dueInLei, percentOf, type CassOptionRule, type Rounding } from 'xfactura-core/ro/pit';
 import { RuleGapError, type RuleContext } from 'xfactura-core/rules';
 import type { LocalDate } from 'xfactura-core/time';
 import type { Transaction } from '../db/database';
@@ -283,6 +283,12 @@ export function d212Declaration(
       // Income declared from outside the books: only its CASS (Section 3.2.2) is written; one whose
       // income tax is not final at source would need its own subsection, which is not written.
       const declaredIncome = register.declared;
+      if (declaredIncome.some((item) => item.kind === 'intellectual_property'))
+        problems.push({
+          code: 'D212_INTELLECTUAL_PROPERTY',
+          message:
+            'Veniturile din drepturi de proprietate intelectuală au subsecțiunea lor în declarație, pe care aplicația nu o scrie; declarația se depune din formularul ANAF.',
+        });
       for (const item of declaredIncome.filter((entry) => !entry.taxSettled))
         problems.push({
           code: 'D212_DECLARED_TAX',
@@ -399,12 +405,17 @@ export function d212Declaration(
           const wage = context.param<string>('ro.min_wage.contributions', 'fiscal_year_start', at);
           const rule = context.param<CassOptionRule>('ro.cass.option', 'fiscal_year_start', at);
           const rate = context.param<string>('ro.cass.rate', 'fiscal_year_start', at);
+          const rounding = context.param<Rounding['amount']>(
+            'ro.declaration.rounding',
+            'reporting_period_start',
+            at,
+          );
           const base = parseMoney(wage, LEDGER_CURRENCY) * BigInt(rule.baseWages);
           cassOption = {
             situation,
             base: lei(formatMoney(base, LEDGER_CURRENCY), 'Baza CASS a opțiunii'),
             due: lei(
-              formatMoney(toLeu(percentOf(base, rate)), LEDGER_CURRENCY),
+              formatMoney(dueInLei(percentOf(base, rate), rounding), LEDGER_CURRENCY),
               'CASS datorată prin opțiune',
             ),
           };

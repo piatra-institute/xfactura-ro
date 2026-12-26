@@ -1,4 +1,5 @@
 import type { Issue } from '../../kernel';
+import type { LocalDate } from '../../time';
 import { allocate, divRound, formatMoney, parseScaled } from '../../money';
 import { natureOf, type LimitKey, type NatureCode } from './natures';
 import type { CasRule, CassOtherRule, CassRule, LossRule, PitLimits } from './parameters';
@@ -10,7 +11,16 @@ import type { CasRule, CassOtherRule, CassRule, LossRule, PitLimits } from './pa
  * Registrul-jurnal and the non-cash items; the parameters come from the rule register.
  */
 
-export type Rounding = 'leu_half_down';
+/**
+ * How amounts are rounded to the leu: `base` for incomes, expenses and tax bases (Codul fiscal
+ * art. 66, norme pct. 4: up to 50 bani inclusive are dropped), `amount` for the tax and the
+ * contributions computed on them (OUG nr. 59/2005 art. 1: from 50 bani, up), as D212 computes them
+ * (`ro.pit.rounding` and `ro.declaration.rounding`).
+ */
+export interface Rounding {
+  base: 'leu_half_down';
+  amount: 'half_up_leu';
+}
 const sum = (values: readonly bigint[]) => values.reduce((total, value) => total + value, 0n);
 const min = (a: bigint, b: bigint) => (a < b ? a : b);
 const max = (a: bigint, b: bigint) => (a > b ? a : b);
@@ -18,13 +28,23 @@ const lei = (bani: bigint) => formatMoney(bani, 'RON');
 const block = (code: string, message: string): Issue => ({ code, severity: 'block', message });
 const info = (code: string, message: string): Issue => ({ code, severity: 'info', message });
 
-/** Bani rounded to whole lei (art. 66): up to 50 bani inclusive are dropped, more go to the leu. */
-export function toLeu(bani: bigint, _rounding: Rounding = 'leu_half_down'): bigint {
+/** An income, expense or tax base in whole lei (art. 66): up to 50 bani inclusive are dropped, more
+ * go to the leu. */
+export function toLeu(bani: bigint, _rounding: Rounding['base'] = 'leu_half_down'): bigint {
   const sign = bani < 0n ? -1n : 1n;
   const value = bani * sign;
   const whole = value / 100n;
   return sign * (value % 100n > 50n ? whole + 1n : whole) * 100n;
 }
+
+/** A share of a contribution in whole lei: from 50 bani, up. */
+const wholeLei = (bani: bigint, _rounding: Rounding['amount']): bigint =>
+  divRound(bani, 100n, 'halfAwayFromZero') * 100n;
+
+/** A tax or contribution owed, in whole lei (OUG nr. 59/2005 art. 1 alin. (1)): from 50 bani, up;
+ * one below a leu is a leu. */
+export const dueInLei = (bani: bigint, rounding: Rounding['amount'] = 'half_up_leu'): bigint =>
+  bani > 0n && bani < 100n ? 100n : wholeLei(bani, rounding);
 
 /** `amount × percent / 100`, half away from zero to the ban. */
 export const percentOf = (amount: bigint, percent: string) =>
@@ -35,8 +55,9 @@ export const euroToBani = (euro: string, rate: string) =>
   divRound(BigInt(euro) * parseScaled(rate, 4) * 100n, 10_000n, 'halfAwayFromZero');
 
 export interface SourceAmounts {
-  /** Cash-basis nature parts of the source's receipts and payments, money in positive. */
-  parts: readonly { nature: NatureCode; flow: bigint }[];
+  /** Cash-basis nature parts of the source's receipts and payments, money in positive, each with
+   * its date (null or absent when it has none), which a limit in force within the year reads. */
+  parts: readonly { nature: NatureCode; flow: bigint; date?: LocalDate | null }[];
   /** Items with no receipt or payment in the year (fiscal depreciation, expense reports against
    * an advance, in-kind income): income positive, expense negative. */
   nonCash: readonly { nature: NatureCode; flow: bigint; label: string }[];
@@ -78,7 +99,7 @@ export interface RealParams {
   persons: number;
 }
 
-const eurLimits: Partial<Record<LimitKey, keyof PitLimits>> = {
+const eurLimits = {
   association: 'associationEur',
   pension: 'pensionEur',
   occupationalPension: 'occupationalPensionEur',
@@ -86,7 +107,10 @@ const eurLimits: Partial<Record<LimitKey, keyof PitLimits>> = {
   health: 'healthEur',
   sport: 'sportEur',
   etf: 'etfEur',
-};
+} as const satisfies Partial<Record<LimitKey, keyof PitLimits>>;
+const isEurLimit = (key: LimitKey): key is keyof typeof eurLimits => key in eurLimits;
+/** The limits that count only payments from `PitLimits.newLimitsFrom`. */
+const datedLimits: readonly LimitKey[] = ['occupationalPension', 'pepp', 'etf'];
 /** The association fee limit is the payer's, not per person (lit. p)). */
 const perPerson = (key: LimitKey) => key !== 'association';
 
@@ -116,6 +140,20 @@ export function realSourceIncome(amounts: SourceAmounts, params: RealParams): Re
       );
       continue;
     }
+    if (nature === 'expense.ceid')
+      issues.push(
+        info(
+          'PIT_CEID_CONDITIONS',
+          `${known.label}: ${lei(-flow)} lei sunt deduși integral. Deducerea cere un cont de tip CEID (Legea nr. 202/2026 art. 3), contribuții plătite până la deschiderea drepturilor de pensie, dar nu mai târziu de împlinirea vârstei de 65 de ani (art. 5 alin. (2)), și documentul justificativ eliberat de furnizorul contului (art. 7 alin. (1) lit. c)). Textul legii nu este încă înregistrat printre sursele aplicației: verificați condițiile înainte de depunerea declarației.`,
+        ),
+      );
+    else if (nature === 'excluded.ceid')
+      issues.push(
+        info(
+          'PIT_LIMIT_NOT_IN_FORCE',
+          `${known.label}: ${lei(-flow)} lei nu se deduc, pentru că deducerea nu era prevăzută de lege pentru acest an (Legea nr. 202/2026 se aplică din 01.01.2027).`,
+        ),
+      );
     if (known.kind === 'income') income.push({ nature, label: known.label, bani: flow });
     else if (known.kind === 'expense' || known.kind === 'limited')
       claimed.push({ nature, bani: -flow });
@@ -148,8 +186,48 @@ export function realSourceIncome(amounts: SourceAmounts, params: RealParams): Re
           'Contribuțiile datorate ca angajator sunt la art. 68 alin. (5) lit. k) fără o limită numerică: deduse integral până la răspunsul expertului contabil.',
         ),
       );
-    else if (eurLimits[line.limit]) {
-      if (!params.eurRate) {
+    else if (isEurLimit(line.limit)) {
+      const eur = limits[eurLimits[line.limit]];
+      // What was paid before the deduction existed stays outside the limit and is not deductible.
+      const early =
+        limits.newLimitsFrom && datedLimits.includes(line.limit) ? limits.newLimitsFrom : null;
+      const before = early
+        ? -sum(
+            [...amounts.parts]
+              .filter((part) => part.nature === line.nature && part.date && part.date < early)
+              .map((part) => part.flow),
+          )
+        : 0n;
+      // Without its payment date, an amount may belong to either side of that day.
+      const undated = early
+        ? -sum(
+            [
+              ...amounts.parts.filter((part) => !part.date),
+              ...amounts.nonCash.map(({ nature, flow }) => ({ nature, flow })),
+            ]
+              .filter((part) => part.nature === line.nature)
+              .map((part) => part.flow),
+          )
+        : 0n;
+      if (eur !== null && undated !== 0n)
+        issues.push(
+          block(
+            'PIT_LIMIT_DATE',
+            `${line.label}: ${lei(undated < 0n ? -undated : undated)} lei nu au data plății, iar deducerea se aplică numai plăților făcute începând cu ${early!.split('-').reverse().join('.')}. Înregistrați plata cu data ei.`,
+          ),
+        );
+      if (eur === null || before > 0n)
+        issues.push(
+          info(
+            'PIT_LIMIT_NOT_IN_FORCE',
+            eur === null
+              ? `${line.label}: ${lei(line.bani)} lei nu se deduc, pentru că deducerea nu era prevăzută de lege pentru acest an.`
+              : `${line.label}: ${lei(before)} lei plătiți înainte de ${early!.split('-').reverse().join('.')} nu se deduc, pentru că deducerea se aplică numai plăților făcute de la această dată.`,
+          ),
+        );
+      if (eur === null) cap(line, 0n);
+      else if (line.bani - before - undated <= 0n) cap(line, 0n);
+      else if (!params.eurRate) {
         cap(line, 0n);
         issues.push(
           block(
@@ -160,8 +238,10 @@ export function realSourceIncome(amounts: SourceAmounts, params: RealParams): Re
       } else
         cap(
           line,
-          euroToBani(limits[eurLimits[line.limit]!], params.eurRate) *
-            BigInt(perPerson(line.limit) ? params.persons : 1),
+          min(
+            line.bani - before - undated,
+            euroToBani(eur, params.eurRate) * BigInt(perPerson(line.limit) ? params.persons : 1),
+          ),
         );
     }
   }
@@ -172,8 +252,8 @@ export function realSourceIncome(amounts: SourceAmounts, params: RealParams): Re
     else if (line.limit === 'scholarship')
       cap(line, percentOf(max(base, 0n), limits.scholarshipPercent));
   const deductible = sum(expenses.map((line) => line.deductible));
-  const grossLei = toLeu(gross, params.rounding);
-  const deductibleLei = toLeu(deductible, params.rounding);
+  const grossLei = toLeu(gross, params.rounding.base);
+  const deductibleLei = toLeu(deductible, params.rounding.base);
   const net = grossLei - deductibleLei;
   return {
     income,
@@ -232,8 +312,8 @@ export function adjustedNorm(input: NormInput, rounding: Rounding) {
   return {
     increase,
     reduction,
-    yearly: toLeu(year, rounding),
-    adjusted: toLeu(prorated, rounding),
+    yearly: toLeu(year, rounding.base),
+    adjusted: toLeu(prorated, rounding.base),
     issues,
   };
 }
@@ -263,7 +343,7 @@ export function offsetLosses(
     .filter((vintage) => vintage.year < year && year - vintage.year <= window(vintage))
     .sort((a, b) => a.year - b.year);
   const available = sum(open.map((vintage) => vintage.bani));
-  const cap = net > 0n ? toLeu(percentOf(net, rule.sharePercent), rounding) : 0n;
+  const cap = net > 0n ? toLeu(percentOf(net, rule.sharePercent), rounding.base) : 0n;
   const offset = min(available, cap);
   let left = offset;
   const remaining: LossVintage[] = [];
@@ -318,7 +398,7 @@ export function casDue(
     threshold,
     minimumBase,
     base,
-    due: toLeu(percentOf(base, params.rate), params.rounding),
+    due: dueInLei(percentOf(base, params.rate), params.rounding.amount),
     exempt: false,
     issues,
   };
@@ -338,10 +418,10 @@ export function cassDue(
   const minimum = params.minimumWage * BigInt(params.rule.minimumWages);
   const capped = min(max(input.cumulated, 0n), cap);
   if (capped === 0n) return { cap, minimum, base: 0n, due: 0n, minimumDifference: 0n };
-  const own = toLeu(percentOf(capped, params.rate), params.rounding);
+  const own = dueInLei(percentOf(capped, params.rate), params.rounding.amount);
   if (capped >= minimum || input.exception)
     return { cap, minimum, base: capped, due: own, minimumDifference: 0n };
-  const due = toLeu(percentOf(minimum, params.rate), params.rounding);
+  const due = dueInLei(percentOf(minimum, params.rate), params.rounding.amount);
   return { cap, minimum, base: minimum, due, minimumDifference: due - own };
 }
 
@@ -363,7 +443,7 @@ export function cassOtherDue(
     if (input.cumulated >= floor) band = index + 1;
   });
   const base = band ? bands[band - 1]! : 0n;
-  const due = base ? toLeu(percentOf(base, params.rate), params.rounding) : 0n;
+  const due = base ? dueInLei(percentOf(base, params.rate), params.rounding.amount) : 0n;
   return {
     band,
     base,
@@ -389,7 +469,10 @@ export function deductibleContributions(
 ) {
   const share = (amount: bigint, total: bigint) =>
     total > 0n && amount > 0n
-      ? toLeu(divRound(amount * min(input.realNet, total), total, 'halfAwayFromZero'), rounding)
+      ? wholeLei(
+          divRound(amount * min(input.realNet, total), total, 'halfAwayFromZero'),
+          rounding.amount,
+        )
       : 0n;
   const cas = min(share(input.cas.due, input.cas.cumulated), max(input.recalculated, 0n));
   const cass = min(
@@ -399,9 +482,9 @@ export function deductibleContributions(
   return { cas, cass };
 }
 
-/** The tax on a taxable income at a rate, rounded to the leu (art. 64, 66, 123). */
+/** The tax on a taxable income at a rate, in whole lei (art. 64, 123; OUG nr. 59/2005 art. 1). */
 export const incomeTax = (taxable: bigint, rate: string, rounding: Rounding) =>
-  toLeu(percentOf(max(taxable, 0n), rate), rounding);
+  dueInLei(percentOf(max(taxable, 0n), rate), rounding.amount);
 
 /**
  * An association's net income or loss in whole lei, distributed to its members by their quotas in

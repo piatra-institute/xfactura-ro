@@ -204,6 +204,16 @@ export const natures = {
     label: 'Titluri de participare ETF',
     clauses: limited,
   },
+  'expense.ceid': {
+    kind: 'expense',
+    label: 'Contribuții în conturi de economii și de investiții CEID',
+    clauses: ['L202/2026:art.19.pct.2'],
+  },
+  'excluded.ceid': {
+    kind: 'excluded',
+    label: 'Contribuții în conturi de economii și de investiții CEID',
+    clauses: ['L202/2026:art.19.pct.2'],
+  },
   'asset.acquisition': {
     kind: 'asset',
     label: 'Achiziții de bunuri amortizabile din Registrul-inventar',
@@ -347,4 +357,18 @@ export const defaultCatalogue: NatureCatalogue = [
   { match: '5311', nature: 'transfer' },
   { match: '5314', nature: 'transfer' },
   { match: '542', nature: 'advance.expenses' },
+];
+
+/** Before the income of 2027: contributions to a CEID account are named and not deductible (Legea nr.
+ * 202/2026 art. 18, 20: contributions made from 1 January 2027). */
+export const catalogueBefore2027: NatureCatalogue = [
+  { match: '*.CEID', nature: 'excluded.ceid' },
+  ...defaultCatalogue,
+];
+
+/** From the income of 2027: also contributions to the person's CEID savings and investment
+ * accounts, deductible in full (Codul fiscal art. 68 alin. (4^3), Legea nr. 202/2026). */
+export const catalogue2027: NatureCatalogue = [
+  { match: '*.CEID', nature: 'expense.ceid' },
+  ...defaultCatalogue,
 ];

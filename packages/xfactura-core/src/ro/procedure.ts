@@ -22,7 +22,7 @@ export const procedureVersions: ParameterVersion[] = [
     value: 'half_up_leu',
     from: date('2016-01-01'),
     to: null,
-    reviewedThrough: date('2026-12-31'),
+    reviewedThrough: date('2027-06-30'),
     knowledgeDate: null,
     status: 'extracted',
     clauses: ['OUG59/2005:art.1(1)'],

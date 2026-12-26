@@ -13,6 +13,7 @@ import { retailAnchors } from './anchors-retail';
 import { tradeAnchors } from './anchors-trade';
 import { productionAnchors } from './anchors-production';
 import { creditAnchors } from './anchors-credit';
+import { pitAnchors } from './anchors-pit';
 import type { Anchor } from './types';
 
 /**
@@ -439,4 +440,5 @@ export const clauseAnchors: Readonly<Record<string, readonly Anchor[]>> = {
   ...payrollAnchors,
   ...productionAnchors,
   ...creditAnchors,
+  ...pitAnchors,
 };
