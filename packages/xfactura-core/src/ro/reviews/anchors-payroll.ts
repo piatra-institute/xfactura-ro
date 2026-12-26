@@ -3,6 +3,12 @@ import type { Anchor } from './types';
 /** Where the payroll extras' clauses (sources/payroll.ts and the Codul fiscal clauses their review
  * specs cite) start and end in their snapshots' text, each in its own spelling. */
 export const payrollAnchors: Readonly<Record<string, readonly Anchor[]>> = {
+  'OMF1254/2026:art.1-2': [
+    {
+      from: 'Art. 1 - Pentru semestrul II al anului 2026, începând cu luna octombrie 2026',
+      to: 'respectiv februarie 2027 şi martie 2027.',
+    },
+  ],
   'ANAF/Cod-fiscal-consolidat:art.76(1)': [
     {
       from: '(1) Sunt considerate venituri din salarii toate veniturile în bani și/sau în natură',
@@ -13,6 +19,12 @@ export const payrollAnchors: Readonly<Record<string, readonly Anchor[]>> = {
     {
       from: 'o) remunerația administratorilor societăților',
       to: 'în consiliul de administrație;',
+    },
+  ],
+  'ANAF/Cod-fiscal-consolidat:art.7.pct.2': [
+    {
+      from: 'activitate dependentă la funcția de bază - orice activitate desfășurată în baza',
+      to: 'locul unde exercită funcția pe care o consideră de bază;',
     },
   ],
   'ANAF/Cod-fiscal-consolidat:art.77': [
@@ -115,6 +127,20 @@ export const payrollAnchors: Readonly<Record<string, readonly Anchor[]>> = {
       to: 'prin ordin comun al ministrului finanțelor publice și al ministrului de resort.',
     },
   ],
+  'L165/2018-A:art.34^1-36': [
+    {
+      from: 'Prezenta lege intră în vigoare la data de 1 ianuarie 2019, cu excepția:',
+      to: 'a) art. 24-27, care intră în vigoare la data de 1 ianuarie 2027;',
+    },
+    {
+      from: 'Până la data de 1 ianuarie 2027 prevederile prezentei legi',
+      to: 'nu se aplică voucherelor de vacanță.',
+    },
+    {
+      from: '(2) La data de 1 ianuarie 2027 se abrogă Ordonanța de urgență a Guvernului nr. 8/2009',
+      to: 'privind acordarea voucherelor de vacanță',
+    },
+  ],
   // OUG nr. 158/2005 as consolidated on 1 July 2026.
   'OUG158/2005-A:art.2(1)': [
     {
@@ -212,6 +238,12 @@ export const payrollAnchors: Readonly<Record<string, readonly Anchor[]>> = {
       to: 'în situația bolnavilor care beneficiază de acordarea serviciilor medicale în regim de spitalizare.',
     },
   ],
+  'OUG158/2005-A:nota.OUG91-2025.art.VI(4)': [
+    {
+      from: '(4) Prevederile art. II alin. (4) și (5) se aplică concediilor medicale acordate',
+      to: 'medicul curant va înscrie în rubrica «Observații» - «PNS», utilizând semnătura și parafa.',
+    },
+  ],
   'OUG158/2005-A:modificari-2026': [
     {
       from: '(la 01-08-2025, Alineatul (1) , Articolul 17',
@@ -260,6 +292,12 @@ export const payrollAnchors: Readonly<Record<string, readonly Anchor[]>> = {
     {
       from: '(1) Cuantumul indemnizației pentru incapacitate temporară de muncă reprezintă 80%',
       to: 'indiferent de codul de indemnizație înscris pe certificatul medical. (la 22-07-2018, Articolul 33',
+    },
+  ],
+  'L346/2002-A:art.36^1': [
+    {
+      from: '(1) Asigurații sistemului de asigurare pentru accidente de muncă și boli profesionale înregistrați',
+      to: 'până la vindecare, inclusiv pentru perioada de recuperare.',
     },
   ],
   'L346/2002-A:art.34': [

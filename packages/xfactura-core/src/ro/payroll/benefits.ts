@@ -310,7 +310,7 @@ export function benefitTotals(results: readonly BenefitResult[]) {
  * granted in the year. What is within stays a voucher (art. 76 alin. (3) lit. h), art. 142 lit.
  * r)); the excess is not granted "potrivit legii" and becomes a benefit of kind `other`, in every
  * base and in D112's E3_44 (art. 76 alin. (2) lit. s)). While the meal voucher's maximum is only
- * the floor of an indexation the register does not hold, an excess over it stops the line.
+ * the floor of an indexation no published order sets yet, an excess over it stops the line.
  */
 export function voucherExcess(
   month: Month,
@@ -353,12 +353,12 @@ export function voucherExcess(
     if (limits.mealFloorOnly)
       issues.push({
         code: 'VOUCHER_INDEXATION',
-        message: `Tichetele de masă (${meal / 100n} lei) depășesc ${limits.mealNominal} lei pe zi lucrată (${context.daysWorked} zile): valoarea nominală maximă poate fi indexată prin ordinul comun al art. 32 din Legea nr. 165/2018, care nu este în registrul de surse; stabiliți-o cu expertul contabil.`,
+        message: `Tichetele de masă (${meal / 100n} lei) depășesc ${limits.mealNominal} lei pe zi lucrată (${context.daysWorked} zile): din aprilie 2027 valoarea nominală maximă se stabilește prin ordinul comun prevăzut la art. 32 din Legea nr. 165/2018, care nu este încă în registrul de surse; verificați ordinul împreună cu expertul contabil.`,
       });
     else {
       excess.push(
         benefit('Tichete de masă peste valoarea legală', meal - mealLimit, [
-          'L165/2018-A:art.14',
+          month >= '2026-10' ? 'OMF1254/2026:art.1-2' : 'L165/2018-A:art.14',
           'L165/2018-A:art.12(2)',
         ]),
       );
@@ -371,7 +371,7 @@ export function voucherExcess(
   if (holiday > room) {
     excess.push(
       benefit('Vouchere de vacanță peste plafonul anual', holiday - room, [
-        'L165/2018-A:art.24(3)',
+        month >= '2027-01' ? 'L165/2018-A:art.24(3)' : 'OUG8/2009:art.1(4)',
       ]),
     );
     holiday = room;

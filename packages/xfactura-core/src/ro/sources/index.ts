@@ -860,7 +860,7 @@ export const legalSources: readonly LegalSource[] = [
       'Normele de aplicare a OUG nr. 158/2005, aprobate prin Ordinul nr. 15/2018/1.311/2017 al ministrului sănătății și al președintelui CNAS, modificate prin Ordinul nr. 506/1.030/2026 (Monitorul Oficial nr. 507 din 19 iunie 2026, după o sursă secundară)',
     issuer: 'Ministerul Sănătății și Casa Națională de Asigurări de Sănătate',
     publication: 'Monitorul Oficial nr. 31 din 12 ianuarie 2018',
-    urls: [],
+    urls: ['https://legislatie.just.ro/Public/DetaliiDocument/311827'],
     fetch: false,
     snapshots: [],
   },
@@ -1504,6 +1504,33 @@ export const clauses: readonly Clause[] = [
     status: 'located',
     summary:
       'Pentru certificatele eliberate între 1 februarie 2026 și 31 decembrie 2027 indemnizația se diminuează cu o zi, o singură dată pe episod; angajatorul suportă zilele 2–6, FNUASS de a doua zi după acestea. Nu se diminuează concediile de la art. 2 alin. (1) lit. c), d^1) și e), pentru pacienții din programele naționale de sănătate și pentru cei internați.',
+  },
+  {
+    id: 'OUG158/2005-A:nota.OUG91-2025.art.VI(4)',
+    source: 'OUG158/2005-A',
+    locator:
+      'nota după art. 51: OUG nr. 91/2025 art. VI alin. (4) și (5), introduse prin Legea nr. 64/2026',
+    status: 'located',
+    summary:
+      'Excepțiile de la diminuarea cu o zi (art. II alin. (4) și (5)) se aplică concediilor medicale acordate de la data de 1 a lunii următoare intrării în vigoare a legii de aprobare (18 mai 2026), adică de la 1 iunie 2026; până la noile formulare, medicul scrie „PNS” la observații pentru pacienții din programele naționale de sănătate.',
+  },
+  {
+    id: 'Norme-OUG158/2005:art.30^1',
+    source: 'Norme-OUG158/2005',
+    locator:
+      'art. 30^1, introdus prin Ordinul nr. 522/1.026/2025 (Monitorul Oficial nr. 717 din 1 august 2025), citit pe portalul legislativ',
+    status: 'pending',
+    summary:
+      'Indemnizația pentru boli obișnuite se determină pe fiecare episod de boală, în funcție de totalul zilelor de concediu medical acordate; când o continuare trece episodul la alt procent, certificatele anterioare se recalculează (exemplu: 4 + 14 = 18 zile, 75% pentru tot episodul).',
+  },
+  {
+    id: 'Norme-OUG158/2005:art.78^4',
+    source: 'Norme-OUG158/2005',
+    locator:
+      'art. 78^4, introdus prin Ordinul nr. 521/500/2026 (Monitorul Oficial nr. 155 din 27 februarie 2026) și modificat prin Ordinul nr. 506/1.030/2026 (Monitorul Oficial nr. 507 din 19 iunie 2026)',
+    status: 'pending',
+    summary:
+      'Pentru certificatele eliberate între 1 februarie 2026 și 31 decembrie 2027, indemnizația este media zilnică × procentul × (zilele lucrătoare din concediul medical minus prima zi lucrătoare); la un episod fără întrerupere se scade o singură zi, oricâte certificate are; nu se diminuează concediile exceptate de art. II alin. (4) și (5) din OUG nr. 91/2025.',
   },
   {
     id: 'Norme-OUG158/2005:art.73',

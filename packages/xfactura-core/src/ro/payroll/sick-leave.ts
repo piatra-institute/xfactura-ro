@@ -6,7 +6,7 @@ import {
   type ParameterVersion,
   type RuleContext,
 } from '../../rules';
-import { parseLocalDate as date, type LocalDate } from '../../time';
+import { addDays, parseLocalDate as date, type LocalDate, type Month } from '../../time';
 import { workingDaysBetween } from '../calendar';
 
 const percent = z.string().regex(/^(0|[1-9]\d{0,2})(\.\d{1,4})?$/);
@@ -14,20 +14,27 @@ const count = z.number().int().min(0).max(31);
 
 export const sickPercents = z
   .object({
-    /** Certificates of up to 7 days, of 8 to 14 days, and of more than 15 days. */
+    /** Episodes of up to 7 calendar days, of 8 to 14 days, and of more than 15 days. */
     upTo7: percent,
     upTo14: percent,
     over15: percent,
+    /** The first month in which what a prolonged episode adds to the previous month is income of
+     * the month it is determined in (art. 17 alin. (1^2)); for an earlier month the previous one
+     * is corrected. */
+    carriedFrom: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/),
   })
   .strict();
 export type SickPercents = z.infer<typeof sickPercents>;
 
 export const sickDays = z
   .object({
-    /** Working days at the start of an episode not paid at all. */
+    /** Days at the start of an episode not paid at all: its first working day. */
     unpaid: count,
-    /** The working days after them that the employer pays; the fund pays the rest. */
+    /** The calendar days of incapacity after them whose working days the employer pays; the fund
+     * pays those of the rest. */
     employer: count,
+    /** No day is lost by a hospitalized patient or one of the national health programmes. */
+    exemptions: z.boolean(),
   })
   .strict();
 export type SickDays = z.infer<typeof sickDays>;
@@ -69,9 +76,11 @@ export const sickCodeRule = z
   .strict();
 export type SickCodeRule = z.infer<typeof sickCodeRule>;
 
-/** Work accidents and occupational diseases (Legea nr. 346/2002): the days the employer bears,
- * and the percentage of a medical-surgical emergency. */
-export const sickAccident = z.object({ employerDays: count, emergencyPercent: percent }).strict();
+/** Work accidents and occupational diseases (Legea nr. 346/2002): the calendar days of incapacity
+ * the employer bears, and the percentages of a medical-surgical emergency and of severe burns. */
+export const sickAccident = z
+  .object({ employerDays: count, emergencyPercent: percent, burnsPercent: percent })
+  .strict();
 export type SickAccident = z.infer<typeof sickAccident>;
 const code2 = z.string().regex(/^\d{2}$/);
 
@@ -79,12 +88,12 @@ export const sickLeaveDefinitions: ParameterDefinition[] = [
   definition(
     'ro.sick.percent',
     sickPercents,
-    'Procentul din baza de calcul al indemnizației pentru incapacitate temporară de muncă din boală obișnuită, după durata certificatului.',
+    'Procentul din baza de calcul al indemnizației pentru incapacitate temporară de muncă din boală obișnuită, după durata episodului, și luna de la care diferențele lunii precedente se plătesc în luna curentă.',
   ),
   definition(
     'ro.sick.days',
     sickDays,
-    'Zilele lucrătoare neplătite la începutul episodului și cele suportate de angajator.',
+    'Ziua neplătită de la începutul episodului, zilele calendaristice de incapacitate suportate de angajator după ea și excepțiile (spitalizare, programe naționale de sănătate).',
   ),
   definition(
     'ro.sick.codes',
@@ -99,7 +108,7 @@ export const sickLeaveDefinitions: ParameterDefinition[] = [
   definition(
     'ro.sick.accident',
     sickAccident,
-    'Accidentele de muncă și bolile profesionale: zilele suportate de angajator și procentul pentru urgențele medico-chirurgicale.',
+    'Accidentele de muncă și bolile profesionale: zilele calendaristice suportate de angajator și procentele pentru urgențele medico-chirurgicale și arsurile grave.',
   ),
   definition(
     'ro.sick.base_cap',
@@ -121,7 +130,7 @@ const version = (
   value,
   from: date(from),
   to: to === null ? null : date(to),
-  reviewedThrough: to === null ? date('2026-12-31') : null,
+  reviewedThrough: to === null ? date('2027-06-30') : null,
   knowledgeDate: null,
   status: 'extracted',
   clauses,
@@ -133,8 +142,9 @@ const version = (
  * (1^1) since 1 August 2025, alin. (1^2) from 1 July 2026, `OUG158/2005-A:modificari-2026`), so the
  * values hold for January 2026 too. Only OUG 91/2025 art. II starts later, for the certificates
  * issued from 1 February 2026: those issued in January lose no day, the employer bearing the
- * first five (art. 12 lit. A), as ANAF's D112 structure for 01–06/2026 declares them. The
- * reduction ends with 2027.
+ * first five (art. 12 lit. A), as ANAF's D112 structure for 01–06/2026 declares them. Its
+ * exceptions (alin. (4)-(5), Legea nr. 64/2026) are for leaves granted from 1 June 2026 (art. VI
+ * alin. (4)). The reduction ends with 2027.
  */
 const accident: SickCodeRule = {
   group: 'accident',
@@ -156,7 +166,7 @@ const incapacity = (cass: boolean): SickCodeRule => ({
 // exceptions), the D112 structure (its codes, its own list of those exceptions and what FNUASS
 // alone bears), the norms of 2018 and the Codul fiscal (art. 62 lit. c), art. 155 alin. (1) lit.
 // i)). Isolation (51) keeps its day, as the D112 structure says, although art. II alin. (4)–(5)
-// does not list it (`ro.sick.codes` review spec). Work accidents and occupational diseases
+// does not list it (`ro.sick.codes` review spec); before June 2026 neither text exempts it. Work accidents and occupational diseases
 // (02–04) follow Legea nr. 346/2002: taxed as salary income (art. 76 alin. (1)), outside the
 // CASS base and, for the state budget's part, the CAS base (art. 141 lit. a), norme pct. 41).
 // The reduced working time (10, its own formula), the temporary transfer (11, not paid by
@@ -202,17 +212,19 @@ const sickCodeClauses = [
 export const sickLeaveVersions: ParameterVersion[] = [
   version(
     'ro.sick.percent',
-    { upTo7: '55', upTo14: '65', over15: '75' },
-    ['OUG158/2005-A:art.17(1)', 'OUG158/2005-A:modificari-2026'],
+    { upTo7: '55', upTo14: '65', over15: '75', carriedFrom: '2026-07' },
+    ['OUG158/2005-A:art.17(1)', 'Norme-OUG158/2005:art.30^1', 'OUG158/2005-A:modificari-2026'],
     '2026-01-01',
   ),
-  // Certificates issued in January 2026: none of the days is lost, the employer bears the first
-  // five and FNUASS the rest (art. 12 lit. A–B); OUG nr. 91/2025 art. II applies from 1 February.
+  // The employer bears the working days among the calendar days of its window (norms art. 31 and
+  // its example 1), not that many working days. Certificates issued in January 2026: none of the
+  // days is lost, the employer bears the first five and FNUASS the rest (art. 12 lit. A–B); OUG nr. 91/2025 art. II applies from 1 February.
   version(
     'ro.sick.days',
-    { unpaid: 0, employer: 5 },
+    { unpaid: 0, employer: 5, exemptions: false },
     [
       'OUG158/2005-A:art.12',
+      'ANAF/OMS15-2018:art.31',
       'OUG158/2005-A:nota.OUG91-2025.art.II',
       'OUG158/2005-A:modificari-2026',
       'ANAF/D112-0126:sectiuneaD',
@@ -222,9 +234,27 @@ export const sickLeaveVersions: ParameterVersion[] = [
   ),
   version(
     'ro.sick.days',
-    { unpaid: 1, employer: 5 },
-    ['OUG158/2005-A:nota.OUG91-2025.art.II', 'Norme-OUG158/2005:art.73'],
+    { unpaid: 1, employer: 5, exemptions: false },
+    [
+      'OUG158/2005-A:nota.OUG91-2025.art.II',
+      'OUG158/2005-A:nota.OUG91-2025.art.VI(4)',
+      'ANAF/OMS15-2018:art.31',
+      'Norme-OUG158/2005:art.78^4',
+    ],
     '2026-02-01',
+    '2026-05-31',
+  ),
+  version(
+    'ro.sick.days',
+    { unpaid: 1, employer: 5, exemptions: true },
+    [
+      'OUG158/2005-A:nota.OUG91-2025.art.II',
+      'OUG158/2005-A:nota.OUG91-2025.art.VI(4)',
+      'OUG158/2005-A:art.12',
+      'ANAF/OMS15-2018:art.31',
+      'Norme-OUG158/2005:art.78^4',
+    ],
+    '2026-06-01',
     '2027-12-31',
   ),
   version(
@@ -233,14 +263,14 @@ export const sickLeaveVersions: ParameterVersion[] = [
     ['OUG158/2005-A:art.10(1)', 'OUG158/2005-A:modificari-2026', 'ANAF/D112-0126:plafon'],
     '2026-01-01',
   ),
-  // Legea nr. 346/2002 as consolidated on 11.11.2024: the employer bears the first 3 days, the
-  // state social insurance budget the rest (art. 34); 100% for a medical-surgical emergency (art.
-  // 33 alin. (3)). Not reduced by a day: OUG nr. 91/2025 art. II is about the indemnities of OUG
+  // Legea nr. 346/2002 as consolidated on 11.11.2024: the employer bears the first 3 days of
+  // incapacity, the state social insurance budget the rest (art. 34); 100% for a medical-surgical
+  // emergency (art. 33 alin. (3)) and for severe burns (art. 36^1). Not reduced by a day: OUG nr. 91/2025 art. II is about the indemnities of OUG
   // nr. 158/2005.
   version(
     'ro.sick.accident',
-    { employerDays: 3, emergencyPercent: '100' },
-    ['L346/2002-A:art.34', 'L346/2002-A:art.33', 'L346/2002-A:art.19'],
+    { employerDays: 3, emergencyPercent: '100', burnsPercent: '100' },
+    ['L346/2002-A:art.34', 'L346/2002-A:art.33', 'L346/2002-A:art.36^1', 'L346/2002-A:art.19'],
     '2026-01-01',
   ),
   // January 2026: the same codes, none reduced (OUG nr. 91/2025 art. II from 1 February).
@@ -253,7 +283,23 @@ export const sickLeaveVersions: ParameterVersion[] = [
     '2026-01-01',
     '2026-01-31',
   ),
-  version('ro.sick.codes', sickCodes, sickCodeClauses, '2026-02-01'),
+  // February to May 2026: every indemnity of OUG nr. 158/2005 is reduced, the exceptions of art. II
+  // alin. (4) being for leaves granted from 1 June.
+  version(
+    'ro.sick.codes',
+    Object.fromEntries(
+      Object.entries(sickCodes).map(([code, rule]) => [
+        code,
+        { ...rule, reduced: rule.payer !== 'employer_then_pension_house' },
+      ]),
+    ),
+    [...sickCodeClauses, 'OUG158/2005-A:nota.OUG91-2025.art.VI(4)', 'ANAF/D112-0126:sectiuneaD'],
+    '2026-02-01',
+    '2026-05-31',
+  ),
+  // Who bears a code and how it is taxed was read through June 2027. The reduced day ends with
+  // 2027 (`ro.sick.days` has no version after it).
+  version('ro.sick.codes', sickCodes, sickCodeClauses, '2026-06-01'),
   // The percentage of each code other than 01, read in the consolidated OUG nr. 158/2005: 100% for
   // the diseases of art. 17 alin. (2), for quarantine and isolation (art. 20 alin. (3)); 85% for
   // maternity (art. 25), child care (art. 30 alin. (1)) and the care of an oncological patient
@@ -333,11 +379,17 @@ export interface SickCertificate {
   to: LocalDate;
   /** The certificate continues an earlier one of the same episode. */
   continuation: boolean;
-  /** Issued for a hospitalized patient: no day is reduced (OUG 91/2025 art. II alin. (4)). */
+  /** Issued for a hospitalized patient: no day is reduced (OUG 91/2025 art. II alin. (5)). */
   hospitalized: boolean;
+  /** Granted to a patient of a national health programme, "PNS" on the certificate: no day is
+   * reduced (OUG 91/2025 art. II alin. (4), art. VI alin. (5)). Unstated, it is asked for the
+   * codes such patients get (`programmeCodes`). */
+  nationalProgramme?: boolean;
   /** A work accident or occupational disease treated as a medical-surgical emergency: 100%
    * (Legea nr. 346/2002 art. 33 alin. (3)). */
   emergency?: boolean;
+  /** A work accident with the severe burns of Legea nr. 346/2002 art. 36^1: 100%. */
+  severeBurns?: boolean;
 }
 
 /** The base of the episode's first certificate (OUG 158/2005 art. 10): the insured incomes of the
@@ -350,20 +402,39 @@ export interface SickBase {
   days: number;
 }
 
-/** What the episode's earlier certificates already used. */
+/** The episode a certificate belongs to. */
 export interface SickEpisode {
-  /** Whether an earlier certificate's first day was already left unpaid. */
+  /** The first day of its initial certificate. */
+  from: LocalDate;
+  /** Its calendar days through the last certificate known for the month: the percentage of an
+   * ordinary illness is the whole episode's (art. 17 alin. (1), norms art. 30^1). */
+  days: number;
+  /** Whether an earlier certificate settled the episode's first day: left unpaid, or exempt. */
   reduced: boolean;
-  /** The employer's days already paid in the episode. */
-  employerDays: number;
+  /** The last calendar day the employer bears, as the initial certificate set it. */
+  employerThrough?: LocalDate;
+  /** The code of the certificate that had no working day to lose the episode's day from: the day
+   * is still owed by the one that continues it. */
+  owedBy?: string;
+  /** What a person decided where the texts leave it open: the percentage of an ordinary illness,
+   * and whether a certificate continuing one of another code loses the day still owed. */
+  percentDecided?: string;
+  lostDayDecided?: boolean;
 }
 
 export interface SickResult {
   /** Working days of the certificate in the month (only working days are paid, art. 10 (8)). */
   days: number;
   unpaidDays: number;
+  /** The episode's day is lost, but the certificate has no working day to lose it from. */
+  owed: boolean;
+  /** Whether the certificate loses the episode's day only as a person decides: it continues one
+   * of another code that had no working day, and nothing exempts it. */
+  lostDayOpen: boolean;
   employerDays: number;
   fundDays: number;
+  /** The last calendar day of the episode the employer bears. */
+  employerThrough: LocalDate;
   /** In bani, truncated as the norms' example does. */
   dailyAverage: bigint;
   percent: string;
@@ -377,21 +448,67 @@ export interface SickResult {
   steps: { code: string; amount: bigint; clauses: readonly string[] }[];
 }
 
-const calendarDays = (from: LocalDate, to: LocalDate) =>
+/** Calendar days from one day to another, both included. */
+export const calendarDays = (from: LocalDate, to: LocalDate) =>
   Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000) + 1;
 
 /** `bani × percent / 100 × days`, in whole lei, half up. */
-function indemnity(daily: bigint, rate: string, days: number) {
+export function indemnity(daily: bigint, rate: string, days: number) {
   const numerator = daily * parseScaled(rate, 4) * BigInt(days);
   const denominator = 1_000_000n * 100n;
   const whole = numerator / denominator;
   return (2n * (numerator - whole * denominator) >= denominator ? whole + 1n : whole) * 100n;
 }
 
+/** The percentage of an ordinary illness for an episode of `days` calendar days; null for exactly
+ * 15, which art. 17 alin. (1) leaves between "8 și 14 zile" and "peste 15 zile". */
+export const sickTier = (percents: SickPercents, days: number): string | null =>
+  days <= 7 ? percents.upTo7 : days <= 14 ? percents.upTo14 : days === 15 ? null : percents.over15;
+
+/** The percentages the texts leave open for an ordinary illness's episode that may be read as
+ * lasting any of these calendar days: one when they settle it, both neighbours for 15 days. */
+export const sickChoices = (percents: SickPercents, lengths: readonly number[]): string[] => [
+  ...new Set(
+    lengths.flatMap((days) => sickTier(percents, days) ?? [percents.upTo14, percents.over15]),
+  ),
+];
+
+/** The codes for patients of the national health programmes (norms art. 78^4 alin. (5)), given to
+ * others too. */
+const programmeCodes = ['12', '13', '14'];
+
+/**
+ * What a prolonged episode adds to a certificate already paid at a lower percentage: its days at
+ * the new one, less what was paid, for each payer (art. 17 alin. (1^2), norms art. 30^1).
+ */
+export function sickDifference(
+  paid: {
+    dailyAverage: bigint;
+    employerDays: number;
+    fundDays: number;
+    employer: bigint;
+    fund: bigint;
+  },
+  percent: string,
+) {
+  return {
+    employer: indemnity(paid.dailyAverage, percent, paid.employerDays) - paid.employer,
+    fund: indemnity(paid.dailyAverage, percent, paid.fundDays) - paid.fund,
+  };
+}
+
+/** Whether the previous month's differences are income of `month`, on a certificate issued then. */
+export const differencesCarried = (rules: RuleContext, month: Month, issued: LocalDate) =>
+  month >=
+  rules.param<SickPercents>('ro.sick.percent', 'medical_certificate_issue_date', issued)
+    .carriedFrom;
+
 /**
  * The indemnity on one medical certificate (OUG 158/2005 art. 10, 12 and 17; OUG 91/2025 art. II):
  * the base's daily average times the code's percentage, for its working days, less the episode's
- * first working day where the code is reduced; the employer's days first and the fund's after them
+ * first working day where the code is reduced (once per episode, whichever certificate has it:
+ * OUG 91/2025 art. II alin. (1^1)); the working days of the employer's calendar days of
+ * incapacity first (2 to 6 of the episode, 1 to 5 when no day is lost) and the fund's after them
  * for incapacity, the fund's alone for the codes it bears in full. What the texts leave open, and a
  * code whose rules or percentage are not in the register, comes back as an issue.
  */
@@ -439,12 +556,17 @@ export function sickIndemnity(
       code: 'SICK_BASE',
       message: 'Baza de calcul nu are zile de stagiu: completați-o din adeverința de stagiu.',
     });
-  const length = calendarDays(certificate.from, certificate.to);
-  if (certificate.code === '01' && length === 15)
+  if (certificate.code === '01' && episode.days === 15 && !episode.percentDecided)
     issues.push({
       code: 'SICK_TIER',
       message:
-        'Pentru un certificat de 15 zile, art. 17 alin. (1) nu stabilește procentul (65% până la 14 zile, 75% peste 15): stabiliți-l cu expertul contabil.',
+        'Pentru un episod de boală de exact 15 zile, art. 17 alin. (1) din OUG nr. 158/2005 nu stabilește procentul (65% între 8 și 14 zile, 75% peste 15 zile), iar structura D112 îl trece la 75%: stabiliți-l cu expertul contabil, apoi completați procentul și documentul deciziei.',
+    });
+  if (certificate.severeBurns && !['02', '03'].includes(certificate.code))
+    issues.push({
+      code: 'SICK_BURNS',
+      message:
+        'Procentul de 100% pentru arsuri grave (Legea nr. 346/2002 art. 36^1) se aplică doar accidentelor de muncă, codurile 02 și 03.',
     });
   if (issues.length || !rule) return { result: null, issues };
 
@@ -453,35 +575,72 @@ export function sickIndemnity(
     const accidentRule =
       rule.payer === 'employer_then_pension_house' ? param<SickAccident>('ro.sick.accident') : null;
     if (certificate.code === '01') {
-      const percents = param<SickPercents>('ro.sick.percent');
-      rate = length <= 7 ? percents.upTo7 : length <= 14 ? percents.upTo14 : percents.over15;
-    } else if (accidentRule && certificate.emergency) rate = accidentRule.emergencyPercent;
+      rate =
+        episode.percentDecided ?? sickTier(param<SickPercents>('ro.sick.percent'), episode.days)!;
+    } else if (accidentRule && certificate.severeBurns) rate = accidentRule.burnsPercent;
+    else if (accidentRule && certificate.emergency) rate = accidentRule.emergencyPercent;
     else rate = codePercent!;
     const days = accidentRule
-      ? { unpaid: 0, employer: accidentRule.employerDays }
+      ? { unpaid: 0, employer: accidentRule.employerDays, exemptions: false }
       : param<SickDays>('ro.sick.days');
     const suspendedDays = workingDaysBetween(certificate.from, certificate.to);
+    const exempt =
+      !rule.reduced ||
+      (days.exemptions && (certificate.hospitalized || certificate.nationalProgramme === true));
+    const loses =
+      !exempt && !episode.reduced && (!certificate.continuation || episode.owedBy !== undefined);
+    const losesHere = loses && days.unpaid > 0 && suspendedDays.length > 0;
+    const lostDayOpen =
+      losesHere && certificate.continuation && episode.owedBy !== certificate.code;
+    if (losesHere) {
+      // The programme first: a patient of one loses no day, which leaves nothing to decide.
+      if (
+        days.exemptions &&
+        certificate.nationalProgramme === undefined &&
+        programmeCodes.includes(certificate.code)
+      )
+        issues.push({
+          code: 'SICK_PROGRAMME',
+          message: `Certificatul ${certificate.series} ${certificate.number} (cod ${certificate.code}): precizați dacă pacientul este inclus într-un program național de sănătate (mențiunea „PNS” la observații). Pentru acești pacienți nu se pierde nicio zi (OUG nr. 91/2025 art. II alin. (4)); pentru ceilalți, prima zi lucrătoare nu se plătește.`,
+        });
+      else if (lostDayOpen && episode.lostDayDecided === undefined)
+        issues.push({
+          code: 'SICK_LOST_DAY',
+          message: `Certificatul ${certificate.series} ${certificate.number} (cod ${certificate.code}) continuă un certificat cu alt cod, acordat numai pentru zile nelucrătoare. Episodul se diminuează cu o singură zi (OUG nr. 91/2025 art. II alin. (1^1)), pe care normele o scad din certificatul inițial (art. 78^4 alin. (4)): stabiliți cu expertul contabil dacă certificatul acesta pierde prima zi lucrătoare, apoi completați răspunsul și documentul deciziei.`,
+        });
+      if (issues.length) return { result: null, issues };
+    }
     const unpaidDays =
-      !rule.reduced || certificate.continuation || certificate.hospitalized || episode.reduced
-        ? 0
-        : Math.min(days.unpaid, suspendedDays.length);
-    const paid = suspendedDays.length - unpaidDays;
+      loses && episode.lostDayDecided !== false ? Math.min(days.unpaid, suspendedDays.length) : 0;
+    const paidDays = suspendedDays.slice(unpaidDays);
+    // The employer's window is of the episode's calendar days, set by its initial certificate.
+    const employerThrough =
+      episode.employerThrough ??
+      addDays(episode.from, (exempt ? 0 : days.unpaid) + days.employer - 1);
     const employerDays =
-      rule.payer === 'fund' ? 0 : Math.min(paid, Math.max(0, days.employer - episode.employerDays));
-    const fundDays = paid - employerDays;
+      rule.payer === 'fund' ? 0 : paidDays.filter((day) => day <= employerThrough).length;
+    const fundDays = paidDays.length - employerDays;
     const dailyAverage = base.income / BigInt(base.days);
     const clauses = accidentRule
       ? ['L346/2002-A:art.19']
       : ['OUG158/2005-A:art.10(1)', 'Norme-OUG158/2005:art.73'];
     const employer = indemnity(dailyAverage, rate, employerDays);
     const fund = indemnity(dailyAverage, rate, fundDays);
-    const percentClauses = articleOf[certificate.code] ? [articleOf[certificate.code]!] : [];
+    const percentClauses =
+      accidentRule && certificate.severeBurns
+        ? ['L346/2002-A:art.36^1']
+        : articleOf[certificate.code]
+          ? [articleOf[certificate.code]!]
+          : [];
     return {
       result: {
         days: suspendedDays.length,
         unpaidDays,
+        owed: loses && days.unpaid > 0 && suspendedDays.length === 0,
+        lostDayOpen,
         employerDays,
         fundDays,
+        employerThrough,
         dailyAverage,
         percent: rate,
         rule,
@@ -503,7 +662,11 @@ export function sickIndemnity(
             code: 'sick.employer',
             amount: employer,
             clauses: [
-              accidentRule ? 'L346/2002-A:art.34' : 'OUG158/2005-A:nota.OUG91-2025.art.II',
+              accidentRule
+                ? 'L346/2002-A:art.34'
+                : days.unpaid && !exempt
+                  ? 'OUG158/2005-A:nota.OUG91-2025.art.II'
+                  : 'OUG158/2005-A:art.12',
               ...percentClauses,
             ],
           },

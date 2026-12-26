@@ -302,7 +302,7 @@ export const interestVersions: ParameterVersion[] = [
     value: '10',
     from: parseLocalDate('2026-01-01'),
     to: null,
-    reviewedThrough: parseLocalDate('2026-12-31'),
+    reviewedThrough: parseLocalDate('2027-06-30'),
     knowledgeDate: null,
     status: 'extracted',
     clauses: [financingClauses.withholding],

@@ -13,10 +13,13 @@ import {
   voucherExcess,
 } from '../src/ro/payroll';
 import {
+  calendarDays,
   sickIndemnity,
   sickLeaveDefinitions,
   sickLeaveVersions,
+  type SickBase,
   type SickCertificate,
+  type SickEpisode,
 } from '../src/ro/payroll/sick-leave';
 import { ParameterRegister, RuleContext, type ParameterVersion } from '../src/rules';
 import type { LocalDate, Month } from '../src/time';
@@ -168,7 +171,7 @@ describe('the pay with benefits, and the mandate', () => {
     expect(result!.net).toBe(800_000n - 251_000n - 100_400n - 65_300n);
   });
 
-  test('a mandate: no minimum contribution, no minimum wage, the deduction only at the main job', () => {
+  test('a mandate: no minimum contribution, no minimum wage, no personal deduction even at a declared main job', () => {
     const low = pay({
       mandate: true,
       baseSalary: 100_000n,
@@ -186,17 +189,19 @@ describe('the pay with benefits, and the mandate', () => {
     expect(low.result!.steps.find((step) => step.code === 'tax.base')!.clauses).toContain(
       'ANAF/Cod-fiscal-consolidat:art.78(2)(b)',
     );
-    // At the main job declared there, the personal deduction (20% of 4,325 = 865 lei).
+    // A declared main job changes nothing: art. 7 pct. 2 keeps it to an employment contract or a
+    // special status set by law. The payslip shows the deduction refused.
     const main = pay({
       mandate: true,
       baseSalary: 432_500n,
       items: [{ kind: 'salary', amount: 432_500n, label: 'Remunerație' }],
     });
-    expect(main.result!.deduction.basic).toBe(86_500n);
+    expect(main.result!.deduction.basic).toBe(0n);
+    expect(main.result!.steps.find((step) => step.code === 'deduction.mandate')!.amount).toBe(0n);
     expect(main.result!.relief).toBe(0n);
   });
 
-  test('a contribution below one leu is one leu, as D112 declares it; the tax is rounded alone', () => {
+  test('a contribution below one leu is one leu, as D112 declares it; so is the tax on salaries', () => {
     // 20 lei: CAS 5, CASS 2, CAM 2.25% = 0.45 → 1 leu (the structure's rounding); the tax 10% of
     // 20 − 5 − 2 = 13 lei is 1.30 → 1 leu.
     const small = pay({
@@ -207,14 +212,14 @@ describe('the pay with benefits, and the mandate', () => {
     });
     expect(small.result).toMatchObject({ cas: 500n, cass: 200n, cam: 100n, tax: 100n });
     // 4 lei: CAS 1 leu, CASS 0.40 → 1 and CAM 0.09 → 1 leu each; the tax, 10% of 4 − 1 − 1 = 2
-    // lei, is 0.20 lei: nothing.
+    // lei, is 0.20 lei → 1 leu (OUG nr. 59/2005 art. 1 alin. (1)).
     const tiny = pay({
       mandate: true,
       baseSalary: 400n,
       mainJob: false,
       items: [{ kind: 'salary', amount: 400n, label: 'Remunerație' }],
     });
-    expect(tiny.result).toMatchObject({ cas: 100n, cass: 100n, cam: 100n, tax: 0n });
+    expect(tiny.result).toMatchObject({ cas: 100n, cass: 100n, cam: 100n, tax: 100n });
   });
 });
 
@@ -227,10 +232,25 @@ const certificate = (code: string, from: string, to: string): SickCertificate =>
   to: to as LocalDate,
   continuation: false,
   hospitalized: false,
+  // Stated, as codes 12 to 14 ask: not a patient of a national health programme.
+  nationalProgramme: false,
 });
 // 6 × 4,325 lei over 126 working days.
 const base = { income: 6n * 432_500n, days: 126 };
-const fresh = { reduced: false, employerDays: 0 };
+const fresh = {};
+/** The indemnity of a certificate, by default the only one of its episode. */
+const indemnityOf = (
+  item: SickCertificate,
+  income: SickBase,
+  episode: Partial<SickEpisode>,
+  context: RuleContext,
+) =>
+  sickIndemnity(
+    item,
+    income,
+    { from: item.from, days: calendarDays(item.from, item.to), reduced: false, ...episode },
+    context,
+  );
 /** A register whose percentages leave out maternity, to show the refusal. */
 const withoutMaternity = () =>
   new ParameterRegister(
@@ -255,7 +275,7 @@ const withoutMaternity = () =>
 
 describe('the other medical-leave codes', () => {
   test('maternal risk: 75%, borne by FNUASS from the first day, no day reduced', () => {
-    const { result, issues } = sickIndemnity(
+    const { result, issues } = indemnityOf(
       certificate('15', '2026-10-05', '2026-10-16'),
       base,
       fresh,
@@ -275,7 +295,7 @@ describe('the other medical-leave codes', () => {
   });
 
   test('cardiovascular disease: 75%, the employer’s days first, the first day reduced', () => {
-    const { result } = sickIndemnity(
+    const { result } = indemnityOf(
       certificate('13', '2026-10-05', '2026-10-09'),
       base,
       fresh,
@@ -287,7 +307,7 @@ describe('the other medical-leave codes', () => {
 
   test('each code’s percentage is the one OUG nr. 158/2005 sets for it', () => {
     const percentOf = (code: string, from = '2026-10-05', to = '2026-10-09') =>
-      sickIndemnity(certificate(code, from, to), base, fresh, rules()).result?.percent;
+      indemnityOf(certificate(code, from, to), base, fresh, rules()).result?.percent;
     // Art. 17 alin. (2): tuberculosis, AIDS and cancers, group A infections, emergencies, burns.
     for (const code of ['05', '06', '12', '14', '16']) expect(percentOf(code)).toBe('100');
     // Art. 20 alin. (3): quarantine and isolation; art. 30 and 30^3: child and oncological care.
@@ -296,7 +316,7 @@ describe('the other medical-leave codes', () => {
     for (const code of ['09', '91', '17']) expect(percentOf(code)).toBe('85');
     // Art. 17 alin. (2): 100%, the employer's days first, the first day reduced; its steps cite
     // the article.
-    const { result } = sickIndemnity(
+    const { result } = indemnityOf(
       certificate('14', '2026-10-05', '2026-10-09'),
       base,
       fresh,
@@ -310,7 +330,7 @@ describe('the other medical-leave codes', () => {
     );
     // Child care: FNUASS from the second day (OUG nr. 91/2025 art. II alin. (1) lit. b) (ii)).
     expect(
-      sickIndemnity(certificate('09', '2026-10-05', '2026-10-09'), base, fresh, rules()).result,
+      indemnityOf(certificate('09', '2026-10-05', '2026-10-09'), base, fresh, rules()).result,
     ).toMatchObject({ unpaidDays: 1, employerDays: 0, fundDays: 4 });
   });
 
@@ -318,7 +338,7 @@ describe('the other medical-leave codes', () => {
     // Art. 19: the monthly average of the gross salary income (6,000 lei) over the working days of
     // the certificate's month (22 in October 2026): 272.72 lei a day.
     const accidentBase = { income: 600_000n, days: 22 };
-    const { result, issues } = sickIndemnity(
+    const { result, issues } = indemnityOf(
       certificate('03', '2026-10-05', '2026-10-16'),
       accidentBase,
       fresh,
@@ -341,7 +361,7 @@ describe('the other medical-leave codes', () => {
     ]);
     // A medical-surgical emergency: 100% (art. 33 alin. (3)).
     expect(
-      sickIndemnity(
+      indemnityOf(
         { ...certificate('03', '2026-10-05', '2026-10-09'), emergency: true },
         accidentBase,
         fresh,
@@ -384,14 +404,14 @@ describe('the other medical-leave codes', () => {
 
   test('a code without a percentage in the register, and the codes not computed, are refused', () => {
     expect(
-      sickIndemnity(
+      indemnityOf(
         certificate('08', '2026-10-01', '2026-10-31'),
         base,
         fresh,
         new RuleContext(withoutMaternity(), 'preview'),
       ).issues[0]!.code,
     ).toBe('SICK_PERCENT');
-    const accident = sickIndemnity(
+    const accident = indemnityOf(
       certificate('10', '2026-10-01', '2026-10-09'),
       base,
       fresh,
@@ -402,7 +422,7 @@ describe('the other medical-leave codes', () => {
   });
 
   test('maternity: 85% (art. 25 alin. (1)), FNUASS alone, untaxed, no day reduced', () => {
-    const { result } = sickIndemnity(
+    const { result } = indemnityOf(
       certificate('08', '2026-10-01', '2026-10-31'),
       base,
       fresh,
@@ -481,24 +501,36 @@ describe('vouchers within Legea nr. 165/2018', () => {
     expect(split.excess[0]!.taxable).toEqual([{ field: 'E3_44', amount: 105_000n }]);
   });
 
-  test('from October 2026, 45 lei is only the floor of an unknown indexation: an excess stops the line', () => {
-    const split = voucherExcess(
-      '2026-10' as Month,
-      { meal: 110_000n, holiday: 0n },
-      { daysWorked: 22, holidayEarlier: 0n, minimumWage },
-      rules(),
-    );
-    expect(split.issues.map((issue) => issue.code)).toEqual(['VOUCHER_INDEXATION']);
-    expect(split.excess).toEqual([]);
-    // 22 × 45 lei is within the floor: no question.
-    expect(
+  test('45 lei is the maximum through March 2027 (Ordinul nr. 1.254/1.188/2026), and from April only the floor of the next order', () => {
+    const split = (month: string, meal: bigint) =>
       voucherExcess(
-        '2026-10' as Month,
-        { meal: 99_000n, holiday: 0n },
-        { daysWorked: 22, holidayEarlier: 0n, minimumWage },
+        month as Month,
+        { meal, holiday: 0n },
+        { daysWorked: 20, holidayEarlier: 0n, minimumWage },
         rules(),
-      ).issues,
-    ).toEqual([]);
+      );
+    for (const month of ['2026-10', '2026-12', '2027-01', '2027-03']) {
+      const within = split(month, 110_000n);
+      expect(within, month).toMatchObject({ meal: 90_000n, issues: [] });
+      expect(within.excess[0]!.taxable, month).toEqual([{ field: 'E3_44', amount: 20_000n }]);
+      expect(within.excess[0]!.steps[0]!.clauses, month).toContain('OMF1254/2026:art.1-2');
+    }
+    const april = split('2027-04', 110_000n);
+    expect(april.issues.map((issue) => issue.code)).toEqual(['VOUCHER_INDEXATION']);
+    expect(april.excess).toEqual([]);
+    expect(split('2027-04', 90_000n).issues).toEqual([]);
+  });
+
+  test('the holiday vouchers’ ceiling rests on OUG nr. 8/2009 through 2026, on Legea nr. 165/2018 from 2027', () => {
+    const clauses = (month: string) =>
+      voucherExcess(
+        month as Month,
+        { meal: 0n, holiday: 2_700_000n },
+        { daysWorked: 20, holidayEarlier: 0n, minimumWage },
+        rules(),
+      ).excess[0]!.steps[0]!.clauses;
+    expect(clauses('2026-12')).toContain('OUG8/2009:art.1(4)');
+    expect(clauses('2027-01')).toContain('L165/2018-A:art.24(3)');
   });
 });
 

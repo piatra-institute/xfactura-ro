@@ -429,7 +429,7 @@ describe('payroll', () => {
     expect(october.issues).toBe(0);
     // The daily average: 36,000 / 127 = 283.46. Ene: 5 days at 55%, the first unpaid, 4 by the
     // employer (624); worked 6,000 × 17 / 22 = 4,636. Toma: 13 days at 65%, 10 working, the
-    // first unpaid, 5 by the employer (921) and 4 by the fund (737); worked 6,000 × 12 / 22 = 3,273.
+    // first unpaid, 4 by the employer (calendar days 2 to 6: 737) and 5 by the fund (921); worked 6,000 × 12 / 22 = 3,273.
     expect(october.lines.map((line) => [line.name, line.cash])).toEqual([
       ['Ene Ana', '5260.00'],
       ['Toma Ion', '4931.00'],
@@ -440,10 +440,13 @@ describe('payroll', () => {
       round: 1,
       authorityId: anaf.id,
     });
-    expect(lines(recognized)?.slice(0, 2)).toEqual(['D 641 9454.00', 'D 4382 737.00']);
+    expect(lines(recognized)?.slice(0, 2)).toEqual(['D 641 9270.00', 'D 4382 921.00']);
     expect(recognized.issues).toEqual([]);
 
-    // A continuation into November keeps the base and the employer's days, and loses no day.
+    // A continuation into November keeps the base and the episode's window, and loses no day. The
+    // episode has 19 days: 75% from its first, so October's days gain the difference, paid with
+    // November (OUG nr. 158/2005 art. 17 alin. (1^2)): the employer 850 − 737 = 113, the fund
+    // 1,063 − 921 = 142. November: 5 days by the fund, 1,063; worked 6,000 × 15 / 20 = 4,500.
     await s.post(await s.approve(recognized));
     const november = await s.invoke<Run>(s.owner, 'payroll.runs.prepare', {
       month: '2026-11',
@@ -459,10 +462,103 @@ describe('payroll', () => {
         },
       ],
     });
-    // 13 + 6 days crosses to the over-15 percentage: the recalculation is left to the expert.
-    expect(
-      november.lines.find((line) => line.name === 'Toma Ion')?.issues.map((i) => i.code),
-    ).toEqual(['SICK_RECALCULATION']);
+    const toma = november.lines.find((line) => line.name === 'Toma Ion')!;
+    expect([toma.issues, toma.cash]).toEqual([[], '5818.00']);
+    const booked = await s.propose('payroll.recognize', {
+      runId: november.id,
+      month: '2026-11',
+      round: 1,
+      authorityId: anaf.id,
+    });
+    // Ene's 6,000 and Toma's 4,500 + 113; FNUASS owes 1,063 + 142.
+    expect(lines(booked)?.slice(0, 2)).toEqual(['D 641 10613.00', 'D 4382 1205.00']);
+  });
+
+  test('sick leave prolonged before July 2026: the previous month is corrected first', async () => {
+    const { s, anaf, hire } = await employer();
+    const { contractId } = await hire(['Ene', 'Ana'], cnp('290050112345'), { baseSalary: '6000' });
+    const evidenceId = (await s.evidence('certificat-1002.pdf')).id;
+    const certificate = (number: string, from: string, to: string) => ({
+      series: 'CCMAM',
+      number,
+      code: '01',
+      issued: from,
+      from,
+      to,
+    });
+    const prepare = (
+      month: string,
+      item: Record<string, unknown>,
+      extra: Record<string, unknown> = {},
+    ) =>
+      s.invoke<Run>(s.owner, 'payroll.runs.prepare', {
+        month,
+        entries: [{ contractId, sickLeave: [item], sickBase: { income: '24300', days: 121 } }],
+        ...extra,
+      });
+    const recognize = (run: Run, month: string, round: number, extra = {}) =>
+      s.propose('payroll.recognize', {
+        runId: run.id,
+        month,
+        round,
+        authorityId: anaf.id,
+        ...extra,
+      });
+    const first = certificate('1001', '2026-05-25', '2026-05-31');
+    const may = await prepare('2026-05', first);
+    // 7 days at 55%: Monday unpaid, Tuesday to Friday by the employer, 442 lei.
+    await s.post(await s.approve(await recognize(may, '2026-05', 1)));
+    const second = {
+      ...certificate('1002', '2026-06-01', '2026-06-05'),
+      continues: { series: 'CCMAM', number: '1001' },
+    };
+    const codes = (run: Run) => run.lines[0]!.issues.map((issue) => issue.code);
+    expect(codes(await prepare('2026-06', second))).toEqual(['SICK_RECALCULATION']);
+    // The continuation's last day belongs to a correction only.
+    expect(codes(await prepare('2026-06', { ...second, prolongedTo: '2026-07-03' }))).toEqual([
+      'SICK_PROLONGED',
+    ]);
+    const corrected = await prepare(
+      '2026-05',
+      { ...first, prolongedTo: '2026-06-05' },
+      { correction: { reason: 'error', evidenceId } },
+    );
+    expect(codes(corrected)).toEqual([]);
+    const booked = await recognize(corrected, '2026-05', 2, {
+      date: '2026-06-30',
+      corrects: may.id,
+    });
+    // 12 days: 65%, 522 lei; the correction books the 80 lei more.
+    expect(lines(booked)?.slice(0, 2)).toEqual(['D 641 80.00', 'C 421 80.00']);
+    await s.post(await s.approve(booked));
+    expect(codes(await prepare('2026-06', second))).toEqual([]);
+  });
+
+  test('a base salary raised to the minimum wage within the month leaves the relief to the expert', async () => {
+    const { s, hire } = await employer();
+    const { id, contractId } = await hire(['Ene', 'Ana'], cnp('290050112345'), {
+      baseSalary: '4325',
+      dailyHours: 8,
+    });
+    await s.invoke(s.owner, 'payroll.contracts.record', {
+      contractId,
+      employeeId: id,
+      number: 'CIM-Ene',
+      startDate: '2026-01-05',
+      effectiveFrom: '2026-10-15',
+      dailyHours: 8,
+      mainJob: true,
+      occupation: '251201',
+      baseSalary: '4500',
+      evidenceId: (await s.evidence('act-aditional.pdf')).id,
+    });
+    const run = await s.invoke<Run>(s.owner, 'payroll.runs.prepare', {
+      month: '2026-10',
+      entries: [
+        { contractId, items: [{ kind: 'salary', amount: '4420', label: 'Salariu de bază' }] },
+      ],
+    });
+    expect(run.lines[0]!.issues.map((issue) => issue.code)).toEqual(['RELIEF_UNSETTLED']);
   });
 
   test('sick leave the payroll cannot compute stops the run', async () => {

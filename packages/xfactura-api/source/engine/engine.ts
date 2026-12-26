@@ -1168,6 +1168,14 @@ export class Engine {
     return operation.invoke(actor, key, input);
   }
 
+  /** A payroll run computed with earlier rules is not proposed for recognition: only
+   * `payroll.recognize` names a run (`runId`). A proposal made before the rules changed is stale
+   * by its treatment's version, so it comes back through here. */
+  private async requireCurrentRun(actor: Actor, operation: string, input: unknown) {
+    const { runId } = input as { runId?: unknown };
+    if (typeof runId === 'string') await this.payroll.requireCurrent(actor, operation, runId);
+  }
+
   private catalogue(): Operation[] {
     const treatments = this.proposals.allTreatments().flatMap((treatment) => [
       define({
@@ -1183,7 +1191,10 @@ export class Engine {
         approval: 'none',
         input: treatment.input,
         output: proposalView,
-        run: (actor, key, input) => this.proposals.propose(actor, key, treatment.id, input),
+        run: async (actor, key, input) => {
+          await this.requireCurrentRun(actor, `${treatment.id}.propose`, input);
+          return this.proposals.propose(actor, key, treatment.id, input);
+        },
       }),
       define({
         id: `${treatment.id}.revise`,
@@ -1204,15 +1215,17 @@ export class Engine {
           })
           .strict(),
         output: proposalView,
-        run: (actor, key, input) =>
-          this.proposals.propose(
+        run: async (actor, key, input) => {
+          await this.requireCurrentRun(actor, `${treatment.id}.revise`, input.input);
+          return this.proposals.propose(
             actor,
             key,
             treatment.id,
             input.input,
             { proposalId: input.proposalId, version: input.version },
             input.basis,
-          ),
+          );
+        },
       }),
     ]);
     return [
@@ -1463,8 +1476,17 @@ export class Engine {
           basis: basisInput.optional(),
         }).strict(),
         output: proposalView,
-        run: (actor, key, input) =>
-          this.proposals.propose(actor, key, input.treatment, input.input, undefined, input.basis),
+        run: async (actor, key, input) => {
+          await this.requireCurrentRun(actor, 'proposals.propose', input.input);
+          return this.proposals.propose(
+            actor,
+            key,
+            input.treatment,
+            input.input,
+            undefined,
+            input.basis,
+          );
+        },
       }),
       define({
         id: 'proposals.revise',
@@ -1488,7 +1510,10 @@ export class Engine {
           basis: basisInput.optional(),
         }).strict(),
         output: proposalView,
-        run: (actor, key, input) => this.proposals.revise(actor, key, input),
+        run: async (actor, key, input) => {
+          await this.requireCurrentRun(actor, 'proposals.revise', input.input);
+          return this.proposals.revise(actor, key, input);
+        },
       }),
       define({
         id: 'proposals.preview',

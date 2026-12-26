@@ -1,5 +1,5 @@
 import { DomainError } from '../../errors';
-import type { LocalDate } from '../../time';
+import { addDays, type LocalDate } from '../../time';
 import { element, serializeXml } from '../../xml/write';
 import { workingDaysBetween } from '../calendar';
 import { counties } from '../geo';
@@ -185,9 +185,14 @@ export type D112SickCertificate = {
   series: string;
   number: string;
   /** D_3, D_4 (p. 57): the certificate it continues, without interruption; Data_CMI (p. 57): the
-   * first day of the episode's initial certificate. D_20a and D_21a (p. 61), the differences
-   * recalculated for a continuation, are written as 0: the payroll does not recalculate. */
+   * first day of the episode's initial certificate. */
   continues?: { series: string; number: string; initialFrom: string };
+  /** D_20a, D_21a (p. 61, from 07/2026): what the continuation adds to the previous month's
+   * certificates, whole lei, contained in `employer` and `fund` (OUG 158/2005 art. 17 alin.
+   * (1^2)); written as 0 for a continuation of code 01 without any. */
+  recalculated?: { employer: number; fund: number };
+  /** D_9a (p. 59, from 07/2026): granted to a patient of a national health programme. */
+  nationalProgramme?: boolean;
   /** D_5 (p. 57–58): the day it was issued, YYYY-MM-DD. */
   issued: string;
   /** D_6, D_7 (p. 57–58): its first and last day, both within the reporting month. */
@@ -202,8 +207,7 @@ export type D112SickCertificate = {
   /** D_9b (p. 59), and D_14a less D_14 (p. 60): the episode's first working day, left unpaid
    * under OUG 91/2025 art. II for certificates issued from 1 February 2026 to 31 December 2027
    * (p. 5). In 01–06/2026, without those fields, it is only left out of D_14 and D_15 (structure
-   * of 30.03.2026, p. 3). D_9a, patients of the national health programmes, is not written: the
-   * payroll does not know them. */
+   * of 30.03.2026, p. 3). */
   unpaidDays: number;
   /** D_14 (p. 60): the working days the employer pays; D_15a, D_15: those FNUASS pays. D_16a and
    * D_16 add them up. */
@@ -407,6 +411,8 @@ export type D112SickCalculation = {
   /** B3_12, B3_13: ΣD_20, ΣD_21. */
   employer: bigint;
   fund: bigint;
+  /** ΣD_20a and ΣD_21a, contained in `employer` and `fund`: B3_7D is their sum. */
+  recalculated: { employer: bigint; fund: bigint };
   /** B3_7: the CAS base of the indemnities, B3_12 + B3_13. */
   base: bigint;
   /** B2_5: the CAS base of the days worked, B4_7 − B3_7. */
@@ -444,6 +450,9 @@ export type D112MedicalLeave = {
   maternalRisk: D112MedicalLeaveRow;
   /** Rd.1.2–1.4, C2_121–C2_146: code 01 at 55, 65 and 75% of the base. */
   byPercent: Record<D112SickPercent, D112MedicalLeaveRow>;
+  /** Rd.1.5, C2_155 and C2_156 (from 07/2026): of code 01's amounts, the differences recalculated
+   * for the previous month. */
+  recalculated: { employer: bigint; fund: bigint };
   /** C2_T6, C2_10, C2_140: borne by FNUASS, which the employer paid and recovers. */
   recoverable: bigint;
 };
@@ -738,6 +747,11 @@ const big = (value: number) => BigInt(value);
 const halfUp = (numerator: bigint, denominator: bigint) =>
   (2n * numerator + denominator) / (2n * denominator);
 
+const recalculatedOf = (certificates: readonly D112SickCertificate[]) => ({
+  employer: sum(certificates, (certificate) => big(certificate.recalculated?.employer ?? 0)),
+  fund: sum(certificates, (certificate) => big(certificate.recalculated?.fund ?? 0)),
+});
+
 function sickCalculation(insured: D112Insured): D112SickCalculation | undefined {
   const certificates = insured.sickLeave ?? [];
   const accidents = insured.accidents;
@@ -755,6 +769,7 @@ function sickCalculation(insured: D112Insured): D112SickCalculation | undefined 
     days: certificates.reduce((days, item) => days + item.employerDays + item.fundDays, 0),
     employer,
     fund,
+    recalculated: recalculatedOf(certificates),
     base: employer + fund,
     workBase: big(insured.employment.casBase) - employer - fund,
     certificates: certificates.map((certificate) => ({
@@ -824,7 +839,7 @@ const emptyRow = (): D112MedicalLeaveRow => ({
 
 /** angajatorC2 (p. 15–22) from the certificates: each certificate is a case of its group's row,
  * a code 01 one also of the row of its percentage, an isolation one of Rd.1.1 and a quarantine one
- * of Rd.2.2; nothing is recalculated for continuations (Rd.1.5). */
+ * of Rd.2.2; the differences recalculated for continuations are Rd.1.5. */
 function medicalLeave(people: readonly D112Insured[]): D112MedicalLeave | undefined {
   const certificates = people.flatMap((person) => person.sickLeave ?? []);
   if (!certificates.length) return undefined;
@@ -838,6 +853,7 @@ function medicalLeave(people: readonly D112Insured[]): D112MedicalLeave | undefi
     oncologyCare: emptyRow(),
     maternalRisk: emptyRow(),
     byPercent: { '55': emptyRow(), '65': emptyRow(), '75': emptyRow() },
+    recalculated: recalculatedOf(certificates),
   };
   for (const certificate of certificates) {
     const group = sickGroup(certificate.code);
@@ -1110,7 +1126,6 @@ function medicalLeaveElement(leave: D112MedicalLeave, julyFields: boolean) {
     [`${prefix}5`]: text(values.employer),
     [`${prefix}6`]: text(values.fund),
   });
-  const zero = (...names: string[]) => Object.fromEntries(names.map((name) => [name, '0']));
   const fund = (prefix: string, suffix: string, values: D112MedicalLeaveRow) => ({
     [`${prefix}1${suffix}`]: text(values.cases),
     [`${prefix}2${suffix}`]: text(values.days),
@@ -1125,9 +1140,13 @@ function medicalLeaveElement(leave: D112MedicalLeave, julyFields: boolean) {
     ...row('C2_12', leave.byPercent['55']),
     ...row('C2_13', leave.byPercent['65']),
     ...row('C2_14', leave.byPercent['75']),
-    // Rd.1.5 (from 07/2026): the differences recalculated for continuations (D_20a, D_21a), none
-    // here.
-    ...(julyFields ? zero('C2_155', 'C2_156') : {}),
+    // Rd.1.5 (from 07/2026): the differences recalculated for continuations, ΣD_20a and ΣD_21a.
+    ...(julyFields
+      ? {
+          C2_155: text(leave.recalculated.employer),
+          C2_156: text(leave.recalculated.fund),
+        }
+      : {}),
     // Rd.2 and 2.2: prevention, of it quarantine. Rd.3–5: maternity, child and patient care,
     // maternal risk, borne by FNUASS alone: cases, days, FNUASS's days and amount.
     ...row('C2_2', leave.prevention),
@@ -1309,7 +1328,7 @@ function sectionB(
     }),
     // B3 (p. 46–48): B3_1 = B3_6 = ΣD_16, B3_7 = B3_12 + B3_13. B3_4, B3_8–B3_11: work
     // accidents; B3_5: unpaid childcare leave; B3_7D (from 07/2026): last month's recalculated
-    // difference, none.
+    // difference, ΣD_20a + ΣD_21a, contained in B3_7.
     // A work accident: B3_8 its working days (B3_1 = B3_6 + B3_8), B3_4 and B3_9 the state
     // budget's days and amount, B3_10 the employer's, B3_11 their sum.
     element('asiguratB3', {
@@ -1320,7 +1339,7 @@ function sectionB(
       B3_5: '0',
       B3_6: String(sick.days),
       B3_7: text(sick.base),
-      B3_7D: julyFields ? '0' : undefined,
+      B3_7D: julyFields ? text(sick.recalculated.employer + sick.recalculated.fund) : undefined,
       B3_7S: '0',
       B3_7C: withRelief(sick.base),
       B3_8: String(sick.accident.days),
@@ -1378,7 +1397,7 @@ function certificateElement(
     D_8: certificate.code === '09' || certificate.code === '91' ? certificate.careCnp : undefined,
     D_8a: certificate.code === '17' ? certificate.careCnp : undefined,
     D_9: certificate.code,
-    // D_9a, patients of the national health programmes, is not known to the payroll.
+    D_9a: july(certificate.nationalProgramme ? '1' : undefined),
     D_9b: july(flag(certificate.unpaidDays > 0)),
     D_10: String(d112PrescriptionPlaces.indexOf(certificate.place) + 1),
     D_11: certificate.code === '06' ? certificate.urgencyCode : undefined,
@@ -1398,9 +1417,17 @@ function certificateElement(
     D_20: text(certificate.employer),
     // D_20a, D_21a (from 07/2026): required for a continuation of code 01, the recalculated
     // difference.
-    D_20a: july(continues && certificate.code === '01' ? '0' : undefined),
+    D_20a: july(
+      continues && certificate.code === '01'
+        ? text(certificate.recalculated?.employer ?? 0)
+        : undefined,
+    ),
     D_21: text(certificate.fund),
-    D_21a: july(continues && certificate.code === '01' ? '0' : undefined),
+    D_21a: july(
+      continues && certificate.code === '01'
+        ? text(certificate.recalculated?.fund ?? 0)
+        : undefined,
+    ),
     // D_23 (p. 61): RM for maternal risk.
     D_23: certificate.code === '15' ? 'RM' : certificate.diagnosis,
     D_28: certificate.code === '01' ? (certificate.percent ?? undefined) : undefined,
@@ -1940,7 +1967,14 @@ function sickLeaveChecks(
           `${at}.continues.initialFrom`,
           'Episodul începe înaintea certificatului care îl continuă.',
         );
-      if (certificate.unpaidDays)
+      // An initial certificate for days off only leaves the day to the one that continues it.
+      if (
+        certificate.unpaidDays &&
+        workingDaysBetween(
+          continues.initialFrom as LocalDate,
+          addDays(certificate.from as LocalDate, -1),
+        ).length
+      )
         error(
           'D112_SICK_DAYS',
           `${at}.unpaidDays`,
@@ -1963,7 +1997,8 @@ function sickLeaveChecks(
           `${at}.issued`,
           'Un certificat inițial se acordă în prima lui zi sau a doua zi, în afara excepțiilor structurii (internare, aviz al medicului expert).',
         );
-      if (certificate.code === '01' && certificate.percent !== tierOf(length))
+      // A longer episode raises the percentage of its first certificate too (norms art. 30^1).
+      if (certificate.code === '01' && Number(certificate.percent) < Number(tierOf(length)))
         warning(
           'D112_SICK_PERCENT',
           `${at}.percent`,
@@ -2005,7 +2040,11 @@ function sickLeaveChecks(
         `${at}.employerDays`,
         'Angajatorul plătește cel mult 5 zile lucrătoare de concediu medical (D_14).',
       );
-    if (certificate.unpaidDays && certificate.place === 'hospital')
+    if (
+      certificate.unpaidDays &&
+      certificate.place === 'hospital' &&
+      certificate.issued >= '2026-06-01'
+    )
       warning(
         'D112_SICK_UNPAID',
         `${at}.unpaidDays`,
@@ -2031,13 +2070,27 @@ function sickLeaveChecks(
         `${at}.base.income`,
         `Veniturile bazei de calcul (${income} lei) depășesc 12 salarii minime pe 6 luni, ${sickBaseCeiling(context.minimumWage)} lei.`,
       );
-    if (certificate.employer > 0 && certificate.employerDays === 0)
+    const { recalculated } = certificate;
+    if (
+      recalculated &&
+      (certificate.code !== '01' ||
+        !continues ||
+        month < '2026-07' ||
+        recalculated.employer < 0 ||
+        recalculated.fund < 0)
+    )
+      error(
+        'D112_SICK_RECALCULATED',
+        `${at}.recalculated`,
+        'Diferența recalculată (D_20a, D_21a) se declară din iulie 2026, doar pentru un certificat în continuare cu codul 01.',
+      );
+    if (certificate.employer - (recalculated?.employer ?? 0) > 0 && certificate.employerDays === 0)
       error(
         'D112_SICK_AMOUNT',
         `${at}.employer`,
         'Indemnizația suportată de angajator cere zile plătite de angajator.',
       );
-    if (certificate.fund > 0 && certificate.fundDays === 0)
+    if (certificate.fund - (recalculated?.fund ?? 0) > 0 && certificate.fundDays === 0)
       error(
         'D112_SICK_AMOUNT',
         `${at}.fund`,

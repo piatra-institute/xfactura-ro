@@ -7,6 +7,8 @@ import {
   type OpenItemSpec,
   type PayrollLineState,
   type Treatment,
+  type TurnoverQuery,
+  turnoverKey,
 } from '../../kernel';
 import { divRound, formatMoney, parseScaled } from '../../money';
 import { RuleGapError } from '../../rules';
@@ -40,6 +42,18 @@ export type PayrollInput = z.infer<typeof payrollInput>;
 /** Where the company books contributions it bears in the employee's name (the part-time
  * minimum, art. 146 alin. (5^9)): an accounting policy, recorded like `policy.storno`. */
 export const employerShareAccounts = ['635', '6458'] as const;
+
+/** What 6421 was debited with for a month being corrected, reversals netted: on the month's last
+ * day, when its first round was posted, and up to the correction once an earlier one was. */
+const benefitsBooked = (input: PayrollInput, date: string): TurnoverQuery => {
+  const end = monthEnd(input.month as Month);
+  return {
+    prefixes: ['6421'],
+    from: end,
+    to: input.round > 2 && date > end ? (date as LocalDate) : end,
+    sides: 'original',
+  };
+};
 
 type Run = NonNullable<ReturnType<Map<string, import('../../kernel').PayrollRunState>['get']>>;
 
@@ -78,7 +92,8 @@ function bookingOf(run: Run) {
  * A month's payroll as the run computed it: salaries owed to each employee (641 = 421), the
  * contributions and the tax withheld from them (421 = 4315, 4316, 444), contributions the
  * company bears in their name, the work insurance contribution (646 = 436), the benefits in kind
- * (641 = 421 = 7588: income not paid in money, whose cost is already in the expenses), and what
+ * (6421 = 421, the regulation's account for their value; 421 = 7588, income not paid in money,
+ * whose cost is already in the expenses), and what
  * garnishment orders take from the net pay (421 = 427, each owed to its creditor). Meal vouchers
  * are taxed here and booked when handed over.
  *
@@ -88,7 +103,7 @@ function bookingOf(run: Run) {
  */
 export const payrollRecognition: Treatment<PayrollInput> = {
   id: 'payroll.recognize',
-  version: 2,
+  version: 3,
   description: 'Statul de plată al lunii: salariile, contribuțiile și impozitul reținut.',
   input: payrollInput,
   agent: true,
@@ -100,6 +115,7 @@ export const payrollRecognition: Treatment<PayrollInput> = {
     payrollRuns: [input.runId, ...(input.corrects ? [input.corrects] : [])],
     parties: [input.authorityId],
     profile: true,
+    ...(input.corrects && input.date ? { turnover: [benefitsBooked(input, input.date)] } : {}),
   }),
   evaluate(input, loaded, rules) {
     const issues: Issue[] = [];
@@ -119,7 +135,7 @@ export const payrollRecognition: Treatment<PayrollInput> = {
         block(
           'CORRECTION_BASE',
           run.corrects
-            ? `Statul de plată corectează statul ${run.corrects}: completați-l în corrects.`
+            ? `Statul de plată corectează statul ${run.corrects}: indicați-l ca stat corectat.`
             : 'Statul de plată nu corectează alt stat.',
           'corrects',
         ),
@@ -183,7 +199,7 @@ export const payrollRecognition: Treatment<PayrollInput> = {
       issues.push(
         block(
           'POLICY_MISSING',
-          'Înregistrați politica contabilă pentru contribuțiile suportate de angajator în numele salariatului (policy.payroll.employer_share).',
+          'Înregistrați politica contabilă pentru contribuțiile suportate de angajator în numele salariatului.',
         ),
       );
     if (issues.length) return { effect: null, issues };
@@ -241,7 +257,22 @@ export const payrollRecognition: Treatment<PayrollInput> = {
     // The sick pay the fund bears is a claim on it (4382), recovered on the employer's request
     // (OUG 158/2005 art. 38), not an expense.
     const inKind = delta((booking) => booking.inKind);
-    push({ account: '641', side: 'D', bani: delta((booking) => booking.salary) + inKind });
+    push({ account: '641', side: 'D', bani: delta((booking) => booking.salary) });
+    // A benefit that fell leaves 6421 only by what 6421 bears: a month posted before the benefits
+    // had their own account has them on 641.
+    const on6421 =
+      inKind < 0n && input.date
+        ? (loaded.turnover.get(turnoverKey(benefitsBooked(input, input.date))) ?? []).reduce(
+            (total, row) => total + row.debit,
+            0n,
+          )
+        : 0n;
+    const from6421 = inKind < 0n && -inKind > on6421 ? -(on6421 > 0n ? on6421 : 0n) : inKind;
+    for (const [account, bani] of [
+      ['6421', from6421],
+      ['641', inKind - from6421],
+    ] as const)
+      push({ account, side: 'D', bani, memo: 'Avantaje în natură acordate salariaților' });
     push({
       account: '4382',
       side: 'D',
@@ -378,7 +409,12 @@ export const payrollRecognition: Treatment<PayrollInput> = {
     if (correction && !lines.length)
       return {
         effect: null,
-        issues: [block('CORRECTION_EMPTY', 'Calculul nou al lunii nu diferă de cel înregistrat.')],
+        issues: [
+          block(
+            'CORRECTION_EMPTY',
+            'Calculul nou al lunii nu diferă de cel înregistrat: nu este nimic de înregistrat. Precizările date rămân în statul calculat.',
+          ),
+        ],
       };
 
     const effect: Effect = {

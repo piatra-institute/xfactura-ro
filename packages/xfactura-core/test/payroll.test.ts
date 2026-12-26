@@ -190,6 +190,58 @@ describe('payroll: gross to net', () => {
     expect(slip(above.result)).toMatchObject({ gross: 4625, relief: 0 });
   });
 
+  test('2027: 200 lei up to 4,600 through June, 100 lei up to 4,800 from July (OUG nr. 54/2026 art. 60)', () => {
+    const january = pay({ month: '2027-01' as Month, salary: 4325 });
+    // CAS on 4,125 lei, CASS on the same.
+    expect(slip(january.result)).toMatchObject({ relief: 200, cas: 1031, cass: 413 });
+    expect(january.result!.steps.find((step) => step.code === 'relief')!.clauses).toEqual([
+      'OUG54/2026:art.60',
+    ]);
+    const paid = (month: string, bonus: number) =>
+      pay({
+        month: month as Month,
+        salary: 4325,
+        items: [
+          { kind: 'salary', amount: lei(4325), label: 'Salariu de bază' },
+          { kind: 'bonus', amount: lei(bonus), label: 'Primă' },
+        ],
+      });
+    expect(slip(paid('2027-06', 275).result)).toMatchObject({ gross: 4600, relief: 200 });
+    expect(slip(paid('2027-06', 276).result)).toMatchObject({ gross: 4601, relief: 0 });
+    const relief = (date: string) =>
+      rules().param('ro.payroll.minimum_wage_relief', 'payroll_month_start', date as LocalDate);
+    expect(relief('2027-07-01')).toEqual({
+      amount: '100',
+      grossCeiling: '4800',
+      baseFrozenSince: '2026-12-19',
+    });
+    expect(() => relief('2028-01-01')).toThrow();
+    // The wage of July 2027 is not adopted: the month stops at the wage, not at the relief.
+    const july = pay({ month: '2027-07' as Month, salary: 4325 });
+    expect(july.result).toBeNull();
+    expect(july.issues.map((issue) => issue.code)).toEqual(['RULE_GAP']);
+    expect(pay({ month: '2027-02' as Month, salary: 4325, activeDays: 10 }).issues).toEqual([
+      expect.objectContaining({
+        code: 'RELIEF_UNSETTLED',
+        message: expect.stringContaining('OUG nr. 54/2026 art. 60 alin. (4)'),
+      }),
+    ]);
+  });
+
+  test('taxable benefits in kind count towards the relief’s ceiling, vouchers do not', () => {
+    const withBenefit = (benefit: number, vouchers = 0) =>
+      pay({
+        salary: 4325,
+        items: [
+          { kind: 'salary', amount: lei(4325), label: 'Salariu de bază' },
+          { kind: 'benefit', amount: lei(benefit), label: 'Abonament' },
+          { kind: 'meal_vouchers', amount: lei(vouchers), label: 'Tichete' },
+        ],
+      });
+    expect(slip(withBenefit(275, 990).result)).toMatchObject({ relief: 200 });
+    expect(slip(withBenefit(276).result)).toMatchObject({ relief: 0 });
+  });
+
   test('the minimum is for the days the contract was active', () => {
     // Active 11 of 22 days: the floor is on half the minimum wage.
     const { result } = pay({ salary: 2500, dailyHours: 4, activeDays: 11 });

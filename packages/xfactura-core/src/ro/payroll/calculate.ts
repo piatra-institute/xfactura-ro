@@ -1,7 +1,12 @@
 import { parseScaled } from '../../money';
 import { RuleGapError, type RuleContext } from '../../rules';
 import { monthStart, type Month } from '../../time';
-import type { DeductionTable, MinimumWageRelief, SupplementaryDeduction } from './parameters';
+import type {
+  DeductionTable,
+  MandateDeduction,
+  MinimumWageRelief,
+  SupplementaryDeduction,
+} from './parameters';
 
 /**
  * Pay items by how the Fiscal Code treats them: money paid as salary, bonuses or annual leave pay
@@ -90,6 +95,12 @@ export interface PayInput {
   unionDues: bigint;
   /** The base salary was lowered since the minimum-wage relief's ordinance: no relief. */
   baseReduced?: boolean;
+  /** The contract met the relief's conditions (full time, main job, the minimum wage as base) for
+   * a part of the month only, its terms having changed in the month. */
+  minimumPart?: boolean;
+  /** What a person decided of the minimum-wage relief for a month the ordinance does not settle
+   * (`RELIEF_UNSETTLED`), in bani, with the document of the decision. */
+  reliefDecided?: { amount: bigint; evidenceId: string };
   minimumExemption: MinimumExemption | null;
   /** Remuneration under an administration or mandate contract (art. 76 alin. (2) lit. o)), not
    * an employment contract: no minimum wage, minimum-wage relief or minimum contribution (art.
@@ -97,7 +108,13 @@ export interface PayInput {
   mandate?: boolean;
 }
 
-export type PayStep = { code: string; amount: bigint; clauses: readonly string[] };
+export type PayStep = {
+  code: string;
+  amount: bigint;
+  clauses: readonly string[];
+  /** The document of the decision when a person set the amount, not the rules. */
+  decided?: { evidenceId: string };
+};
 export type PayIssue = { code: string; message: string };
 
 /** Every amount is in bani; contributions, the tax base and the tax are whole lei. */
@@ -146,6 +163,14 @@ export interface PayResult {
 
 const code = (clause: string) => `ANAF/Cod-fiscal-consolidat:${clause}`;
 const D112 = 'ANAF/D112-0726:salariul-minim';
+/** The article granting a year's minimum-wage relief: for messages, and the clause its amount
+ * rests on. */
+const reliefText = (month: Month) =>
+  month >= '2027-01'
+    ? { act: 'OUG nr. 54/2026 art. 60', clause: 'OUG54/2026:art.60' }
+    : month >= '2026-01'
+      ? { act: 'OUG nr. 89/2025 art. III', clause: D112 }
+      : { act: 'OUG nr. 156/2024 art. LXVI', clause: D112 };
 const sum = (values: readonly bigint[]) => values.reduce((total, value) => total + value, 0n);
 const max = (a: bigint, b: bigint) => (a > b ? a : b);
 const min = (a: bigint, b: bigint) => (a < b ? a : b);
@@ -214,8 +239,9 @@ function compute(input: PayInput, rules: RuleContext) {
     const { numerator, denominator } = ofPercent(amount, percent);
     return toLeu(numerator, denominator, amountRounding);
   };
-  // A contribution is whole lei, rounded arithmetically, and one below a leu is a leu, as D112
-  // declares it (its structure: "valorile subunitare ale contribuției se întregesc la 1 leu").
+  // A contribution or the tax on salaries is whole lei, rounded arithmetically, and one below a leu
+  // is a leu (OUG nr. 59/2005 art. 1 alin. (1), which excepts only what is withheld at source on
+  // income other than salaries; the D112 structure's "rotunjiri").
   const contribution = (amount: bigint, percent: string) => {
     const lei = rounded(amount, percent);
     return lei === 0n && ofPercent(amount, percent).numerator > 0n ? 100n : lei;
@@ -258,36 +284,48 @@ function compute(input: PayInput, rules: RuleContext) {
       message: 'Salariul de bază este sub salariul minim brut pe țară pentru norma contractului.',
     });
 
-  // The minimum-wage relief (OUG 156/2024 art. LXVI for 2025, OUG 89/2025 art. III for 2026): a
-  // full-time contract at the main job whose base salary is the minimum wage, not lowered since
-  // the ordinance, with salary in money up to the ceiling. For part of a month the law lists what
-  // reduces the amount but not how, so such a month is left to the expert.
+  // The minimum-wage relief (`reliefText`): a full-time contract at the main job whose base salary
+  // is the minimum wage, not lowered since the ordinance, with a gross income up to the ceiling:
+  // the income of art. 76 alin. (1)-(3), so money and taxable benefits in kind, without the meal
+  // and holiday vouchers. For part of a month the law lists what reduces the amount but not how
+  // (working or calendar days), so such a month waits for a person's decision.
   let relief = 0n;
+  let reliefOpen = false;
   if (
     !mandate &&
-    fullTime &&
-    input.mainJob &&
     !input.baseReduced &&
-    input.baseSalary === minimumWage
+    (input.minimumPart || (fullTime && input.mainJob && input.baseSalary === minimumWage))
   ) {
     const { amount, grossCeiling } = param<MinimumWageRelief>('ro.payroll.minimum_wage_relief');
-    if (cash <= BigInt(grossCeiling) * 100n) {
-      if (input.activeDays !== input.workingDays)
+    if (cash + inKind <= BigInt(grossCeiling) * 100n) {
+      const full = min(BigInt(amount) * 100n, cash);
+      reliefOpen = input.minimumPart === true || input.activeDays !== input.workingDays;
+      if (!reliefOpen) relief = full;
+      else if (input.reliefDecided) {
+        relief = input.reliefDecided.amount;
+        if (relief < 0n || relief > full || relief % 100n)
+          issues.push({
+            code: 'RELIEF_DECIDED',
+            message: `Suma neimpozabilă stabilită este un număr întreg de lei, cel mult ${full / 100n} lei.`,
+          });
+      } else
         issues.push({
           code: 'RELIEF_UNSETTLED',
-          message:
-            'Suma neimpozabilă pentru salariul minim se diminuează pentru o lună incompletă (OUG nr. 89/2025 art. III alin. (4)), fără ca textul să arate cum: stabiliți-o cu expertul contabil.',
+          message: `Suma neimpozabilă pentru salariul minim se diminuează pentru o lună incompletă sau cu salariul minim doar o parte din lună (${reliefText(input.month).act} alin. (4)), fără ca textul să arate cum: stabiliți-o cu expertul contabil, apoi completați suma și documentul deciziei.`,
         });
-      else if (inKind)
-        issues.push({
-          code: 'RELIEF_BENEFIT',
-          message:
-            'OUG nr. 89/2025 art. III nu spune dacă avantajele în natură intră în plafonul venitului brut al sumei neimpozabile: stabiliți luna cu expertul contabil.',
-        });
-      else relief = min(BigInt(amount) * 100n, cash);
     }
   }
-  if (relief) step('relief', relief, [D112]);
+  if (input.reliefDecided && !reliefOpen)
+    issues.push({
+      code: 'RELIEF_DECIDED',
+      message:
+        'Pentru această lună legea stabilește singură suma neimpozabilă din salariul minim: ștergeți suma completată prin decizie.',
+    });
+  if (relief || (reliefOpen && input.reliefDecided)) {
+    step('relief', relief, [reliefText(input.month).clause]);
+    if (reliefOpen && input.reliefDecided)
+      steps.at(-1)!.decided = { evidenceId: input.reliefDecided.evidenceId };
+  }
 
   const casRate = param<string>('ro.payroll.cas.rate');
   const cassRate = param<string>('ro.payroll.cass.rate');
@@ -341,7 +379,8 @@ function compute(input: PayInput, rules: RuleContext) {
         0n,
         contribution(minimumBase, cassRate) - contribution(activeCass, cassRate),
       );
-      if (casEmployer || cassEmployer) step('minimum.base', minimumBase, [D112]);
+      if (casEmployer || cassEmployer)
+        step('minimum.base', minimumBase, [reliefText(input.month).clause]);
     }
     if (casEmployer) step('cas.employer', casEmployer, [code('art.146(5^6)-(5^9)')]);
     if (cassEmployer) step('cass.employer', cassEmployer, [code('art.168(6^1)')]);
@@ -355,12 +394,13 @@ function compute(input: PayInput, rules: RuleContext) {
   let basic = 0n;
   let young = 0n;
   let children = 0n;
-  // A mandate's remuneration is deducted from only where the person declares the main job there
+  // A mandate is no main job, whatever the person declares: no personal deduction
   // (`ro.payroll.mandate.deduction`, an interpretation awaiting review).
   const deducts =
     input.mainJob &&
-    (!mandate ||
-      param<'main_job_declared'>('ro.payroll.mandate.deduction') === 'main_job_declared');
+    (!mandate || param<MandateDeduction>('ro.payroll.mandate.deduction') === 'main_job_declared');
+  if (mandate && input.mainJob && !deducts)
+    step('deduction.mandate', 0n, [code('art.7.pct.2'), code('art.77'), code('art.78(2)(b)')]);
   if (deducts) {
     const table = param<DeductionTable>('ro.payroll.personal_deduction');
     const supplementary = param<SupplementaryDeduction>('ro.payroll.supplementary_deduction');
@@ -394,7 +434,7 @@ function compute(input: PayInput, rules: RuleContext) {
     ),
     [code(deducts ? 'art.78(2)(a)' : 'art.78(2)(b)'), code('norme.art.64.pct.4')],
   );
-  const tax = step('tax', rounded(taxBase, param<string>('ro.payroll.income_tax.rate')), [
+  const tax = step('tax', contribution(taxBase, param<string>('ro.payroll.income_tax.rate')), [
     code('art.64(1)(b)'),
   ]);
   const net = step('net', cash - cas - cass - tax - input.unionDues, []);

@@ -1124,7 +1124,8 @@ const certificate = (
 });
 // The payroll engine's October 2026 for 6,000 lei a month and two episodes, each losing its first
 // working day (OUG 91/2025): 5–9 October, 5 working days at 55%, 4 paid by the employer (624 lei);
-// 19–28 October, 8 working days at 65%, 5 paid by the employer (921) and 2 by FNUASS (368). Nine
+// 19–28 October, 8 working days at 65%, 4 paid by the employer (calendar days
+// 2 to 6: 737) and 3 by FNUASS (553). Nine
 // of 22 days worked, 6,000 × 9 / 22 = 2,455 lei; the CAM base leaves out FNUASS's part; the
 // unemployment base is the pay in money, as the engine declares it.
 const sickCertificates = [
@@ -1138,11 +1139,11 @@ const sickCertificates = [
   }),
   certificate('1002', '2026-10-19', '2026-10-28', {
     unpaidDays: 1,
-    employerDays: 5,
-    fundDays: 2,
+    employerDays: 4,
+    fundDays: 3,
     percent: '65',
-    employer: 921,
-    fund: 368,
+    employer: 737,
+    fund: 553,
   }),
 ];
 const sickEmployee = insured({
@@ -1155,24 +1156,117 @@ const sickEmployee = insured({
     hoursWorked: 72,
     hoursSuspended: 104,
     daysWorked: 9,
-    unemploymentBase: 4368,
-    camBase: 4000,
-    cassBase: 4368,
+    unemploymentBase: 4369,
+    camBase: 3816,
+    cassBase: 4369,
     cass: 437,
-    casBase: 4368,
+    casBase: 4369,
     cas: 1092,
   },
   income: {
-    cash: 4368,
+    cash: 4369,
     deduction: { basic: 843, young: 0, children: 0 },
-    taxBase: 1996,
+    taxBase: 1997,
     tax: 200,
-    paid: 2639,
+    paid: 2640,
   },
   sickLeave: sickCertificates,
 });
 const sickLeave: Record<string, D112> = {
   'sick-leave': payroll([sickEmployee, fullTimeEmployee]),
+  // November continues 19–31 October (13 days at 65%) to 6 November: 19 days, 75% from the first,
+  // October's difference (113 lei the employer's, 142 FNUASS's) paid with November's 5 days (1,063).
+  recalculated: {
+    ...payroll([
+      insured({
+        ...fullTimeEmployee,
+        employment: {
+          baseSalary: 6000,
+          hoursWorked: 120,
+          hoursSuspended: 40,
+          daysWorked: 15,
+          unemploymentBase: 5818,
+          camBase: 4613,
+          cassBase: 5818,
+          cass: 582,
+          casBase: 5818,
+          cas: 1455,
+        },
+        income: {
+          cash: 5818,
+          deduction: { basic: 216, young: 0, children: 0 },
+          taxBase: 3565,
+          tax: 357,
+          paid: 3424,
+        },
+        sickLeave: [
+          certificate(
+            '1003',
+            '2026-11-01',
+            '2026-11-06',
+            {
+              unpaidDays: 0,
+              employerDays: 0,
+              fundDays: 5,
+              percent: '75',
+              employer: 113,
+              fund: 1205,
+            },
+            {
+              continues: { series: 'CCMAM', number: '0999', initialFrom: '2026-10-19' },
+              recalculated: { employer: 113, fund: 142 },
+            },
+          ),
+        ],
+      }),
+    ]),
+    period: { year: 2026, month: 11 },
+  },
+  // An episode begun on Saturday 31 October, whose first working day, 2 November, is lost by the
+  // certificate that continues it: 3 days by the employer (468 lei) and one by FNUASS (156).
+  'weekend-start': {
+    ...payroll([
+      insured({
+        ...fullTimeEmployee,
+        employment: {
+          baseSalary: 6000,
+          hoursWorked: 120,
+          hoursSuspended: 40,
+          daysWorked: 15,
+          unemploymentBase: 5124,
+          camBase: 4968,
+          cassBase: 5124,
+          cass: 512,
+          casBase: 5124,
+          cas: 1281,
+        },
+        income: {
+          cash: 5124,
+          deduction: { basic: 519, young: 0, children: 0 },
+          taxBase: 2812,
+          tax: 281,
+          paid: 3050,
+        },
+        sickLeave: [
+          certificate(
+            '1005',
+            '2026-11-01',
+            '2026-11-06',
+            {
+              unpaidDays: 1,
+              employerDays: 3,
+              fundDays: 1,
+              percent: '55',
+              employer: 468,
+              fund: 156,
+            },
+            { continues: { series: 'CCMAM', number: '1004', initialFrom: '2026-10-31' } },
+          ),
+        ],
+      }),
+    ]),
+    period: { year: 2026, month: 11 },
+  },
   // 1–2 October continue a certificate of 28–30 September, whose first day was already unpaid:
   // two more days by the employer at 55% (312 lei), 20 days worked (5,455 lei).
   continuation: payroll([
@@ -1573,16 +1667,16 @@ describe('official D112 validation of medical leave', () => {
       const calculation = calculateD112(sickLeave['sick-leave']!);
       expect(
         Object.fromEntries(calculation.obligations.map(({ code, owed }) => [code, owed])),
-      ).toEqual({ '602': 469n, '412': 2342n, '432': 937n, '480': 203n });
+      ).toEqual({ '602': 469n, '412': 2342n, '432': 937n, '480': 198n });
       expect(calculation.medicalLeave?.incapacity).toEqual({
         cases: 2,
         days: 11,
-        employerDays: 9,
-        fundDays: 2,
-        employer: 1545n,
-        fund: 368n,
+        employerDays: 8,
+        fundDays: 3,
+        employer: 1361n,
+        fund: 553n,
       });
-      expect(calculation.medicalLeave?.recoverable).toBe(368n);
+      expect(calculation.medicalLeave?.recoverable).toBe(553n);
       const results = await validateAnaf(
         'D112',
         Object.fromEntries(
@@ -1615,7 +1709,7 @@ describe('official D112 validation of medical leave', () => {
         ]);
       const rejected: Record<string, D112> = {
         // Eleven calendar days from the family doctor, the ninth working day paid by FNUASS.
-        'family-doctor-11-days': withCertificate(1, { to: '2026-10-29', fundDays: 3, fund: 553 }),
+        'family-doctor-11-days': withCertificate(1, { to: '2026-10-29', fundDays: 4, fund: 737 }),
         'six-employer-days': withCertificate(1, { employerDays: 6, fundDays: 1, fund: 184 }),
         'base-over-ceiling': withCertificate(0, { base: { income: 320000, days: 127 } }),
       };
@@ -1633,16 +1727,16 @@ describe('official D112 validation of medical leave', () => {
       });
       // The same employee in section A: the structure does not allow D beside it.
       const sectionA = mutate(
-        '<asiguratB1 B1_1="1" B1_sal1="6000" B1_sal2="4368"',
-        '<asiguratA A_1="1" A_sal1="6000" A_sal2="4368" A_2="0" A_3="N" A_4="8" A_5="4000" A_6="72" A_7="104" A_8="9" A_9="4368" A_11="4368" A_12="437" A_13="4368" A_14="1092" A_13P="0" A_14P="0" A_11P="0" A_12P="0" A_14D="0" A_12D="0" A_13S="0" A_13C="0"/>\n    <asiguratX',
+        '<asiguratB1 B1_1="1" B1_sal1="6000" B1_sal2="4369"',
+        '<asiguratA A_1="1" A_sal1="6000" A_sal2="4369" A_2="0" A_3="N" A_4="8" A_5="3816" A_6="72" A_7="104" A_8="9" A_9="4369" A_11="4369" A_12="437" A_13="4369" A_14="1092" A_13P="0" A_14P="0" A_11P="0" A_12P="0" A_14D="0" A_12D="0" A_13S="0" A_13C="0"/>\n    <asiguratX',
       )
         .replace(/ *<asiguratX [^>]*\/>\n( *<asiguratB[234] [^>]*\/>\n){3}/, '')
         .replace('E3_1="B"', 'E3_1="A"');
       expect(sectionA).not.toContain('asiguratB');
       const results = await validateAnaf('D112', {
-        recoverable: mutate('C2_16="368"', 'C2_16="367"'),
+        recoverable: mutate('C2_16="553"', 'C2_16="552"'),
         'daily-average': mutate('D_19="283.46"', 'D_19="283.45"'),
-        'indemnity-base': mutate('B3_7="1913"', 'B3_7="1914"'),
+        'indemnity-base': mutate('B3_7="1914"', 'B3_7="1915"'),
         'section-a': sectionA,
         ...Object.fromEntries(
           Object.entries(rejected).map(([name, model]) => [name, writeD112(model)]),

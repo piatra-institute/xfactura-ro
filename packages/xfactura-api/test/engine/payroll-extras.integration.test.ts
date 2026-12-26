@@ -121,7 +121,7 @@ const validated = (artifact: Artifact) =>
   expect(artifact.state).toBe(validator ? 'validated_official' : 'prepared');
 
 describe('benefits in kind', () => {
-  test("a company car used privately is income in every base, booked 641 = 421 = 7588, and in D112's E3_44", async () => {
+  test("a company car used privately is income in every base, booked 6421 = 421 = 7588, and in D112's E3_44", async () => {
     const { s, hire, prepare, recognize, declare, xml } = await employer({ official: true });
     const { contractId } = await hire(['Popescu', 'Ana'], cnp('290050117002'), {
       baseSalary: '8000',
@@ -158,7 +158,8 @@ describe('benefits in kind', () => {
     const posted = await s.post(await s.approve(await recognize(run)));
     expect(lines(posted)).toEqual(
       expect.arrayContaining([
-        'D 641 10040.00',
+        'D 641 8000.00',
+        'D 6421 2040.00',
         'C 421 10040.00',
         'D 421 4167.00',
         'D 421 2040.00',
@@ -205,7 +206,7 @@ describe('benefits in kind', () => {
     expect(text).toContain('E3_44="1050"');
   }, 120_000);
 
-  test('meal vouchers above 45 lei a day from October 2026: the indexation order is not in the register, the line stops', async () => {
+  test('meal vouchers above 45 lei a day from October 2026: the excess is a benefit in every base (Ordinul nr. 1.254/1.188/2026)', async () => {
     const { hire, prepare } = await employer();
     const { contractId } = await hire(['Popescu', 'Ana'], cnp('290050117002'), {
       baseSalary: '8000',
@@ -221,7 +222,8 @@ describe('benefits in kind', () => {
         },
       ],
     });
-    expect(run.lines[0]!.issues.map((issue) => issue.code)).toEqual(['VOUCHER_INDEXATION']);
+    // 22 × 45 = 990 lei stay vouchers; 110 lei are income in every base.
+    expect(run.lines[0]).toMatchObject({ vouchers: '990.00', inKind: '110.00', issues: [] });
     // Within 22 × 45 lei the line is computed.
     const within = await prepare({
       entries: [
@@ -343,6 +345,7 @@ describe('the other medical-leave codes', () => {
               series: 'CCMAM',
               number: '503',
               code: '14',
+              nationalProgramme: false,
               issued: '2026-10-05',
               from: '2026-10-05',
               to: '2026-10-09',
@@ -528,11 +531,12 @@ describe("the administrator's mandate", () => {
       kind: 'mandate',
       number: 'Mandat-1',
       baseSalary: '3000',
-      mainJob: false,
+      mainJob: true,
       occupation: '112014',
     });
     const run = await prepare();
-    // 3,000 lei outside the main job: CAS 750, CASS 300, tax on 1,950 lei; no minimum.
+    // 3,000 lei: CAS 750, CASS 300, tax on 1,950 lei, with no deduction though the administrator
+    // declared the main job there (Codul fiscal art. 7 pct. 2); no minimum.
     expect(run.lines[0]).toMatchObject({
       cash: '3000.00',
       cas: '750.00',

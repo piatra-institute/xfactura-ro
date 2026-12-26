@@ -131,18 +131,19 @@ describe('D112 from the books', () => {
     ).toString();
     // 24,300 / 121 = 200.826 lei a day: the payroll pays on 200.82, D112 states 200.83. 5–9
     // October: the first day unpaid, 4 by the employer at 55% (442 lei). 19–28 October: 8 working
-    // days, the first unpaid, 5 by the employer (653) and 2 by FNUASS (261) at 65%.
+    // days, the first unpaid, 4 by the employer (calendar days 2 to 6: 522) and 3 by FNUASS (392) at
+    // 65%.
     expect(xml.match(/<asiguratD [^>]*\/>/g)).toEqual([
       '<asiguratD D_1="CCMAM" D_2="9" D_5="05.10.2026" D_6="05.10.2026" D_7="09.10.2026"' +
         ' D_9="01" D_9b="1" D_10="1" D_14a="5" D_14="4" D_15a="0" D_15="0" D_16a="5" D_16="4"' +
         ' D_17="24300" D_18="121" D_19="200.83" D_20="442" D_21="0" D_23="101" D_28="55"/>',
       '<asiguratD D_1="CCMAM" D_2="10" D_5="19.10.2026" D_6="19.10.2026" D_7="28.10.2026"' +
-        ' D_9="01" D_9b="1" D_10="1" D_14a="6" D_14="5" D_15a="2" D_15="2" D_16a="8" D_16="7"' +
-        ' D_17="24300" D_18="121" D_19="200.83" D_20="653" D_21="261" D_23="101" D_28="65"/>',
+        ' D_9="01" D_9b="1" D_10="1" D_14a="5" D_14="4" D_15a="3" D_15="3" D_16a="8" D_16="7"' +
+        ' D_17="24300" D_18="121" D_19="200.83" D_20="522" D_21="392" D_23="101" D_28="65"/>',
     ]);
     expect(xml).toContain('<asiguratB3 B3_1="11"');
     expect(xml).toContain('B1_6="72" B1_7="104"');
-    expect(xml).toContain('C2_T6="261" C2_10="261" C2_140="261"');
+    expect(xml).toContain('C2_T6="392" C2_10="392" C2_140="392"');
     expect(xml).not.toContain('<asiguratA ');
     // The payroll keeps each certificate sealed whole, its diagnosis sealed within; only the
     // declaration opens them.

@@ -4,7 +4,12 @@ import { voucherExcess } from '../../payroll/benefits';
 import { calculatePay, type PayInput } from '../../payroll/calculate';
 import { regesDeadline, type RegesField } from '../../payroll/reges';
 import { garnish, type GarnishmentOrder } from '../../payroll/garnishment';
-import { sickIndemnity, type SickCertificate, type SickCodeRule } from '../../payroll/sick-leave';
+import {
+  calendarDays,
+  sickIndemnity,
+  type SickCertificate,
+  type SickCodeRule,
+} from '../../payroll/sick-leave';
 import type { CaseOutcome, ReviewCase, ReviewSpec } from '../types';
 import { lei } from './world';
 
@@ -73,9 +78,18 @@ function mandateCase(
       };
       try {
         return {
-          engine: payOf(register, { ...input, mainJob: declared }),
           // A mandate's remuneration is never at the main job: art. 78 alin. (2) lit. b).
-          alternative: payOf(register, { ...input, mainJob: false }),
+          engine: payOf(register, { ...input, mainJob: declared }),
+          alternative: payOf(
+            register.withVersions(
+              register.versions.map((version) =>
+                version.key === 'ro.payroll.mandate.deduction'
+                  ? { ...version, value: 'main_job_declared' }
+                  : version,
+              ),
+            ),
+            { ...input, mainJob: declared },
+          ),
         };
       } catch (error) {
         return { engine: blocked(error), alternative: blocked(error) };
@@ -91,9 +105,9 @@ export const mandateDeductionSpec: ReviewSpec = {
   minutes: 15,
   readings: {
     engine:
-      'Administratorul cu contract de mandat, fără contract de muncă, primește deducerea personală (și se impune după art. 78 alin. (2) lit. a)) când declară funcția de bază la societate: normele, pct. 14 alin. (9) lit. a), definesc funcția de bază și prin „alte documente specifice, potrivit legii”.',
+      'Funcția de bază este doar a unui contract individual de muncă sau a unui statut special prevăzut de lege (art. 7 pct. 2): remunerația din mandat se impune întotdeauna după art. 78 alin. (2) lit. b), fără deducere personală, chiar dacă administratorul declară acolo funcția de bază.',
     alternative:
-      'Funcția de bază este doar a unui contract individual de muncă sau raport de serviciu: remunerația din mandat se impune întotdeauna după art. 78 alin. (2) lit. b), fără deducere personală.',
+      'Administratorul cu contract de mandat, fără contract de muncă, primește deducerea personală (și se impune după art. 78 alin. (2) lit. a)) când declară funcția de bază la societate: normele, pct. 14 alin. (9) lit. a), definesc funcția de bază și prin „alte documente specifice, potrivit legii”.',
   },
   question:
     'Art. 77 alin. (1) și art. 78 alin. (2): un administrator remunerat numai prin contract de mandat (art. 76 alin. (2) lit. o)) poate declara funcția de bază la societate și primi deducerea personală, sau remunerația lui se impune întotdeauna ca venit în afara funcției de bază?',
@@ -377,7 +391,11 @@ function isolationCase(
       const { result, issues } = sickIndemnity(
         certificate,
         base,
-        { reduced: false, employerDays: 0 },
+        {
+          from: certificate.from,
+          days: calendarDays(certificate.from, certificate.to),
+          reduced: false,
+        },
         rules(register),
       );
       if (!result)
@@ -448,7 +466,8 @@ export const sickCodesSpec: ReviewSpec = {
     ),
   ],
   gaps: [
-    'Normele de aplicare a OUG nr. 158/2005 modificate în 2026 (Ordinul nr. 506/1.030/2026), care stabilesc modalitatea diminuării (art. II alin. (3)), nu sunt în registrul de surse.',
+    'Normele de aplicare a OUG nr. 158/2005 modificate în 2026 (art. 78^4, Ordinele nr. 521/500/2026 și nr. 506/1.030/2026), care stabilesc modalitatea diminuării (art. II alin. (3)), nu sunt înregistrate în registrul de surse; nici ele nu exceptează codul 51.',
+    'Pentru certificatele eliberate între 1 februarie și 31 mai 2026 niciun text nu exceptează codul 51 (excepțiile Legii nr. 64/2026 se aplică de la 1 iunie 2026): aplicația le diminuează cu o zi.',
     'Carantina instituită la întoarcerea dintr-o deplasare în interes personal într-o zonă cu epidemie se suportă din FNUASS doar 5 zile (art. 22 alin. (1^1)): aplicația nu cunoaște motivul carantinei.',
     'Codul 92 (supravegherea copilului în carantină sau izolare, 100% din FNUASS, art. 30 alin. (2)) nu este calculat: impozitarea și baza CASS ale indemnizației nu sunt în registru.',
   ],
@@ -569,7 +588,7 @@ export const voucherLimitsSpec: ReviewSpec = {
       'Excedentul rămâne bilet de valoare: venit din salarii pentru impozit și în baza CASS, dar în afara bazelor CAS și CAM, ca tichetele și voucherele în limitele legii.',
   },
   question:
-    'Legea nr. 165/2018 limitează tichetul de masă la 45 de lei, cel mult unul pe zi lucrată (art. 12 alin. (2), art. 14), și voucherele de vacanță la 6 salarii minime pe an (art. 24 alin. (3)). Ce depășește aceste limite intră în toate bazele, ca un avantaj, sau se impozitează ca biletele de valoare (impozit și CASS, fără CAS și CAM)?',
+    'Legea nr. 165/2018 limitează tichetul de masă la 45 de lei, cel mult unul pe zi lucrată (art. 12 alin. (2), art. 14), iar voucherele de vacanță sunt limitate la 6 salarii minime pe an (până la 31 decembrie 2026 prin OUG nr. 8/2009 art. 1 alin. (4), din 2027 prin art. 24 alin. (3) din lege). Ce depășește aceste limite intră în toate bazele, ca un avantaj, sau se impozitează ca biletele de valoare (impozit și CASS, fără CAS și CAM)?',
   context: ['ANAF/Cod-fiscal-consolidat:art.142(r)', 'ANAF/Cod-fiscal-consolidat:art.76(2)(s)'],
   cases: [
     voucherCase(
@@ -606,8 +625,9 @@ export const voucherLimitsSpec: ReviewSpec = {
     ),
   ],
   gaps: [
-    'Din octombrie 2026 valoarea de 45 de lei poate fi indexată prin ordinul comun al art. 32, care nu este în registrul de surse: un tichet peste 45 de lei pe zi lucrată oprește linia (VOUCHER_INDEXATION) până la confirmarea valorii.',
+    'Din octombrie 2026 până în martie 2027 valoarea de 45 de lei este cea a Ordinului nr. 1.254/1.188/2026. Pentru aprilie 2027 și după nu este publicat niciun ordin: un tichet peste 45 de lei pe zi lucrată oprește linia (VOUCHER_INDEXATION) până la confirmarea valorii.',
     'Plafonul voucherelor de vacanță se calculează cu salariul minim al lunii în care se acordă; legea nu spune ce salariu minim se ia când acesta se schimbă în cursul anului (4.050 lei până în iunie 2026, 4.325 lei din iulie).',
+    'Art. 2 din OUG nr. 54/2026 (Monitorul Oficial nr. 1038 din 19 decembrie 2026) schimbă pentru 2027 doar voucherele de vacanță ale instituțiilor publice și ale operatorilor economici cu capital de stat care aplică OG nr. 26/2013: 1.000 lei, acordați personalului cu salariul net până la o limită. Aplicația nu știe dacă angajatorul este unul dintre aceștia și păstrează pentru toți plafonul de 6 salarii minime.',
     'Zilele lucrate sunt zilele active ale contractului fără zilele de concediu de odihnă; cele două tranșe ale art. 24 alin. (4) nu sunt verificate, iar plafonul anual se urmărește pe contract, nu pe salariatul cu mai multe contracte la același angajator.',
   ],
 };
@@ -719,7 +739,8 @@ function accidentCase(
   averages: { risk: bigint; month: bigint },
   monthDays: number,
   continuation: boolean,
-  employerDays = 0,
+  /** The first day of the episode. */
+  start = from,
 ): ReviewCase {
   const certificate: SickCertificate = {
     series: 'CCMAM',
@@ -736,7 +757,11 @@ function accidentCase(
       const { result, issues } = sickIndemnity(
         certificate,
         { income: average, days: monthDays },
-        { reduced: false, employerDays },
+        {
+          from: start as SickCertificate['from'],
+          days: calendarDays(start as SickCertificate['from'], certificate.to),
+          reduced: false,
+        },
         rules(register),
       );
       if (!result)
@@ -791,7 +816,7 @@ export const sickAccidentSpec: ReviewSpec = {
       { risk: 600_000n, month: 650_000n },
       20,
       true,
-      3,
+      '2026-10-05',
     ),
     accidentCase(
       'Continuare în decembrie, fără schimbări de salariu',
@@ -801,13 +826,13 @@ export const sickAccidentSpec: ReviewSpec = {
       { risk: 600_000n, month: 600_000n },
       21,
       true,
-      3,
+      '2026-10-05',
     ),
   ],
   gaps: [
     'Un accident neconfirmat de casa teritorială de pensii este refuzat (SICK_ACCIDENT_UNCONFIRMED): structura D112 îl declară în secțiunea D cu codurile 02–04, iar art. 33 alin. (4)–(5) recuperează ulterior sumele plătite și diferențele, fără ca textele din registru să spună cum se plătește până la confirmare.',
-    'Primele 3 zile ale angajatorului (art. 34) sunt numărate ca zile lucrătoare, ca la OUG nr. 158/2005; textul spune „zile de incapacitate”.',
+    'Primele 3 zile ale angajatorului (art. 34) sunt zile calendaristice de incapacitate, din care angajatorul plătește zilele lucrătoare, ca la OUG nr. 158/2005 (normele, art. 31).',
     'Indemnizația suportată de angajator nu intră în baza CAS, cum calculează D112 baza B4_7 (B3_7 cuprinde doar indemnizațiile OUG nr. 158/2005); partea din bugetul asigurărilor sociale este scutită (art. 141 lit. a), normele pct. 41). Partea angajatorului intră în baza CAM, iar a bugetului nu (art. 220^5).',
-    'Arsurile grave ale art. 36^1 (100%) nu sunt recunoscute de aplicație; urgența medico-chirurgicală (100%, art. 33 alin. (3)) este dată de codul de urgență al certificatului. Veniturile bazei sunt venitul brut al lunilor postate (cu tichete și avantaje), fără veniturile de la alți angajatori.',
+    'Arsurile grave ale art. 36^1 (100%) sunt declarate de cel care completează certificatul; urgența medico-chirurgicală (100%, art. 33 alin. (3)) este dată de codul de urgență al certificatului. Veniturile bazei sunt venitul brut al lunilor postate (cu tichete și avantaje), fără veniturile de la alți angajatori.',
   ],
 };

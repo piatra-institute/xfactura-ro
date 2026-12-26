@@ -294,7 +294,8 @@ export async function evidenceClasses(
     for (const id of [row.id, ...cited])
       if (!wanted || wanted.has(id)) add(id, kind.dataClasses ?? []);
   }
-  // The documents a payroll run's benefits in kind were valued from.
+  // The documents a payroll run's benefits in kind were valued from, and those of the decisions
+  // a person gave it.
   for (const row of await tx
     .select({ id: sql<string>`b.value` })
     .from(payrollLines)
@@ -303,6 +304,15 @@ export async function evidenceClasses(
       and(eq(payrollLines.companyId, companyId), ids ? inArray(sql`b.value`, [...ids]) : undefined),
     ))
     add(row.id, ['payroll', 'personal']);
+  // The document of a person's decision about a medical certificate (`decided`).
+  for (const row of await tx
+    .select({ id: sql<string>`b.value` })
+    .from(payrollLines)
+    .innerJoin(sql`json_each(${payrollLines.input}, '$.sickEvidence') b`, sql`1`)
+    .where(
+      and(eq(payrollLines.companyId, companyId), ids ? inArray(sql`b.value`, [...ids]) : undefined),
+    ))
+    add(row.id, ['payroll', 'personal', 'health']);
   // A run prepared before 5 November 2026 did not name them (`legacyBenefits`): every file nothing
   // in the books uses, recorded by the latest such run, may be one, and is taken for one.
   const legacy = await legacyBenefits(tx, companyId);

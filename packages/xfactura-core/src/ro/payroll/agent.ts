@@ -61,6 +61,13 @@ export const documentTypes: readonly AgentDocumentType[] = [
       'The receipt of a transmission to REGES-ONLINE (HG nr. 295/2025): the contract before its start, a change, its end. Evidence for payroll.reges.record.',
     evidenceFor: ['payroll.reges.record'],
   },
+  {
+    id: 'payroll.decision',
+    title: 'Răspunsul expertului contabil pentru o lună pe care legea o lasă deschisă',
+    summary:
+      "The accountant's answer where the law leaves a month open: the untaxed amount for part of a month, the percentage of an episode of 15 days or of one that continues another code. A person records it; an agent may only propose the figure.",
+    evidenceFor: ['payroll.runs.prepare'],
+  },
 ];
 
 export const questions: readonly AgentQuestion[] = [
@@ -126,6 +133,14 @@ export const detectors: readonly PayrollDetector[] = [
       'A month corrected after its D112 was filed: the rectifying D112 (d_rec 1) declares the corrected run in full (OPANAF nr. 605/2026 anexa nr. 6 cap. II pct. 2).',
     rules: ['ro.payroll.correction.retroactive'],
     next: [{ operation: 'declarations.prepare', by: 'agent' }],
+  },
+  {
+    kind: 'payroll.due',
+    code: 'recompute',
+    summary:
+      'A posted month from January 2026 whose amounts the calculation no longer gives, or that it can no longer check without an answer: corrected in month order.',
+    rules: ['ro.payroll.correction.retroactive'],
+    next: [{ operation: 'payroll.runs.prepare', by: 'human' }],
   },
 ];
 

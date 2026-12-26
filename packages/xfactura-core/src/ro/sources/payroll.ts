@@ -137,6 +137,64 @@ export const payrollSources: readonly LegalSource[] = [
       },
     ],
   },
+  // Acts read on their official pages, whose copies are not registered yet: their clauses stay
+  // `pending` until they are.
+  {
+    id: 'OUG54/2026',
+    kind: 'act',
+    title: 'Ordonanța de urgență a Guvernului nr. 54/2026',
+    issuer: 'Guvernul României',
+    publication: 'Monitorul Oficial nr. 1038 din 19 decembrie 2026',
+    // The Senate's copy is a scan with OCR text; the gazette's facsimile has no text layer.
+    urls: [
+      'https://www.senat.ro/legis/PDF/2026/26L706OG.PDF',
+      'https://unbr.ro/wp-content/uploads/2026/12/OUG-54-2026_MO-1038.pdf',
+    ],
+    fetch: true,
+    snapshots: [
+      {
+        url: 'https://unbr.ro/wp-content/uploads/2026/12/OUG-54-2026_MO-1038.pdf',
+        sha256: 'cc4d1c4d9786933e5afabac66d28b94836b746a7b42d3ee42561292bde8b94b9',
+        retrievedOn: '2026-12-26',
+        mediaType: 'application/pdf',
+      },
+      {
+        url: 'https://www.senat.ro/legis/PDF/2026/26L706OG.PDF',
+        sha256: '2951b92629c1307a23567c240a89fbbc056177164ee3291e1b84203887d33c5d',
+        retrievedOn: '2026-12-26',
+        mediaType: 'application/pdf',
+      },
+    ],
+  },
+  {
+    id: 'OMF1254/2026',
+    kind: 'act',
+    title:
+      'Ordinul nr. 1.254/1.188/2026 pentru stabilirea valorii nominale indexate a unui tichet de masă pentru semestrul II al anului 2026',
+    issuer:
+      'Ministerul Finanțelor și Ministerul Muncii, Familiei, Tineretului și Solidarității Sociale',
+    publication: 'Monitorul Oficial nr. 830 din 30 septembrie 2026',
+    urls: ['https://static.anaf.ro/static/10/Anaf/legislatie/OMF_1254_2026.pdf'],
+    fetch: true,
+    snapshots: [
+      {
+        url: 'https://static.anaf.ro/static/10/Anaf/legislatie/OMF_1254_2026.pdf',
+        sha256: '8671e3b817a2304765181c67820742fe7dfe2941c943ffe72112f9d144b0e39a',
+        retrievedOn: '2026-12-26',
+        mediaType: 'application/pdf',
+      },
+    ],
+  },
+  {
+    id: 'OUG8/2009',
+    kind: 'act',
+    title: 'Ordonanța de urgență a Guvernului nr. 8/2009 privind acordarea voucherelor de vacanță',
+    issuer: 'Guvernul României',
+    publication: 'Monitorul Oficial nr. 110 din 24 februarie 2009',
+    urls: ['https://legislatie.just.ro/Public/DetaliiDocument/268119'],
+    fetch: false,
+    snapshots: [],
+  },
 ];
 
 const located = (id: string, source: string, locator: string, summary: string): Clause => ({
@@ -147,8 +205,41 @@ const located = (id: string, source: string, locator: string, summary: string): 
   summary,
 });
 
+/** Read on the act's official page, whose copy is not registered. */
+const pending = (id: string, source: string, locator: string, summary: string): Clause => ({
+  id,
+  source,
+  locator,
+  status: 'pending',
+  summary,
+});
+
 export const payrollClauses: readonly Clause[] = [
+  located(
+    'OUG54/2026:art.60',
+    'OUG54/2026',
+    'art. 60',
+    'Pentru salariații cu normă întreagă, la funcția de bază, cu salariul de bază egal cu salariul minim în vigoare în luna veniturilor (și nediminuat de la intrarea în vigoare a ordonanței până la 31 decembrie 2027) și venitul brut fără tichete de masă, vouchere de vacanță și indemnizația de hrană de cel mult 4.600 lei (01–06/2027), respectiv 4.800 lei (07–12/2027), nu se datorează impozit și contribuții pentru 200 lei, respectiv 100 lei pe lună, diminuați în funcție de perioada lucrată; salariul minim pentru contribuția minimă se diminuează cu aceeași sumă.',
+  ),
+  located(
+    'OMF1254/2026:art.1-2',
+    'OMF1254/2026',
+    'art. 1 și 2',
+    'Din octombrie 2026, valoarea nominală a unui tichet de masă nu poate depăși 45 de lei; aceeași valoare se aplică și în februarie și martie 2027 (ianuarie ține de semestrul II al anului 2026).',
+  ),
+  pending(
+    'OUG8/2009:art.1(4)',
+    'OUG8/2009',
+    'art. 1 alin. (4)',
+    'Până la 31 decembrie 2026, un angajat poate primi într-un an fiscal vouchere de vacanță de cel mult 6 salarii de bază minime brute pe țară.',
+  ),
   // Benefits in kind.
+  located(
+    `${CF}:art.7.pct.2`,
+    CF,
+    'art. 7 pct. 2',
+    'Activitatea dependentă la funcția de bază este cea desfășurată în baza unui contract individual de muncă sau a unui statut special prevăzut de lege, declarată angajatorului ca funcție de bază de către angajat.',
+  ),
   located(
     `${CF}:art.76(3)(a)`,
     CF,
@@ -270,6 +361,12 @@ export const payrollClauses: readonly Clause[] = [
     'art. 32',
     'Valoarea nominală maximă a biletelor de valoare se indexează semestrial, prin ordin comun al ministrului finanțelor și al ministrului de resort (tichetele de masă cu indicele prețurilor mărfurilor alimentare); o valoare indexată mai mică decât ultima rămâne nemodificată.',
   ),
+  located(
+    `${VOUCHERS}:art.34^1-36`,
+    VOUCHERS,
+    'art. 34 lit. a), art. 34^1 și art. 36 alin. (2)',
+    'Prevederile despre voucherele de vacanță (art. 24–27) intră în vigoare la 1 ianuarie 2027; până atunci legea nu li se aplică, iar OUG nr. 8/2009 se abrogă la aceeași dată.',
+  ),
   // The other medical-leave codes, in the consolidated OUG nr. 158/2005 (01.07.2026).
   located(
     `${OUG158}:art.2(1)`,
@@ -351,6 +448,12 @@ export const payrollClauses: readonly Clause[] = [
     'Indemnizația pentru incapacitate temporară de muncă după un accident de muncă sau o boală profesională este 80% din media veniturilor salariale brute din ultimele 6 luni anterioare manifestării riscului, 100% pentru urgențele medico-chirurgicale și pentru arsurile grave ale art. 36^1; certificatul se vizează la direcția de sănătate publică și la casa de pensii; sumele plătite înainte de confirmare și diferențele se recuperează de la casa de pensii, indiferent de codul de indemnizație.',
   ),
   located(
+    `${ACCIDENTS}:art.36^1`,
+    ACCIDENTS,
+    'art. 36^1',
+    'Asigurații cu accident de muncă care au arsuri de gradul IIB–III pe față, scalp, mâini, picioare, organe genitale, perineu sau articulații mari ori arsuri de gradul III pe cel puțin 10% din suprafața corporală primesc indemnizația de 100% din media veniturilor, pe toată perioada de tratament și de recuperare.',
+  ),
+  located(
     `${ACCIDENTS}:art.34`,
     ACCIDENTS,
     'art. 34',
@@ -396,7 +499,7 @@ export const payrollClauses: readonly Clause[] = [
     `${NORMS}:art.31`,
     NORMS,
     'art. 30–31',
-    'Indemnizația pentru incapacitate temporară de muncă se calculează potrivit art. 17 din OUG și se suportă potrivit art. 12, de angajator sau din FNUASS, pentru zilele lucrătoare ale concediului.',
+    'Indemnizația pentru incapacitate temporară de muncă se calculează potrivit art. 17 din OUG și se suportă potrivit art. 12, de angajator sau din FNUASS, pentru zilele lucrătoare din zilele calendaristice de incapacitate, socotite din prima zi (exemplul 1: la un concediu din 1 ianuarie, zilele de sărbătoare 1 și 2 intră în primele 5 zile, iar angajatorul plătește 3).',
   ),
   located(
     `${NORMS}:art.36-37`,

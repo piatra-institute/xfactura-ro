@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, like, lte } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, like, lte, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { requireCondition } from 'xfactura-core/errors';
 import { canonical, hashOf } from 'xfactura-core/hash';
@@ -30,11 +30,16 @@ import {
 import { d112PrescriptionPlaces } from 'xfactura-core/ro/declarations/d112';
 import {
   cappedIncome,
+  calendarDays,
+  differencesCarried,
+  sickChoices,
+  sickDifference,
   sickIndemnity,
   type SickBase,
   type SickCertificate,
   type SickCodeRule,
   type SickEpisode,
+  type SickPercents,
 } from 'xfactura-core/ro/payroll/sick-leave';
 import { RuleGapError, type RuleContext } from 'xfactura-core/rules';
 import {
@@ -294,6 +299,16 @@ export const runInput = z
                       .strict()
                       .optional(),
                     hospitalized: z.boolean().default(false),
+                    /** Granted to a patient of a national health programme ("PNS" among the
+                     * certificate's remarks): no day is lost (OUG nr. 91/2025 art. II alin. (4)).
+                     * Stated either way for codes 12, 13 and 14. */
+                    nationalProgramme: z.boolean().optional(),
+                    /** Severe burns of a work accident (Legea nr. 346/2002 art. 36^1): 100%. */
+                    severeBurns: z.boolean().optional(),
+                    /** In a correction of a month before June 2026: the last day of the episode's
+                     * continuation in the next month, which raises this month's percentage. What
+                     * June 2026 and later months owe is paid with the next month. */
+                    prolongedTo: localDate.optional(),
                     /** Who prescribed it (D112's Nomenclator 8): the family doctor, a hospital,
                      * an ambulatory specialist or the health insurance house. D112 needs it. */
                     place: z.enum(d112PrescriptionPlaces).optional(),
@@ -339,6 +354,36 @@ export const runInput = z
             /** The month's benefits in kind, in the order the employer sets for the 33% cap of
              * art. 76 alin. (4^1) (alin. (4^2)). */
             benefits: z.array(benefitEntry).max(20).optional(),
+            /** What a person decided where the texts leave the month open, with the document of
+             * the decision (the accountant's answer): accepted only there, never over a rule. */
+            decided: z
+              .object({
+                evidenceId: z.uuid(),
+                /** The part of the minimum-wage amount left untaxed in a part of a month. */
+                relief: money.optional(),
+                certificates: z
+                  .array(
+                    z
+                      .object({
+                        series: z.string().trim().min(1).max(10),
+                        number: z.string().trim().min(1).max(20),
+                        /** Code 01: an episode of 15 days, or one continuing another code's. */
+                        percent: z.enum(['55', '65', '75']).optional(),
+                        /** It continues a certificate of another code given for days off only:
+                         * whether it loses the episode's day. */
+                        lostDay: z.boolean().optional(),
+                      })
+                      .strict(),
+                  )
+                  .max(10)
+                  .optional(),
+              })
+              .strict()
+              .refine((decided) => decided.relief !== undefined || decided.certificates?.length, {
+                message:
+                  'Decizia cuprinde ce s-a stabilit, nu doar documentul: suma scutită sau certificatele.',
+              })
+              .optional(),
           })
           .strict(),
       )
@@ -419,6 +464,8 @@ export type StoredSick = {
   to: string;
   continues?: { series: string; number: string };
   hospitalized: boolean;
+  nationalProgramme?: boolean;
+  severeBurns?: boolean;
   place?: (typeof d112PrescriptionPlaces)[number];
   /** The diagnosis code, sealed for the company. */
   diagnosisSealed?: string;
@@ -428,6 +475,10 @@ export type StoredSick = {
   infectiousCode?: string;
   /** A work accident or occupational disease the pension house confirmed. */
   accidentConfirmed?: boolean;
+  /** The continuation's last day a correction named. */
+  prolongedTo?: string;
+  /** What a person decided of it, and the document of the decision. */
+  decided?: { percent?: string; lostDay?: boolean; evidenceId: string };
   /** Working days of the certificate, all suspended. */
   days: number;
   unpaidDays: number;
@@ -435,16 +486,106 @@ export type StoredSick = {
   fundDays: number;
   dailyAverage: string;
   percent: string;
+  /** What the month pays on the certificate, `recalculated` included. */
   employer: string;
   fund: string;
-  /** The episode up to this certificate: `days` calendar days ending on `to`. */
-  episode: SickEpisode & {
+  /** What the episode, prolonged past a percentage's days, adds to the previous month's
+   * certificates (OUG nr. 158/2005 art. 17 alin. (1^2)). */
+  recalculated?: { employer: string; fund: string };
+  /** The episode up to this certificate: `days` calendar days ending on `to`. A run computed
+   * before 26 December 2026 kept neither its first day (`from`) nor the employer's last. */
+  episode: {
     base: { income: string; days: number };
+    from?: string;
+    reduced: boolean;
+    employerThrough?: string;
+    /** The code of the initial certificate, when it had no working day to lose the episode's. */
+    owedBy?: string;
+    /** The first day of the uninterrupted code 01 certificates this one ends: after the episode's
+     * when it began with another code. */
+    ordinaryFrom?: string;
     days: number;
     percent: string;
     to: string;
   };
 };
+
+/** An answer to whether a certificate's patient is in a national health programme. */
+type ProgrammeAnswer = {
+  question: 'nationalProgramme';
+  series: string;
+  number: string;
+  answer: boolean;
+};
+/** What a reader who may not read health data sees instead. */
+type RedactedAnswer = { question: null; redacted: true };
+
+/** A certificate's key among a contract's: its series and number. */
+const certificateKey = (series: string, number: string) => `${series}/${number}`;
+
+/** A parameter of a certificate's date, or `otherwise` when the register has none: the
+ * calculation itself then reports the gap. */
+function orGap<T>(read: () => T, otherwise: T): T {
+  try {
+    return read();
+  } catch (error) {
+    if (!(error instanceof RuleGapError)) throw error;
+    return otherwise;
+  }
+}
+
+/** Whether what a continuation through `day` adds is paid with the month it continues in. */
+const paidWithContinuation = (rules: RuleContext, day: string, issued: LocalDate) =>
+  orGap(() => differencesCarried(rules, day.slice(0, 7) as Month, issued), false);
+
+/** The percentages of an ordinary illness the texts leave open among these lengths of it. */
+const openPercents = (rules: RuleContext, issued: LocalDate, lengths: readonly number[]) =>
+  orGap(
+    () =>
+      sickChoices(
+        rules.param<SickPercents>('ro.sick.percent', 'medical_certificate_issue_date', issued),
+        lengths,
+      ),
+    [],
+  );
+
+type Episode = SickEpisode & { base: SickBase; to: LocalDate; ordinaryFrom?: LocalDate };
+
+/** The episode a stored certificate leaves to the one that continues it. */
+function storedEpisode(item: StoredSick): Episode {
+  const { episode } = item;
+  const from = (episode.from ?? addDays(episode.to as LocalDate, 1 - episode.days)) as LocalDate;
+  // The employer's calendar days: 2 to 6 of the episode, 1 to 5 when it lost none; 3 for a work
+  // accident.
+  const lost = item.issued >= '2026-02-01' && !(item.hospitalized && item.issued >= '2026-06-01');
+  const accident = accidentCodes.includes(item.code);
+  const through = accident ? 2 : lost ? 5 : 4;
+  // An initial certificate for days off only left the episode's day to its continuation.
+  const owedBy =
+    episode.owedBy ??
+    (!episode.from && !item.continues && !episode.reduced && !item.days && lost && !accident
+      ? item.code
+      : undefined);
+  return {
+    from,
+    days: episode.days,
+    reduced: episode.reduced,
+    employerThrough: (episode.employerThrough ?? addDays(from, through)) as LocalDate,
+    base: { income: BigInt(episode.base.income), days: episode.base.days },
+    to: episode.to as LocalDate,
+    ...(owedBy ? { owedBy } : {}),
+    ...(episode.ordinaryFrom ? { ordinaryFrom: episode.ordinaryFrom as LocalDate } : {}),
+  };
+}
+
+/**
+ * The rules a run was computed with, kept in each line's input: raised together with the
+ * recognition's treatment version when the calculation changes what a month pays. A run of
+ * earlier rules is not recognized (`requireCurrent`), and a posted month of theirs is computed
+ * again for the worklist (`outdated`).
+ */
+export const payrollCalculation = 2;
+
 /**
  * A line's medical certificates as the run paid them, opened from their seals (`sealRecords`):
  * for the next month's computation, which continues their episodes, and for D112, which declares
@@ -501,6 +642,36 @@ function benefitRecord(results: readonly BenefitResult[]) {
   }));
 }
 export type StoredBenefit = ReturnType<typeof benefitRecord>[number];
+
+/** What a line keeps of its calculation's input: `PayInput` with its amounts as strings. */
+type KeptInput = Omit<PayInput, 'baseSalary' | 'items' | 'unionDues' | 'reliefDecided'> & {
+  calculation?: number;
+  baseSalary: string;
+  unionDues: string;
+  items: { kind: PayItemKind; amount: string; label: string }[];
+  reliefDecided?: { amount: string; evidenceId: string };
+  sick?: (StoredSick | Sealed)[];
+};
+const calculationOf = (input: string) =>
+  (JSON.parse(input) as { calculation?: number }).calculation;
+
+/** The items a certificate's indemnity makes (`sickKinds`). */
+const sickItemKinds: readonly PayItemKind[] = payItemKinds.filter(
+  (kind) => kind.startsWith('sick_') || kind.startsWith('accident_'),
+);
+
+/** The amounts of a line its recognition books. */
+const bookedAmounts = [
+  'cash',
+  'vouchers',
+  'cas',
+  'cass',
+  'casEmployer',
+  'cassEmployer',
+  'tax',
+  'net',
+  'cam',
+] as const;
 
 export class Payroll {
   private readonly sealer: Sealer;
@@ -736,7 +907,13 @@ export class Payroll {
    * Computes a month's payroll from the contracts' terms and what differs this month. The run is
    * kept as computed, with the issues that stop it; computing the month again supersedes it.
    */
-  prepareRun(actor: Actor, key: string, input: z.infer<typeof runInput>) {
+  async prepareRun(actor: Actor, key: string, input: z.infer<typeof runInput>) {
+    requireCondition(
+      !actor.agentId || !input.entries.some((entry) => entry.decided),
+      'AGENT_SCOPE',
+      'Suma sau procentul stabilit pentru o lună pe care legea o lasă deschisă se completează de o persoană; un agent doar îl propune.',
+      403,
+    );
     return this.commands.run(
       actor,
       key,
@@ -757,7 +934,7 @@ export class Payroll {
     requireCondition(
       !posted || input.correction,
       'RUN_POSTED',
-      `Statul de plată pentru ${input.month} este înregistrat: o corecție se calculează cu motivul și documentul ei (correction).`,
+      `Statul de plată pentru ${input.month} este înregistrat: o corecție se calculează cu motivul și documentul ei.`,
     );
     requireCondition(
       posted || !input.correction,
@@ -781,6 +958,15 @@ export class Payroll {
         );
       requireCondition(file, 'EVIDENCE', 'Documentul corecției nu este disponibil.', 404);
     }
+    for (const id of new Set(
+      input.entries.flatMap((entry) => (entry.decided ? [entry.decided.evidenceId] : [])),
+    )) {
+      const [file] = await tx
+        .select({ id: evidence.id })
+        .from(evidence)
+        .where(and(eq(evidence.companyId, actor.companyId), eq(evidence.id, id)));
+      requireCondition(file, 'EVIDENCE', 'Documentul deciziei nu este disponibil.', 404);
+    }
     const round = posted ? posted.round + 1 : 1;
     const start = monthStart(input.month as Month);
     const end = monthEnd(input.month as Month);
@@ -799,23 +985,13 @@ export class Payroll {
       requireCondition(
         reading === 'recompute_month',
         'RULE_GAP',
-        'Regula corecției retroactive (ro.payroll.correction.retroactive) nu acoperă luna.',
+        'Regula corecției retroactive nu acoperă luna.',
       );
     }
     const { loaded: profile } = await loadState(tx, actor.companyId, { profile: true });
     const regime = profileAt(profile, 'income_tax', end);
     const minimumNet = this.minimumNet(input.month, monthDays, rules);
-    // Since when a lowered base salary loses the minimum-wage relief, if the month has one.
-    let frozenSince: string | null = null;
-    try {
-      frozenSince = rules.param<MinimumWageRelief>(
-        'ro.payroll.minimum_wage_relief',
-        'payroll_month_start',
-        start,
-      ).baseFrozenSince;
-    } catch (error) {
-      if (!(error instanceof RuleGapError)) throw error;
-    }
+    const relief = this.reliefRule(input.month as Month, rules);
     const allTerms = await tx
       .select()
       .from(employmentTerms)
@@ -873,7 +1049,9 @@ export class Payroll {
       );
       // Sick leave suspends the contract on the certificates' working days.
       const sick = entry?.sickLeave?.length
-        ? await this.sickPay(tx, actor.companyId, contractId, input.month, entry, rules)
+        ? await this.sickPay(tx, actor.companyId, contractId, input.month, entry, rules, {
+            correcting: Boolean(input.correction),
+          })
         : null;
       // A certificate's issues name it and its code: health data, redacted for a reader who
       // may not read it (`issuesWithoutHealth`).
@@ -1072,18 +1250,26 @@ export class Payroll {
           unionDues: terms.unionDuesBani,
           minimumExemption: (terms.minimumExemption as PayInput['minimumExemption']) ?? null,
           ...(mandate ? { mandate: true } : {}),
-          baseReduced: frozenSince
-            ? versions.some(
-                (version, index) =>
-                  index > 0 &&
-                  version.effectiveFrom >= frozenSince &&
-                  version.effectiveFrom <= end &&
-                  version.baseSalaryBani < versions[index - 1]!.baseSalaryBani,
-              )
-            : false,
+          ...relief(versions),
+          ...(entry?.decided?.relief !== undefined
+            ? {
+                reliefDecided: {
+                  amount: parseMoney(entry.decided.relief, 'RON'),
+                  evidenceId: entry.decided.evidenceId,
+                },
+              }
+            : {}),
         };
         computed = calculatePay(payInput, rules);
       }
+      // What the certificate's decision set stays sealed with it: the step names only its file.
+      if (computed.result && sick?.record.some((item) => item.decided))
+        computed.result.steps.push({
+          code: 'sick.decided',
+          amount: 0n,
+          clauses: ['OUG158/2005-A:art.17(1)', 'OUG158/2005-A:nota.OUG91-2025.art.II'],
+          decided: { evidenceId: entry!.decided!.evidenceId },
+        });
       // Garnishments take from the net pay, in the Labour Code's order and within the limits.
       let garnished: { orderId: string; partyId: string; amount: bigint }[] = [];
       if (computed.result) {
@@ -1120,19 +1306,27 @@ export class Payroll {
         partyId: person.partyId,
         input: canonical({
           ...(payInput ?? { activeDays: activeDays ?? null, items: items ?? null }),
+          calculation: payrollCalculation,
           ...(leave ? { leave } : {}),
           // Each certificate sealed whole (`sealRecords`): opened only to continue its episode
           // next month and to write D112 (`openSick`).
           ...(sick ? { sick: sealRecords(this.sealer, actor.companyId, sick.record) } : {}),
           ...(benefitResults.length ? { benefits: benefitRecord(benefitResults) } : {}),
-          // The documents the benefits' values come from: payroll and personal files
-          // (`evidenceClasses`).
-          ...(entry?.benefits?.length
+          // The documents the benefits' values and the month's decisions come from: payroll and
+          // personal files (`evidenceClasses`); a decision's in a month with sick leave is about
+          // health, whatever it decides.
+          ...(entry?.benefits?.length || entry?.decided
             ? {
                 benefitEvidence: [
-                  ...new Set(entry.benefits.map((benefit) => benefit.evidenceId)),
+                  ...new Set([
+                    ...(entry.benefits ?? []).map((benefit) => benefit.evidenceId),
+                    ...(entry.decided ? [entry.decided.evidenceId] : []),
+                  ]),
                 ].sort(),
               }
+            : {}),
+          ...(entry?.decided && (entry.decided.certificates?.length || entry.sickLeave?.length)
+            ? { sickEvidence: [entry.decided.evidenceId] }
             : {}),
         }),
         result: canonical(
@@ -1218,11 +1412,63 @@ export class Payroll {
     return this.view(tx, actor.companyId, id);
   }
 
+  /** What the terms of a contract say of a month's minimum-wage relief: whether its base salary
+   * was lowered since the ordinance, and whether the relief's conditions held for only a part of
+   * a month whose terms changed. */
+  private reliefRule(month: Month, rules: RuleContext) {
+    const start = monthStart(month);
+    const end = monthEnd(month);
+    let frozenSince: string | null = null;
+    let minimumWage: bigint | null = null;
+    try {
+      minimumWage =
+        BigInt(rules.param<string>('ro.payroll.minimum_wage', 'payroll_month_start', start)) * 100n;
+      frozenSince = rules.param<MinimumWageRelief>(
+        'ro.payroll.minimum_wage_relief',
+        'payroll_month_start',
+        start,
+      ).baseFrozenSince;
+    } catch (error) {
+      if (!(error instanceof RuleGapError)) throw error;
+    }
+    return (versions: readonly Terms[]): Pick<PayInput, 'minimumPart' | 'baseReduced'> => {
+      const since = frozenSince;
+      if (!since) return { baseReduced: false };
+      const atMinimum = versions
+        .filter(
+          (version, index) =>
+            version.effectiveFrom <= end &&
+            (!versions[index + 1] || versions[index + 1]!.effectiveFrom > start),
+        )
+        .map(
+          (version) =>
+            version.dailyHours === 8 &&
+            version.mainJob &&
+            minimumWage !== null &&
+            version.baseSalaryBani === minimumWage,
+        );
+      return {
+        ...(atMinimum.includes(true) && atMinimum.includes(false) ? { minimumPart: true } : {}),
+        baseReduced: versions.some(
+          (version, index) =>
+            index > 0 &&
+            version.effectiveFrom >= since &&
+            version.effectiveFrom <= end &&
+            version.baseSalaryBani < versions[index - 1]!.baseSalaryBani,
+        ),
+      };
+    };
+  }
+
   /**
    * The sick pay of a month's certificates (OUG 158/2005, code 01): each episode's base from the
    * six most recent of the twelve months before it, from the posted runs (or from the stage
-   * certificate when the payroll does not hold six), carried with the employer's days and the
-   * reduced day to the certificates that continue it, in this month or the next.
+   * certificate when the payroll does not hold six), carried with its first day, the employer's
+   * window and the reduced day to the certificates that continue it, in this month or the next.
+   * An ordinary illness is paid by its whole episode's length: what a continuation adds to the
+   * previous month's certificates is paid with it. `bases` gives the base of an episode already
+   * paid (a month computed again); `previousFirst` says that the previous month is to be
+   * corrected before this one.
    */
   private async sickPay(
     tx: Transaction,
@@ -1231,15 +1477,16 @@ export class Payroll {
     month: string,
     entry: NonNullable<z.infer<typeof runInput>['entries']>[number],
     rules: RuleContext,
+    { correcting, bases }: { correcting: boolean; bases?: ReadonlyMap<string, SickBase> },
   ) {
     const issues: PayIssue[] = [];
     const items: PayInput['items'][number][] = [];
     const record: StoredSick[] = [];
     let suspendedDays = 0;
-    type Episode = SickEpisode & { base: SickBase; days: number; percent: string; to: string };
+    let previousFirst = false;
     const episodes = new Map<string, Episode>();
-    const key = (series: string, number: string) => `${series}/${number}`;
     // Certificates of the previous month that this month's may continue.
+    const earlierMonth = new Map<string, StoredSick>();
     const previousRun = await postedRun(tx, companyId, previousMonth(month, 1));
     if (previousRun) {
       const [line] = await tx
@@ -1253,13 +1500,80 @@ export class Payroll {
           ),
         );
       const stored = line ? (JSON.parse(line.input) as { sick?: StoredSick[] }) : {};
-      for (const item of openSick(this.sealer, companyId, stored.sick))
-        episodes.set(key(item.series, item.number), {
-          ...item.episode,
-          base: { income: BigInt(item.episode.base.income), days: item.episode.base.days },
-        });
+      for (const item of openSick(this.sealer, companyId, stored.sick)) {
+        earlierMonth.set(certificateKey(item.series, item.number), item);
+        episodes.set(certificateKey(item.series, item.number), storedEpisode(item));
+      }
     }
-    for (const given of entry.sickLeave ?? []) {
+    /** The code 01 certificates a certificate continues without another code between them, the
+     * nearest first, from the previous month's. */
+    const ordinaryBefore = (continues: { series: string; number: string } | undefined) => {
+      const found: StoredSick[] = [];
+      for (
+        let item =
+          continues && earlierMonth.get(certificateKey(continues.series, continues.number));
+        item?.code === '01' && !found.includes(item);
+        item =
+          item.continues &&
+          earlierMonth.get(certificateKey(item.continues.series, item.continues.number))
+      )
+        found.push(item);
+      return found;
+    };
+    // A run that kept no first day of the ordinary illness: read from its certificates.
+    for (const [id, item] of earlierMonth) {
+      const episode = episodes.get(id)!;
+      if (item.code !== '01' || episode.ordinaryFrom) continue;
+      const first = [item, ...ordinaryBefore(item.continues)].at(-1)!;
+      const before = first.continues
+        ? earlierMonth.get(certificateKey(first.continues.series, first.continues.number))
+        : undefined;
+      episode.ordinaryFrom = before ? (first.from as LocalDate) : episode.from;
+    }
+    // Each episode's calendar days through the month's last certificate: an ordinary illness is
+    // paid by the whole episode's length, its earlier certificates included (norms art. 30^1).
+    // Only the continuations of the same code add up (ANAF's D112 structure, D_28).
+    const certificates = entry.sickLeave ?? [];
+    const next = new Map(
+      certificates.flatMap((item) =>
+        item.continues
+          ? [[certificateKey(item.continues.series, item.continues.number), item]]
+          : [],
+      ),
+    );
+    const lastDay = (item: (typeof certificates)[number]) => {
+      let last = item;
+      for (let count = 0; count < certificates.length; count += 1) {
+        const following = next.get(certificateKey(last.series, last.number));
+        if (!following || following.code !== item.code) break;
+        last = following;
+      }
+      return last.prolongedTo && last.prolongedTo > last.to ? last.prolongedTo : last.to;
+    };
+    /** The episodes whose previous month was already recalculated on an earlier certificate. */
+    const settled = new Set<string>();
+    /** The percentage decided for each ordinary illness of this month, by its first day. */
+    const decidedPercents = new Map<string, string>();
+    /** The certificates of this month stopped by an issue: what continues one waits for it. */
+    const refused = new Set<string>();
+    const decisions = new Map(
+      (entry.decided?.certificates ?? []).map((item) => [
+        certificateKey(item.series, item.number),
+        item,
+      ]),
+    );
+    for (const item of decisions.values())
+      if (
+        !certificates.some(
+          (given) =>
+            certificateKey(given.series, given.number) === certificateKey(item.series, item.number),
+        )
+      )
+        issues.push({
+          code: 'SICK_DECIDED',
+          message: `Decizia se referă la certificatul ${item.series} ${item.number}, care nu este în statul lunii.`,
+        });
+    for (const given of certificates) {
       const certificate: SickCertificate = {
         series: given.series,
         number: given.number,
@@ -1269,8 +1583,26 @@ export class Payroll {
         to: given.to as LocalDate,
         continuation: Boolean(given.continues),
         hospitalized: given.hospitalized,
+        ...(given.nationalProgramme === undefined
+          ? {}
+          : { nationalProgramme: given.nationalProgramme }),
         ...(accidentCodes.includes(given.code) && given.urgencyCode ? { emergency: true } : {}),
+        ...(given.severeBurns ? { severeBurns: true } : {}),
       };
+      refused.add(certificateKey(given.series, given.number));
+      // A difference paid with the month of the continuation is not paid by a correction too.
+      if (
+        given.prolongedTo &&
+        (!correcting ||
+          given.prolongedTo <= given.to ||
+          paidWithContinuation(rules, given.prolongedTo, certificate.issued))
+      ) {
+        issues.push({
+          code: 'SICK_PROLONGED',
+          message: `Certificatul ${given.series} ${given.number}: ultima zi a continuării se completează doar când se corectează o lună dinainte de iunie 2026 și este o zi de după certificat, dinainte de iulie 2026. Diferențele pentru iunie 2026 și pentru lunile următoare intră în statul lunii în care continuă concediul.`,
+        });
+        continue;
+      }
       if (!given.from.startsWith(month)) {
         issues.push({
           code: 'SICK_DATES',
@@ -1279,8 +1611,19 @@ export class Payroll {
         continue;
       }
       const earlier = given.continues
-        ? episodes.get(key(given.continues.series, given.continues.number))
+        ? episodes.get(certificateKey(given.continues.series, given.continues.number))
         : undefined;
+      if (
+        given.continues &&
+        !earlier &&
+        refused.has(certificateKey(given.continues.series, given.continues.number))
+      ) {
+        issues.push({
+          code: 'SICK_CONTINUES',
+          message: `Certificatul ${given.series} ${given.number} continuă certificatul ${given.continues.series} ${given.continues.number}, oprit de o altă problemă: se calculează după ce aceasta se rezolvă.`,
+        });
+        continue;
+      }
       if (given.continues && !earlier) {
         issues.push({
           code: 'SICK_CONTINUES',
@@ -1311,7 +1654,7 @@ export class Payroll {
       let base =
         earlier?.base && accident
           ? { income: earlier.base.income, days: workingDays(month as Month) }
-          : earlier?.base;
+          : (earlier?.base ?? bases?.get(certificateKey(given.series, given.number)));
       if (!base && accident) {
         const history = await this.accidentHistory(tx, companyId, contractId, month);
         base = entry.sickBase
@@ -1323,7 +1666,7 @@ export class Payroll {
           issues.push({
             code: 'SICK_BASE',
             message:
-              'Statul nu are luni postate pentru baza accidentului de muncă (Legea nr. 346/2002 art. 19): completați în sickBase media lunară a veniturilor brute și zilele lucrătoare ale lunii.',
+              'Statul nu are luni postate pentru baza accidentului de muncă (Legea nr. 346/2002 art. 19): completați media lunară a veniturilor brute și zilele lucrătoare ale lunii.',
           });
           continue;
         }
@@ -1338,62 +1681,151 @@ export class Payroll {
         if (!base) {
           issues.push({
             code: 'SICK_BASE',
-            message: `Statul are ${history.months.length} din cele 6 luni ale bazei de calcul: completați baza din adeverința de stagiu (sickBase).`,
+            message: `Statul are ${history.months.length} din cele 6 luni ale bazei de calcul: completați baza din adeverința de stagiu.`,
           });
           continue;
         }
       }
+      const from = earlier?.from ?? certificate.from;
+      const through = lastDay(given) as LocalDate;
+      const episodeDays = calendarDays(from, through);
+      const ordinary = given.code === '01';
+      const ordinaryFrom = !ordinary
+        ? undefined
+        : earlier
+          ? (earlier.ordinaryFrom ?? certificate.from)
+          : from;
+      // What a person decided of the certificate, only where the texts leave it open. An illness
+      // paid by its own code's percentage does not say whether its days lengthen the ordinary one
+      // that follows it.
+      const decision = decisions.get(certificateKey(given.series, given.number));
+      const ownDays = ordinaryFrom ? calendarDays(ordinaryFrom, through) : episodeDays;
+      const choices = ordinary
+        ? openPercents(rules, certificate.issued, [ownDays, episodeDays])
+        : [];
+      if (decision?.percent && (choices.length < 2 || !choices.includes(decision.percent))) {
+        issues.push({
+          code: 'SICK_DECIDED',
+          message:
+            choices.length < 2
+              ? `Certificatul ${given.series} ${given.number}: legea stabilește singură procentul indemnizației. Ștergeți procentul completat prin decizie.`
+              : `Certificatul ${given.series} ${given.number}: procentul stabilit prin decizie este unul dintre cele lăsate deschise de lege (${choices.map((item) => `${item}%`).join(' sau ')}).`,
+        });
+        continue;
+      }
+      // The percentage is the whole episode's (OUG nr. 158/2005 art. 17 alin. (1), norms
+      // art. 30^1): its certificates do not carry two.
+      if (ordinaryFrom && decision?.percent) {
+        const other = decidedPercents.get(ordinaryFrom);
+        if (other && other !== decision.percent) {
+          issues.push({
+            code: 'SICK_DECIDED',
+            message: `Certificatul ${given.series} ${given.number}: procentul indemnizației este același pentru tot episodul de boală (OUG nr. 158/2005 art. 17 alin. (1), normele art. 30^1), iar pentru certificatul dinainte ați completat ${other}%. Completați același procent la toate certificatele episodului.`,
+          });
+          continue;
+        }
+        decidedPercents.set(ordinaryFrom, decision.percent);
+      }
+      if (choices.length > 1 && !decision?.percent && ownDays !== episodeDays) {
+        issues.push({
+          code: 'SICK_RECALCULATION',
+          message: `Certificatul ${given.series} ${given.number} (cod 01) continuă un certificat cu alt cod de indemnizație: dacă zilele acestuia se adună la episod pentru procentul de 55%, 65% sau 75% se stabilește cu expertul contabil (structura D112 adună doar concediile în continuare cu codul 01). Completați apoi procentul și documentul deciziei.`,
+        });
+        continue;
+      }
       const { result, issues: found } = sickIndemnity(
         certificate,
         base,
-        earlier ?? { reduced: false, employerDays: 0 },
+        {
+          from,
+          days: episodeDays,
+          reduced: earlier?.reduced ?? false,
+          ...(earlier?.employerThrough ? { employerThrough: earlier.employerThrough } : {}),
+          ...(earlier?.owedBy ? { owedBy: earlier.owedBy } : {}),
+          ...(decision?.percent ? { percentDecided: decision.percent } : {}),
+          ...(decision?.lostDay === undefined ? {} : { lostDayDecided: decision.lostDay }),
+        },
         rules,
       );
       issues.push(...found);
       if (!result) continue;
-      const length =
-        Math.round(
-          (Date.parse(`${given.to}T00:00:00Z`) - Date.parse(`${given.from}T00:00:00Z`)) /
-            86_400_000,
-        ) + 1;
-      const days = (earlier?.days ?? 0) + length;
-      // A continuation whose episode reaches another percentage than its own certificate: art.
-      // 17 alin. (1^2) recalculates the earlier month from July 2026, which is not built yet.
-      const tier = (value: number) => (value <= 7 ? 1 : value <= 14 ? 2 : 3);
-      if (given.code === '01' && earlier && tier(days) !== tier(length)) {
+      if (decision?.lostDay !== undefined && !result.lostDayOpen) {
         issues.push({
-          code: 'SICK_RECALCULATION',
-          message: `Episodul certificatului ${given.series} ${given.number} ajunge la ${days} zile: procentul și recalcularea lunii anterioare (art. 17 alin. (1^2)) se stabilesc cu expertul contabil.`,
+          code: 'SICK_DECIDED',
+          message: `Certificatul ${given.series} ${given.number}: legea stabilește singură ziua neplătită. Ștergeți răspunsul completat prin decizie.`,
         });
         continue;
       }
+      // An episode prolonged past its percentage's days is recalculated from its first day: what
+      // it adds to the previous month is paid with this one from July 2026 (art. 17 alin. (1^2)),
+      // and by a correction of that month before.
+      let recalculated: { employer: bigint; fund: bigint } | null = null;
+      const lower = ordinary
+        ? ordinaryBefore(given.continues).filter((item) => item.percent !== result.percent)
+        : [];
+      if (lower.length && !settled.has(from)) {
+        if (!differencesCarried(rules, month as Month, certificate.issued)) {
+          previousFirst = true;
+          issues.push({
+            code: 'SICK_RECALCULATION',
+            message: `Episodul certificatului ${given.series} ${given.number} ajunge la ${ownDays} zile, iar indemnizația trece la ${result.percent}% de la prima zi. Pentru lunile dinainte de iulie 2026, corectați întâi statul lunii precedente, trecând la certificatul ${lower[0]!.series} ${lower[0]!.number} ultima zi a continuării (${through}); apoi calculați din nou luna aceasta.`,
+          });
+          continue;
+        }
+        recalculated = { employer: 0n, fund: 0n };
+        for (const item of lower) {
+          const difference = sickDifference(
+            {
+              dailyAverage: BigInt(item.dailyAverage),
+              employerDays: item.employerDays,
+              fundDays: item.fundDays,
+              employer: BigInt(item.employer) - BigInt(item.recalculated?.employer ?? '0'),
+              fund: BigInt(item.fund) - BigInt(item.recalculated?.fund ?? '0'),
+            },
+            result.percent,
+          );
+          recalculated.employer += difference.employer;
+          recalculated.fund += difference.fund;
+        }
+      }
+      settled.add(from);
+      refused.delete(certificateKey(given.series, given.number));
+      const employerPart = result.employer + (recalculated?.employer ?? 0n);
+      const fundPart = result.fund + (recalculated?.fund ?? 0n);
       suspendedDays += result.days;
       // The item names no certificate and no code: those are kept sealed with the certificate.
       const label = 'Concediu medical';
       // The code decides the bases: CASS only for 01 and 07 here, no tax on what art. 62 lit. c)
       // leaves out (`ro.sick.codes`).
       const kinds = sickKinds(result.rule);
-      if (result.employer)
+      if (employerPart)
         items.push({
           kind: kinds.employer,
-          amount: result.employer,
+          amount: employerPart,
           label: `${label} (angajator)`,
         });
-      if (result.fund)
+      if (fundPart)
         items.push({
           kind: kinds.fund,
-          amount: result.fund,
+          amount: fundPart,
           label: `${label} (${accident ? 'bugetul asigurărilor sociale de stat' : 'FNUASS'})`,
         });
       const episode: Episode = {
-        reduced: (earlier?.reduced ?? false) || result.unpaidDays > 0 || given.hospitalized,
-        employerDays: (earlier?.employerDays ?? 0) + result.employerDays,
+        from,
+        reduced:
+          (earlier?.reduced ?? false) ||
+          result.unpaidDays > 0 ||
+          given.hospitalized ||
+          given.nationalProgramme === true ||
+          (result.lostDayOpen && decision?.lostDay === false),
+        employerThrough: result.employerThrough,
+        ...(result.owed ? { owedBy: earlier?.owedBy ?? given.code } : {}),
+        ...(ordinaryFrom ? { ordinaryFrom } : {}),
         base,
-        days,
-        percent: result.percent,
-        to: given.to,
+        days: calendarDays(from, certificate.to),
+        to: certificate.to,
       };
-      episodes.set(key(given.series, given.number), episode);
+      episodes.set(certificateKey(given.series, given.number), episode);
       record.push({
         series: given.series,
         number: given.number,
@@ -1403,6 +1835,10 @@ export class Payroll {
         to: given.to,
         ...(given.continues ? { continues: given.continues } : {}),
         hospitalized: given.hospitalized,
+        ...(given.nationalProgramme === undefined
+          ? {}
+          : { nationalProgramme: given.nationalProgramme }),
+        ...(given.severeBurns ? { severeBurns: true } : {}),
         ...(given.place ? { place: given.place } : {}),
         ...(given.diagnosis
           ? { diagnosisSealed: this.sealer.seal(companyId, given.diagnosis) }
@@ -1411,18 +1847,40 @@ export class Payroll {
         ...(given.urgencyCode ? { urgencyCode: given.urgencyCode } : {}),
         ...(given.infectiousCode ? { infectiousCode: given.infectiousCode } : {}),
         ...(accident ? { accidentConfirmed: true } : {}),
+        ...(given.prolongedTo ? { prolongedTo: given.prolongedTo } : {}),
+        ...(decision && (decision.percent || decision.lostDay !== undefined)
+          ? {
+              decided: {
+                ...(decision.percent ? { percent: decision.percent } : {}),
+                ...(decision.lostDay === undefined ? {} : { lostDay: decision.lostDay }),
+                evidenceId: entry.decided!.evidenceId,
+              },
+            }
+          : {}),
         days: result.days,
         unpaidDays: result.unpaidDays,
         employerDays: result.employerDays,
         fundDays: result.fundDays,
         dailyAverage: String(result.dailyAverage),
         percent: result.percent,
-        employer: String(result.employer),
-        fund: String(result.fund),
-        episode: { ...episode, base: { income: String(base.income), days: base.days } },
+        employer: String(employerPart),
+        fund: String(fundPart),
+        ...(recalculated
+          ? {
+              recalculated: {
+                employer: String(recalculated.employer),
+                fund: String(recalculated.fund),
+              },
+            }
+          : {}),
+        episode: {
+          ...episode,
+          percent: result.percent,
+          base: { income: String(base.income), days: base.days },
+        },
       });
     }
-    return { issues, items, record, suspendedDays };
+    return { issues, items, record, suspendedDays, previousFirst };
   }
 
   /** The base of a work accident's episode starting in `month` (Legea nr. 346/2002 art. 19 alin.
@@ -2072,10 +2530,247 @@ export class Payroll {
     return items;
   }
 
+  /** Refuses to recognize a run computed with earlier rules (`payrollCalculation`), unless it is
+   * already the month's posted one. */
+  requireCurrent(actor: Actor, operation: string, runId: string) {
+    return this.commands.read(actor, operation, async (tx) => {
+      const [run] = await tx
+        .select({ month: payrollRuns.month })
+        .from(payrollRuns)
+        .where(and(eq(payrollRuns.companyId, actor.companyId), eq(payrollRuns.id, runId)));
+      if (!run) return;
+      const rows = await tx
+        .select({ input: payrollLines.input })
+        .from(payrollLines)
+        .where(and(eq(payrollLines.companyId, actor.companyId), eq(payrollLines.runId, runId)));
+      if (rows.every((row) => calculationOf(row.input) === payrollCalculation)) return;
+      const posted = await postedRuns(tx, actor.companyId, run.month);
+      requireCondition(
+        posted.some((item) => item.runId === runId),
+        'RUN_OUTDATED',
+        `Statul de plată pentru ${run.month} este calculat cu reguli care s-au schimbat între timp: calculați-l din nou, apoi înregistrați-l.`,
+      );
+    });
+  }
+
+  /**
+   * The posted months of 2026 and later whose amounts the calculation no longer gives, in order:
+   * each line computed again from what its run kept (the worked amounts and benefits as given,
+   * the certificates with their bases, the terms' relief). A month is computed again when it was
+   * posted under earlier rules, or when its sick leave continues the previous month's, which a
+   * correction may have changed since. `differs` when an amount changes, `open` when the
+   * calculation now asks something the run does not say. A correction prepared for the month
+   * answers it: with its answers, the same certificates (number, code and days) and the same
+   * amounts the month is settled, and nothing is posted.
+   */
+  private async outdated(tx: Transaction, companyId: string) {
+    const found = new Map<string, { runId: string; state: 'differs' | 'open' }>();
+    const months = await tx
+      .selectDistinct({ month: payrollRuns.month })
+      .from(payrollRuns)
+      .where(and(eq(payrollRuns.companyId, companyId), gte(payrollRuns.month, '2026-01')))
+      .orderBy(asc(payrollRuns.month));
+    if (!months.length) return found;
+    const rules = await this.rules(tx, companyId);
+    for (const { month } of months) {
+      const runId = await postedRun(tx, companyId, month);
+      if (!runId) continue;
+      const rows = await tx
+        .select()
+        .from(payrollLines)
+        .where(and(eq(payrollLines.companyId, companyId), eq(payrollLines.runId, runId)));
+      for (const row of rows) {
+        const kept = JSON.parse(row.input) as KeptInput;
+        const sick = openSick(this.sealer, companyId, kept.sick);
+        if (kept.calculation === payrollCalculation && !sick.some((item) => item.continues))
+          continue;
+        const compute = (input: KeptInput, certificates: readonly StoredSick[]) =>
+          this.computeAgain(tx, companyId, month as Month, row, input, certificates, rules);
+        let again = await compute(kept, sick);
+        if (again.state === 'open') {
+          const answered = await this.answered(tx, companyId, runId, row.contractId);
+          const written = (item: StoredSick) =>
+            [certificateKey(item.series, item.number), item.code, item.from, item.to].join(' ');
+          const certificates = new Set(answered?.sick.map(written));
+          if (answered && sick.every((item) => certificates.has(written(item))))
+            again = await compute(answered.kept, answered.sick);
+        }
+        if (again.previousFirst) {
+          const previous = previousMonth(month, 1);
+          const earlier = await postedRun(tx, companyId, previous);
+          if (earlier && !found.has(previous))
+            found.set(previous, { runId: earlier, state: 'differs' });
+        }
+        if (again.state === 'same') continue;
+        if (found.get(month)?.state !== 'differs') found.set(month, { runId, state: again.state });
+      }
+    }
+    return new Map([...found].sort(([a], [b]) => (a < b ? -1 : 1)));
+  }
+
+  /** A contract's line in the correction prepared for a posted run and not replaced since, when
+   * its calculation lacked nothing: what a person answered of the month. */
+  private async answered(tx: Transaction, companyId: string, runId: string, contractId: string) {
+    const [line] = await tx
+      .select({ input: payrollLines.input })
+      .from(payrollLines)
+      .innerJoin(
+        payrollRuns,
+        and(
+          eq(payrollRuns.companyId, payrollLines.companyId),
+          eq(payrollRuns.id, payrollLines.runId),
+        ),
+      )
+      .where(
+        and(
+          eq(payrollLines.companyId, companyId),
+          eq(payrollLines.contractId, contractId),
+          eq(payrollLines.issues, 0),
+          eq(payrollRuns.corrects, runId),
+          sql`not exists (select 1 from ${payrollRunEvents} e where e.company_id = ${payrollRuns.companyId}
+            and e.run_id = ${payrollRuns.id} and e.state = 'superseded')`,
+        ),
+      );
+    if (!line) return null;
+    const kept = JSON.parse(line.input) as KeptInput;
+    return { kept, sick: openSick(this.sealer, companyId, kept.sick) };
+  }
+
+  /** A posted line computed again with the rules of now, against what it booked. */
+  private async computeAgain(
+    tx: Transaction,
+    companyId: string,
+    month: Month,
+    row: typeof payrollLines.$inferSelect,
+    kept: KeptInput,
+    sick: readonly StoredSick[],
+    rules: RuleContext,
+  ): Promise<{ state: 'same' | 'differs' | 'open'; previousFirst: boolean }> {
+    const evidenceId = sick.find((item) => item.decided)?.decided?.evidenceId;
+    const paid = sick.length
+      ? await this.sickPay(
+          tx,
+          companyId,
+          row.contractId,
+          month,
+          {
+            contractId: row.contractId,
+            sickLeave: sick.map((item) => ({
+              series: item.series,
+              number: item.number,
+              code: item.code,
+              issued: item.issued,
+              from: item.from,
+              to: item.to,
+              ...(item.continues ? { continues: item.continues } : {}),
+              hospitalized: item.hospitalized,
+              ...(item.nationalProgramme === undefined
+                ? {}
+                : { nationalProgramme: item.nationalProgramme }),
+              ...(item.severeBurns ? { severeBurns: true } : {}),
+              ...(item.prolongedTo ? { prolongedTo: item.prolongedTo } : {}),
+              ...(item.urgencyCode ? { urgencyCode: item.urgencyCode } : {}),
+              ...(item.accidentConfirmed ? { accidentConfirmed: true } : {}),
+            })),
+            ...(evidenceId
+              ? {
+                  decided: {
+                    evidenceId,
+                    certificates: sick.flatMap((item) =>
+                      item.decided
+                        ? [
+                            {
+                              series: item.series,
+                              number: item.number,
+                              ...(item.decided.percent
+                                ? { percent: item.decided.percent as '55' | '65' | '75' }
+                                : {}),
+                              ...(item.decided.lostDay === undefined
+                                ? {}
+                                : { lostDay: item.decided.lostDay }),
+                            },
+                          ]
+                        : [],
+                    ),
+                  },
+                }
+              : {}),
+          },
+          rules,
+          {
+            correcting: true,
+            bases: new Map(
+              sick
+                .filter((item) => !item.continues)
+                .map((item) => [
+                  certificateKey(item.series, item.number),
+                  { income: BigInt(item.episode.base.income), days: item.episode.base.days },
+                ]),
+            ),
+          },
+        )
+      : null;
+    const previousFirst = paid?.previousFirst ?? false;
+    if (paid?.issues.length) return { state: 'open', previousFirst };
+    const versions = await tx
+      .select()
+      .from(employmentTerms)
+      .where(
+        and(
+          eq(employmentTerms.companyId, companyId),
+          eq(employmentTerms.contractId, row.contractId),
+        ),
+      )
+      .orderBy(asc(employmentTerms.seq));
+    const { result } = calculatePay(
+      {
+        month,
+        baseSalary: BigInt(kept.baseSalary),
+        dailyHours: kept.dailyHours,
+        mainJob: kept.mainJob,
+        workingDays: kept.workingDays,
+        activeDays: kept.activeDays,
+        items: [
+          ...kept.items
+            .filter((item) => !paid || !sickItemKinds.includes(item.kind))
+            .map((item) => ({ ...item, amount: BigInt(item.amount) })),
+          ...(paid?.items ?? []),
+        ],
+        dependents: kept.dependents,
+        under26: kept.under26,
+        childrenInSchool: kept.childrenInSchool,
+        unionDues: BigInt(kept.unionDues),
+        minimumExemption: kept.minimumExemption,
+        ...(kept.mandate ? { mandate: true } : {}),
+        ...this.reliefRule(month, rules)(versions),
+        ...(kept.reliefDecided
+          ? {
+              reliefDecided: {
+                amount: BigInt(kept.reliefDecided.amount),
+                evidenceId: kept.reliefDecided.evidenceId,
+              },
+            }
+          : {}),
+      },
+      rules,
+    );
+    if (!result) return { state: 'open', previousFirst };
+    const steps =
+      (JSON.parse(row.result) as { steps?: { code: string; amount: string }[] }).steps ?? [];
+    const booked = (code: string) =>
+      BigInt(steps.find((step) => step.code === code)?.amount ?? '0');
+    const now = (code: string) => result.steps.find((step) => step.code === code)?.amount ?? 0n;
+    const same =
+      bookedAmounts.every((field) => result[field] === row[field]) &&
+      ['cam.base', 'sick.fund'].every((code) => booked(code) === now(code));
+    return { state: same ? 'same' : 'differs', previousFirst };
+  }
+
   /**
    * The worklist's payroll items (`payroll.due`): each REGES-ONLINE transmission not recorded,
-   * blocking once its deadline passed or when the deadline is not sourced; and each month
-   * corrected after its D112 was filed, whose rectifying D112 is still to prepare.
+   * blocking once its deadline passed or when the deadline is not sourced; each month corrected
+   * after its D112 was filed, whose rectifying D112 is still to prepare; and each posted month
+   * the calculation no longer gives (`outdated`), named by its month only.
    */
   async work(tx: Transaction, companyId: string, today: LocalDate): Promise<YearEndWorkItem[]> {
     const items: YearEndWorkItem[] = [];
@@ -2168,6 +2863,26 @@ export class Payroll {
         ],
       });
     }
+    const outdated = await this.outdated(tx, companyId);
+    const [first] = outdated.keys();
+    for (const [month, { runId, state }] of outdated)
+      items.push({
+        subject: { kind: 'payroll', id: `recompute:${month}` },
+        severity: 'warn',
+        period: month,
+        message: `${
+          state === 'differs'
+            ? `Statul de plată pentru ${month}, calculat din nou cu regulile de acum, dă alte sume decât cele înregistrate: pregătiți o corecție a lunii.`
+            : `Statul de plată pentru ${month} nu mai poate fi verificat cu regulile de acum fără o precizare: pregătiți o corecție a lunii și completați ce se cere. Dacă sumele rămân aceleași, corecția pregătită ajunge: nu mai este nimic de înregistrat.`
+        }${month === first ? '' : ` Corectați întâi luna ${first}.`}`,
+        details: { month, runId, rules: ['ro.payroll.correction.retroactive'] },
+        labels: {
+          month: periodLabel('Lună'),
+          runId: idLabel('Stat de plată', 'payrollRun'),
+          rules: textLabel('Reguli'),
+        },
+        next: [{ operation: 'payroll.runs.prepare', by: 'human', inputHint: { month } }],
+      });
     return items;
   }
 
@@ -2194,7 +2909,8 @@ export class Payroll {
 
   /** A run as this caller reads it: its medical certificates' issues, kept sealed, opened for a
    * reader of health data; another (a viewer) sees each as `healthIssue`, without the
-   * certificate and its code. */
+   * certificate and its code. So the questions answered about a certificate: another reader
+   * sees that a line has one, not which, nor for how many certificates. */
   private async shown(
     tx: Transaction,
     actor: Actor,
@@ -2207,6 +2923,11 @@ export class Payroll {
         lines: run.lines.map((line) => ({
           ...line,
           issues: openIssues(this.sealer, actor.companyId, line.issues),
+          answered: openRecords<ProgrammeAnswer | RedactedAnswer>(
+            this.sealer,
+            actor.companyId,
+            line.answered,
+          ),
         })),
       };
     return {
@@ -2214,6 +2935,8 @@ export class Payroll {
       lines: run.lines.map((line) => ({
         ...line,
         issues: issuesWithoutHealth(line.issues as PayIssue[]),
+        // A result kept for a retry before 26 December 2026 has none.
+        answered: line.answered?.length ? [{ question: null, redacted: true as const }] : [],
       })),
     };
   }
@@ -2267,9 +2990,10 @@ export class Payroll {
       state: last!.state,
       issues: run.issues,
       lines: rows.map(({ line, name }) => {
+        const kept = JSON.parse(line.input) as { sick?: (StoredSick | Sealed)[] };
         const result = JSON.parse(line.result) as {
           issues?: ((PayIssue & { health?: true }) | Sealed<{ health: true }>)[];
-          steps?: { code: string; amount: string }[];
+          steps?: { code: string; amount: string; decided?: { evidenceId: string } }[];
           garnishments?: { orderId: string; partyId: string; amount: string }[];
         };
         return {
@@ -2295,6 +3019,36 @@ export class Payroll {
             partyId: item.partyId,
             amount: lei(BigInt(item.amount)),
           })),
+          // The steps a person decided, each with the document of the decision.
+          decided: (result.steps ?? []).flatMap((step) =>
+            step.decided
+              ? [
+                  {
+                    step: step.code,
+                    ...(step.code === 'relief' ? { amount: lei(BigInt(step.amount)) } : {}),
+                    evidenceId: step.decided.evidenceId,
+                  },
+                ]
+              : [],
+          ),
+          // Whether each certificate's patient is in a national programme, as answered: health
+          // data, sealed in the result the command keeps and opened by `shown`.
+          answered: sealRecords<ProgrammeAnswer>(
+            this.sealer,
+            companyId,
+            openSick(this.sealer, companyId, kept.sick).flatMap((item) =>
+              item.nationalProgramme === undefined
+                ? []
+                : [
+                    {
+                      question: 'nationalProgramme' as const,
+                      series: item.series,
+                      number: item.number,
+                      answer: item.nationalProgramme,
+                    },
+                  ],
+            ),
+          ) as (ProgrammeAnswer | RedactedAnswer | Sealed)[],
           issues: result.issues ?? [],
         };
       }),

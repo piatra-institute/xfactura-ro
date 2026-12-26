@@ -230,10 +230,28 @@ export function d112Declaration(
           ? {
               continues: {
                 ...stored.continues,
-                initialFrom: addDays(stored.to as LocalDate, 1 - stored.episode.days),
+                initialFrom:
+                  stored.episode.from ?? addDays(stored.to as LocalDate, 1 - stored.episode.days),
               },
             }
           : {}),
+        ...(stored.recalculated
+          ? {
+              recalculated: {
+                employer: whole(
+                  BigInt(stored.recalculated.employer),
+                  `${what}: diferența recalculată a angajatorului`,
+                  true,
+                ),
+                fund: whole(
+                  BigInt(stored.recalculated.fund),
+                  `${what}: diferența recalculată din FNUASS`,
+                  true,
+                ),
+              },
+            }
+          : {}),
+        ...(stored.nationalProgramme ? { nationalProgramme: true } : {}),
         issued: stored.issued,
         from: stored.from,
         to: stored.to,
@@ -341,6 +359,9 @@ export function d112Declaration(
         // being owed on the remuneration (art. 220^4 alin. (1) lit. d)), not for unemployment;
         // no working time (a reading awaiting review, `ro.payroll.mandate.deduction`).
         const mandate = pay.mandate === true;
+        // A mandate the run taxed outside the main job, whatever its terms declare.
+        const mainJob =
+          pay.mainJob && !result.steps.some((item) => item.code === 'deduction.mandate');
         // Benefits in kind by the E3 field D112 declares them in, whole lei.
         const fields: Record<string, bigint> = {};
         for (const benefit of pay.benefits ?? [])
@@ -393,18 +414,18 @@ export function d112Declaration(
             relief: whole(relief, `${name}: suma neimpozabilă`),
           },
           income: {
-            mainJob: pay.mainJob,
+            mainJob,
             // The gross income without the indemnities art. 62 lit. c) leaves out of income.
             cash: whole(line.cash - exemptSick, `${name}: salariul`),
             mealVouchers: whole(items('meal_vouchers'), `${name}: tichetele de masă`),
             holidayVouchers: whole(items('holiday_vouchers'), `${name}: voucherele de vacanță`),
-            dependents: pay.mainJob ? pay.dependents : 0,
+            dependents: mainJob ? pay.dependents : 0,
             deduction: {
               basic: whole(BigInt(result.deduction?.basic ?? '0'), `${name}: deducerea`),
               young: whole(BigInt(result.deduction?.young ?? '0'), `${name}: deducerea`),
               children: whole(BigInt(result.deduction?.children ?? '0'), `${name}: deducerea`),
             },
-            otherDeductions: pay.mainJob
+            otherDeductions: mainJob
               ? whole(BigInt(pay.unionDues), `${name}: cotizația sindicală`)
               : 0,
             taxBase: whole(step('tax.base'), `${name}: baza impozitului`),

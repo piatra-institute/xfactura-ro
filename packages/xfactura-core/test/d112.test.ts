@@ -957,6 +957,7 @@ describe('D112 medical leave', () => {
         '65': { ...row(1, 7, 5, 2), employer: 921n, fund: 368n },
         '75': { ...row(0, 0, 0, 0), employer: 0n, fund: 0n },
       },
+      recalculated: { employer: 0n, fund: 0n },
       recoverable: 368n,
     });
     const xml = writeD112(model([sick(), employee()]));
@@ -1008,6 +1009,37 @@ describe('D112 medical leave', () => {
     );
     expect(d).toContain('D_9b="0" D_10="1" D_14a="2" D_14="2"');
     expect(d).toContain('D_20="312" D_20a="0" D_21="0" D_21a="0"');
+  });
+
+  test('writes the difference recalculated for the previous month within the continuation’s amounts', () => {
+    const continued = certificate({
+      number: '1003',
+      continues: { series: 'CCMAM', number: '0998', initialFrom: '2026-09-28' },
+      issued: '2026-10-01',
+      from: '2026-10-01',
+      to: '2026-10-02',
+      unpaidDays: 0,
+      employerDays: 2,
+      employer: 312 + 90,
+      fund: 40,
+      recalculated: { employer: 90, fund: 40 },
+      nationalProgramme: true,
+    });
+    const declared = model([sick([continued])]);
+    const xml = writeD112(declared);
+    const [d] = elements(xml, 'asiguratD');
+    expect(d).toContain('D_9="01" D_9a="1" D_9b="0"');
+    expect(d).toContain('D_20="402" D_20a="90" D_21="40" D_21a="40"');
+    // B3_7D is within B3_7, C2's rows hold the whole amounts and Rd.1.5 the difference.
+    expect(xml).toContain('B3_7="442" B3_7D="130"');
+    const [c2] = elements(xml, 'angajatorC2');
+    expect(c2).toContain('C2_15="402" C2_16="40"');
+    expect(c2).toContain('C2_155="90" C2_156="40"');
+    expect(codes(declared).filter((code) => code.includes('SICK'))).toEqual([]);
+    // Only a continuation of code 01 has one.
+    expect(
+      codes(model([sick([certificate({ recalculated: { employer: 10, fund: 0 } })])])),
+    ).toContain('error:D112_SICK_RECALCULATED');
   });
 
   test('January–June 2026: section D, B3 and C2 without the fields 07/2026 added, D_14 and D_15 the days each payer bears', () => {
@@ -1167,6 +1199,8 @@ describe('D112 medical leave checks', () => {
     ]);
     expect(one({ employerDays: 6, fundDays: 1, fund: 184 }, 1)).toEqual(['error:D112_SICK_DAYS']);
     expect(one({ continues: continuation })).toEqual(['error:D112_SICK_DAYS']);
+    // The initial certificate was for a weekend only: this one loses the episode's day.
+    expect(one({ continues: { ...continuation, initialFrom: '2026-10-03' } })).toEqual([]);
     expect(one({ continues: continuation, unpaidDays: 0, employerDays: 5, employer: 780 })).toEqual(
       [],
     );
@@ -1205,7 +1239,9 @@ describe('D112 medical leave checks', () => {
         employerDays: 5,
       }),
     ).toEqual([]);
-    expect(one({ percent: '65' })).toEqual(['warning:D112_SICK_PERCENT']);
+    // A longer episode raises the percentage; a lower one than the certificate's length is off.
+    expect(one({ percent: '65' })).toEqual([]);
+    expect(one({ percent: '55' }, 1)).toEqual(['warning:D112_SICK_PERCENT']);
     expect(one({ fund: 10 })).toEqual(['error:D112_SICK_AMOUNT']);
     expect(codes(model([sick(undefined, { employment: { casBase: 1000, cas: 250 } })]))).toEqual([
       'error:D112_SICK_BASE',
