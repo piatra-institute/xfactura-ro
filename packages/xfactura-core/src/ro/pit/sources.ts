@@ -66,8 +66,8 @@ export interface SourcePart {
   sourceId?: string;
   /** The road vehicle whose cost it is. */
   vehicle?: LineMark['vehicle'];
-  /** For a vehicle's cost, the day its invoice was booked for. */
-  chargedOn?: LocalDate;
+  /** For a vehicle's cost, the days it was booked for. */
+  chargedOn?: readonly LocalDate[];
 }
 
 export type SharedKey =

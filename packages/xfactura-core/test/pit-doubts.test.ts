@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import type { VehicleUseAnswer } from '../src/questions/kinds';
+import { questionKinds, type VehicleUseAnswer } from '../src/questions/kinds';
 import {
   defaultCatalogue,
   carsPerPerson,
@@ -228,6 +228,7 @@ describe('a vehicle’s costs (art. 68 alin. (7) lit. k))', () => {
       ['635', 'Directia de impozite si taxe locale, impozit auto', true],
       ['635', 'Taxe locale auto', true],
       ['635', 'Rovinieta', false],
+      ['635', 'Plată impozit auto CJ 01 VAN pe anul 2026, chitanța nr. 1234', true],
     ] as const)
       expect([text, commonVehicleCost(account, [text], treasury)]).toEqual([text, true]);
     for (const [account, text, treasury] of [
@@ -239,9 +240,16 @@ describe('a vehicle’s costs (art. 68 alin. (7) lit. k))', () => {
       ['635', 'Impozit auto, impozit cladire', true],
       ['635', 'CASS si impozit auto', true],
       ['635', 'Taxe locale, impozit auto', true],
+      ['635', 'Taxe locale auto, diferenta 2025', true],
+      ['635', 'Taxe locale auto CJ 01 VAN + rest plata casa', true],
       ['628', 'Amenda parcare', true],
     ] as const)
       expect([text, commonVehicleCost(account, [text], treasury)]).toEqual([text, false]);
+    // The payee's name and the bank's codes are not the payer's words, but may name another due.
+    const paid = (payee: string) =>
+      commonVehicleCost('635', ['Impozit auto', 'PMNT/ICDT', payee], true, ['PMNT/ICDT', payee]);
+    expect(paid('Primaria Cluj-Napoca')).toBe(true);
+    expect(paid('Bugetul asigurarilor, CASS')).toBe(false);
     // Asked alone, beside the one question of the fuel, whose amount it does not enter.
     const issues = asked([
       entry('BANCA', [line('6022', 'D', 200), line('5121', 'C', 200)]),
@@ -267,6 +275,43 @@ describe('a vehicle’s costs (art. 68 alin. (7) lit. k))', () => {
     expect(namesAnotherVehicle('CJ01VAN', ['RCA'])).toBe(false);
     // Not a county: a card slip's words.
     expect(namesAnotherVehicle('CJ01VAN', ['NR 123 LEI'])).toBe(false);
+  });
+
+  test('invoices of one vehicle paid together keep the day of each', () => {
+    const charge = (id: string, date: string) =>
+      entry(
+        'CUMPARARI',
+        [
+          line('6022', 'D', 100, { mark: vehicle('limited') }),
+          line('401', 'C', 100, { openItem: id }),
+        ],
+        { date: day(date) },
+      );
+    const [row] = journalRows({
+      entries: [
+        entry(
+          'BANCA',
+          [
+            line('401', 'D', 100, { openItem: 'i1' }),
+            line('401', 'D', 100, { openItem: 'i2' }),
+            line('6022', 'D', 50, { mark: vehicle('limited') }),
+            line('5121', 'C', 250),
+          ],
+          { date: day('2026-08-25') },
+        ),
+      ],
+      items: new Map(
+        ['i1', 'i2'].map((id) => [id, { id, controlAccount: '401', documentId: `d-${id}` }]),
+      ),
+      itemEntries: new Map([
+        ['i1', [charge('i1', '2026-02-10')]],
+        ['i2', [charge('i2', '2026-08-20')]],
+      ]),
+      catalogue: defaultCatalogue,
+    });
+    expect(row!.parts).toMatchObject([
+      { flow: -25000n, chargedOn: ['2026-02-10', '2026-08-20', '2026-08-25'] },
+    ]);
   });
 
   test('the use that holds is the one stated for the cost’s date, a correction replacing it', () => {
@@ -467,6 +512,16 @@ describe('one car a person (art. 68 alin. (5) lit. j))', () => {
     expect(
       run({ A, B: [...lent, car('2026-07-01')] }, 1, costs('2026-06-10', '2026-09-10')),
     ).toEqual([['PIT_VEHICLES_PER_PERSON']]);
+    // The late cost is of the year the use ended, or of a December invoice's 15 January.
+    const allowed = (until: string, costsUntil: string) =>
+      questionKinds['pit.car']
+        .answer({})
+        .safeParse({ passengerCar: true, user: 'owner', from: '2026-01-01', until, costsUntil })
+        .success;
+    expect(allowed('2026-06-30', '2026-12-31')).toBe(true);
+    expect(allowed('2026-06-30', '2027-01-01')).toBe(false);
+    expect(allowed('2026-12-20', '2027-01-15')).toBe(true);
+    expect(allowed('2026-12-20', '2027-01-16')).toBe(false);
     // Shortly before the first use it is a new car's insurance; earlier it is asked about.
     const from = [car('2026-06-20', { user: 'employee' })];
     expect(run({ A, B: from }, 1, costs('2026-05-20'))).toEqual([]);

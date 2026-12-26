@@ -90,11 +90,31 @@ const taxOffice =
 const otherDues =
   /\b(impozit\w*|tax[ae]\w*|tva|cas|cass|cam|contribut\w*|asigurari|venit\w*|cladir\w*|teren\w*|chiri\w*|salubri\w*|gunoi\w*|amen[dz]\w*|penalit\w*|dobanz\w*|dobanda|majorar\w*|accesorii\w*|regulariz\w*|salari\w*|autoriz\w*|declarat\w*|d ?\d{3}|reclam\w*|publicit\w*)\b/;
 
-/** Whether the texts of a payment name a vehicle's tax or toll and no other due. */
-function onlyVehicleTax(texts: readonly string[]): boolean {
-  const said = folded(texts.join(' | ')).replace(taxOffice, ' ');
-  const rest = said.replace(vehicleTax, ' ');
-  return rest !== said && !otherDues.test(rest);
+/** Words that say how a tax was paid, not what else was paid with it. */
+const plainWords =
+  /^(plat[ai]|achitare|achitat|nr|numar|numarul|chitanta|bon|seria|op|ref|referinta|inmatriculare|an|anul|de|din|la|pe|pentru|pt|lei|ron)$/;
+
+/**
+ * Whether the texts of a payment name a vehicle's tax or toll and nothing else: beside it only a
+ * registration, a year, a number or plain words of a payment may stand, since a word nobody
+ * listed («diferența 2025», «rest plată casa») may be another due. `aside` holds the texts that
+ * are the bank's or the payee's name, not what the payer wrote: they may not name another due,
+ * and may say anything else.
+ */
+function onlyVehicleTax(texts: readonly string[], aside: readonly string[]): boolean {
+  const rest = (text: string) =>
+    folded(text.toUpperCase().replace(registrations, ' ')).replace(taxOffice, ' ');
+  const taxes = (text: string) => rest(text).replace(vehicleTax, ' ');
+  if (texts.some((text) => otherDues.test(taxes(text)))) return false;
+  const written = texts.filter((text) => !aside.includes(text));
+  return (
+    written.some((text) => taxes(text) !== rest(text)) &&
+    written.every((text) =>
+      taxes(text)
+        .split(/[^\p{L}\p{N}]+/u)
+        .every((word) => !word || /\p{N}/u.test(word) || plainWords.test(word)),
+    )
+  );
 }
 
 /** A cost that may be an authority's due, the holder's own included: on 635, or paid to the
@@ -112,8 +132,9 @@ export function commonVehicleCost(
   account: string,
   texts: readonly string[],
   toTreasury: boolean,
+  aside: readonly string[] = [],
 ): boolean {
-  if (dueToAuthority(account, toTreasury)) return onlyVehicleTax(texts);
+  if (dueToAuthority(account, toTreasury)) return onlyVehicleTax(texts, aside);
   if (account.startsWith('6022')) return true;
   return texts.some((text) => {
     const said = folded(text);

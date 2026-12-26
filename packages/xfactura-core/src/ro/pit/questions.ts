@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { addDays, type LocalDate } from '../../time';
 import type { QuestionKind } from '../../questions/kinds';
 
 /*
@@ -136,6 +137,12 @@ export const pitAsset: QuestionKind<AssetParams, PitAssetAnswer> = {
   evidence: () => [],
 };
 
+/** The last day a cost of a use that ended may be of: the end of that year, or, for a December
+ * use, the 15th of January, by when its invoice had to be issued (art. 319 alin. (16)). */
+const lastCostDay = (until: string) =>
+  until.slice(5, 7) === '12'
+    ? addDays(`${until.slice(0, 4)}-12-31` as LocalDate, 15)
+    : `${until.slice(0, 4)}-12-31`;
 const carAnswer = z
   .object({
     /** A passenger car (autoturism); a van, a truck or a motorcycle is none. */
@@ -165,13 +172,24 @@ const carAnswer = z
         'Ziua ultimei cheltuieli întârziate se indică numai după încetarea folosirii și nu poate fi înaintea ei.',
       path: ['costsUntil'],
     },
+  )
+  .refine(
+    (value) =>
+      value.costsUntil === undefined ||
+      value.until === undefined ||
+      value.costsUntil <= lastCostDay(value.until),
+    {
+      message:
+        'Cheltuielile întârziate se pot indica cel mult până la sfârșitul anului în care a încetat folosirea sau, dacă a încetat în decembrie, până la 15 ianuarie.',
+      path: ['costsUntil'],
+    },
   );
 export type PitCarAnswer = z.infer<typeof carAnswer>;
 
 export const pitCar: QuestionKind<{ date?: string | undefined }, PitCarAnswer> = {
   id: 'pit.car',
   summary:
-    'Who uses a vehicle, whether it is a passenger car, and from when to when: the running costs of passenger cars the holder or a member uses are deductible, at the limited share, for at most one car a person (Codul fiscal art. 68 alin. (5) lit. j)). Asked when a year has several such vehicles and one person may use two of them, in a family enterprise too, and again for a cost after the last day described (`costsUntil` when it is a late invoice of a use that ended); every answer is kept, and the last one given holds for the days it covers.',
+    'Who uses a vehicle, whether it is a passenger car, and from when to when: the running costs of passenger cars the holder or a member uses are deductible, at the limited share, for at most one car a person (Codul fiscal art. 68 alin. (5) lit. j)). Asked when a year has several such vehicles and one person may use two of them, in a family enterprise too, and again for a cost after the last day described (`costsUntil` when it is a late invoice of a use that ended: at most the end of that year, or 15 January for a use that ended in December); every answer is kept, and the last one given holds for the days it covers.',
   holds: 'untilChanged',
   subjects: ['vehicle'],
   // As `vehicle.use` spells a registration; that kind's module imports this one.

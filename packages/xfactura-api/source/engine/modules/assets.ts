@@ -13,6 +13,7 @@ import {
   ledgerAccounts,
 } from '../db/schema';
 import { appendAudit, type Actor, type Commands } from '../kernel/commands';
+import { maskCnpText } from '../kernel/personal';
 import { loadState } from '../kernel/state';
 import { lockedThrough } from './yearend';
 
@@ -274,9 +275,13 @@ export class Assets {
     });
   }
 
-  /** The register with each asset's depreciation booked and remaining value. */
+  /** The register with each asset's depreciation booked and remaining value; a caller who may not read personal data gets the CNPs someone wrote in an
+   * asset's number or name masked. */
   list(actor: Actor) {
     return this.commands.db.read(async (tx) => {
+      const access = await this.commands.authorize(tx, actor, 'read', 'assets.list');
+      const personal = (await this.commands.disclosable(tx, actor, access.role))(['personal']);
+      const text = (value: string) => (personal ? value : maskCnpText(value, true));
       const { loaded } = await loadState(tx, actor.companyId, { assets: true });
       const cards = await tx
         .select({
@@ -291,8 +296,8 @@ export class Assets {
         const asset = loaded.assets.get(card.id)!;
         return {
           id: asset.id,
-          number: asset.number,
-          name: asset.name,
+          number: text(asset.number),
+          name: text(asset.name),
           catalogCode: card.catalogCode,
           account: asset.account,
           value: formatMoney(asset.value, 'RON'),

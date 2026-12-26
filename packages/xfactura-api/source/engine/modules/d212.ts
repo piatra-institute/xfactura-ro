@@ -25,7 +25,13 @@ import { verifiedFormat, type DeclarationKind, type DeclarationProblem } from '.
 import { holderDetails } from 'xfactura-core/ro/pit';
 import { holderOf, pitInputs } from '../kernel/pit-marks';
 import { Sealer } from './payroll';
-import { fiscalRegisterInput, fiscalRegister, memberStatusInput, memberYear } from './pit';
+import {
+  carriedFilings,
+  fiscalRegister,
+  fiscalRegisterInput,
+  memberStatusInput,
+  memberYear,
+} from './pit';
 
 const always = '1900-01-01';
 
@@ -76,7 +82,23 @@ async function sourceRows(tx: Transaction, companyId: string) {
     .orderBy(asc(incomeSources.sourceId), asc(incomeSources.seq));
 }
 
-async function inputsOf(tx: Transaction, companyId: string, year: string) {
+/** Whose return it is and what it was told of the earlier years' losses: which filings of those
+ * years it reads. */
+interface Carried {
+  partyId: string | null;
+  told: { sourceId: string; year: number }[];
+}
+/** What a prepared return's summary keeps for its inputs to be read again. */
+interface KeptInputs {
+  member?: { partyId: string } | null;
+  register?: { told?: Carried['told'] };
+  filings?: ReadSetEntry[];
+}
+/** The entries of a read set that are filed returns of earlier years. */
+const filingOf = /^d212-filed\/(\d{4})$/;
+const isFiling = (entry: ReadSetEntry) => filingOf.test(entry.id);
+
+async function inputsOf(tx: Transaction, companyId: string, year: string, carried: Carried) {
   // Every line up to the year's end (losses come from the earlier years), the profile, the
   // asset register for fiscal depreciation, the income sources, and what people stated.
   const { readSet } = await loadState(tx, companyId, {
@@ -101,6 +123,14 @@ async function inputsOf(tx: Transaction, companyId: string, year: string) {
     { kind: 'profile', id: 'income-sources', version: hashOf(sources) },
     { kind: 'profile', id: 'enterprise-members', version: hashOf(members) },
     ...(await pitInputs(tx, companyId, year)),
+    // The earlier years' filed returns, whose losses it carries.
+    ...(await carriedFilings(tx, companyId, Number(year), carried.partyId, carried.told)).map(
+      (item): ReadSetEntry => ({
+        kind: 'profile',
+        id: `d212-filed/${item.year}`,
+        version: item.version,
+      }),
+    ),
   ];
   return inputs;
 }
@@ -158,13 +188,44 @@ export function d212Declaration(
       }),
     officialValidation: (year) => d212Format(Number(year))?.validator !== null,
     options: d212Options,
-    inputs: (tx, companyId, year) => inputsOf(tx, companyId, year),
+    inputs: (tx, companyId, year, summary) => {
+      const kept = (summary ?? {}) as unknown as KeptInputs;
+      return inputsOf(tx, companyId, year, {
+        partyId: kept.member?.partyId ?? null,
+        told: kept.register?.told ?? [],
+      });
+    },
+    changed: (inputs, summary) => {
+      const then = ((summary ?? {}) as unknown as KeptInputs).filings ?? [];
+      const now = inputs.filter(isFiling);
+      const version = (list: readonly ReadSetEntry[], id: string) =>
+        list.find((entry) => entry.id === id)?.version;
+      const years = [...new Set([...then, ...now].map((entry) => entry.id))]
+        .filter((id) => version(then, id) !== version(now, id))
+        .map((id) => filingOf.exec(id)![1]!)
+        .sort();
+      return years.length
+        ? {
+            message: `Depunerea declarației unice pe ${years.join(', ')}, din care se reportează pierderea, a fost înregistrată sau corectată după pregătire`,
+            without: [...inputs.filter((entry) => !isFiling(entry)), ...then],
+          }
+        : null;
+    },
     async prepare(tx, companyId, year, raw) {
       const options = d212Options.parse(raw);
       const income = Number(year);
       const format = d212Format(income)!;
       const problems: DeclarationProblem[] = [];
-      const inputs = await inputsOf(tx, companyId, year);
+      const told = options.register.openingLosses.map((item) => ({
+        sourceId: item.sourceId,
+        year: item.year,
+      }));
+      const { loaded } = await loadState(tx, companyId, { profile: true });
+      const form = entityFormOf(loaded.profile, `${year}-12-31` as LocalDate);
+      const inputs = await inputsOf(tx, companyId, year, {
+        partyId: form === 'if' ? options.holderPartyId : null,
+        told,
+      });
       const fail = () => ({ xml: '', inputs, problems, summary: null });
       /** A register amount in whole lei: the declaration has no bani. */
       const lei = (amount: string, what: string) => {
@@ -181,8 +242,6 @@ export function d212Declaration(
 
       // Who files: a PFA's or an II's holder, or a family enterprise's member, the same form all
       // year.
-      const { loaded } = await loadState(tx, companyId, { profile: true });
-      const form = entityFormOf(loaded.profile, end);
       if (form !== 'pfa' && form !== 'ii' && form !== 'if')
         problems.push({
           code: 'D212_FORM',
@@ -615,7 +674,9 @@ export function d212Declaration(
             })),
             attribution: options.register.attribution ?? null,
             eurRate: options.register.eurAnnualRate?.rate ?? null,
+            told,
           },
+          filings: inputs.filter(isFiling).map(({ kind, id, version }) => ({ kind, id, version })),
           declared: declaredIncome,
           member: share ? { partyId: share.partyId, quota: share.quota } : null,
           net: declared.net,

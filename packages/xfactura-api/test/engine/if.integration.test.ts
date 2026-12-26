@@ -10,11 +10,12 @@ import {
 } from '../../source/engine/adapters/declaration-validator';
 import { fiscalRegisterInput, memberYear } from '../../source/engine/modules/pit';
 import { roRegister } from 'xfactura-core/ro/register';
-import { RuleContext } from 'xfactura-core/rules';
+import { RuleContext, type ParameterRegister } from 'xfactura-core/rules';
 import { iban } from './fixtures/bank';
 import { invoiceXml, type XmlInput } from './fixtures/invoice';
 import { scenario, type Scenario } from './scenario';
 import { formatsThrough2026 } from './fixtures/formats';
+import { pitFixtures } from './fixtures/pit-register';
 import type { ReturnFormats } from 'xfactura-core/ro/declarations/formats';
 
 const open: Scenario[] = [];
@@ -58,6 +59,7 @@ async function enterprise(
     declarationValidator?: DeclarationValidator;
     /** The registry's layouts unless given: the D204 of 2026 has none verified. */
     formats?: ReturnFormats;
+    register?: ParameterRegister;
   } = {},
 ) {
   const y = options.year ?? 2025;
@@ -67,6 +69,7 @@ async function enterprise(
     cui: '12345674',
     ...(options.declarationValidator ? { declarationValidator: options.declarationValidator } : {}),
     ...(options.formats ? { formats: options.formats } : {}),
+    ...(options.register ? { register: options.register } : {}),
   });
   open.push(s);
   const { id: certificate } = await s.evidence('certificat-inregistrare.pdf');
@@ -392,33 +395,37 @@ describe('family enterprise members', () => {
       });
       await s.invoke(s.owner, 'questions.answer', { questionId: question.id, value });
     };
-    await s.invoke(s.owner, 'declarations.prepare', {
-      kind: 'D212',
-      period: '2025',
-      options: {
-        holderPartyId: ion.id,
-        taxpayer: { lastName: 'Popescu', firstName: 'Ion', address: 'Str. Morii nr. 3, Galați' },
-        member: { casStatus: 'liable', casOption: false, cassException: 'none' },
-        association: { number: '1234/2025', date: '2025-01-20' },
-        register: {
-          adjustments: [
-            {
-              sourceId: source.sourceId,
-              kind: 'in_kind',
-              amount: '2000.00',
-              description: 'Produse primite în natură',
-              evidenceId: certificate,
-            },
-          ],
+    const prepare = (amount: string) =>
+      s.invoke(s.owner, 'declarations.prepare', {
+        kind: 'D212',
+        period: '2025',
+        options: {
+          holderPartyId: ion.id,
+          taxpayer: { lastName: 'Popescu', firstName: 'Ion', address: 'Str. Morii nr. 3, Galați' },
+          member: { casStatus: 'liable', casOption: false, cassException: 'none' },
+          association: { number: '1234/2025', date: '2025-01-20' },
+          register: {
+            adjustments: [
+              {
+                sourceId: source.sourceId,
+                kind: 'in_kind',
+                amount,
+                description: 'Produse primite în natură',
+                evidenceId: certificate,
+              },
+            ],
+          },
         },
-      },
-    });
-    await answer(
-      'obligation.filed',
-      'D212/2025',
-      { kind: 'D212', period: '2025' },
-      { registrationNumber: 'INTERNT-1', submittedOn: '2026-01-15', evidenceId: certificate },
-    );
+      });
+    const file = (registrationNumber: string) =>
+      answer(
+        'obligation.filed',
+        'D212/2025',
+        { kind: 'D212', period: '2025' },
+        { registrationNumber, submittedOn: '2026-01-15', evidenceId: certificate },
+      );
+    await prepare('2000.00');
+    await file('INTERNT-1');
     await s.invoke(s.owner, 'years.create', {
       kind: 'financial',
       label: '2026',
@@ -440,11 +447,113 @@ describe('family enterprise members', () => {
     const carried = await next();
     expect(carried.issues.map((issue) => issue.code)).not.toContain('PIT_FILED_DIFFERS');
     expect(carried.share!.losses.available).toBe('4800.00');
+    // A newer version and another number for the same day: which was filed is on the worklist
+    // before the next year's return is prepared, for the member whose return it is.
+    await prepare('1000.00');
+    await file('INTERNT-2');
+    const [asked] = (await s.work(s.owner)).filter((item) => item.kind === 'pit.open');
+    expect(asked?.subject).toEqual({
+      kind: 'obligation',
+      id: `D212/2025/INTERNT-2/${ion.id}`,
+    });
+    const { inputHint } = asked!.next[0]! as unknown as {
+      inputHint: { params: { options: { value: string }[] }; subject: unknown; kind: string };
+    };
+    const question = await s.invoke<{ id: string }>(s.owner, 'questions.ask', inputHint);
+    await s.invoke(s.owner, 'questions.answer', {
+      questionId: question.id,
+      value: { value: inputHint.params.options[0]!.value },
+    });
+    expect((await s.work(s.owner)).filter((item) => item.kind === 'pit.open')).toEqual([]);
     await expense('2025-05-10', '500.00');
     expect((await next()).issues).toContainEqual(
       expect.objectContaining({ code: 'PIT_FILED_DIFFERS', severity: 'block' }),
     );
   });
+
+  test('a member’s return goes stale with their own filing of the year before, not the other’s', async () => {
+    const { s, source, ion, maria, certificate } = await enterprise({
+      year: 2024,
+      register: pitFixtures(2025, pitFixtures(2024)),
+    });
+    const byIon = (date: string, account: string, side: 'D' | 'C', amount: string) =>
+      s.book('ledger.general', {
+        date,
+        purpose: 'general',
+        reference: `R-${date}`,
+        description: 'Plătit sau încasat de reprezentant',
+        evidenceId: certificate,
+        lines: [
+          { account, side, amount },
+          { account: '4551', side: side === 'D' ? 'C' : 'D', amount, newItem: 'ion' },
+        ],
+        newItems: [{ ref: 'ion', partyId: ion.id, ...(side === 'C' ? { mayReverse: true } : {}) }],
+      });
+    await byIon('2024-04-10', '612', 'D', '10000.00');
+    await s.invoke(s.owner, 'years.create', {
+      kind: 'financial',
+      label: '2025',
+      from: '2025-01-01',
+      to: '2025-12-31',
+    });
+    await byIon('2025-04-10', '704', 'C', '50000.00');
+    const prepare = (period: string, member: { id: string }, firstName: string, inKind?: string) =>
+      s.invoke<{ id: string }>(s.owner, 'declarations.prepare', {
+        kind: 'D212',
+        period,
+        options: {
+          holderPartyId: member.id,
+          taxpayer: { lastName: 'Popescu', firstName, address: 'Str. Morii nr. 3, Galați' },
+          member: { casStatus: 'liable', casOption: false, cassException: 'none' },
+          association: { number: '1234/2024', date: '2024-01-20' },
+          ...(inKind
+            ? {
+                register: {
+                  adjustments: [
+                    {
+                      sourceId: source.sourceId,
+                      kind: 'in_kind',
+                      amount: inKind,
+                      description: 'Produse primite în natură',
+                      evidenceId: certificate,
+                    },
+                  ],
+                },
+              }
+            : {}),
+        },
+      });
+    const file = async (registrationNumber: string, submittedOn: string) => {
+      const question = await s.invoke<{ id: string }>(s.owner, 'questions.ask', {
+        kind: 'obligation.filed',
+        subject: { kind: 'obligation', id: 'D212/2024' },
+        params: { kind: 'D212', period: '2024' },
+      });
+      await s.invoke(s.owner, 'questions.answer', {
+        questionId: question.id,
+        value: { registrationNumber, submittedOn, evidenceId: certificate },
+      });
+    };
+    const stale = async (artifactId: string) =>
+      (
+        await s.invoke<{ preview: { findings: { code: string; message: string }[] } }>(
+          s.owner,
+          'declarations.authorize.request',
+          { artifactId },
+        )
+      ).preview.findings.find((item) => item.code === 'STALE')?.message;
+    await prepare('2024', ion, 'Ion');
+    await prepare('2024', maria, 'Maria');
+    await file('INTERNT-1', '2025-05-15');
+    const his = await prepare('2025', ion, 'Ion');
+    const hers = await prepare('2025', maria, 'Maria');
+    expect([await stale(his.id), await stale(hers.id)]).toEqual([undefined, undefined]);
+    // Only Ion's return of 2024 is corrected.
+    await prepare('2024', ion, 'Ion', '2000.00');
+    await file('INTERNT-2', '2025-06-20');
+    expect(await stale(his.id)).toContain('Depunerea declarației unice pe 2024');
+    expect(await stale(hers.id)).toBeUndefined();
+  }, 60_000);
 
   test('without members the register is not final', async () => {
     const context = await enterprise({ agreement: false });

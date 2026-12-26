@@ -21,6 +21,8 @@ import { classifyMarked, natureOf, type NatureCatalogue } from './natures';
 export interface DoubtEntry extends LedgerEntry {
   /** What the entry's document, statement or description says. */
   texts: readonly string[];
+  /** Those of the texts that are the payee's name or the bank's codes, not the payer's words. */
+  aside?: readonly string[];
   /** Whether the bank paid it to an account opened at the State Treasury. */
   toTreasury: boolean;
   /** The largest price of one unit among its document's lines, as an expense (the whole line
@@ -171,7 +173,8 @@ export function pitDoubts(
         ),
       });
     }
-    const common = (cost: Cost) => commonVehicleCost(cost.account, entry.texts, entry.toTreasury);
+    const common = (cost: Cost) =>
+      commonVehicleCost(cost.account, entry.texts, entry.toTreasury, entry.aside);
     const due = (cost: Cost) => dueToAuthority(cost.account, entry.toTreasury);
     const like = costs.filter(
       (cost) =>

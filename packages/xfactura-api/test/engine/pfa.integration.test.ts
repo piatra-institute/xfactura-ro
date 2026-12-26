@@ -9,11 +9,10 @@ import {
   saftKitId,
   type DeclarationValidator,
 } from '../../source/engine/adapters/declaration-validator';
-import { defaultRegister } from '../../source/engine/engine';
-import { ParameterRegister, type ParameterVersion } from 'xfactura-core/rules';
-import { parseLocalDate } from 'xfactura-core/time';
+import type { ParameterRegister } from 'xfactura-core/rules';
 import { iban } from './fixtures/bank';
 import { invoiceXml, type XmlInput } from './fixtures/invoice';
+import { pitFixtures } from './fixtures/pit-register';
 import { journal, scenario, type Scenario } from './scenario';
 
 const open: Scenario[] = [];
@@ -1258,66 +1257,6 @@ describe('D212 from the books', () => {
   };
 
   /**
-   * The engine's register has no PIT values for 2024 or 2025 (§7.1): these test fixtures, marked
-   * as such, give the year the 2026 rules with the minimum wage and CASS cap the D212 structure
-   * for 2024 states (3,300 lei; 60 wages). They are test data, not sourced values.
-   */
-  function fixtures(year: number) {
-    const base = defaultRegister();
-    const current = (key: string) =>
-      base.versions.find((version) => version.key === key && version.from === '2026-01-01')!.value;
-    const values: Record<string, ParameterVersion['value']> = {
-      'ro.pit.rate': current('ro.pit.rate'),
-      'ro.pit.rounding': current('ro.pit.rounding'),
-      'ro.pit.loss': current('ro.pit.loss'),
-      'ro.pit.limits': current('ro.pit.limits'),
-      'ro.pit.norma': current('ro.pit.norma'),
-      'ro.pit.natures': current('ro.pit.natures'),
-      'ro.cas.rate': current('ro.cas.rate'),
-      'ro.cas.independent': current('ro.cas.independent'),
-      'ro.cass.rate': current('ro.cass.rate'),
-      ...(year === 2024
-        ? {
-            'ro.min_wage.contributions': '3300',
-            'ro.cass.independent': { minimumWages: 6, maximumWages: 60 },
-          }
-        : {}),
-    };
-    const version = (key: string, value: ParameterVersion['value'], at: number) => ({
-      id: `test-fixture:${key}/${at}`,
-      key,
-      scope: {},
-      value,
-      from: parseLocalDate(`${at}-01-01`),
-      to: parseLocalDate(`${at}-12-31`),
-      reviewedThrough: null,
-      knowledgeDate: null,
-      status: 'extracted' as const,
-      clauses: ['test fixture, not a legal value'],
-    });
-    // Only what the engine's register lacks for the year: its own versions are kept.
-    const has = (key: string, at: number) =>
-      base.versions.some(
-        (item) =>
-          item.key === key && item.from <= `${at}-01-01` && (item.to ?? '9999') >= `${at}-01-01`,
-      );
-    const added = [
-      ...Object.entries(values)
-        .filter(([key]) => !has(key, year))
-        .map(([key, value]) => version(key, value, year)),
-      // Chapter II of the 2024 return is the option for 2025: its CASS rate.
-      ...(year === 2024 && !has('ro.cass.rate', 2025)
-        ? [version('ro.cass.rate', current('ro.cass.rate'), 2025)]
-        : []),
-    ];
-    const keys = [...new Set(base.versions.map((item) => item.key))];
-    return new ParameterRegister(
-      keys.map((key) => base.definition(key)),
-      [...base.versions, ...added],
-    );
-  }
-
-  /**
    * A year of a VAT-paying PFA, every amount by hand: SALE-1 50,000 + 19% collected, INV-1
    * 4,000 + 19% paid, a 12.00 fee: net income 50,000 − 4,012 = 45,988 lei.
    */
@@ -1414,6 +1353,103 @@ describe('D212 from the books', () => {
     return { ...context, holder, options212 };
   }
 
+  test('a filing of the year before recorded or corrected later makes the return that carries its loss stale', async () => {
+    const { s, holder, options212, source, certificate } = await books(2024, {
+      register: pitFixtures(2025, pitFixtures(2024)),
+    });
+    const { sourceId } = source;
+    const byHolder = (date: string, account: string, side: 'D' | 'C', amount: string) =>
+      s.book('ledger.general', {
+        date,
+        purpose: 'general',
+        reference: `TIT-${date}`,
+        description: 'Plătit sau încasat de titular',
+        evidenceId: certificate,
+        lines: [
+          { account, side, amount },
+          { account: '4551', side: side === 'D' ? 'C' : 'D', amount, newItem: 'titular' },
+        ],
+        newItems: [
+          { ref: 'titular', partyId: holder.id, ...(side === 'C' ? { mayReverse: true } : {}) },
+        ],
+      });
+    // 45,988 − 65,988 lei: a loss of 20,000 lei.
+    await byHolder('2024-05-10', '612', 'D', '65988.00');
+    await s.invoke(s.owner, 'years.create', {
+      kind: 'financial',
+      label: '2025',
+      from: '2025-01-01',
+      to: '2025-12-31',
+    });
+    await byHolder('2025-05-10', '704', 'C', '60000.00');
+    const of2024 = (amount: string) =>
+      prepare(s, '2024', {
+        ...options212,
+        register: {
+          adjustments: [
+            {
+              sourceId,
+              kind: 'in_kind',
+              amount,
+              description: 'Venit în natură',
+              evidenceId: certificate,
+            },
+          ],
+        },
+      });
+    const file = async (registrationNumber: string, submittedOn: string) => {
+      const question = await s.invoke<{ id: string }>(s.owner, 'questions.ask', {
+        kind: 'obligation.filed',
+        subject: { kind: 'obligation', id: 'D212/2024' },
+        params: { kind: 'D212', period: '2024' },
+      });
+      await s.invoke(s.owner, 'questions.answer', {
+        questionId: question.id,
+        value: { registrationNumber, submittedOn, evidenceId: certificate },
+      });
+    };
+    const stale = async (artifactId: string) =>
+      (
+        await s.invoke<{ preview: { findings: { code: string; message: string }[] } }>(
+          s.owner,
+          'declarations.authorize.request',
+          { artifactId },
+        )
+      ).preview.findings
+        .filter((item) => item.code === 'STALE')
+        .map((item) => item.message);
+    const why = (year: string) =>
+      `Depunerea declarației unice pe ${year}, din care se reportează pierderea, a fost înregistrată sau corectată după pregătire; pregătiți declarația din nou.`;
+    const books_ = 'Registrele s-au schimbat de la pregătire; pregătiți declarația din nou.';
+
+    await of2024('5000.00');
+    const before = await prepare(s, '2025', options212);
+    expect(await stale(before.id)).toEqual([]);
+    // Recorded after: 15,000 lei are carried, not 20,000.
+    await file('INTERNT-1', '2025-05-15');
+    expect(await stale(before.id)).toEqual([why('2024')]);
+    const second = await prepare(s, '2025', options212);
+    expect(await stale(second.id)).toEqual([]);
+    // Another number, or a version nobody filed, changes nothing it used.
+    await file('INTERNT-11', '2025-05-15');
+    await of2024('8000.00');
+    expect(await stale(second.id)).toEqual([]);
+    // One told the loss itself reads no filing.
+    const told = await prepare(s, '2025', {
+      ...options212,
+      register: {
+        openingLosses: [{ sourceId, year: 2024, amount: '15000.00', evidenceId: certificate }],
+      },
+    });
+    await file('INTERNT-2', '2025-06-20');
+    expect(await stale(second.id)).toEqual([why('2024')]);
+    expect(await stale(told.id)).toEqual([]);
+    // The books changed too: both reasons.
+    await byHolder('2025-06-10', '612', 'D', '100.00');
+    expect(await stale(second.id)).toEqual([`${why('2024')} ${books_}`]);
+    expect(await stale(told.id)).toEqual([books_]);
+  }, 60_000);
+
   type Artifact = {
     id: string;
     format: string;
@@ -1432,7 +1468,7 @@ describe('D212 from the books', () => {
     'income of 2024: from the fiscal register to ANAF’s validator; a change to the books makes it stale',
     async () => {
       const { s, options212 } = await books(2024, {
-        register: fixtures(2024),
+        register: pitFixtures(2024),
         declarationValidator: kits(),
       });
       const register = await s.invoke<{ final: boolean; tax: { real: string } }>(
@@ -1576,7 +1612,7 @@ describe('D212 from the books', () => {
     expect((await old.s.refused(prepare(old.s, '2024', old.options212)))?.code).toBe('RULE_GAP');
     expect((await old.s.refused(prepare(old.s, '2026', old.options212)))?.code).toBe('FORMAT_GAP');
 
-    const fixed = await books(2025, { register: fixtures(2025) });
+    const fixed = await books(2025, { register: pitFixtures(2025) });
     const refused = (options: Record<string, unknown>) =>
       fixed.s.refused(prepare(fixed.s, '2025', { ...fixed.options212, ...options }));
     expect(
@@ -1674,7 +1710,7 @@ describe('D212 from the books', () => {
       const { s, receipt, norm } = await onNorm({
         year: 2024,
         startedOn: '2024-12-02',
-        register: fixtures(2024),
+        register: pitFixtures(2024),
         declarationValidator: kits(),
       });
       const holder = await s.invoke<{ id: string }>(s.owner, 'parties.create', {

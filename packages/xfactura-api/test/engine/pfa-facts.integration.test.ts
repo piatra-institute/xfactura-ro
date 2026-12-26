@@ -252,6 +252,19 @@ describe('What the holder paid or brought from their own', () => {
     await b.byHolder('2133', '9000.00', '2026-01-11');
     await b.card('214', '7200.00', { name: `Bun CNP ${cnp}` });
     const car = await b.card('2133', '9000.00', { number: 'MF-2', name: `Bun CNP ${cnp}` });
+    // The asset register keeps the name whole for one who may read it.
+    const grant = await b.s.invoke<{ token: string }>(b.s.reviewer, 'agents.issue', {
+      name: 'Asistent',
+      scopes: ['assets.list'],
+      expiresAt: b.s.expiresIn(7),
+    });
+    const agent = await b.s.engine.agents.authenticate(grant.token, b.s.company.id);
+    const names = async (actor: Actor) =>
+      (await b.s.list<{ name: string }>(actor, 'assets.list')).map((asset) => asset.name);
+    for (const actor of [b.s.owner, b.s.reviewer])
+      expect(await names(actor)).toEqual([`Bun CNP ${cnp}`, `Bun CNP ${cnp}`]);
+    for (const actor of [b.s.viewer, agent])
+      expect(await names(actor)).toEqual(['Bun CNP *************', 'Bun CNP *************']);
     const masked = async (...expected: string[]) => {
       const register = await b.register();
       expect(codes(register).sort()).toEqual(expected);
@@ -445,6 +458,51 @@ describe('One car a person (art. 68 alin. (5) lit. j))', () => {
     expect(settled).toMatchObject({ final: true, issues: [] });
     expect(deductible(settled)).toBe('1815.00');
   });
+});
+
+test('invoices of a car the holder pays together are each of their own day', async () => {
+  const b = await start();
+  await b.bank(2026, [{ date: '2026-01-05', amount: '60000.00', text: 'Incasari' }]);
+  await b.line('60000.00', ['704', '60000.00']);
+  const lines = [];
+  for (const [plate, date] of [
+    ['CJ-11-OLD', '2026-01-10'],
+    ['CJ-12-NEW', '2026-02-10'],
+    ['CJ-12-NEW', '2026-08-20'],
+  ] as const) {
+    const documentId = await b.invoice({
+      number: `${plate}-${date}`,
+      date,
+      net: '1000.00',
+      tax: '210.00',
+      gross: '1210.00',
+    });
+    const booked = await b.s.book('invoices.recognize', {
+      documentId,
+      account: '6022',
+      vehicle: plate,
+    });
+    lines.push({ account: '401', side: 'D', amount: '1210.00', openItem: opened(booked) });
+  }
+  await b.s.book('ledger.general', {
+    date: '2026-08-25',
+    purpose: 'general',
+    reference: 'TIT-1',
+    description: 'Plătite de titular',
+    evidenceId: b.certificate,
+    lines: [...lines, { account: '4551', side: 'C', amount: '3630.00', newItem: 'titular' }],
+    newItems: [{ ref: 'titular', partyId: b.holder }],
+  });
+  const cars = { 'CJ-11-OLD': { until: '2026-07-01' }, 'CJ-12-NEW': { from: '2026-07-01' } };
+  for (const [id, more] of Object.entries(cars)) {
+    const subject = { kind: 'vehicle', id };
+    await b.answer('vehicle.use', subject, {}, { use: 'mixed', from: '2026-01-01' });
+    const value = { passengerCar: true, user: 'owner', from: '2025-01-01', ...more };
+    await b.answer('pit.car', subject, {}, value);
+  }
+  const register = await b.register();
+  expect(codes(register)).toEqual(['PIT_VEHICLE_PERSON']);
+  expect(question(register.issues[0]!).params).toEqual({ date: '2026-02-10' });
 });
 
 describe('Questions one answer settles', () => {
@@ -921,7 +979,15 @@ describe('A year and the ones after it', () => {
       b.answer(which.kind, which.subject, which.params, { value: options[index]!.value });
     await version(1);
     expect(await losses()).toEqual([true, [], '19000.00']);
+    // The newest version was chosen: another number for that day can only correct it.
+    await file('INTERNT-13');
+    expect(await losses()).toEqual([true, [], '19000.00']);
+    // Not the newest: what was said of one number says nothing of the next.
     await version(0);
+    expect(await losses()).toEqual([false, ['PIT_FILED_VERSION'], '15000.00']);
+    const next = question((await b.register({ year: 2026 })).issues[0]!);
+    expect(next.subject.id).toBe('D212/2025/INTERNT-13');
+    await b.answer(next.kind, next.subject, next.params, { value: options[0]!.value });
     expect(await losses()).toEqual([true, [], '15000.00']);
     // The year itself says what it leaves out, and asks for no rectifying return.
     const own = await b.register();

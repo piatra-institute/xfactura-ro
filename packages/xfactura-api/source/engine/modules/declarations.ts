@@ -115,8 +115,20 @@ export interface DeclarationKind {
     problems: DeclarationProblem[];
     summary: JsonValue;
   }>;
-  /** Reads the same inputs again, for staleness. */
-  inputs(tx: Transaction, companyId: string, period: string): Promise<ReadSetEntry[]>;
+  /** Reads the same inputs again, for staleness; `summary` is the one `prepare` returned, for a
+   * kind whose inputs depend on whose return it is. */
+  inputs(
+    tx: Transaction,
+    companyId: string,
+    period: string,
+    summary?: JsonValue,
+  ): Promise<ReadSetEntry[]>;
+  /** What of these inputs changed since `prepare`, for a kind that can name it: the reason, and
+   * the inputs as they would be had only that not changed. Null when it is something else. */
+  changed?(
+    inputs: readonly ReadSetEntry[],
+    summary: JsonValue,
+  ): { message: string; without: ReadSetEntry[] } | null;
   options?: z.ZodType<Record<string, unknown>>;
   /** False when ANAF publishes no validator for the period's format (D212 for the income of
    * 2025, filed only through ANAF's web form): its returns are checked by the module's own
@@ -557,7 +569,6 @@ export class Declarations {
         requireCondition(row, 'NOT_FOUND', 'Declarația nu există.', 404);
         const step = await latestStep(tx, companyId, row.id);
         const kind = this.kind(row.kind);
-        const current = hashOf(await kind.inputs(tx, companyId, row.period));
         const [prepared] = await tx
           .select({ detail: artifactEvents.detail })
           .from(artifactEvents)
@@ -569,11 +580,18 @@ export class Declarations {
             ),
           )
           .limit(1);
+        const summary = prepared?.detail ? (JSON.parse(prepared.detail) as JsonValue) : null;
+        const inputs = await kind.inputs(tx, companyId, row.period, summary);
+        const current = hashOf(inputs);
+        const reason = current === row.inputHash ? null : kind.changed?.(inputs, summary);
+        const stale = [
+          ...(reason ? [`${reason.message}; pregătiți declarația din nou.`] : []),
+          ...(hashOf(reason?.without ?? inputs) === row.inputHash
+            ? []
+            : ['Registrele s-au schimbat de la pregătire; pregătiți declarația din nou.']),
+        ];
         const required = kind.authorization
-          ? await kind.authorization(tx, companyId, {
-              period: row.period,
-              summary: prepared?.detail ? (JSON.parse(prepared.detail) as JsonValue) : null,
-            })
+          ? await kind.authorization(tx, companyId, { period: row.period, summary })
           : [];
         const formatGap = this.formatGap(row.kind, row.period, row.format);
         const findings = [
@@ -581,15 +599,7 @@ export class Declarations {
           ...(step?.state === 'validated_official'
             ? []
             : [{ code: 'NOT_VALIDATED', message: 'Declarația nu a trecut validarea ANAF.' }]),
-          ...(current === row.inputHash
-            ? []
-            : [
-                {
-                  code: 'STALE',
-                  message:
-                    'Registrele s-au schimbat de la pregătire; pregătiți declarația din nou.',
-                },
-              ]),
+          ...(stale.length ? [{ code: 'STALE', message: stale.join(' ') }] : []),
           ...required,
         ];
         return {

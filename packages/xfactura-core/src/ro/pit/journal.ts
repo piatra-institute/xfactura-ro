@@ -87,9 +87,9 @@ export interface NaturePart {
   flow: bigint;
   /** The road vehicle whose cost it is, with what its use lets deduct. */
   vehicle?: LineMark['vehicle'];
-  /** For a vehicle's cost settled later, the day its invoice was booked for; the last of them for
-   * several. */
-  chargedOn?: LocalDate;
+  /** For a vehicle's cost, the day it was booked for: its invoice's when paid later. Every day of
+   * them for several. */
+  chargedOn?: readonly LocalDate[];
 }
 
 export interface JournalRow {
@@ -142,8 +142,8 @@ function merge(parts: readonly NaturePart[]): NaturePart[] {
     const existing = merged.get(key);
     if (existing) {
       existing.flow += part.flow;
-      if (part.chargedOn && !(existing.chargedOn && existing.chargedOn > part.chargedOn))
-        existing.chargedOn = part.chargedOn;
+      if (part.chargedOn)
+        existing.chargedOn = [...new Set([...(existing.chargedOn ?? []), ...part.chargedOn])];
     } else merged.set(key, { ...part });
   }
   return [...merged.values()].filter((part) => part.flow !== 0n);
@@ -294,7 +294,7 @@ export function explain(
           nature: classifyMarked(input.catalogue, account, shares[index]!, mark),
           account,
           flow: shares[index]!,
-          ...(mark?.vehicle ? { vehicle: mark.vehicle, chargedOn } : {}),
+          ...(mark?.vehicle ? { vehicle: mark.vehicle, chargedOn: [chargedOn] } : {}),
         }),
       );
       continue;
@@ -308,7 +308,9 @@ export function explain(
       nature: classifyMarked(input.catalogue, account, flow, line.mark),
       account,
       flow,
-      ...(line.mark?.vehicle ? { vehicle: line.mark.vehicle } : {}),
+      ...(line.mark?.vehicle
+        ? { vehicle: line.mark.vehicle, ...(date ? { chargedOn: [date] } : {}) }
+        : {}),
     });
   }
   // A realized exchange difference goes with the invoices it was realized on: with their income

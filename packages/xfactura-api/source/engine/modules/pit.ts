@@ -80,6 +80,7 @@ import {
 import { appendAudit, type Actor, type Commands } from '../kernel/commands';
 import { entryStands } from '../kernel/ledger';
 import type { CloseCheck } from '../kernel/periods';
+import { hashOf } from 'xfactura-core/hash';
 import { maskCnpText } from '../kernel/personal';
 import { pitAnswers } from '../kernel/pit-marks';
 import {
@@ -1025,6 +1026,7 @@ async function nonCashEntries(
             date: entry.date,
             label: `${holder ? 'Decontat de titular' : 'Decontat din avans'}, ${entry.date}`,
             ...(part.vehicle ? { vehicle: part.vehicle } : {}),
+            ...(part.chargedOn ? { chargedOn: part.chargedOn } : {}),
           });
       }
     } else if (advance) {
@@ -1225,7 +1227,13 @@ export async function openRegisterIssues(
     return [];
   const active = activeIn(await sourceVersions(tx, companyId), income);
   if (!active.some(hasReal)) return [];
-  const { unclear } = (await filedReturns(tx, companyId, null)).get(income) ?? {};
+  // Which version of a return was filed, of any year up to this one whose loss may be carried: the
+  // holder's, or each member's of a family enterprise.
+  const unclear: Issue[] = [];
+  const members = (await agreements(tx, companyId)).flatMap((agreement) => agreement.members);
+  for (const partyId of new Set([null, ...members.map((member) => member.partyId)]))
+    for (const [year, filed] of await filedReturns(tx, companyId, partyId))
+      if (year <= income && filed.unclear) unclear.push(filed.unclear);
   const year = await yearRegisters(
     tx,
     companyId,
@@ -1237,7 +1245,7 @@ export async function openRegisterIssues(
     null,
     null,
   );
-  return [...(unclear ? [unclear] : []), ...year.issues.filter((issue) => waiting.has(issue.code))];
+  return [...unclear, ...year.issues.filter((issue) => waiting.has(issue.code))];
 }
 
 /** The people whose cars count in a year: an IF's members, or the holder of a PFA or II. */
@@ -1257,8 +1265,9 @@ function limitedVehicles(parts: readonly SourcePart[]): LimitedVehicle[] {
   for (const part of parts) {
     if (part.nature !== 'expense.vehicle' || !part.vehicle || !part.date) continue;
     const { plate } = part.vehicle;
-    const day = part.chargedOn && part.chargedOn < part.date ? part.chargedOn : part.date;
-    costs.set(plate, (costs.get(plate) ?? new Set()).add(day));
+    const days = costs.get(plate) ?? new Set();
+    for (const day of part.chargedOn ?? [part.date]) days.add(day < part.date ? day : part.date);
+    costs.set(plate, days);
   }
   return [...costs]
     .sort(([a], [b]) => (a < b ? -1 : 1))
@@ -1557,13 +1566,25 @@ async function filedReturns(tx: Transaction, companyId: string, partyId: string 
     ]);
   }
   for (const [period, prepared] of versions) {
-    /** The version a person said was filed, of these two. */
-    const chosen = (earlier: ReturnVersion, later: ReturnVersion): string | undefined =>
+    /** The version a person said this number was filed with, of these two, since it was recorded:
+     * what they said of another number says nothing of it. */
+    const chosen = (
+      earlier: ReturnVersion,
+      later: ReturnVersion,
+      number: string,
+      since: string,
+    ): string | undefined =>
       answered
-        .filter((row) => row.kind === 'choice')
+        .filter((row) => row.kind === 'choice' && row.at >= since)
         .filter((row) => {
-          const { options } = JSON.parse(row.params) as { options: { value: string }[] };
-          return [earlier.id, later.id].every((id) => options.some((item) => item.value === id));
+          const { question, options } = JSON.parse(row.params) as {
+            question: string;
+            options: { value: string }[];
+          };
+          return (
+            question === filedVersionQuestion(period, number) &&
+            [earlier.id, later.id].every((id) => options.some((item) => item.value === id))
+          );
         })
         .map((row) => (JSON.parse(row.value) as { value: string }).value)
         .at(-1);
@@ -1581,7 +1602,10 @@ async function filedReturns(tx: Transaction, companyId: string, partyId: string 
         recorded = { submittedOn, number, at: row.at, version };
         unclear = undefined;
       } else if (recorded.number !== number) {
-        const said = version.id === recorded.version.id ? null : chosen(recorded.version, version);
+        const said =
+          version.id === recorded.version.id
+            ? null
+            : chosen(recorded.version, version, number, row.at);
         unclear =
           said === undefined
             ? filedVersionIssue(period, partyId, number, recorded.version, version)
@@ -1606,6 +1630,45 @@ async function filedReturns(tx: Transaction, companyId: string, partyId: string 
   return result;
 }
 
+/**
+ * The filed returns whose losses a year's return carries, as a version of what is read of each: a
+ * person's own (`partyId` for a member), of the earlier years no source's loss was told for
+ * (`told`, the years of `openingLosses`). Another registration number, or a version nobody filed,
+ * changes none of it; a question about which version was filed does.
+ */
+export async function carriedFilings(
+  tx: Transaction,
+  companyId: string,
+  income: number,
+  partyId: string | null,
+  told: readonly { sourceId: string; year: number }[],
+) {
+  const sources = [...(await sourceVersions(tx, companyId)).keys()];
+  const filed = await filedReturns(tx, companyId, partyId);
+  return [...filed]
+    .filter(
+      ([year]) =>
+        year < income &&
+        sources.some((id) => !told.some((item) => item.sourceId === id && item.year >= year)),
+    )
+    .sort(([a], [b]) => a - b)
+    .map(([year, { net, loss, sources: own, adjustments, attribution, eurRate, unclear }]) => ({
+      year,
+      version: hashOf({
+        net: lei(net),
+        loss: lei(loss),
+        sources: [...own].map(([id, sums]) => [id, lei(sums.net), lei(sums.loss)]),
+        adjustments,
+        attribution,
+        eurRate,
+        unclear: unclear !== undefined,
+      }),
+    }));
+}
+
+const filedVersionQuestion = (period: string, number: string) =>
+  `Ce versiune a declarației unice pe ${period} are numărul de înregistrare ${maskCnpText(number, true)}?`;
+
 /** Which of two versions a filing recorded again, with another number, was. */
 const filedVersionIssue = (
   period: string,
@@ -1619,9 +1682,17 @@ const filedVersionIssue = (
     `Pentru declarația unică pe ${period} s-a înregistrat, la aceeași dată a depunerii, alt număr (${maskCnpText(number, true)}), iar între timp s-a pregătit o versiune nouă: nu se știe dacă s-a corectat numărul sau s-a depus versiunea nouă. Până la răspuns se folosește versiunea ${earlier.nr}, cu ${sumsText(earlier.filed)}.`,
     {
       kind: 'choice',
-      subject: { kind: 'obligation', id: `D212/${period}${partyId === null ? '' : `/${partyId}`}` },
+      subject: {
+        kind: 'obligation',
+        id: [
+          'D212',
+          period,
+          maskCnpText(number, true),
+          ...(partyId === null ? [] : [partyId]),
+        ].join('/'),
+      },
       params: {
-        question: `Ce versiune a declarației unice pe ${period} are numărul de înregistrare ${maskCnpText(number, true)}?`,
+        question: filedVersionQuestion(period, number),
         options: [earlier, later].map((version) => ({
           value: version.id,
           label: `Versiunea ${version.nr}, cu ${sumsText(version.filed)}`,
@@ -2214,7 +2285,8 @@ export async function fiscalRegister(
   // adjustments of their own, so what only the adjustments explain is no change of the books.
   const filed = (await filedReturns(tx, companyId, null)).get(input.year);
   if (filed) {
-    if (filed.unclear) issues.push(filed.unclear);
+    // It moves the losses of the years after, not this year's figures.
+    if (filed.unclear) issues.push({ ...filed.unclear, severity: 'info' });
     const shown = totalsOf(year.registers);
     shown.net += norms;
     const differs = (sums: Sums) => sums.net !== filed.net || sums.loss !== filed.loss;

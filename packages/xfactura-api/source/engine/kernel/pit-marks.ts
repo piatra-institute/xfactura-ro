@@ -353,7 +353,7 @@ export async function markEntries(
     const paid = answers.payment.get(entry.id);
     // What was said of the entry itself comes first; a text that names another vehicle leaves it
     // to be asked about alone.
-    const { texts: said = [], toTreasury = false } = texts.get(entry.id) ?? {};
+    const { texts: said = [], aside = [], toTreasury = false } = texts.get(entry.id) ?? {};
     const common = answers.vehicle.has(entry.id)
       ? undefined
       : costsAnswer(answers.costs, entry.date);
@@ -375,7 +375,7 @@ export async function markEntries(
           if (line.account.startsWith('6022')) none.add(line.lineNo);
         } else if (
           suggestsVehicleCost(line.account, said) &&
-          commonVehicleCost(line.account, said, toTreasury)
+          commonVehicleCost(line.account, said, toTreasury, aside)
         )
           named.set(line.lineNo, normalizePlate(costs.vehicle));
       }
@@ -406,6 +406,8 @@ export async function markEntries(
 /** What an entry's document or statement says of it. */
 export interface EntryTexts {
   texts: string[];
+  /** Those of them that are the payee's name or the bank's codes, not the payer's words. */
+  aside: string[];
   toTreasury: boolean;
   largestUnit: bigint | null;
 }
@@ -443,6 +445,7 @@ export async function entryTexts(
   for (const entry of found)
     result.set(entry.id, {
       texts: [entry.description, ...entry.lines.flatMap((line) => line.memo ?? [])],
+      aside: [],
       toTreasury: false,
       largestUnit: null,
     });
@@ -516,7 +519,9 @@ export async function entryTexts(
           ),
         )) {
         const text = result.get(byMovement.get(row.id)!)!;
-        text.texts.push(...strings(JSON.parse(row.details)), row.counterparty ?? '');
+        const { remittance, ...codes } = JSON.parse(row.details) as Record<string, unknown>;
+        text.aside.push(...strings(codes), row.counterparty ?? '');
+        text.texts.push(...strings(remittance), ...text.aside);
         text.toTreasury = treasuryIban.test((row.counterpartyAccount ?? '').replace(/\s/g, ''));
       }
   }
