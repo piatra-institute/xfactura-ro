@@ -1,6 +1,7 @@
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import type { Transaction } from '../db/database';
 import { bankMovements, employees, parties } from '../db/schema';
+import { movementDetails } from './movement-details';
 import { payPayment, salaryPayment } from './personal';
 
 /*
@@ -9,7 +10,8 @@ import { payPayment, salaryPayment } from './personal';
  * approved or proposed: its latest version, unless withdrawn) books it against 421, 423, 425 or
  * 426, paying as many people as the parties of those lines. One nobody explained yet (or only by
  * a blocked proposal) is when its counterparty is an employee: by name, or by the account a
- * payment of pay already went to; it then pays one person.
+ * payment of pay already went to; it then pays one person. An entry of several payments (a salaries
+ * batch, `parts`) is one when any of them is an employee's, paying as many people as it has parts.
  */
 
 const chunks = <T>(values: readonly T[], size = 400) =>
@@ -48,7 +50,17 @@ export async function employeeNames(tx: Transaction, companyId: string) {
   ).map((row) => nameWords(row.name));
 }
 
-type Movement = { id: string; counterparty: string | null; counterpartyAccount: string | null };
+type Movement = {
+  id: string;
+  counterparty: string | null;
+  counterpartyAccount: string | null;
+  details: string;
+};
+/** Everyone a movement names: its party and, for an entry of several payments, each of theirs. */
+const namedBy = (movement: Movement) => [
+  movement,
+  ...(movementDetails(movement.details).parts ?? []),
+];
 
 /** The movements of these that pay pay, with how many people each pays (above). */
 export async function salaryMovements(
@@ -86,7 +98,13 @@ export async function salaryMovements(
   const pending = movements.filter((movement) => !explained.has(movement.id));
   if (!pending.length) return found;
   const names = await employeeNames(tx, companyId);
-  const accounts = [...new Set(pending.flatMap((movement) => movement.counterpartyAccount ?? []))];
+  const accounts = [
+    ...new Set(
+      pending.flatMap((movement) =>
+        namedBy(movement).flatMap((named) => named.counterpartyAccount ?? []),
+      ),
+    ),
+  ];
   const paidTo = new Set<string>();
   for (const part of chunks(accounts))
     for (const row of await tx.all<{ account: string }>(sql`
@@ -101,12 +119,17 @@ export async function salaryMovements(
         )})
         and substr(l.account, 1, 3) in ('421', '423', '425', '426')`))
       paidTo.add(row.account);
-  for (const movement of pending)
+  for (const movement of pending) {
+    const named = namedBy(movement);
     if (
-      (movement.counterpartyAccount && paidTo.has(movement.counterpartyAccount)) ||
-      names.some((name) => namesEmployee(movement.counterparty, name))
+      named.some(
+        ({ counterparty, counterpartyAccount }) =>
+          (counterpartyAccount && paidTo.has(counterpartyAccount)) ||
+          names.some((name) => namesEmployee(counterparty, name)),
+      )
     )
-      found.set(movement.id, { persons: 1 });
+      found.set(movement.id, { persons: Math.max(1, named.length - 1) });
+  }
   return found;
 }
 
@@ -123,8 +146,7 @@ export async function salarySubjects(
       ),
     ),
   ];
-  const rows: { id: string; counterparty: string | null; counterpartyAccount: string | null }[] =
-    [];
+  const rows: Movement[] = [];
   for (const part of chunks(ids))
     rows.push(
       ...(await tx
@@ -132,6 +154,7 @@ export async function salarySubjects(
           id: bankMovements.id,
           counterparty: bankMovements.counterparty,
           counterpartyAccount: bankMovements.counterpartyAccount,
+          details: bankMovements.details,
         })
         .from(bankMovements)
         .where(and(eq(bankMovements.companyId, companyId), inArray(bankMovements.id, part)))),

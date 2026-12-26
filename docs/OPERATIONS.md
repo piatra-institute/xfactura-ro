@@ -78,7 +78,7 @@ Default hosted recovery targets remain RPO at most five minutes and RTO at most 
 
 Restore books, tax positions, evidence/artifacts, permissions and pending jobs coherently. Reconcile external submissions after recovery instead of repeating uncertain actions. Test upgrades with retained older exports/packages and compatible migration/fix-forward paths.
 
-Outgoing calls: besides the e-Factura API, `parties.checkStatus` calls ANAF's public taxpayer service (webservicesp.anaf.ro, `PlatitorTvaRest` v9), throttled to 1 request per second per process; several workers would each send their own.
+Outgoing calls: besides the e-Factura API, `parties.checkStatus` calls ANAF's public taxpayer service (webservicesp.anaf.ro, `PlatitorTvaRest` v9), throttled to 1 request per second per process; several workers would each send their own. A company that turned on the daily rates import has the worker ask BNR (curs.bnr.ro, over HTTPS) for its published files, once a day and only when today's rates are not known. ANAF's call limits are counted per process too.
 
 Alert on failed/stuck jobs, stale imports, expiring ANAF authorization, pending/rejected receipts, unreconciled sources/tax positions, dependency/storage pressure and backup/restore failures. AI-provider exhaustion is a separate failure and must leave accounting usable.
 

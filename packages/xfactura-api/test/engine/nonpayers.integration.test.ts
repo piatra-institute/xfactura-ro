@@ -128,15 +128,15 @@ async function company(options: {
         base64: Buffer.from(text).toString('base64'),
       })
     ).id;
-  await s.invoke(s.owner, 'fx.importBnr', {
-    evidenceId: await file(
+  await s.importRatesAhead(
+    await file(
       'bnr.xml',
       bnr([
         { date: '2025-12-31', values: { EUR: '5.0800', USD: '4.4000' } },
         { date: '2026-10-14', values: { EUR: '5.0912', USD: '4.3755' } },
       ]),
     ),
-  });
+  );
   await s.invoke(s.owner, 'sales.seller.record', {
     details: {
       name: 'Exemplu Servicii SRL',

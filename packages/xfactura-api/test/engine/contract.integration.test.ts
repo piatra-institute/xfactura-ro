@@ -63,8 +63,10 @@ describe('operation metadata', () => {
     ).toEqual([]);
   });
 
-  test('what reaches ANAF (or VIES) says so', () => {
+  test('what reaches ANAF, VIES or BNR says so', () => {
     expect(ids((operation) => operation.externalEffect)).toEqual([
+      // Turning a daily run on starts one: it asks ANAF or BNR.
+      'automation.schedules.enable',
       'parties.checkStatus',
       'parties.checkVies',
       'spv.connect.finish',

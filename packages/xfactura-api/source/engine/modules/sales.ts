@@ -55,6 +55,7 @@ import type { Proposals } from '../kernel/proposals';
 import { joinIdentityGroup } from '../kernel/sources';
 import { loadState } from '../kernel/state';
 import { maskedTaxId } from './company';
+import { namesCompany, statedAddresses } from './party-address';
 import type { Sealer } from './payroll';
 
 export const sellerInput = z.object({ details: partySchema }).strict();
@@ -319,7 +320,9 @@ export class Sales {
    * A partner with its current details. For agents, an individual's identifier and any CNP in the
    * details are masked (`maskedTaxId`, `maskCnps`); for a viewer, any CNP. An individual's details
    * (address, phone, email: identifying data beyond the name) go only to a caller who may read
-   * personal data: otherwise they are null and the view `redacted`.
+   * personal data: otherwise they are null and the view `redacted`. `statedAddress` is the address
+   * the partner's own invoices state (`statedAddresses`), under the same rule: a fact beside the
+   * recorded details, never in their place.
    */
   partyDetails(actor: Actor, input: { partyId: string }) {
     return this.commands.read(actor, 'parties.get', async (tx, access) => {
@@ -331,6 +334,11 @@ export class Sales {
       const details = await latestDetails(tx, actor.companyId, party.id);
       const shown = details?.details ?? null;
       const personal = (await this.commands.disclosable(tx, actor, access.role))(['personal']);
+      const stated =
+        (await statedAddresses(tx, this.objects, actor.companyId, [party.id])).get(party.id) ??
+        null;
+      const mayRead =
+        personal || namesCompany({ taxId: party.taxId ?? '', country: party.country });
       const view = {
         id: party.id,
         kind: party.kind,
@@ -338,6 +346,8 @@ export class Sales {
         taxId: maskedTaxId(actor, party),
         name: party.name,
         version: details?.version ?? null,
+        statedAddress: mayRead ? stated : null,
+        ...(stated && !mayRead ? { redacted: true as const } : {}),
       };
       if (party.kind === 'ro_individual' && shown && !personal)
         return { ...view, details: null, redacted: true as const };

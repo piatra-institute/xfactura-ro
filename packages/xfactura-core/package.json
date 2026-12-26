@@ -63,6 +63,7 @@
     "./ro/dividends": "./src/ro/dividends.ts",
     "./ro/treatments/dividends": "./src/ro/treatments/dividends.ts",
     "./ro/withholding": "./src/ro/withholding/index.ts",
+    "./ro/inputs/agent": "./src/ro/inputs/agent.ts",
     "./ro/withholding/agent": "./src/ro/withholding/agent.ts",
     "./ro/treatments/withholding": "./src/ro/treatments/withholding.ts",
     "./ro/treatments/assets": "./src/ro/treatments/assets.ts",

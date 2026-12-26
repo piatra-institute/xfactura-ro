@@ -12,7 +12,11 @@ import { canonical, hashOf } from 'xfactura-core/hash';
 import { documentIdentity } from 'xfactura-core/documents/schemas';
 import { isValidCnp } from 'xfactura-core/ro/identifiers';
 import { invoiceKinds } from 'xfactura-core/ro/treatments/invoices';
-import { parseInvoiceXml, type InvoiceDocument } from 'xfactura-core/ubl/invoice-document';
+import {
+  parseInvoiceXml,
+  recordedAs,
+  type InvoiceDocument,
+} from 'xfactura-core/ubl/invoice-document';
 import type { Transaction } from '../db/database';
 import { companies, documents, evidence, parties } from '../db/schema';
 import type { ObjectStore } from '../adapters/object-store';
@@ -220,11 +224,12 @@ async function buyerParty(
  * thirteen-zero code of a person who gave none, is written as the buyer's legal identifier
  * (BT-47); documents imported from an older conversion hold the same code as the VAT identifier,
  * `RO` and the code, when it was typed with the prefix or the VAT-payer toggle was on. That one
- * representation is the only difference allowed; every other field compares exactly.
+ * representation is the only difference allowed, besides the facts the reader did not keep then
+ * (`recordedAs`); every other field compares exactly.
  */
 export function sameRecord(stored: string, item: Converted): boolean {
   const body = item.body!;
-  if (stored === canonical(body)) return true;
+  if (recordedAs(stored, body)) return true;
   const { customer } = body;
   const buyer = item.draft!.buyer;
   const person =
@@ -234,7 +239,7 @@ export function sameRecord(stored: string, item: Converted): boolean {
     (isValidCnp(customer.taxId) || item.notes.includes('UNIDENTIFIED_PERSON'));
   return (
     person &&
-    stored === canonical({ ...body, customer: { ...customer, taxId: `RO${customer.taxId}` } })
+    recordedAs(stored, { ...body, customer: { ...customer, taxId: `RO${customer.taxId}` } })
   );
 }
 

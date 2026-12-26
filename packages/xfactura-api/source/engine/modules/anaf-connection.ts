@@ -6,7 +6,7 @@ import {
   anafAuthorizeUrl,
   anafExchangeCode,
   anafRefresh,
-  EFacturaRefused,
+  EFacturaUnauthorized,
   type AnafClient,
   type AnafEnvironment,
   type AnafTokens,
@@ -115,13 +115,13 @@ export class AnafConnections {
       return company ? { company, latest: await this.latest(tx, company.id) } : undefined;
     });
     if (!found?.latest || found.latest.environment !== this.environment)
-      throw new EFacturaRefused('Compania nu este conectată la ANAF (SPV) în acest mediu.');
+      throw new EFacturaUnauthorized('Compania nu este conectată la ANAF (SPV) în acest mediu.');
     const { company, latest } = found;
     const now = this.clock();
     if (latest.accessExpiresAt - now > RENEW_BEFORE_MS)
       return this.sealer.open(company.id, latest.accessSealed);
     if (latest.refreshExpiresAt <= now)
-      throw new EFacturaRefused('Autorizarea ANAF a expirat: reconectați compania la SPV.');
+      throw new EFacturaUnauthorized('Autorizarea ANAF a expirat: reconectați compania la SPV.');
     const tokens = await anafRefresh(
       this.client,
       this.sealer.open(company.id, latest.refreshSealed),

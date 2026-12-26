@@ -246,6 +246,7 @@ import {
   archiveView,
   Spv,
   spvChecks,
+  undeliveredDetector,
   submissionInput,
   submissionView,
   submitInput,
@@ -269,6 +270,8 @@ import {
   Trade,
 } from './modules/trade';
 import type { ViesPort } from './adapters/vies';
+import type { BnrPort } from './adapters/bnr';
+import { scheduleInput, Schedules, scheduleView } from './modules/schedules';
 import { registrationInput, Registrations, registrationView } from './modules/nonpayers';
 import {
   capitalRegisterInput,
@@ -406,6 +409,7 @@ import {
   pitChecks,
 } from './modules/pit';
 import { Etva, etvaInput } from './modules/etva';
+import { partyAddressFact } from './modules/party-address';
 import { AnafConnections, connectFinishInput } from './modules/anaf-connection';
 import { AnafEFactura, type AnafClient, type AnafEnvironment } from './adapters/anaf-efactura';
 import type { TaxpayerRegistryPort } from './adapters/anaf-taxpayers';
@@ -656,6 +660,7 @@ export class Engine {
   readonly sales: Sales;
   readonly invoicerImport: InvoicerImport;
   readonly spv: Spv;
+  readonly schedules: Schedules;
   readonly declarations: Declarations;
   /** The returns' FORMAT_GAPs, which the calendar and the worklist read. */
   readonly formatGaps: FormatGaps;
@@ -740,6 +745,8 @@ export class Engine {
       taxpayers?: TaxpayerRegistryPort;
       /** VIES on-the-Web; without it, partners' VAT codes in other Member States are not checked. */
       vies?: ViesPort;
+      /** BNR's published rates; without it, a daily import cannot be turned on. */
+      bnr?: BnrPort;
       /** Worklist tally time budget in ms for `company.summary`; defaults to 200 ms. */
       summaryWorkBudget?: number;
     } = {},
@@ -917,6 +924,13 @@ export class Engine {
           : undefined),
       options.clock,
     );
+    this.schedules = new Schedules(this.commands, {
+      spv: this.spv,
+      fx: this.fx,
+      evidence: this.evidence,
+      ...(options.bnr ? { bnr: options.bnr } : {}),
+    });
+    this.jobs.add(this.schedules.spvJob(), this.schedules.bnrJob());
     this.partyStatuses = new PartyStatuses(
       this.commands,
       objects,
@@ -1094,6 +1108,7 @@ export class Engine {
             await this.proposals.ruleContext(tx, companyId),
             (tx2, company, period) => filedD100.inputs(tx2, company, period),
           ),
+        modules: [undeliveredDetector, this.schedules.detector()],
         operations: () => this.operations,
         treatments: () => this.proposals.allTreatments(),
       }),
@@ -2233,6 +2248,58 @@ export class Engine {
         input: z.object({}).strict(),
         output: statusView,
         run: (actor) => this.automation.status(actor),
+      }),
+      define({
+        id: 'automation.schedules.enable',
+        description:
+          'Pornește o preluare zilnică (mesajele SPV sau cursurile BNR), făcută de sistem cu drepturile persoanei care o pornește.',
+        summary:
+          "A person turns on a daily run under their authority: ANAF's SPV messages (`spv.sync`) or BNR's rates (`fx.importBnr`); one runs at once, then every day.",
+        toolset: 'admin',
+        dataClasses: ['books'],
+        reversible: true,
+        externalEffect: true,
+        permission: 'write',
+        agent: false,
+        effect: 'authorize',
+        approval: 'human',
+        input: scheduleInput,
+        output: scheduleView,
+        run: (actor, key, input) => this.schedules.enable(actor, key, input),
+      }),
+      define({
+        id: 'automation.schedules.disable',
+        description: 'Oprește o preluare zilnică.',
+        summary: 'A person turns off a daily run; a run already queued does nothing.',
+        toolset: 'admin',
+        dataClasses: ['books'],
+        reversible: true,
+        externalEffect: false,
+        permission: 'write',
+        agent: false,
+        effect: 'authorize',
+        approval: 'human',
+        input: scheduleInput,
+        output: scheduleView,
+        run: (actor, key, input) => this.schedules.disable(actor, key, input),
+      }),
+      define({
+        id: 'automation.schedules.list',
+        description:
+          'Preluările zilnice: care sunt pornite și de cine, următoarea rulare, ultima reușită și ultima eroare.',
+        summary:
+          'Lists the daily runs (SPV messages, BNR rates): whether each is on and under whose authority, the next run, the last success and the last failure.',
+        toolset: 'reference',
+        dataClasses: ['books'],
+        reversible: true,
+        externalEffect: false,
+        permission: 'read',
+        agent: true,
+        effect: 'read',
+        approval: 'none',
+        input: z.object({}).strict(),
+        output: page(scheduleView),
+        run: (actor) => whole(this.schedules.list(actor)),
       }),
       define({
         id: 'automation.criteria.record',
@@ -3915,6 +3982,8 @@ export class Engine {
         output: partyView.extend({
           version: z.number().nullable(),
           details: z.unknown(),
+          /** The address the partner's own invoices state, with the document it was read from. */
+          statedAddress: partyAddressFact.nullable(),
           /** An individual's details withheld from a caller who may not read personal data. */
           redacted: z.literal(true).optional(),
         }),

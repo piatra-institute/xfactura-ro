@@ -18,6 +18,7 @@ import { outputSchema } from '../../source/engine/kernel/operations';
 import type { EFacturaPort } from '../../source/engine/adapters/efactura';
 import type { TaxpayerRegistryPort } from '../../source/engine/adapters/anaf-taxpayers';
 import type { ViesPort } from '../../source/engine/adapters/vies';
+import type { BnrPort } from '../../source/engine/adapters/bnr';
 import type { DeclarationValidator } from '../../source/engine/adapters/declaration-validator';
 import type { DeclarationKind } from '../../source/engine/modules/declarations';
 import type { Treatment } from 'xfactura-core/kernel';
@@ -84,6 +85,8 @@ export async function scenario(
     taxpayers?: TaxpayerRegistryPort;
     /** VIES on-the-Web, a fake in tests. */
     vies?: ViesPort;
+    /** BNR's published rates, a fake in tests. */
+    bnr?: BnrPort;
     /** The engine's time; the wall's by default. */
     clock?: () => number;
     /** Files are received at the engine's time: for a test of what their day decides. */
@@ -117,7 +120,8 @@ export async function scenario(
   const earlier = Date.parse('2020-01-01T10:00:00Z');
   const now = options.clock ?? Date.now;
   let recording = 0;
-  const clock = () => (recording && !options.filesArrive ? earlier : now());
+  let ahead: number | null = null;
+  const clock = () => ahead ?? (recording && !options.filesArrive ? earlier : now());
   const directory = await mkdtemp(join(tmpdir(), 'xfactura-scenario-'));
   const db = new Database(`file:${directory}/books.db`);
   await (options.migrate ? options.migrate(db) : db.migrate());
@@ -126,6 +130,7 @@ export async function scenario(
     ...(options.efactura ? { efactura: options.efactura } : {}),
     ...(options.taxpayers ? { taxpayers: options.taxpayers } : {}),
     ...(options.vies ? { vies: options.vies } : {}),
+    ...(options.bnr ? { bnr: options.bnr } : {}),
     clock,
     ...(options.ids ? { ids: options.ids } : {}),
     ...(options.declarations ? { declarations: options.declarations } : {}),
@@ -211,6 +216,16 @@ export async function scenario(
     engine,
     /** The engine's time, which grants, invitations and policies expire on. */
     now: options.clock ?? Date.now,
+    /** Imports a file of rates as of a later day: a year's rates at once, where a test's own time
+     * has not reached them yet and the engine would refuse them. */
+    importRatesAhead: async (evidenceId: string, day = '2027-12-31') => {
+      ahead = Date.parse(`${day}T12:00:00Z`);
+      try {
+        return await invoke(owner, 'fx.importBnr', { evidenceId });
+      } finally {
+        ahead = null;
+      }
+    },
     /** An expiry `days` after the engine's time, for grants and policies. */
     expiresIn: (days: number) =>
       new Date((options.clock ?? Date.now)() + days * 86_400_000).toISOString(),

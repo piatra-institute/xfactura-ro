@@ -5,6 +5,7 @@ import { Engine } from './engine';
 import { AnafKits, DukIntegrator, saftKitId } from './adapters/declaration-validator';
 import { AnafTaxpayers } from './adapters/anaf-taxpayers';
 import { ViesService } from './adapters/vies';
+import { BnrService } from './adapters/bnr';
 
 /**
  * The engine as configured for this installation: its database, object store, ANAF's validator
@@ -40,6 +41,9 @@ export async function createEngine(options: ReturnType<typeof config> = config()
     taxpayers: new AnafTaxpayers(),
     // VIES on-the-Web needs no credentials either; it is called only when a person asks.
     vies: new ViesService(),
+    // BNR's rates are public; the worker asks for them only for a company whose daily import a
+    // person turned on.
+    bnr: new BnrService(),
   });
   return { db, objects, engine, options };
 }

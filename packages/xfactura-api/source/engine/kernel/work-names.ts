@@ -412,6 +412,7 @@ export const subjectKindNames: Record<string, string> = {
   template: 'șablonul',
   recurring: 'operațiunea recurentă',
   cashRegister: 'casa de marcat',
+  schedule: 'preluarea zilnică',
 };
 
 export const subjectKindName = (kind: string) => subjectKindNames[kind] ?? kind;

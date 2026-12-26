@@ -55,6 +55,7 @@ import { documentBooked, documentBookingRows } from '../kernel/ledger';
 import { joinIdentityGroup, placesOf, rootOf, type DocumentPlace } from '../kernel/sources';
 import { q } from '../kernel/work';
 import type { Evidence, TextLayer } from './evidence';
+import { withoutPersonalFacts } from './party-address';
 
 /*
  * Documents of any source. e-Factura invoices come from their XML (`invoices.import`, the SPV);
@@ -111,6 +112,9 @@ export const documentDetail = documentView.extend({
     z.object({ id: z.string(), authority: z.string().nullable(), link: z.string() }),
   ),
   supersedes: z.string().nullable(),
+  /** What only a caller who may read personal data reads (a person's address and accounts) was
+   * left out of `body`. */
+  redacted: z.literal(true).optional(),
 });
 
 export const listInput = z
@@ -803,7 +807,8 @@ export class Documents {
 
   /** A document as this caller reads it, wherever it leaves the engine (`documents.get`, and
    * what `.record` and `.supersede` return, stored or new): a CNP the body, a citation or a check
-   * holds is masked for a caller who may not read personal data. A check quotes no CNP now
+   * holds is masked for a caller who may not read personal data, and a person's address and
+   * accounts are left out (`withoutPersonalFacts`). A check quotes no CNP now
    * (`TAX_IDS`), but one recorded before quoted a code with a label as it was written. */
   private async shown<Detail extends { body: unknown; citations: unknown; checks: unknown }>(
     tx: Transaction,
@@ -814,9 +819,11 @@ export class Documents {
     if ((await this.commands.disclosable(tx, actor, role))(['personal'])) return detail;
     // The CNPs its codes are read as are masked however its citations and checks print them.
     const known = cnpsIn(detail.body);
+    const { body, withheld } = withoutPersonalFacts(detail.body);
     return {
       ...detail,
-      body: maskCnps(detail.body),
+      ...(withheld ? { redacted: true as const } : {}),
+      body: maskCnps(body),
       citations: maskCnps(detail.citations, known),
       checks: maskCnps(detail.checks, known),
     };

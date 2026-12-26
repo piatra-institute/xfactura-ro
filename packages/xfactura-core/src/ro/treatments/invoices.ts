@@ -56,7 +56,7 @@ import {
 } from '../exempt';
 import { euVatPrefixes } from '../geo';
 import { RuleGapError, type RuleContext } from '../../rules';
-import { isLocalDate, type LocalDate } from '../../time';
+import { dayName, isLocalDate, type LocalDate } from '../../time';
 import {
   invoiceDocumentSchema,
   referencedInvoices,
@@ -2521,8 +2521,9 @@ function cashVatOf(
 export const creditInput = z
   .object({
     documentId: z.uuid(),
-    /** The invoice the note corrects; with several, the first. */
-    originalDocumentId: z.uuid(),
+    /** The invoice the note corrects; with several, the first. Without it, the engine takes the
+     * booked invoice the note's reference names, when exactly one is, and asks otherwise. */
+    originalDocumentId: z.uuid().optional(),
     /** The other invoices a note correcting several corrects: each line is booked against the
      * invoice the document ties it to. */
     otherOriginalDocumentIds: z.array(z.uuid()).min(1).max(19).optional(),
@@ -2772,7 +2773,31 @@ export const creditRecognition: Treatment<CreditInput> = {
 /** The invoices a credit note's input names: the original, then any others. */
 const originalsOf = (
   input: Pick<CreditInput, 'originalDocumentId' | 'otherOriginalDocumentIds'>,
-) => [input.originalDocumentId, ...(input.otherOriginalDocumentIds ?? [])];
+) => [
+  ...(input.originalDocumentId ? [input.originalDocumentId] : []),
+  ...(input.otherOriginalDocumentIds ?? []),
+];
+/** An input whose original neither the caller nor the note's reference gave (`invoices.credit`). */
+const originalMissing = (): Evaluation => ({
+  effect: null,
+  issues: [
+    block(
+      'CREDIT_ORIGINAL',
+      'Indicați factura inițială pe care o corectează nota de credit.',
+      'originalDocumentId',
+    ),
+  ],
+});
+/** Whether a person, asked which invoice the note corrects, chose this one, in an answer the
+ * proposal cites. */
+const originalChosen = (loaded: Loaded, documentId: string, originalId: string) =>
+  [...loaded.answers.values()].some(
+    (answer) =>
+      answer.kind === 'choice' &&
+      answer.subject.kind === 'document' &&
+      answer.subject.id === documentId &&
+      (answer.value as { value?: unknown } | null)?.value === originalId,
+  );
 
 /** The clauses of what a credit note takes back of a purchase's deduction. */
 const CREDIT_DEDUCTION_CLAUSES = [
@@ -2861,6 +2886,7 @@ function originalDeduction(
 
 /** `invoices.credit` against one invoice. */
 function creditOne(input: CreditInput, loaded: Loaded, rules: RuleContext): Evaluation {
+  if (!input.originalDocumentId) return originalMissing();
   const credit = invoiceOf(loaded, input.documentId, true);
   const original = invoiceOf(loaded, input.originalDocumentId, false);
   if ('code' in credit || 'code' in original)
@@ -2925,13 +2951,27 @@ function creditOne(input: CreditInput, loaded: Loaded, rules: RuleContext): Eval
     );
   const referenced =
     credit.body.originalInvoiceNumber ?? credit.body.invoiceReferences?.[0]?.number ?? null;
-  if (referenced !== original.body.number)
+  // The same number may be another year's invoice: the date the note states says which.
+  const statedOn = credit.body.originalInvoiceDate;
+  const sameNumber = referenced === original.body.number;
+  if (!sameNumber || (statedOn !== undefined && statedOn !== original.body.issueDate))
     issues.push(
-      block(
-        'REFERENCE',
-        'Documentul nu face referire la factura inițială indicată.',
-        'originalDocumentId',
-      ),
+      originalChosen(loaded, input.documentId, input.originalDocumentId)
+        ? {
+            code: 'REFERENCE_ANSWERED',
+            severity: 'ack',
+            message: sameNumber
+              ? `Documentul menționează factura ${original.body.number} din ${dayName(statedOn!)}, iar cea corectată este din ${dayName(original.body.issueDate)}: legătura se bazează pe răspunsul dat la întrebare.`
+              : `Documentul nu menționează factura ${original.body.number}: legătura se bazează pe răspunsul dat la întrebare.`,
+            path: 'originalDocumentId',
+          }
+        : block(
+            'REFERENCE',
+            sameNumber
+              ? `Documentul menționează factura ${original.body.number} din ${dayName(statedOn!)}, iar cea indicată este din ${dayName(original.body.issueDate)}.`
+              : 'Documentul nu face referire la factura inițială indicată.',
+            'originalDocumentId',
+          ),
     );
   // The credit note's VAT is chargeable on its own date, the event's (art. 282 alin. (9)), even
   // if it repeats the original supply's date (BT-72); its rates are the original's, read on the
@@ -3597,6 +3637,7 @@ function creditOne(input: CreditInput, loaded: Loaded, rules: RuleContext): Eval
  * goods and without allowances or charges on the note.
  */
 function creditSeveral(input: CreditInput, loaded: Loaded, rules: RuleContext): Evaluation {
+  if (!input.originalDocumentId) return originalMissing();
   const ids = originalsOf(input);
   const credit = invoiceOf(loaded, input.documentId, true);
   const found = ids.map((id) => invoiceOf(loaded, id, false));

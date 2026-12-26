@@ -8,6 +8,7 @@ import {
   type Issue,
   type LineSpec,
   type Loaded,
+  type MovementRecord,
   type OpenItemSpec,
   type OpenItemState,
   type ReadPlan,
@@ -30,12 +31,16 @@ const block = (code: string, message: string, path?: string): Issue => ({
   ...(path === undefined ? {} : { path }),
 });
 
+/** The part of the movement an explanation is of, by its number (`bank.movements` lists a batch's
+ * parts from 1). A part named is explained in full. */
+const part = z.number().int().min(1).max(200).optional();
+
 export const settlementInput = z
   .object({
     movementId: z.uuid(),
     /** Parts of the movement that settle open items (invoices, advances, …). */
     allocations: z
-      .array(z.object({ openItem: z.uuid(), amount }).strict())
+      .array(z.object({ openItem: z.uuid(), amount, part }).strict())
       .max(200)
       .default([]),
     /** Parts booked directly to accounts without partners: bank fees, interest, own transfers. */
@@ -46,6 +51,7 @@ export const settlementInput = z
             account: z.string().regex(accountCodePattern),
             amount,
             memo: z.string().trim().min(1).max(500).optional(),
+            part,
           })
           .strict(),
       )
@@ -60,6 +66,7 @@ export const settlementInput = z
             account: z.enum(['542', '461', '4551', '462']),
             partyId: z.uuid(),
             amount,
+            part,
           })
           .strict(),
       )
@@ -357,6 +364,52 @@ export function releaseSettled(
   return { taxEntries, issues, released };
 }
 
+/** What keeps the parts an explanation names from being what the bank reported: each part named
+ * exists, moves money as its movement does, and is explained to its amount. */
+function partIssues(input: SettlementInput, movement: MovementRecord): Issue[] {
+  const named = [
+    ...input.allocations.map((item, index) => ({ ...item, path: `allocations.${index}` })),
+    ...input.lines.map((item, index) => ({ ...item, path: `lines.${index}` })),
+    ...input.opens.map((item, index) => ({ ...item, path: `opens.${index}` })),
+  ];
+  const issues: Issue[] = [];
+  const explained = new Map<number, { minor: bigint; path: string }>();
+  for (const { part: number, amount: given, path } of named) {
+    if (number === undefined) continue;
+    const reported = movement.parts?.[number - 1];
+    if (!reported) {
+      issues.push(
+        block('MOVEMENT_PART', `Mișcarea bancară nu are o plată cu numărul ${number}.`, path),
+      );
+      continue;
+    }
+    const sum = explained.get(number) ?? { minor: 0n, path };
+    sum.minor += parseMoney(given, movement.currency);
+    explained.set(number, sum);
+  }
+  for (const [number, { minor, path }] of explained) {
+    const reported = movement.parts![number - 1]!.amountMinor;
+    if (reported === null) continue;
+    if (reported > 0n !== movement.amountMinor > 0n)
+      issues.push(
+        block(
+          'MOVEMENT_PART',
+          `Plata ${number} are sensul opus mișcării bancare: explicați mișcarea fără să indicați plata.`,
+          path,
+        ),
+      );
+    else if ((reported < 0n ? -reported : reported) !== minor)
+      issues.push(
+        block(
+          'MOVEMENT_PART_AMOUNT',
+          `Plata ${number} este de ${formatMoney(reported < 0n ? -reported : reported, movement.currency)} ${movement.currency}, iar explicația ei însumează ${formatMoney(minor, movement.currency)}.`,
+          path,
+        ),
+      );
+  }
+  return issues;
+}
+
 /**
  * Explains one reported bank movement in full: money received settles receivables (and money
  * paid settles payables) item by item, partially or grouped, and any remainder goes to named
@@ -410,7 +463,7 @@ export const settlement: Treatment<SettlementInput> = {
         effect: null,
         issues: [block('MOVEMENT', 'Mișcarea bancară nu este disponibilă.', 'movementId')],
       };
-    const issues: Issue[] = [];
+    const issues: Issue[] = partIssues(input, movement);
     const currency = movement.currency;
     const foreign = currency !== LEDGER_CURRENCY;
     let rate: FxRate | undefined;

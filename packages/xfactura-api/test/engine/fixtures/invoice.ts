@@ -13,6 +13,8 @@ export type XmlInput = {
   net?: string;
   originalNumber?: string;
   originalDate?: string;
+  /** Who is paid in the supplier's place (BG-10). */
+  payee?: { name: string; id?: string };
   number?: string;
   currency?: string;
   credit?: boolean;
@@ -32,6 +34,13 @@ export type XmlInput = {
   lineNet?: string;
   /** An invoice note (BT-22), e.g. the mention «TVA la încasare». */
   note?: string;
+  /** What the invoice states beside its amounts: the due date (BT-9), the payment reference
+   * (BT-83), the payee's account (BT-84), the parties' addresses (BG-5, BG-8). */
+  dueDate?: string;
+  paymentReference?: string;
+  iban?: string;
+  supplierAddress?: { street: string; city: string; county?: string; postalCode?: string };
+  customerAddress?: { street: string; city: string; county?: string; postalCode?: string };
 };
 // Synthetic document bytes and all amounts are independent of the production calculator.
 export function invoiceXml(input: XmlInput = {}) {
@@ -48,18 +57,20 @@ export function invoiceXml(input: XmlInput = {}) {
   const categories = input.taxes ?? [{ rate, net, tax }];
   const supplierId = sale ? company : counterparty;
   const customerId = sale ? counterparty : company;
-  const party = (role: string, id: string, country = 'RO') =>
-    `<cac:${role}><cac:Party><cac:PartyName><cbc:Name>Companie ${id}</cbc:Name></cac:PartyName><cac:PostalAddress><cac:Country><cbc:IdentificationCode>${country}</cbc:IdentificationCode></cac:Country></cac:PostalAddress><cac:PartyLegalEntity><cbc:RegistrationName>Companie ${id}</cbc:RegistrationName><cbc:CompanyID>${id}</cbc:CompanyID></cac:PartyLegalEntity></cac:Party></cac:${role}>`;
+  const party = (role: string, id: string, country = 'RO', at?: XmlInput['supplierAddress']) =>
+    `<cac:${role}><cac:Party><cac:PartyName><cbc:Name>Companie ${id}</cbc:Name></cac:PartyName><cac:PostalAddress>${at ? `<cbc:StreetName>${at.street}</cbc:StreetName><cbc:CityName>${at.city}</cbc:CityName>${at.postalCode ? `<cbc:PostalZone>${at.postalCode}</cbc:PostalZone>` : ''}${at.county ? `<cbc:CountrySubentity>${at.county}</cbc:CountrySubentity>` : ''}` : ''}<cac:Country><cbc:IdentificationCode>${country}</cbc:IdentificationCode></cac:Country></cac:PostalAddress><cac:PartyLegalEntity><cbc:RegistrationName>Companie ${id}</cbc:RegistrationName><cbc:CompanyID>${id}</cbc:CompanyID></cac:PartyLegalEntity></cac:Party></cac:${role}>`;
   const root = input.credit ? 'CreditNote' : 'Invoice';
   const line = input.credit ? 'CreditNoteLine' : 'InvoiceLine';
   return `<?xml version="1.0" encoding="UTF-8"?>
 <${root} xmlns="urn:oasis:names:specification:ubl:schema:xsd:${root}-2" xmlns:cac="urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2" xmlns:cbc="urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2">
 <cbc:CustomizationID>urn:cen.eu:en16931:2017#compliant#urn:efactura.mfinante.ro:CIUS-RO:1.0.1</cbc:CustomizationID>
-<cbc:ID>${input.number ?? 'INV-1'}</cbc:ID><cbc:IssueDate>${date}</cbc:IssueDate><cbc:${input.credit ? 'CreditNoteTypeCode' : 'InvoiceTypeCode'}>${input.credit ? '381' : '380'}</cbc:${input.credit ? 'CreditNoteTypeCode' : 'InvoiceTypeCode'}>${input.note ? `<cbc:Note>${input.note}</cbc:Note>` : ''}<cbc:DocumentCurrencyCode>${currency}</cbc:DocumentCurrencyCode>
+<cbc:ID>${input.number ?? 'INV-1'}</cbc:ID><cbc:IssueDate>${date}</cbc:IssueDate>${input.dueDate && !input.credit ? `<cbc:DueDate>${input.dueDate}</cbc:DueDate>` : ''}<cbc:${input.credit ? 'CreditNoteTypeCode' : 'InvoiceTypeCode'}>${input.credit ? '381' : '380'}</cbc:${input.credit ? 'CreditNoteTypeCode' : 'InvoiceTypeCode'}>${input.note ? `<cbc:Note>${input.note}</cbc:Note>` : ''}<cbc:DocumentCurrencyCode>${currency}</cbc:DocumentCurrencyCode>
 ${input.taxPointDate ? `<cbc:TaxPointDate>${input.taxPointDate}</cbc:TaxPointDate>` : ''}
 ${(input.references ?? (input.credit || input.originalNumber ? [{ number: input.originalNumber ?? 'INV-ORIGINAL', date: input.originalDate }] : [])).map((reference) => `<cac:BillingReference><cac:InvoiceDocumentReference><cbc:ID>${reference.number}</cbc:ID>${reference.date ? `<cbc:IssueDate>${reference.date}</cbc:IssueDate>` : ''}</cac:InvoiceDocumentReference></cac:BillingReference>`).join('')}
-${party('AccountingSupplierParty', supplierId, sale ? 'RO' : input.country)}${party('AccountingCustomerParty', customerId, sale ? input.country : 'RO')}
+${party('AccountingSupplierParty', supplierId, sale ? 'RO' : input.country, input.supplierAddress)}${party('AccountingCustomerParty', customerId, sale ? input.country : 'RO', input.customerAddress)}
+${input.payee ? `<cac:PayeeParty>${input.payee.id ? `<cac:PartyIdentification><cbc:ID>${input.payee.id}</cbc:ID></cac:PartyIdentification>` : ''}<cac:PartyName><cbc:Name>${input.payee.name}</cbc:Name></cac:PartyName></cac:PayeeParty>` : ''}
 ${input.deliveryDate ? `<cac:Delivery><cbc:ActualDeliveryDate>${input.deliveryDate}</cbc:ActualDeliveryDate></cac:Delivery>` : ''}
+${input.iban || input.paymentReference || (input.credit && input.dueDate) ? `<cac:PaymentMeans><cbc:PaymentMeansCode>30</cbc:PaymentMeansCode>${input.credit && input.dueDate ? `<cbc:PaymentDueDate>${input.dueDate}</cbc:PaymentDueDate>` : ''}${input.paymentReference ? `<cbc:PaymentID>${input.paymentReference}</cbc:PaymentID>` : ''}${input.iban ? `<cac:PayeeFinancialAccount><cbc:ID>${input.iban}</cbc:ID></cac:PayeeFinancialAccount>` : ''}</cac:PaymentMeans>` : ''}
 ${(input.allowances ?? []).map((item) => `<cac:AllowanceCharge><cbc:ChargeIndicator>false</cbc:ChargeIndicator><cbc:AllowanceChargeReason>${item.reason}</cbc:AllowanceChargeReason><cbc:Amount currencyID="${currency}">${item.amount}</cbc:Amount><cac:TaxCategory><cbc:ID>${category}</cbc:ID><cbc:Percent>${item.rate}</cbc:Percent><cac:TaxScheme><cbc:ID>VAT</cbc:ID></cac:TaxScheme></cac:TaxCategory></cac:AllowanceCharge>`).join('')}
 <cac:TaxTotal><cbc:TaxAmount currencyID="${currency}">${tax}</cbc:TaxAmount>${categories.map((item) => `<cac:TaxSubtotal><cbc:TaxableAmount currencyID="${currency}">${item.net}</cbc:TaxableAmount><cbc:TaxAmount currencyID="${currency}">${item.tax}</cbc:TaxAmount><cac:TaxCategory><cbc:ID>${category}</cbc:ID>${category === 'O' ? '<cbc:TaxExemptionReasonCode>VATEX-EU-O</cbc:TaxExemptionReasonCode>' : `<cbc:Percent>${item.rate}</cbc:Percent>`}<cac:TaxScheme><cbc:ID>VAT</cbc:ID></cac:TaxScheme></cac:TaxCategory></cac:TaxSubtotal>`).join('')}</cac:TaxTotal>
 <cac:LegalMonetaryTotal><cbc:LineExtensionAmount currencyID="${currency}">${input.lineNet ?? net}</cbc:LineExtensionAmount><cbc:TaxExclusiveAmount currencyID="${currency}">${net}</cbc:TaxExclusiveAmount><cbc:TaxInclusiveAmount currencyID="${currency}">${gross}</cbc:TaxInclusiveAmount>${

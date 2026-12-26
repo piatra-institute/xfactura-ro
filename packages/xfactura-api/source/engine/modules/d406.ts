@@ -64,6 +64,7 @@ import { vatPeriodEnd } from 'xfactura-core/ro/treatments/vat-settlement';
 import { withheldOf, type Withheld } from 'xfactura-core/ro/withholding';
 import { RuleGapError, type RuleContext } from 'xfactura-core/rules';
 import { bucharestDate, type LocalDate } from 'xfactura-core/time';
+import type { StatedAddress } from 'xfactura-core/ubl/invoice-document';
 import type { ObjectStore } from '../adapters/object-store';
 import type { Transaction } from '../db/database';
 import {
@@ -90,6 +91,7 @@ import { prepareStock, stockInputs, stockPeriod } from './d406-stock';
 import { lateCoverage, periodStart, sellerDetails } from './d300';
 import { returnFormats, type ReturnFormats } from 'xfactura-core/ro/declarations/formats';
 import { verifiedFormat, type DeclarationKind, type DeclarationProblem } from './declarations';
+import { statedAddresses } from './party-address';
 import { Sealer } from './payroll';
 
 const text = (max: number) => z.string().trim().min(1).max(max);
@@ -365,11 +367,12 @@ function filePeriod(period: string): Pick<D406, 'type' | 'period'> {
 
 /** An e-Factura address as the file writes it: the first line as the street, the others as
  * details, the county for Romanian addresses. */
-function addressOf(address: Party['address']): D406Address {
+function addressOf(address: Party['address'] | StatedAddress): D406Address {
+  const lines = address.lines ?? [];
   return {
-    street: address.lines[0],
-    ...(address.lines.length > 1 ? { details: address.lines.slice(1).join(', ') } : {}),
-    city: address.city,
+    ...(lines[0] ? { street: lines[0] } : {}),
+    ...(lines.length > 1 ? { details: lines.slice(1).join(', ') } : {}),
+    city: address.city ?? '',
     ...(address.postalCode ? { postalCode: address.postalCode } : {}),
     ...(address.country === 'RO' && address.subdivision ? { county: address.subdivision } : {}),
     country: address.country,
@@ -383,7 +386,7 @@ function addressOf(address: Party['address']): D406Address {
  * partners' and the company's details. Opening entries dated on the financial year's first day are
  * its initial balance, as in the trial balance.
  */
-async function booksOf(tx: Transaction, companyId: string, period: string) {
+async function booksOf(tx: Transaction, objects: ObjectStore, companyId: string, period: string) {
   const start = periodStart(period);
   const end = vatPeriodEnd(period);
   const [year] = await tx
@@ -802,6 +805,20 @@ async function booksOf(tx: Transaction, companyId: string, period: string) {
       .where(and(eq(partyVersions.companyId, companyId), inArray(partyVersions.partyId, partyIds)))
       .orderBy(asc(partyVersions.partyId), desc(partyVersions.version)))
       if (!details.has(row.partyId)) details.set(row.partyId, row);
+  // A partner with neither recorded details nor an invoice in the file (a balance carried or paid
+  // in the period): the address its own invoices state, an input of the file like the details.
+  const invoiced = new Set(
+    [...recognized.values(), ...refundDocuments].map(
+      (id) => read.loaded.documents.get(id)?.partyId ?? null,
+    ),
+  );
+  const stated = await statedAddresses(
+    tx,
+    objects,
+    companyId,
+    partyIds.filter((id) => !details.has(id) && !invoiced.has(id)),
+    end,
+  );
   const cnps = partyIds.length
     ? await tx
         .select()
@@ -828,6 +845,11 @@ async function booksOf(tx: Transaction, companyId: string, period: string) {
       kind: 'party' as const,
       id: `details:${row.partyId}`,
       version: row.detailsHash,
+    })),
+    ...[...stated].map(([partyId, fact]) => ({
+      kind: 'party' as const,
+      id: `address:${partyId}`,
+      version: hashOf(fact),
     })),
     ...cnps.map((row) => ({
       kind: 'party' as const,
@@ -865,6 +887,7 @@ async function booksOf(tx: Transaction, companyId: string, period: string) {
     bankReferences,
     treasury,
     details,
+    stated,
     cnps,
     seller,
     company,
@@ -913,7 +936,7 @@ export function d406Declaration(
         ? stockInputs(tx, companyId, period)
         : annual(period)
           ? assetsInputs(tx, companyId, period)
-          : (await booksOf(tx, companyId, period)).inputs,
+          : (await booksOf(tx, objects, companyId, period)).inputs,
     authorization: (tx, companyId, artifact) =>
       annual(artifact.period)
         ? assetsAuthorization(tx, companyId, artifact.period)
@@ -931,7 +954,7 @@ export function d406Declaration(
           await rules(tx, companyId),
           bucharestDate(clock()),
         );
-      const books = await booksOf(tx, companyId, period);
+      const books = await booksOf(tx, objects, companyId, period);
       const { loaded, end, inputs } = books;
       const problems: DeclarationProblem[] = [];
       const problem = (code: string, message: string, details?: JsonValue) => {
@@ -1125,6 +1148,8 @@ export function d406Declaration(
           typeof invoice === 'string' ? undefined : sale ? invoice.buyer : invoice.seller;
         if (party?.address.city) addresses.set(document.partyId, addressOf(party.address));
       }
+      for (const [partyId, fact] of books.stated)
+        if (!addresses.has(partyId)) addresses.set(partyId, addressOf(fact.address));
 
       // A refund a credit note opened beyond its original's balance (462 owed to a customer, 461
       // owed by a supplier: `invoices.credit`, `invoices.euConsumer`), in this period or an

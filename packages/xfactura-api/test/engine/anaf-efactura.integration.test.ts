@@ -5,8 +5,10 @@ import {
   anafExchangeCode,
   anafTimestamp,
   CallLimits,
+  EFacturaMessageLimited,
   EFacturaRateLimited,
   EFacturaRefused,
+  EFacturaUnauthorized,
 } from '../../source/engine/adapters/anaf-efactura';
 import { EFacturaUnavailable } from '../../source/engine/adapters/efactura';
 import { anafConnections } from '../../source/engine/db/schema';
@@ -98,13 +100,88 @@ describe('ANAF e-Factura client', () => {
     const down = (async () => {
       throw new Error('ECONNRESET');
     }) as unknown as typeof fetch;
-    expect(client(down).upload({ cif: '18547290', xml: invoice })).rejects.toBeInstanceOf(
-      EFacturaUnavailable,
+    await expect(client(down).upload({ cif: '18547290', xml: invoice })).rejects.toThrow(
+      new EFacturaUnavailable('ANAF nu a răspuns.'),
     );
     const busy = anaf({ '/stareMesaj': () => new Response('', { status: 503 }) });
     expect(client(busy.http).status({ cif: '18547290', uploadId: '5001' })).rejects.toBeInstanceOf(
       EFacturaUnavailable,
     );
+  });
+
+  test('an answer that stalls, breaks off or is no JSON is no answer, whatever was asked', async () => {
+    let status = 200;
+    let ending: 'stall' | 'cut' | 'page' = 'stall';
+    // A local server in ANAF's place: the headers arrive, the body does not.
+    const server = Bun.listen({
+      hostname: '127.0.0.1',
+      port: 0,
+      socket: {
+        data(socket) {
+          const body = ending === 'page' ? '<html></html>' : '{"mesaje":[';
+          const length = ending === 'page' ? body.length : 1000;
+          socket.write(`HTTP/1.1 ${status} X\r\nContent-Length: ${length}\r\n\r\n${body}`);
+          if (ending === 'cut') setTimeout(() => socket.end(), 20);
+        },
+      },
+    });
+    const url = `http://127.0.0.1:${server.port}/`;
+    const local = ((_: string, init?: RequestInit) => fetch(url, init)) as typeof fetch;
+    const port = new AnafEFactura({
+      environment: 'test',
+      token: async () => 'jwt-token',
+      fetch: local,
+      timeout: 300,
+    });
+    const cif = '18547290';
+    const calls = {
+      upload: () => port.upload({ cif, xml: invoice }),
+      status: () => port.status({ cif, uploadId: '1' }),
+      messages: () => port.messages({ cif, from: 0, to: 1, page: 1 }),
+      download: () => port.download({ cif, messageId: '1' }),
+    };
+    const outcome = (call: Promise<unknown>) =>
+      call.then(
+        () => 'answered',
+        (error: Error) => [error.constructor.name, error.message].join(': '),
+      );
+    const none = 'EFacturaUnavailable: ANAF nu a răspuns.';
+    try {
+      for (ending of ['stall', 'cut'] as const)
+        for (status of [200, 403])
+          for (const [name, call] of Object.entries(calls))
+            expect([name, ending, status, await outcome(call())]).toEqual([
+              name,
+              ending,
+              status,
+              none,
+            ]);
+      [ending, status] = ['page', 200];
+      expect(await outcome(calls.messages())).toBe(none);
+      const app = { clientId: 'a', clientSecret: 'b', redirectUri: 'https://x.test' };
+      expect(await outcome(anafExchangeCode(app, 'c', local))).toBe(none);
+      ending = 'cut';
+      for (status of [200, 400])
+        expect(await outcome(anafExchangeCode(app, 'c', local))).toBe(none);
+    } finally {
+      server.stop(true);
+    }
+  }, 30_000);
+
+  test('an error of the token’s store is not ANAF’s silence, and nothing is sent', async () => {
+    const { calls, http } = anaf({});
+    for (const error of [
+      new RangeError('store'),
+      new EFacturaUnauthorized('Autorizarea ANAF a expirat: reconectați compania la SPV.'),
+    ])
+      await expect(
+        new AnafEFactura({
+          environment: 'test',
+          token: () => Promise.reject(error),
+          fetch: http,
+        }).download({ cif: '18547290', messageId: '1' }),
+      ).rejects.toBe(error);
+    expect(calls).toEqual([]);
   });
 
   test('reads the processing state of an upload', async () => {
@@ -176,6 +253,38 @@ describe('ANAF e-Factura client', () => {
     );
   });
 
+  test('a refusal that comes in place of an archive is no archive', async () => {
+    const answers = [
+      { eroare: 'Pentru id=9001 nu exista inregistrata nici o factura', titlu: 'Descarcare mesaj' },
+      {
+        eroare: 'S-au facut deja 10 descarcari de mesaj in cursul zilei',
+        titlu: 'Descarcare mesaj',
+      },
+      { eroare: 'Limita de apeluri pe minut a fost depasita' },
+      { titlu: 'Descarcare mesaj' },
+    ];
+    const { http } = anaf({
+      '/descarcare': () =>
+        answers.length ? Response.json(answers.shift()) : new Response('<html>Mentenanță</html>'),
+    });
+    const port = client(http);
+    const refusal = () =>
+      port.download({ cif: '18547290', messageId: '9001' }).catch((error: unknown) => error);
+    expect(await refusal()).toMatchObject({
+      message: 'Pentru id=9001 nu exista inregistrata nici o factura',
+    });
+    expect(await refusal()).toBeInstanceOf(EFacturaMessageLimited);
+    // Another limit is of every call, not of this message.
+    const calls = await refusal();
+    expect(calls).toBeInstanceOf(EFacturaRateLimited);
+    expect(calls).not.toBeInstanceOf(EFacturaMessageLimited);
+    for (let index = 0; index < 2; index++) {
+      const error = await refusal();
+      expect(error).toBeInstanceOf(EFacturaRefused);
+      expect(error).toMatchObject({ message: 'ANAF a răspuns fără arhiva mesajului.' });
+    }
+  });
+
   test('keeps ANAF’s daily limits per message, and waits for room in the minute', async () => {
     let now = Date.parse('2026-10-29T09:00:00Z');
     const slept: number[] = [];
@@ -193,7 +302,7 @@ describe('ANAF e-Factura client', () => {
         new Uint8Array([1, 2, 3]),
       );
     expect(port.download({ cif: '18547290', messageId: '9001' })).rejects.toBeInstanceOf(
-      EFacturaRateLimited,
+      EFacturaMessageLimited,
     );
     expect(calls).toHaveLength(10);
     // The next day in Bucharest the message can be downloaded again.

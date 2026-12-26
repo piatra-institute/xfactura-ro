@@ -57,6 +57,7 @@ export const kindFamilies: Record<WorkItem['kind'], Family> = {
   'spv.message': 'documents',
   'evidence.unused': 'documents',
   'automation.paused': 'rules',
+  'schedule.failed': 'rules',
   'template.graduation': 'rules',
   'template.candidate': 'rules',
 };

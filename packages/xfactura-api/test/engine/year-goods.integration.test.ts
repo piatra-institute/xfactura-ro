@@ -471,13 +471,13 @@ async function books(setup: Setup) {
       effectiveFrom: '2026-01-01',
       evidenceId: await evidenceOf(`${axis}.pdf`),
     });
-  await as.agent('fx.importBnr', {
-    evidenceId: await file(
+  await s.importRatesAhead(
+    await file(
       'nbrfxrates.xml',
       bnrXml([['2025-12-31', { EUR: '5.0800', USD: '4.5000' }], ...(setup.rates ?? [])]),
       'application/xml',
     ),
-  });
+  );
   await as.owner('sales.seller.record', {
     details: {
       name: setup.name,

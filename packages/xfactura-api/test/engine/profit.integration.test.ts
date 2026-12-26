@@ -64,7 +64,7 @@ async function company(facts: Record<string, [string, string][]>, formats?: Retu
       mediaType: 'application/xml',
       base64: Buffer.from(bnr(date, rate)).toString('base64'),
     });
-    await s.invoke(s.owner, 'fx.importBnr', { evidenceId: id });
+    await s.importRatesAhead(id);
   }
   await s.invoke(s.owner, 'sales.seller.record', {
     details: {

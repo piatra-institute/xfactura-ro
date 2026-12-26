@@ -1771,9 +1771,9 @@ official('a non-payer SRL on micro tax over FY2026', () => {
       country: 'RO',
       name: 'ANAF',
     });
-    await s.invoke(b.agent, 'fx.importBnr', {
-      evidenceId: await b.file('nbrfxrates2026.xml', bnrRates(eurOf, '2025-12-31', '2026-12-31')),
-    });
+    await s.importRatesAhead(
+      await b.file('nbrfxrates2026.xml', bnrRates(eurOf, '2025-12-31', '2026-12-31')),
+    );
     // The opening balances of 1 January (the 2025 balance sheet): 20.000 lei and 3.000 € at
     // 5,0800 (15.240 lei) against the capital and retained earnings.
     await b.book('ledger.general', {
@@ -2514,9 +2514,9 @@ official(
         taxId: '8000000000',
         name: 'ANAF',
       });
-      await s.invoke(b.agent, 'fx.importBnr', {
-        evidenceId: await b.file('nbrfxrates2026.xml', bnrRates(eurOf, '2025-12-31', '2026-12-31')),
-      });
+      await s.importRatesAhead(
+        await b.file('nbrfxrates2026.xml', bnrRates(eurOf, '2025-12-31', '2026-12-31')),
+      );
       await b.book('ledger.general', {
         date: '2026-01-01',
         purpose: 'opening',

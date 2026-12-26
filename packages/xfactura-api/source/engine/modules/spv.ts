@@ -1,15 +1,25 @@
-import { and, asc, desc, eq, inArray } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { DomainError, requireCondition } from 'xfactura-core/errors';
 import { canonical } from 'xfactura-core/hash';
 import { invoiceKinds } from 'xfactura-core/ro/treatments/invoices';
-import { addDays, bucharestDate, monthEnd, type LocalDate, type Month } from 'xfactura-core/time';
+import {
+  addDays,
+  bucharestDate,
+  bucharestHour,
+  dayName,
+  monthEnd,
+  type LocalDate,
+  type Month,
+} from 'xfactura-core/time';
 import { parseInvoiceXml, type InvoiceDocument } from 'xfactura-core/ubl/invoice-document';
 import type { Transaction } from '../db/database';
 import {
   companies,
   documents,
+  dispositions,
   evidence,
+  outbox,
   spvMessages,
   spvSyncWindows,
   submissionEvents,
@@ -17,11 +27,19 @@ import {
   type submissionStates,
 } from '../db/schema';
 import { parseInvoiceArchive, type ParsedArchiveMember } from '../adapters/archive';
+import {
+  EFacturaMessageLimited,
+  EFacturaRateLimited,
+  EFacturaRefused,
+  EFacturaUnauthorized,
+} from '../adapters/anaf-efactura';
 import { EFacturaUnavailable, type EFacturaPort, type SpvMessage } from '../adapters/efactura';
 import { sha256, type ObjectStore } from '../adapters/object-store';
 import { appendAudit, type Actor, type Commands } from '../kernel/commands';
 import type { CloseCheck } from '../kernel/periods';
 import { cnpNamedBy, maskCnpText, maskedCode } from '../kernel/personal';
+import type { Detector, Draft } from '../kernel/work';
+import { cleanIdentifierText, dateLabel, idLabel, textLabel } from '../kernel/work-names';
 import { recordInvoice } from './invoices';
 
 type State = (typeof submissionStates)[number];
@@ -70,19 +88,17 @@ export const syncView = z.object({
   recorded: z.number(),
   outcomes: z.record(z.string(), z.number()),
   submissions: z.record(z.string(), z.string()),
+  /** The messages ANAF listed and did not deliver, still waited for (`spv.message` items). */
+  undelivered: z.array(z.string()),
+  /** Why the reading ended before every message was asked for; what it read is kept, and the
+   * window is not covered unless only messages waiting since before were left. */
+  stopped: z.string().optional(),
 });
 
 const issuedKinds = [invoiceKinds.sale, invoiceKinds.saleCredit];
 
 /** The instant a Bucharest calendar day starts. */
-export function bucharestMidnight(date: LocalDate): number {
-  const utc = Date.parse(`${date}T00:00:00Z`);
-  for (const hours of [3, 2]) {
-    const instant = utc - hours * 3_600_000;
-    if (bucharestDate(instant) === date && bucharestDate(instant - 1) !== date) return instant;
-  }
-  throw new RangeError(`No Bucharest midnight for ${date}.`);
-}
+export const bucharestMidnight = (date: LocalDate) => bucharestHour(date, 0);
 
 /** Whether the union of the windows covers [from, to). */
 export function covered(windows: { from: number; to: number }[], from: number, to: number) {
@@ -94,6 +110,222 @@ export function covered(windows: { from: number; to: number }[], from: number, t
   }
   return reached >= to;
 }
+
+const DAY_MS = 86_400_000;
+/** How long a scheduled reading asks ANAF about at once: each part it reads is kept, so a failure
+ * resumes from it. */
+const PART_MS = 10 * DAY_MS;
+
+/**
+ * What a scheduled reading of the inbox asks for at `now`: from the first instant the windows
+ * already read leave uncovered, a day earlier for messages ANAF lists late, up to now, in parts;
+ * never further back than the 60 days ANAF lists (an hour less, for the time the calls take).
+ * `gap`: what fell out of those 60 days unread since the last window, which only the archives
+ * downloaded from SPV can still fill.
+ */
+export function dueWindows(windows: { from: number; to: number }[], now: number) {
+  const horizon = now - MAX_WINDOW_MS + 3_600_000;
+  let reached = horizon;
+  for (const window of [...windows].sort((a, b) => a.from - b.from)) {
+    if (window.from > reached) break;
+    reached = Math.max(reached, window.to);
+  }
+  const last = windows.length ? Math.max(...windows.map((window) => window.to)) : null;
+  const parts: { from: number; to: number }[] = [];
+  for (let from = Math.max(horizon, Math.min(reached, now) - DAY_MS); from < now; from += PART_MS)
+    parts.push({ from, to: Math.min(from + PART_MS, now) });
+  return { parts, gap: last !== null && last < horizon ? { from: last, to: horizon } : null };
+}
+
+/*
+ * A message ANAF lists and does not deliver (it refuses the download, answers 5xx or not at all)
+ * must not keep the others from being read, nor pass for read. It waits in the outbox, with what
+ * the list said of it, and each reading of a later day asks for it again, after the new ones and
+ * also once ANAF no longer lists it, until it is delivered or a person sets its worklist item
+ * aside.
+ *
+ * Downloads without an answer one after another (`silenceLimit`) are a service that is down: the
+ * reading ends there. Those messages are `unsure`: they wait too, so that the next reading starts
+ * with the others, but the worklist does not name them while ANAF may only be down (the failed
+ * run is named instead). One asked for on `unsureDays` different days is named all the same, so
+ * that a person can set it aside.
+ *
+ * A download refused with 401 or 403 after the list was given counts as one without an answer:
+ * it may be the message's own, or the authorization's, and only the others can tell.
+ */
+const silenceLimit = 3;
+const unsureDays = 3;
+/** What the windows one run reads learn of ANAF together. */
+export interface Reading {
+  /** Downloads without an answer since the last delivery: of new messages, of waiting ones. */
+  silent: number;
+  silentWaiting: number;
+  /** Downloads refused with 401 or 403 one after another, among those without an answer. */
+  denied: number;
+  /** ANAF delivered something. */
+  delivered: boolean;
+  /** Why it ended early. */
+  ended: Error | null;
+  /** Messages still `unsure` after the last window. */
+  unsure: number;
+}
+export const newReading = (): Reading => ({
+  silent: 0,
+  silentWaiting: 0,
+  denied: 0,
+  delivered: false,
+  ended: null,
+  unsure: 0,
+});
+
+/** ANAF refuses access (HTTP 401, 403), which it does for a message or for the company. */
+const isDenied = (error: unknown): error is EFacturaRefused =>
+  error instanceof EFacturaRefused && [401, 403].includes(error.status ?? 0);
+const accessDenied = () =>
+  new EFacturaUnauthorized(
+    'ANAF refuză accesul la mesajele SPV ale companiei: verificați autorizarea în SPV.',
+  );
+/** The refused access that the unanswered downloads of a reading amount to, if they do. */
+export const deniedOf = (reading: Reading) =>
+  reading.denied >= silenceLimit ? accessDenied() : null;
+
+const waitingKind = 'spv.message';
+const waitingId = (messageId: string) => `spv:${messageId}`;
+interface Waiting {
+  message: SpvMessage;
+  /** Why ANAF says it does not deliver it. */
+  reason: string;
+  /** The day of Bucharest it was last asked for. */
+  tried: string;
+  /** On how many different days it was asked for. */
+  days: number;
+  /** Asked for only while ANAF seemed down. */
+  unsure?: boolean;
+}
+
+/** Why a message was not delivered, as a person reads it. */
+const reasonOf = (error: Error) => {
+  const text =
+    error instanceof EFacturaUnavailable && !/^(?:ANAF|S-au|Limita) /.test(error.message)
+      ? 'ANAF nu a răspuns.'
+      : error.message.slice(0, 500).replace(/[:\s]+$/, '');
+  return /[.!?]$/.test(text) ? text : `${text}.`;
+};
+
+async function waitingMessages(tx: Transaction, companyId: string) {
+  const rows = await tx
+    .select({ payload: outbox.payload })
+    .from(outbox)
+    .where(
+      and(
+        eq(outbox.companyId, companyId),
+        eq(outbox.kind, waitingKind),
+        eq(outbox.status, 'pending'),
+      ),
+    )
+    .orderBy(asc(outbox.id));
+  const pending = rows.map((row) => row.payload as Waiting);
+  // One whose archive a person downloaded and imported was read, under an identifier of its own:
+  // the upload it answers and its kind say so.
+  const imported = pending.length
+    ? await tx
+        .select({ uploadId: spvMessages.uploadId, kind: spvMessages.kind })
+        .from(spvMessages)
+        .where(
+          and(
+            eq(spvMessages.companyId, companyId),
+            inArray(
+              spvMessages.uploadId,
+              pending.map((item) => item.message.uploadId),
+            ),
+          ),
+        )
+    : [];
+  const aside = pending.length
+    ? await tx
+        .select({ id: dispositions.subjectId })
+        .from(dispositions)
+        .where(
+          and(
+            eq(dispositions.companyId, companyId),
+            eq(dispositions.subjectKind, 'spvMessage'),
+            inArray(
+              dispositions.subjectId,
+              pending.map((item) => item.message.id),
+            ),
+          ),
+        )
+    : [];
+  const ids = new Set(aside.map((row) => row.id));
+  return pending.map((item) => ({
+    ...item,
+    aside: ids.has(item.message.id),
+    read: imported.some(
+      ({ uploadId, kind }) => uploadId === item.message.uploadId && kind === item.message.kind,
+    ),
+  }));
+}
+
+const messageNames: Record<SpvMessage['kind'], string> = {
+  sent: 'factură trimisă',
+  received: 'factură primită',
+  error: 'erori la o factură',
+  buyer_message: 'mesaj al cumpărătorului',
+};
+
+/** The messages ANAF does not deliver, on the worklist until they are read or set aside. */
+export const undeliveredDetector: Detector = {
+  id: 'spv-undelivered',
+  kinds: ['spv.message'],
+  async list({ tx, companyId }, page) {
+    const found = (await waitingMessages(tx, companyId)).filter(
+      ({ message, read, unsure, days }) =>
+        !read &&
+        !(unsure && days < unsureDays) &&
+        (page.only !== undefined
+          ? message.id === page.only
+          : page.after === null || waitingId(message.id) > page.after),
+    );
+    const items = found.slice(0, page.limit).map(({ message, reason }): Draft => {
+      const date = bucharestDate(message.createdAt);
+      return {
+        kind: 'spv.message',
+        subject: { kind: 'spvMessage', id: message.id },
+        // Not a block, which no one could set aside: the month's close holds on it by itself.
+        severity: 'warn',
+        due: null,
+        period: date.slice(0, 7),
+        message: cleanIdentifierText(
+          `ANAF nu livrează mesajul SPV ${message.id} din ${dayName(date)} (${messageNames[message.kind]}): ${reason} Mesajul este cerut din nou la citirile din zilele următoare.`,
+        ),
+        details: {
+          kind: message.kind,
+          outcome: 'undelivered',
+          uploadId: message.uploadId,
+          date,
+          detail: reason,
+        },
+        labels: {
+          kind: textLabel('Tip'),
+          outcome: textLabel('Rezultat'),
+          uploadId: idLabel('Încărcare SPV', 'spvUpload'),
+          date: dateLabel('Data mesajului'),
+          detail: textLabel('Detaliu'),
+        },
+        next: [
+          { operation: 'spv.importArchive', by: 'agent', inputHint: {} },
+          {
+            operation: 'work.dispose',
+            by: 'human',
+            inputHint: { disposition: 'dealt_with' },
+          },
+        ],
+        cursor: waitingId(message.id),
+      };
+    });
+    return { items, next: found.length > page.limit ? items.at(-1)!.cursor : null };
+  },
+};
 
 async function latestStep(tx: Transaction, companyId: string, submissionId: string) {
   const [row] = await tx
@@ -255,12 +487,20 @@ export class Spv {
       const { uploadId } = await this.connection().upload({ cif: claimed.cif, xml });
       step = { state: 'submitted', uploadId };
     } catch (error) {
+      if (!(error instanceof EFacturaUnavailable || error instanceof EFacturaRefused))
+        // Its text can hold what the engine keeps sealed: only its class is written.
+        console.error('SPV upload failed', {
+          submission: submissionId,
+          error: error instanceof Error ? error.name : typeof error,
+        });
       step = {
         state: 'uncertain',
         detail:
           error instanceof EFacturaUnavailable
-            ? `Răspunsul SPV nu a sosit (${error.message}); rezultatul se află la sincronizare.`
-            : `Transmiterea a eșuat: ${(error as Error).message}`,
+            ? `Răspunsul SPV nu a sosit (${error.message.replace(/\.$/, '')}); rezultatul se află la sincronizare.`
+            : error instanceof EFacturaRefused
+              ? `Transmiterea a eșuat: ${error.message}`
+              : 'Transmiterea s-a oprit din cauza unei erori interne; rezultatul se află la sincronizare.',
       };
     }
     await this.commands.db.write(async (tx) => {
@@ -313,9 +553,16 @@ export class Spv {
 
   /**
    * Lists the inbox for a window, downloads every message not yet recorded and records what
-   * its archive became. The window then counts as covered.
+   * its archive became. The window then counts as covered; a message ANAF does not deliver is
+   * asked for again on later days (`waitingMessages`), the new ones first. A reading that ends
+   * early keeps what it read (`stopped`). `reading` joins the windows of one run.
    */
-  async sync(actor: Actor, key: string, input: z.infer<typeof syncInput>) {
+  async sync(
+    actor: Actor,
+    key: string,
+    input: z.infer<typeof syncInput>,
+    reading: Reading = newReading(),
+  ) {
     const port = this.connection();
     const from = Date.parse(input.from);
     const to = Date.parse(input.to);
@@ -332,13 +579,15 @@ export class Spv {
     });
     const listed = new Map<string, SpvMessage>();
     for (let page = 1, pages = 1; page <= pages; page += 1) {
-      const result = await port.messages({ cif, from, to, page });
+      const result = await port.messages({ cif, from, to, page }).catch((error: unknown) => {
+        throw isDenied(error) ? accessDenied() : error;
+      });
       pages = result.pages;
       // Listings can repeat a message across pages and windows; its id identifies it.
       for (const message of result.messages) listed.set(message.id, message);
     }
-    const known = new Set(
-      await this.commands.db.read(async (tx) =>
+    const recordedOf = async (tx: Transaction, ids: string[]) =>
+      new Set(
         (
           await tx
             .select({ id: spvMessages.id })
@@ -346,18 +595,82 @@ export class Spv {
             .where(
               and(
                 eq(spvMessages.companyId, actor.companyId),
-                inArray(spvMessages.id, [...listed.keys(), '']),
+                inArray(spvMessages.id, [...ids, '']),
               ),
             )
         ).map((row) => row.id),
-      ),
-    );
-    const fresh = [...listed.values()]
-      .filter((message) => !known.has(message.id))
-      .sort((a, b) => a.createdAt - b.createdAt || (a.id < b.id ? -1 : 1));
+      );
+    const today = bucharestDate(this.clock());
+    const { known, waiting } = await this.commands.db.read(async (tx) => {
+      const waiting = await waitingMessages(tx, actor.companyId);
+      const ids = [...listed.keys(), ...waiting.map((item) => item.message.id)];
+      return { known: await recordedOf(tx, ids), waiting };
+    });
+    const asked = new Map(listed);
+    for (const { message } of waiting) asked.set(message.id, message);
+    const before = new Map(waiting.map((item) => [item.message.id, item]));
+    const byAge = (a: SpvMessage, b: SpvMessage) =>
+      a.createdAt - b.createdAt || (a.id < b.id ? -1 : 1);
+    const news = [...listed.values()]
+      .filter(({ id }) => !known.has(id) && !before.has(id))
+      .sort(byAge);
+    // Asked for once a day (ANAF counts the downloads of a message, and today's answer is known),
+    // unless ANAF seemed down; those asked for longest ago first, so each has its turn.
+    const again = waiting
+      .filter(
+        (item) =>
+          !known.has(item.message.id) &&
+          !item.aside &&
+          !item.read &&
+          (item.tried < today || item.unsure),
+      )
+      .sort((a, b) =>
+        a.tried === b.tried ? byAge(a.message, b.message) : a.tried < b.tried ? -1 : 1,
+      )
+      .map((item) => item.message);
     const archives = new Map<string, Uint8Array>();
-    for (const message of fresh)
-      archives.set(message.id, await port.download({ cif, messageId: message.id }));
+    const fresh: SpvMessage[] = [];
+    const missed: { message: SpvMessage; reason: string; silent: boolean }[] = [];
+    /** Downloads these in order; false when the reading ends before the last of them. */
+    const fetchAll = async (messages: SpvMessage[], count: 'silent' | 'silentWaiting') => {
+      for (const message of messages) {
+        if (reading[count] >= silenceLimit) return false;
+        try {
+          archives.set(message.id, await port.download({ cif, messageId: message.id }));
+          fresh.push(message);
+          Object.assign(reading, { silent: 0, silentWaiting: 0, denied: 0, delivered: true });
+        } catch (error) {
+          const denied = isDenied(error);
+          const silent =
+            denied ||
+            (error instanceof EFacturaUnavailable && !(error instanceof EFacturaRateLimited));
+          const ofMessage =
+            error instanceof EFacturaMessageLimited ||
+            (error instanceof EFacturaRefused && !(error instanceof EFacturaUnauthorized));
+          if (!ofMessage && !silent) {
+            // A call limit or a missing authorization holds for every message.
+            if (!(error instanceof EFacturaUnavailable || error instanceof EFacturaRefused))
+              throw error;
+            reading.ended = error;
+            return false;
+          }
+          missed.push({ message, reason: reasonOf(error as Error), silent });
+          if (silent) reading.denied = denied ? reading.denied + 1 : 0;
+          if (silent && ++reading[count] >= silenceLimit && count === 'silent') {
+            reading.ended = deniedOf(reading) ?? (error as Error);
+            return false;
+          }
+        }
+      }
+      return true;
+    };
+    // The window is covered once every new message was asked for: the others wait already.
+    const covered = await fetchAll(news, 'silent');
+    if (covered) await fetchAll(again, 'silentWaiting');
+    if (reading.ended && !fresh.length && !missed.length) throw reading.ended;
+    const down =
+      reading.silent >= silenceLimit ||
+      (reading.silentWaiting >= silenceLimit && !reading.delivered);
 
     return this.commands.run(
       actor,
@@ -368,28 +681,112 @@ export class Spv {
       async (tx) => {
         const outcomes: Record<string, number> = {};
         const reconciled: Record<string, string> = {};
-        for (const message of fresh) {
+        // Another reading may have recorded some while this one downloaded them.
+        const already = await recordedOf(tx, [...asked.keys()]);
+        const recording = fresh.filter((message) => !already.has(message.id));
+        for (const message of recording) {
           const outcome = await this.record(tx, actor, message, archives.get(message.id)!);
           outcomes[outcome.outcome] = (outcomes[outcome.outcome] ?? 0) + 1;
           if (outcome.submission) reconciled[outcome.submission] = outcome.state!;
         }
-        const [last] = await tx
-          .select({ seq: spvSyncWindows.seq })
-          .from(spvSyncWindows)
-          .where(eq(spvSyncWindows.companyId, actor.companyId))
-          .orderBy(desc(spvSyncWindows.seq))
-          .limit(1);
-        await tx.insert(spvSyncWindows).values({
-          companyId: actor.companyId,
-          seq: (last?.seq ?? 0) + 1,
-          from,
-          to,
-          messages: listed.size,
-          createdBy: actor.actorId,
-        });
+        for (const { message, reason, silent } of missed) {
+          if (already.has(message.id)) continue;
+          const named = before.get(message.id);
+          const days = (named?.days ?? 0) + (named?.tried === today ? 0 : 1);
+          const unsure = down && silent && (!named || named.unsure);
+          const payload: Waiting = {
+            message,
+            reason,
+            tried: today,
+            days,
+            ...(unsure ? { unsure: true } : {}),
+          };
+          await tx
+            .insert(outbox)
+            .values({
+              id: waitingId(message.id),
+              companyId: actor.companyId,
+              kind: waitingKind,
+              payload,
+              attempts: 1,
+            })
+            .onConflictDoUpdate({
+              target: [outbox.companyId, outbox.id],
+              set: { payload, attempts: sql`${outbox.attempts} + 1` },
+            });
+        }
+        const read = [...already, ...recording.map((message) => message.id)];
+        if (read.length)
+          await tx
+            .update(outbox)
+            .set({ status: 'done' })
+            .where(
+              and(
+                eq(outbox.companyId, actor.companyId),
+                eq(outbox.kind, waitingKind),
+                inArray(outbox.id, read.map(waitingId)),
+              ),
+            );
+        // ANAF answers: what was left unsure is the messages' own.
+        if (!down && !reading.ended)
+          await tx
+            .update(outbox)
+            .set({ payload: sql`json_remove(${outbox.payload}, '$.unsure')` })
+            .where(
+              and(
+                eq(outbox.companyId, actor.companyId),
+                eq(outbox.kind, waitingKind),
+                eq(outbox.status, 'pending'),
+              ),
+            );
+        if (covered) {
+          const [last] = await tx
+            .select({ seq: spvSyncWindows.seq })
+            .from(spvSyncWindows)
+            .where(eq(spvSyncWindows.companyId, actor.companyId))
+            .orderBy(desc(spvSyncWindows.seq))
+            .limit(1);
+          await tx.insert(spvSyncWindows).values({
+            companyId: actor.companyId,
+            seq: (last?.seq ?? 0) + 1,
+            from,
+            to,
+            messages: listed.size,
+            createdBy: actor.actorId,
+          });
+        }
         Object.assign(reconciled, await this.confirmAbsences(tx, actor));
-        return { listed: listed.size, recorded: fresh.length, outcomes, submissions: reconciled };
+        const left = (await waitingMessages(tx, actor.companyId)).filter(
+          (item) => !item.aside && !item.read,
+        );
+        reading.unsure = left.filter((item) => item.unsure).length;
+        return {
+          listed: listed.size,
+          recorded: recording.length,
+          outcomes,
+          submissions: reconciled,
+          undelivered: left.map((item) => item.message.id),
+          ...(reading.ended ? { stopped: reasonOf(reading.ended) } : {}),
+        };
       },
+    );
+  }
+
+  /** Whether this installation reaches e-Factura at all. */
+  get available() {
+    return this.port !== undefined;
+  }
+
+  /** What a scheduled reading asks for now (`dueWindows`). */
+  due(companyId: string) {
+    return this.commands.db.read(async (tx) =>
+      dueWindows(
+        await tx
+          .select({ from: spvSyncWindows.from, to: spvSyncWindows.to })
+          .from(spvSyncWindows)
+          .where(eq(spvSyncWindows.companyId, companyId)),
+        this.clock(),
+      ),
     );
   }
 
@@ -639,6 +1036,10 @@ export class Spv {
       .select({ from: spvSyncWindows.from, to: spvSyncWindows.to })
       .from(spvSyncWindows)
       .where(eq(spvSyncWindows.companyId, actor.companyId));
+    // The answer to an upload may be a message ANAF does not deliver: nothing is absent then.
+    const waiting = (await waitingMessages(tx, actor.companyId)).filter(
+      ({ message, read }) => !read && ['sent', 'error'].includes(message.kind),
+    );
     const confirmed: Record<string, string> = {};
     for (const submission of await this.pendingSubmissions(tx, actor.companyId)) {
       const steps = await tx
@@ -653,7 +1054,10 @@ export class Spv {
         .orderBy(asc(submissionEvents.seq));
       if (steps.at(-1)?.state !== 'uncertain') continue;
       const sent = Date.parse(steps.find((step) => step.state === 'submitting')!.createdAt);
-      if (!covered(windows, sent - 60_000, sent + ABSENCE_HORIZON_MS)) continue;
+      const [from, to] = [sent - 60_000, sent + ABSENCE_HORIZON_MS];
+      if (!covered(windows, from, to)) continue;
+      if (waiting.some(({ message }) => message.createdAt >= from && message.createdAt < to))
+        continue;
       await appendStep(
         tx,
         actor,
@@ -806,15 +1210,20 @@ export const spvChecks: CloseCheck[] = [
       if (!windows.length) return [];
       const start = bucharestMidnight(`${month}-01` as LocalDate);
       const end = bucharestMidnight(addDays(monthEnd(month as Month), 1));
-      return covered(windows, start, end)
-        ? []
-        : [
-            {
-              code: 'SPV_COVERAGE_GAP',
-              severity: 'block' as const,
-              message: 'Mesajele SPV din această lună nu au fost sincronizate complet.',
-            },
-          ];
+      const gap = (message: string) => ({
+        code: 'SPV_COVERAGE_GAP',
+        severity: 'block' as const,
+        message,
+      });
+      const missing = (await waitingMessages(tx, companyId)).filter(
+        ({ message, aside, read }) =>
+          !aside && !read && message.createdAt >= start && message.createdAt < end,
+      );
+      if (!covered(windows, start, end))
+        return [gap('Mesajele SPV din această lună nu au fost sincronizate complet.')];
+      return missing.length
+        ? [gap('ANAF nu a livrat toate mesajele SPV din această lună: vedeți lista de lucru.')]
+        : [];
     },
   },
   {

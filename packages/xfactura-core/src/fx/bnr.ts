@@ -4,6 +4,9 @@ import { isLocalDate, type LocalDate } from '../time';
 import { sourceXml, type XmlElement } from '../xml/source-xml';
 
 export const bnrNamespace = 'http://www.bnr.ro/xsd';
+/** The namespaces of BNR's files: the one of its archives, and the one of the feed it publishes
+ * at curs.bnr.ro (read there on 26 December 2026). The files are otherwise the same. */
+const namespaces: readonly string[] = [bnrNamespace, 'https://www.bnr.ro/xsd'];
 
 /** One BNR reference rate: `rate` lei for `multiplier` units of `currency` on `date`. */
 export type ReferenceRate = { currency: string; date: LocalDate; rate: string; multiplier: number };
@@ -17,7 +20,7 @@ const decimal = /^(0|[1-9]\d{0,6})\.\d{1,6}$/;
 export function parseBnrRates(bytes: Uint8Array): ReferenceRate[] {
   const root = sourceXml(bytes);
   requireCondition(
-    root.local === 'DataSet' && root.uri === bnrNamespace,
+    root.local === 'DataSet' && namespaces.includes(root.uri),
     'BNR_FORMAT',
     'Documentul nu este un fișier de cursuri BNR.',
   );

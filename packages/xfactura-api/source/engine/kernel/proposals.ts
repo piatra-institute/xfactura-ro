@@ -17,6 +17,7 @@ import {
 } from 'xfactura-core/kernel';
 import { questionKind } from 'xfactura-core/questions/kinds';
 import { booksSystemOf, singleEntryExcluded } from 'xfactura-core/ro/entity';
+import type { CreditInput } from 'xfactura-core/ro/treatments/invoices';
 import type { GeneralJournalInput } from 'xfactura-core/ro/treatments/ledger';
 import {
   RuleContext,
@@ -61,6 +62,7 @@ import {
   withoutPersons,
   type Seal,
 } from './personal';
+import { originalIssue, withOriginal } from './credit-original';
 import { salarySubjects } from './salaries';
 import {
   requireActiveApprover,
@@ -794,7 +796,11 @@ export class Proposals {
     }
     try {
       const evaluation = treatment.evaluate(input, loaded, rules);
-      issues.push(...evaluation.issues);
+      const asked =
+        treatment.id === 'invoices.credit' && !(input as CreditInput).originalDocumentId
+          ? await originalIssue(tx, companyId, (input as CreditInput).documentId)
+          : null;
+      issues.push(...(asked ? [asked] : evaluation.issues));
       effect = evaluation.effect && resolveRefs(evaluation.effect, proposalId);
     } catch (error) {
       if (!(error instanceof RuleGapError)) throw error;
@@ -873,6 +879,30 @@ export class Proposals {
       effectHash,
       blocking: issues.some((issue) => issue.severity === 'block'),
     };
+  }
+
+  /** The input as it is recorded: a credit note's with the invoice it corrects, found from its
+   * reference or from an answer the version cites (`withOriginal`); any other as given. */
+  private async completed(
+    tx: Transaction,
+    companyId: string,
+    treatment: Treatment,
+    input: unknown,
+    basisInput: BasisInput | undefined,
+    revision?: { proposalId: string },
+  ): Promise<unknown> {
+    if (treatment.id !== 'invoices.credit') return input;
+    const previous =
+      revision && !basisInput
+        ? await this.latestVersion(tx, companyId, revision.proposalId)
+        : undefined;
+    const basis = basisInput
+      ? basisOf(basisInput)
+      : previous?.basis
+        ? (JSON.parse(previous.basis) as Basis)
+        : null;
+    const { answers } = await basisAnswers(tx, companyId, basis, this.commands.sealer);
+    return withOriginal(tx, companyId, input as CreditInput, answers.values());
   }
 
   /**
@@ -1026,19 +1056,27 @@ export class Proposals {
     basisInput?: BasisInput,
   ) {
     const treatment = this.treatment(treatmentId);
-    const input = treatment.input.parse(rawInput);
+    const given = treatment.input.parse(rawInput);
     const operation = `${treatment.id}.${revision ? 'revise' : 'propose'}`;
     return this.commands.run(
       actor,
       key,
       operation,
       {
-        input,
+        input: given,
         revision: revision ?? null,
         ...(basisInput === undefined ? {} : { basis: basisOf(basisInput) }),
       },
       'write',
       async (tx, access) => {
+        const input = await this.completed(
+          tx,
+          actor.companyId,
+          treatment,
+          given,
+          basisInput,
+          revision,
+        );
         const { declared, subjectKey, pay, existing, latest } = await this.admit(
           tx,
           actor,
@@ -1156,9 +1194,10 @@ export class Proposals {
     request: { treatment: string; input: unknown; basis?: BasisInput | undefined },
   ) {
     const treatment = this.treatment(request.treatment);
-    const input = treatment.input.parse(request.input);
+    const given = treatment.input.parse(request.input);
     return this.commands.read(actor, 'proposals.preview', async (tx, access) => {
       await this.commands.authorize(tx, actor, 'write', `${treatment.id}.propose`);
+      const input = await this.completed(tx, actor.companyId, treatment, given, request.basis);
       const { subjectKey, pay, existing, latest } = await this.admit(
         tx,
         actor,
@@ -2076,7 +2115,7 @@ export class Proposals {
           const ref =
             rawRef === null || access?.personal
               ? rawRef
-              : maskCnpText(rawRef, false, known(view.id));
+              : maskCnpText(rawRef, false, known(view.id), true);
           return [id, { ...position, created: true as const, ref }];
         }),
       );

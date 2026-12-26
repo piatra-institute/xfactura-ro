@@ -487,7 +487,7 @@ describe('EU goods: an intra-community acquisition into stock and a supply out o
       /<Cube date="2026-10-01">/,
       `${days.map((date) => `<Cube date="${date}"><Rate currency="EUR">5.1000</Rate></Cube>`).join('')}<Cube date="2026-10-01">`,
     );
-    await s.invoke(s.owner, 'fx.importBnr', { evidenceId: await c.file('daily.xml', daily) });
+    await s.importRatesAhead(await c.file('daily.xml', daily));
     const bought = await c.importXml({
       number: 'DE-78',
       date: '2026-10-07',

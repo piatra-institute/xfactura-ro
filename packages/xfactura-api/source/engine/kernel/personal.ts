@@ -169,28 +169,66 @@ function replaced(text: string, spans: Span[], by: string) {
   return shown + text.slice(at);
 }
 
+/** Whether thirteen digits may be a person's CNP: they pass its check digit and hold a birth date,
+ * as every person's does. */
+const maybeCnp = (digits: string) => isValidCnp(digits) && bornOn(digits);
+
+/** A subfield's number as a bank writes it in an MT940 field 86 (`~33`, `+33`, `?33`), a line's
+ * break inside it included. */
+const subfield = String.raw`[~+?]\s?(?:0\s?0|1\s?0|[23]\s?\d|6\s?[0-3])`;
+/** Thirteen digits that one subfield's number or one white space splits, or that a subfield's
+ * number runs into; no digit touches them otherwise, nor are they part of an amount. */
+const acrossSubfields = new RegExp(
+  String.raw`(?:(?<!\d|\d[.,])|(?<=${subfield}))(?=([1-9]\d*(?:\s?${subfield}\s?|\s)\d+|[1-9]\d{12})(?![.,]?\d))`,
+  'g',
+);
+
+const twoLines = new RegExp(String.raw`^\d+${lineBreak}\d+$`);
+
+/** Where a bank's text prints a CNP its subfields split or run into (`180010140~330016`,
+ * `+331800101400016`, and `180010140 0016` once the subfields are joined), which `validWindows`
+ * reads as other numbers: thirteen digits that may be a person's (`maybeCnp`). A line's break alone
+ * joins them only in a bank's own text (`bank`), whose lines break at a width; elsewhere numbers on
+ * two lines are two numbers. */
+function subfieldSpans(text: string, bank: boolean): Span[] {
+  return [...text.matchAll(acrossSubfields)].flatMap((match): Span[] => {
+    const run = match[1]!;
+    if (!bank && twoLines.test(run)) return [];
+    const digits = digitsOf(run.replace(new RegExp(subfield), ''));
+    return digits.length === 13 && maybeCnp(digits)
+      ? [[match.index, match.index + run.length]]
+      : [];
+  });
+}
+
 /**
  * A text with its CNPs masked: thirteen digits on one line that pass a CNP's check digit, together
- * or in a grouping a CNP is written in, or after a `CNP` label (`validWindows`), and the `known`
- * CNPs of its record however written and wherever they stand, inside a longer number included;
+ * or in a grouping a CNP is written in, or after a `CNP` label (`validWindows`), or split by a bank's
+ * subfield or one white space (`subfieldSpans`; `bank`, a text that may be a bank's own), and the
+ * `known` CNPs of its record however written and wherever they stand, inside a longer number too;
  * with `digits`, every run of 13 digits together too (a validator's message may quote one that
  * fails it). Other thirteen digits inside a longer number are left: an IBAN, an invoice's number
  * or a 15-digit identifier is no CNP, and one in eleven of its windows would pass the check digit
  * by chance.
  */
-export function maskCnpText(text: string, digits = false, known: readonly string[] = []) {
+export function maskCnpText(
+  text: string,
+  digits = false,
+  known: readonly string[] = [],
+  bank = false,
+) {
   if (fewDigits(text)) return text;
   const shown = digits ? text.replace(thirteen, cnpMask) : text;
-  return replaced(shown, cnpSpans(shown, known), cnpMask);
+  return replaced(
+    shown,
+    joined([...cnpSpans(shown, known), ...subfieldSpans(shown, bank)]),
+    cnpMask,
+  );
 }
 
 /** Thirteen digits on one line, starting anywhere, inside a longer number too: a zero-width match
  * at each start, its digits captured. */
 const anywhere = new RegExp(String.raw`(?=([1-9](?:${gap}\d){12}))`, 'g');
-
-/** Whether thirteen digits may be a person's CNP: they pass its check digit and hold a birth date,
- * as every person's does. */
-const maybeCnp = (digits: string) => isValidCnp(digits) && bornOn(digits);
 
 /** The thirteen digits on one line these texts print anywhere, inside a longer number too, that
  * may be a person's CNP (`maybeCnp`), each once: the candidates for a record's people's CNPs. One
@@ -268,7 +306,7 @@ export function recordTexts(
   identityOf?: (cnp: string) => string,
 ) {
   const known = cnpsOfPeople(texts, people, identityOf);
-  return (text: string) => maskCnpText(text, false, known);
+  return (text: string) => maskCnpText(text, false, known, true);
 }
 
 /** A ref or a reference, a record of its own, as a reader without personal data reads it
@@ -426,11 +464,13 @@ export function maskCnps<T>(
   texts: ReadonlySet<string> = textKeys,
 ): T {
   const cnps = [...new Set([...known, ...cnpsIn(value)])];
+  // An entry's texts carry a bank movement's as the bank wrote it.
+  const bank = texts === entryTextKeys;
   // A text the value repeats (a general entry's ref, in its line and its new item) is read once.
   const read = new Map<string, string>();
   const text = (item: string) => {
     let shown = read.get(item);
-    if (shown === undefined) read.set(item, (shown = maskCnpText(item, false, cnps)));
+    if (shown === undefined) read.set(item, (shown = maskCnpText(item, false, cnps, bank)));
     return shown;
   };
   const walk = (item: unknown, key?: string): unknown => {

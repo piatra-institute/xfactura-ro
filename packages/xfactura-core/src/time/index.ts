@@ -144,3 +144,22 @@ export function utcDate(epochMilliseconds: number): LocalDate {
   if (!Number.isFinite(epochMilliseconds)) throw new RangeError('Invalid instant.');
   return fromEpochDay(Math.floor(epochMilliseconds / DAY));
 }
+
+/** A date as a Romanian text writes it: 06.08.2026. */
+export const dayName = (date: string) => date.split('-').reverse().join('.');
+
+/** The instant Bucharest's clock shows this hour on this day. An hour the clocks skip in spring is
+ * the one they show next. */
+export function bucharestHour(date: LocalDate, hour: number): number {
+  const utc = Date.parse(`${date}T00:00:00Z`) + hour * 3_600_000;
+  const shown = (instant: number) =>
+    Number(
+      new Intl.DateTimeFormat('en-GB', {
+        timeZone: 'Europe/Bucharest',
+        hour: '2-digit',
+        hourCycle: 'h23',
+      }).format(instant),
+    );
+  const summer = utc - 3 * 3_600_000;
+  return shown(summer) === hour ? summer : utc - 2 * 3_600_000;
+}

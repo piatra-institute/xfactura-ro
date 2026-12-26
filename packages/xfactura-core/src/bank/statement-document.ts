@@ -152,6 +152,49 @@ export function signedBankAmount(amount: string, indicator: string) {
 export function meaningfulReference(value: string | null) {
   return value && !/^(?:NONREF|NOREF|NOTPROVIDED|NOT PROVIDED|N\/A)$/i.test(value) ? value : null;
 }
+/** One of the payments a bank books as a single entry (a salaries batch), as the bank states it:
+ * numbered from 1 in the statement's order, its amount signed like the entry's, null when the bank
+ * gives none. */
+export const movementPartSchema = z
+  .object({
+    amount: signedMoneySchema.nullable(),
+    counterparty: z.string().nullable(),
+    counterpartyAccount: z.string().nullable(),
+    reference: z.string().nullable(),
+  })
+  .strict();
+export type MovementPart = z.infer<typeof movementPartSchema>;
+
+/**
+ * An entry as a movement keeps it beside its amount and its text: who was paid or paid, when the
+ * whole entry is one party's, the references the payment names, and, when the bank books several
+ * payments as one entry, each of them. The entry stays one movement: the parts add nothing to it,
+ * and what tells the entry from another (`entrySourceId`) does not read them.
+ */
+export function movementOf(entry: BankEntryDocument) {
+  const incoming = !entry.amount.startsWith('-');
+  const of = (detail: BankEntryDocument['details'][number]) => ({
+    amount: detail.amount,
+    counterparty: (incoming ? detail.debtor : detail.creditor) ?? null,
+    counterpartyAccount: (incoming ? detail.debtorAccount : detail.creditorAccount) ?? null,
+    reference:
+      detail.remittance.filter(Boolean).join('\n') ||
+      detail.references.CreditorReference ||
+      meaningfulReference(detail.references.EndToEndId ?? null),
+  });
+  const parts = entry.details.map(of);
+  const same = (key: 'counterparty' | 'counterpartyAccount') =>
+    parts.every((part) => part[key] === parts[0]![key]) ? (parts[0]?.[key] ?? null) : null;
+  const single = entry.details.length === 1 ? entry.details[0]!.references : {};
+  return {
+    counterparty: same('counterparty'),
+    counterpartyAccount: same('counterpartyAccount'),
+    paymentReference:
+      single.CreditorReference ?? meaningfulReference(single.EndToEndId ?? null) ?? null,
+    counterpartyCui: single.CounterpartyCui ?? null,
+    parts: parts.length > 1 ? parts : [],
+  };
+}
 export function entrySourceId(statement: BankStatementDocument, entry: BankEntryDocument) {
   const ref = meaningfulReference(entry.bankReference);
   return ref

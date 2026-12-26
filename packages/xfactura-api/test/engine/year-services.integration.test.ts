@@ -812,7 +812,7 @@ describe('profile 1: a micro-enterprise services SRL, monthly VAT, through FY202
         address: { lines: ['Str. Lungă 10'], city: 'Galați', subdivision: 'RO-GL', country: 'RO' },
       },
     });
-    await b.invoke('fx.importBnr', { evidenceId: await b.file('nbrfxrates2026.xml', bnr) });
+    await s.importRatesAhead(await b.file('nbrfxrates2026.xml', bnr));
     ron = (
       await s.invoke<{ id: string }>(s.owner, 'treasury.createAccount', {
         kind: 'bank',
@@ -2217,7 +2217,7 @@ describe('profile 2: a profit-tax services SRL, quarterly VAT, through FY2026', 
         address: { lines: ['Str. Mare 3'], city: 'Iași', subdivision: 'RO-IS', country: 'RO' },
       },
     });
-    await b.invoke('fx.importBnr', { evidenceId: await b.file('nbrfxrates2026.xml', bnr) });
+    await s.importRatesAhead(await b.file('nbrfxrates2026.xml', bnr));
     ron = (
       await s.invoke<{ id: string }>(s.owner, 'treasury.createAccount', {
         kind: 'bank',

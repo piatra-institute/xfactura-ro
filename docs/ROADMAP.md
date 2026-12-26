@@ -129,6 +129,7 @@ Milestones: by 20 December 2026 the replay balances and D300 is compared for eve
 | Differential comparison | SAGA, WinMentor or Ciel outputs from the partner accountant, compared field by field (`scripts/differential/`, kept in `.private/`). |
 | Pilot replay | The pilot company's quarter and FY2025, against its filed returns and its accountant's books. |
 | Agent evaluation | Record real-model runs. Add worlds for a non-payer, a profit-tax SRL, a small entity, a PFA on a norm and an IF. The partner accountant checks the expected answers. |
+| Rounding of a currency batch | A bank's entry that pays several invoices in a currency is converted once, its parts one by one: the remaining 0.01 leu goes to 6651 or 7651 as an exchange difference. Book it as rounding, by a new version of the settlement treatments, so that proposals already recorded keep their hashes. |
 | Validator hygiene | ANAF publishes new validator versions often (D112 J27.0.8 on 3 November 2026). Check the packages monthly. Note that some validators don't check arithmetic (S1003 2025, D406 balances), so the engine's own checks are the only line there. |
 | Test speed | Reuse one Java process in the official-validator suite; agents run only the affected tests while working and the full set once; keep the machine awake during long runs. |
 

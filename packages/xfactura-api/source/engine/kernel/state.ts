@@ -70,6 +70,7 @@ import {
   linesUnder,
   standingOpening,
 } from './ledger';
+import { movementParts } from './movement-details';
 import { rootOf } from './sources';
 import {
   assetEvents,
@@ -1015,6 +1016,7 @@ export async function loadState(tx: Transaction, companyId: string, plan: ReadPl
         amountMinor: movement.amountMinor,
         reference: movement.reference,
         counterparty: movement.counterparty,
+        ...movementParts(movement.details, movement.currency),
       });
       readSet.push({ kind: 'movement', id: movement.id, version: movement.sourceId });
     }

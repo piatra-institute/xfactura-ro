@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { requireCondition } from '../errors';
+import { canonical } from '../hash';
 import { mentionsCashVat } from '../ro/cash-vat';
 import { sourceXml, type XmlElement as Element } from '../xml/source-xml';
 import { Amount, dateSchema, moneySchema, signedMoneySchema, toBani } from '../values';
@@ -8,11 +9,39 @@ export const invoiceParserVersion = 'ubl-invoice-1';
 /** An invoice or credit note an agent read from a PDF or a photo (`documents.record`), in the
  * shape the UBL parser gives, so the invoice treatments read it unchanged. */
 export const extractedInvoiceVersion = 'extracted-invoice-1';
+/** BG-5 and BG-8, as the document states them: the lines (BT-35, BT-36, BT-162), the city
+ * (BT-37), the postal code (BT-38) and the subdivision (BT-39, `RO-CJ` in Romania). An address
+ * that states only its country is no address. */
+export const statedAddressSchema = z
+  .object({
+    lines: z.array(z.string().min(1).max(500)).min(1).max(3).optional(),
+    city: z.string().min(1).max(200).optional(),
+    postalCode: z.string().min(1).max(50).optional(),
+    subdivision: z.string().min(1).max(200).optional(),
+    country: z.string().regex(/^[A-Z]{2}$/),
+  })
+  .strict();
+export type StatedAddress = z.infer<typeof statedAddressSchema>;
 const partySchema = z
   .object({
     name: z.string().min(1).max(500),
     taxId: z.string().min(1).max(100),
     country: z.string().regex(/^[A-Z]{2}$/),
+    address: statedAddressSchema.optional(),
+  })
+  .strict();
+/** An identifier of a line's item and the scheme it is written in, when the document names one:
+ * the standard identifier (BT-157, `0160` for GTIN), a classification (BT-158, `HS` or `TSP`). */
+const itemCodeSchema = z
+  .object({ code: z.string().min(1).max(200), scheme: z.string().min(1).max(50).nullable() })
+  .strict();
+const itemIdsSchema = z
+  .object({
+    /** BT-155 and BT-156: the seller's and the buyer's own code of the item. */
+    seller: z.string().min(1).max(200).optional(),
+    buyer: z.string().min(1).max(200).optional(),
+    standard: itemCodeSchema.optional(),
+    classifications: z.array(itemCodeSchema).min(1).max(20).optional(),
   })
   .strict();
 const rateSchema = z
@@ -99,10 +128,27 @@ export const invoiceDocumentSchema = z
       .object({ start: dateSchema.nullable(), end: dateSchema.nullable() })
       .strict()
       .optional(),
-    /** BT-9, as an extracted document states it; the UBL parser does not read it yet. */
+    /** BT-9: the due date, when the document states it. */
     dueDate: dateSchema.optional(),
-    /** The payee's accounts (BT-84), as an extracted document states them. */
-    payeeIbans: z.array(z.string().min(15).max(42)).min(1).max(5).optional(),
+    /** The payee's accounts (BT-84) written as an IBAN, each once, in document order. */
+    payeeIbans: z.array(z.string().min(15).max(42)).min(1).max(20).optional(),
+    /** BT-83: what the payment is to name, so that the payee knows it. */
+    paymentReference: z.string().min(1).max(500).optional(),
+    /** BG-10: who is to be paid when it is not the supplier (a factor, a group's treasury): the
+     * accounts above are then this party's. */
+    payee: z
+      .object({
+        name: z.string().min(1).max(500).optional(),
+        /** Its identifier (BT-60) or registration number (BT-61), as written. */
+        id: z.string().min(1).max(200).optional(),
+      })
+      .strict()
+      .optional(),
+    /** The facts the document states in a form the reader does not know: not absent, unread. */
+    unread: z
+      .array(z.enum(['dueDate']))
+      .min(1)
+      .optional(),
     currency: z.string().regex(/^[A-Z]{3}$/),
     /** BT-6 and BT-111: the VAT accounting currency and the VAT total in it, when it differs
      * from the document currency. */
@@ -114,6 +160,8 @@ export const invoiceDocumentSchema = z
     supplier: partySchema,
     customer: partySchema,
     originalInvoiceNumber: z.string().max(100).nullable(),
+    /** The date the document states for that one invoice (BT-26). */
+    originalInvoiceDate: dateSchema.optional(),
     customizationId: z.string().max(1000),
     lines: z
       .array(
@@ -129,6 +177,14 @@ export const invoiceDocumentSchema = z
              * (BT-127). */
             invoiceReferences: z.array(referenceSchema).min(1).max(10).optional(),
             note: z.string().min(1).max(1000).optional(),
+            /** BT-129 and BT-130: the quantity invoiced, with the sign its line's `net` has here
+             * (a negative invoice's are both turned), and its unit (UN/ECE Rec 20). */
+            quantity: z
+              .string()
+              .regex(/^-?\d{1,16}(\.\d{1,12})?$/)
+              .optional(),
+            unitCode: z.string().min(1).max(20).optional(),
+            itemIds: itemIdsSchema.optional(),
           })
           .strict(),
       )
@@ -170,6 +226,38 @@ const singleDocumentSchema = invoiceDocumentSchema.extend({
   invoiceTypeCode: z.enum(['380', '386']).optional(),
 });
 
+/**
+ * A UBL document's body without the facts the reader kept from this list on: the due date, the
+ * payment reference and accounts, the addresses, and each line's quantity, unit and identifiers.
+ * It is, byte for byte, what the same file read as before the reader kept them, so a file read
+ * again is recognized as the document recorded then (`recordedAs`).
+ */
+export function withoutStatedFacts(body: InvoiceDocument): InvoiceDocument {
+  const {
+    dueDate: _due,
+    payeeIbans: _ibans,
+    paymentReference: _reference,
+    originalInvoiceDate: _original,
+    payee: _payee,
+    unread: _unread,
+    ...rest
+  } = body;
+  const party = ({ address: _address, ...known }: InvoiceDocument['supplier']) => known;
+  return {
+    ...rest,
+    supplier: party(body.supplier),
+    customer: party(body.customer),
+    lines: body.lines.map(
+      ({ quantity: _quantity, unitCode: _unit, itemIds: _ids, ...line }) => line,
+    ),
+  };
+}
+
+/** Whether a stored body (its canonical text) is this reading of a UBL file: the same content, or
+ * the content the reader gave before it kept the facts of `withoutStatedFacts`. */
+export const recordedAs = (stored: string, body: InvoiceDocument) =>
+  stored === canonical(body) || stored === canonical(withoutStatedFacts(body));
+
 /** The numbers of the invoices a document references (BG-3, and its lines' own references when
  * it corrects several), each once, in the order it names them. */
 export function referencedInvoices(
@@ -187,6 +275,12 @@ export function referencedInvoices(
 // What may stand inside an invoice number, so never delimits one: letters, digits and the
 // separators series and numbers are written with.
 const numberCharacter = /[\p{L}\p{N}\-/_#]/u;
+
+/** A date as XML writes it, whose time zone (`2026-10-31+02:00`) changes nothing: it is a day. */
+function statedDate(text: string | null | undefined) {
+  const day = text?.replace(/(?:Z|[+-]\d{2}:\d{2})$/, '');
+  return dateSchema.safeParse(day).success ? day! : undefined;
+}
 
 /**
  * Whether a text (a line's name or note, an allowance's reason) names an invoice number as a word
@@ -271,13 +365,132 @@ function rounding(node: Element, currency: string) {
   );
   return new Amount(child.text.trim()).toFixed(2);
 }
+/*
+ * The facts the books keep but compute nothing from. An e-Factura is what it is and nobody can
+ * correct it, so one of these written in a form the reader does not know, or repeated where one
+ * is expected, is left out: it never refuses the document.
+ */
+
+/** The text of a node's only child of that name; undefined when absent, empty, repeated or too
+ * long. */
+function stated(node: Element | undefined, local: string, max: number, uri = cbc) {
+  const found = node ? children(node, local, uri) : [];
+  const text = found.length === 1 && !found[0]!.children.length ? found[0]!.text.trim() : '';
+  return text && text.length <= max ? text : undefined;
+}
+const only = (node: Element | undefined, local: string) => {
+  const found = node ? children(node, local) : [];
+  return found.length === 1 ? found[0] : undefined;
+};
+const present = <T extends object>(value: T) =>
+  Object.fromEntries(Object.entries(value).filter(([, item]) => item !== undefined)) as {
+    [K in keyof T]?: Exclude<T[K], undefined>;
+  };
+
+function statedAddress(address: Element, country: string): StatedAddress | undefined {
+  const lines = [
+    stated(address, 'StreetName', 500),
+    stated(address, 'AdditionalStreetName', 500),
+    stated(only(address, 'AddressLine'), 'Line', 500),
+  ].filter((line) => line !== undefined);
+  const known = present({
+    lines: lines.length ? lines : undefined,
+    city: stated(address, 'CityName', 200),
+    postalCode: stated(address, 'PostalZone', 50),
+    subdivision: stated(address, 'CountrySubentity', 200),
+  });
+  return Object.keys(known).length ? { ...known, country } : undefined;
+}
+
+/** The due date (BT-9, which a credit note writes with its payment means), the payment reference
+ * (BT-83) and the payee's IBANs (BT-84). Two different dates or references state neither. */
+function statedPayment(root: Element, credit: boolean) {
+  const means = children(root, 'PaymentMeans');
+  const single = (values: (string | undefined)[]) => {
+    const distinct = [...new Set(values.filter((item) => item !== undefined))];
+    return distinct.length === 1 ? distinct[0] : undefined;
+  };
+  const due = credit
+    ? means.flatMap((node) => children(node, 'PaymentDueDate', cbc))
+    : children(root, 'DueDate', cbc);
+  const days = new Set(due.map((node) => statedDate(node.text.trim())));
+  const [dueDate] = days.size === 1 ? days : [];
+  const ibans = means.flatMap((node) =>
+    children(node, 'PayeeFinancialAccount').flatMap((account) => {
+      const id = stated(account, 'ID', 100)?.replace(/\s+/g, '').toUpperCase() ?? '';
+      return /^[A-Z]{2}\d{2}[A-Z0-9]{11,30}$/.test(id) ? [id] : [];
+    }),
+  );
+  const accounts = [...new Set(ibans)].slice(0, 20);
+  return present({
+    dueDate,
+    unread: due.length && !dueDate ? ['dueDate' as const] : undefined,
+    payeeIbans: accounts.length ? accounts : undefined,
+    paymentReference: single(means.map((node) => stated(node, 'PaymentID', 500))),
+  });
+}
+
+/** The payee the document names beside its supplier (BG-10). */
+function statedPayee(root: Element) {
+  const node = only(root, 'PayeeParty');
+  const payee = present({
+    name:
+      stated(only(node, 'PartyName'), 'Name', 500) ??
+      stated(only(node, 'PartyLegalEntity'), 'RegistrationName', 500),
+    id:
+      stated(only(node, 'PartyIdentification'), 'ID', 200) ??
+      stated(only(node, 'PartyLegalEntity'), 'CompanyID', 200),
+  });
+  return Object.keys(payee).length ? { payee } : {};
+}
+
+/** What a line says of the goods or services it invoices: how many, in what unit, which item. */
+function statedItem(node: Element, item: Element, credit: boolean, negative: boolean) {
+  const [quantity, ...others] = children(
+    node,
+    credit ? 'CreditedQuantity' : 'InvoicedQuantity',
+    cbc,
+  );
+  const written = quantity && !others.length ? quantity.text.trim() : '';
+  // xs:decimal: `.5`, `5.` and `+5` are numbers too.
+  const known = /^[+-]?(?:\d{1,16}(?:\.\d{0,12})?|\.\d{1,12})$/.test(written);
+  const amount = known
+    ? new Amount(
+        written
+          .replace(/^\+/, '')
+          .replace(/^(-?)\./, '$10.')
+          .replace(/\.$/, ''),
+      )
+    : undefined;
+  const unitCode = known ? quantity?.attributes.unitCode?.trim() : undefined;
+  const code = (parent: Element | undefined, local: string, scheme: string) => {
+    const text = stated(parent, local, 200);
+    const named = text && children(parent!, local, cbc)[0]!.attributes[scheme]?.trim();
+    return text ? { code: text, scheme: named && named.length <= 50 ? named : null } : undefined;
+  };
+  const classifications = children(item, 'CommodityClassification')
+    .flatMap((entry) => code(entry, 'ItemClassificationCode', 'listID') ?? [])
+    .slice(0, 20);
+  const itemIds = present({
+    seller: stated(only(item, 'SellersItemIdentification'), 'ID', 200),
+    buyer: stated(only(item, 'BuyersItemIdentification'), 'ID', 200),
+    standard: code(only(item, 'StandardItemIdentification'), 'ID', 'schemeID'),
+    classifications: classifications.length ? classifications : undefined,
+  });
+  return present({
+    quantity: amount && (negative && !amount.isZero() ? amount.negated() : amount).toFixed(),
+    unitCode: unitCode && unitCode.length <= 20 ? unitCode : undefined,
+    itemIds: Object.keys(itemIds).length ? itemIds : undefined,
+  });
+}
 function party(root: Element, role: string) {
   const node = one(one(root, role)!, 'Party')!;
   const legal = one(node, 'PartyLegalEntity', cac, true);
   const tax = one(node, 'PartyTaxScheme', cac, true);
   const nameNode = one(node, 'PartyName', cac, true);
   const address = one(node, 'PostalAddress')!;
-  const country = one(address, 'Country')!;
+  const country = value(one(address, 'Country')!, 'IdentificationCode')!;
+  const located = statedAddress(address, country);
   return {
     name: legal
       ? (value(legal, 'RegistrationName', true) ?? (nameNode ? value(nameNode, 'Name') : ''))
@@ -285,7 +498,8 @@ function party(root: Element, role: string) {
         ? value(nameNode, 'Name')
         : '',
     taxId: tax ? value(tax, 'CompanyID')! : legal ? value(legal, 'CompanyID')! : '',
-    country: value(country, 'IdentificationCode')!,
+    country,
+    ...(located ? { address: located } : {}),
   };
 }
 const sum = (values: string[]) => values.reduce((total, value) => total.plus(value), new Amount(0));
@@ -543,6 +757,7 @@ export function invoiceDocumentFromXml(root: Element): InvoiceDocument {
           }
         : {}),
       ...(note ? { note } : {}),
+      ...statedItem(node, item, credit, negative),
     };
   });
   const document = (several ? invoiceDocumentSchema : singleDocumentSchema).parse({
@@ -584,6 +799,8 @@ export function invoiceDocumentFromXml(root: Element): InvoiceDocument {
     taxPointDate: value(root, 'TaxPointDate', true),
     ...(deliveryDates.length === 1 ? { deliveryDate: deliveryDates[0] } : {}),
     ...(invoicePeriod ? { invoicePeriod } : {}),
+    ...statedPayment(root, credit),
+    ...statedPayee(root),
     currency,
     ...(accountingTotal[0]
       ? {
@@ -600,6 +817,9 @@ export function invoiceDocumentFromXml(root: Element): InvoiceDocument {
     customer: party(root, 'AccountingCustomerParty'),
     // Several corrected invoices: none of them is the original, so nothing reads one by mistake.
     originalInvoiceNumber: several ? null : (references[0]?.number ?? null),
+    ...(!several && statedDate(references[0]?.issueDate)
+      ? { originalInvoiceDate: statedDate(references[0]!.issueDate) }
+      : {}),
     customizationId: value(root, 'CustomizationID')!,
     lines,
     taxes: children(taxTotal[0], 'TaxSubtotal').map((node) => {

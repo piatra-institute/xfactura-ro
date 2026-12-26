@@ -14,16 +14,16 @@ import {
 import { z } from 'zod';
 import { parseCamt } from 'xfactura-core/bank/camt';
 import { csvMappingSchema, parseBankCsv, type CsvMapping } from 'xfactura-core/bank/csv';
-import { parseMt940 } from 'xfactura-core/bank/mt940';
+import { mt940Closings, parseMt940 } from 'xfactura-core/bank/mt940';
 import {
   canonicalBankAccount,
   checkedStatements,
   entrySourceId,
+  movementOf,
   statementFinancialHash,
   statementOf,
   statementsAdjoin,
   statementsOverlap,
-  type BankStatementDocument,
   type CheckedStatement,
   type StatementRow,
   type StatementSpan,
@@ -52,6 +52,7 @@ import type { ObjectStore } from '../adapters/object-store';
 import type { Actor, Commands, Ids } from '../kernel/commands';
 import { entryStands } from '../kernel/ledger';
 import type { CloseCheck, Finding } from '../kernel/periods';
+import { movementDetails } from '../kernel/movement-details';
 import { mayHoldCnp, payClasses, recordTexts, salaryPayment } from '../kernel/personal';
 import { individualsByEntry, positionAccess } from '../kernel/position-reads';
 import { salaryMovements } from '../kernel/salaries';
@@ -81,7 +82,11 @@ export const treasuryAccountInput = z
     path: ['ledgerAccount'],
   });
 export const bankImportInput = z
-  .object({ evidenceId: z.uuid(), financialYearId: z.uuid() })
+  .object({
+    evidenceId: z.uuid(),
+    /** The financial year of the statements; without it, the one their closing dates fall in. */
+    financialYearId: z.uuid().optional(),
+  })
   .strict();
 /** A balance stated on a statement, with where it was read: a line of the file's text layer
  * (`evidence.read`), of this file or of another one (`evidenceId`). */
@@ -153,14 +158,20 @@ export const movementQuery = z
   })
   .strict();
 
-function parseStatements(
+async function parseStatements(
   bytes: Uint8Array,
-  year: { from: string; to: string },
-): BankStatementDocument[] {
+  /** The financial year of statements closing on these dates (MT940 dates have two-digit years). */
+  yearOf: (closings: string[]) => Promise<{ from: string; to: string }>,
+): Promise<CheckedStatement[]> {
   const head = new TextDecoder().decode(bytes.subarray(0, 512)).replace(/^﻿/, '').trimStart();
-  if (head.startsWith('<')) return parseCamt(bytes);
+  if (head.startsWith('<')) {
+    const statements = parseCamt(bytes);
+    return checkedStatements(statements, await yearOf(statements.map(({ to }) => to)));
+  }
   requireCondition(/:20:/.test(head), 'BANK_FORMAT', 'Folosiți un extras MT940 sau camt.053.');
-  return parseMt940(new TextDecoder('utf-8', { fatal: true }).decode(bytes), year);
+  const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  const year = await yearOf(mt940Closings(text));
+  return checkedStatements(parseMt940(text, year), year);
 }
 
 /** Whether a movement has a posted explanation that stands (not reversed since). */
@@ -487,7 +498,7 @@ export async function recordStatements(
         );
         continue;
       }
-      const detail = entry.details[0];
+      const facts = movementOf(entry);
       await tx.insert(bankMovements).values({
         id: ids(),
         companyId: actor.companyId,
@@ -499,13 +510,16 @@ export async function recordStatements(
         amountMinor,
         currency: statement.currency,
         reference: entry.reference.slice(0, 1000),
-        counterparty: (amountMinor > 0n ? detail?.debtor : detail?.creditor) ?? null,
-        counterpartyAccount:
-          (amountMinor > 0n ? detail?.debtorAccount : detail?.creditorAccount) ?? null,
+        counterparty: facts.counterparty,
+        counterpartyAccount: facts.counterpartyAccount,
         details: canonical({
           transactionCode: entry.transactionCode,
           bankReference: entry.bankReference,
           remittance: entry.details.flatMap((item) => item.remittance),
+          ...(facts.paymentReference ? { paymentReference: facts.paymentReference } : {}),
+          ...(facts.counterpartyCui ? { counterpartyCui: facts.counterpartyCui } : {}),
+          // None is said too: a movement recorded before they were read is told apart.
+          parts: facts.parts,
         }),
       });
       added++;
@@ -613,6 +627,34 @@ export class Treasury {
       `Data ${to} nu aparține unui exercițiu financiar configurat.`,
     );
     return { from: year.from, to: year.to };
+  }
+
+  private async yearNamed(tx: Transaction, companyId: string, id: string) {
+    const [year] = await tx
+      .select()
+      .from(fiscalYears)
+      .where(
+        and(
+          eq(fiscalYears.companyId, companyId),
+          eq(fiscalYears.id, id),
+          eq(fiscalYears.kind, 'financial'),
+        ),
+      );
+    requireCondition(year, 'NOT_FOUND', 'Exercițiul financiar nu este disponibil.', 404);
+    return { from: year.from, to: year.to };
+  }
+
+  /** The one financial year statements closing on these dates belong to. */
+  private async yearOfAll(tx: Transaction, companyId: string, closings: string[]) {
+    const [first, ...others] = [...new Set(closings)].sort();
+    requireCondition(first, 'BANK_FORMAT', 'Fișierul nu conține niciun extras cu sold final.');
+    const year = await this.yearOf(tx, companyId, first);
+    requireCondition(
+      others.every((to) => to <= year.to),
+      'FINANCIAL_YEAR',
+      'Fișierul conține extrase din exerciții financiare diferite: importați câte un fișier pentru fiecare exercițiu.',
+    );
+    return year;
   }
 
   /**
@@ -833,21 +875,13 @@ export class Treasury {
         .from(evidence)
         .where(and(eq(evidence.companyId, actor.companyId), eq(evidence.id, input.evidenceId)));
       requireCondition(source, 'EVIDENCE', 'Documentul justificativ nu este disponibil.', 404);
-      const [year] = await tx
-        .select()
-        .from(fiscalYears)
-        .where(
-          and(
-            eq(fiscalYears.companyId, actor.companyId),
-            eq(fiscalYears.id, input.financialYearId),
-            eq(fiscalYears.kind, 'financial'),
-          ),
-        );
-      requireCondition(year, 'NOT_FOUND', 'Exercițiul financiar nu este disponibil.', 404);
-      const range = { from: year.from, to: year.to };
-      const statements = checkedStatements(
-        parseStatements(await this.objects.get(actor.companyId, source.hash), range),
-        range,
+      const { financialYearId } = input;
+      const statements = await parseStatements(
+        await this.objects.get(actor.companyId, source.hash),
+        (closings) =>
+          financialYearId
+            ? this.yearNamed(tx, actor.companyId, financialYearId)
+            : this.yearOfAll(tx, actor.companyId, closings),
       );
       return {
         statements: await recordStatements(tx, actor, source, statements, this.commands.ids),
@@ -861,7 +895,9 @@ export class Treasury {
    * (`salaryMovements`) as `Plată salarii`, `redacted`: without its counterparty, account and
    * reference, and without its amount when it pays one person; a salaries batch's total stands. A
    * caller who may not read personal data reads a movement's reference and counterparty without
-   * CNPs (`movementTexts`).
+   * CNPs (`movementTexts`), the payment's reference and the counterparty's fiscal code only when
+   * that text states them, and of an entry of several payments only how many they are (`partCount`,
+   * `parts` null).
    */
   movements(actor: Actor, input: z.infer<typeof movementQuery>) {
     return this.commands.read(actor, 'bank.movements', async (tx, access) => {
@@ -890,6 +926,7 @@ export class Treasury {
         .orderBy(asc(bankMovements.bookingDate), asc(bankMovements.id));
       const disclosable = await this.commands.disclosable(tx, actor, access.role);
       const pay = disclosable(payClasses);
+      const personal = disclosable(['personal']);
       const salaries = pay
         ? new Map<string, { persons: number }>()
         : await salaryMovements(
@@ -904,6 +941,12 @@ export class Treasury {
         rows.map(({ movement }) => movement),
       );
       return rows.map(({ movement, settled: isSettled, state }) => {
+        const details = movementDetails(movement.details);
+        const reference = text(movement.id, movement.reference);
+        // What was read out of the entry tells a reader without personal data nothing its text,
+        // as they read it, does not.
+        const shown = (fact: string | undefined) =>
+          fact && (personal || reference?.includes(fact)) ? fact : null;
         const view = {
           id: movement.id,
           treasuryAccountId: movement.treasuryAccountId,
@@ -911,9 +954,17 @@ export class Treasury {
           valueDate: movement.valueDate,
           amount: formatMoney(movement.amountMinor, movement.currency) as string | null,
           currency: movement.currency,
-          reference: text(movement.id, movement.reference) as string | null,
+          reference: reference as string | null,
           counterparty: text(movement.id, movement.counterparty),
           counterpartyAccount: movement.counterpartyAccount,
+          transactionCode: details.transactionCode || null,
+          paymentReference: shown(details.paymentReference),
+          counterpartyCui: shown(details.counterpartyCui),
+          partCount: details.parts ? Math.max(1, details.parts.length) : null,
+          parts:
+            details.parts && (personal || !details.parts.length)
+              ? details.parts.map((part, index) => ({ part: index + 1, ...part }))
+              : null,
           settled: Boolean(isSettled),
           state: state as (typeof movementStates)[number],
         };
@@ -925,6 +976,10 @@ export class Treasury {
               reference: null,
               counterparty: salaryPayment,
               counterpartyAccount: null,
+              paymentReference: null,
+              counterpartyCui: null,
+              partCount: null,
+              parts: null,
               redacted: true as const,
             }
           : view;

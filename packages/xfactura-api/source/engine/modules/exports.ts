@@ -303,6 +303,7 @@ export function exportJob(commands: Commands, objects: ObjectStore): JobHandler 
   return {
     kind: 'export',
     interrupted: 'Exportul a fost întrerupt repetat; cereți un export nou.',
+    failed: 'Lucrarea s-a oprit din cauza unei erori interne. Cereți un export nou.',
     async run(job, lease) {
       const actor = actorOf(job);
       const snapshot = await commands.db.read(async (tx) => {

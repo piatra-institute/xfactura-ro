@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { and, asc, eq, gt, gte, inArray, lt, lte, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
-import { requireCondition } from 'xfactura-core/errors';
+import { DomainError, requireCondition } from 'xfactura-core/errors';
 import { derivedId } from 'xfactura-core/hash';
+import { addDays, bucharestDate, bucharestHour } from 'xfactura-core/time';
 import type { Database, Transaction } from '../db/database';
 import { audit, companies, cursors, jobs, schedules } from '../db/schema';
 import { readEvents, type AuditEvent } from './events';
@@ -30,6 +31,11 @@ export interface JobHandler {
   kind: string;
   /** Why a job interrupted on every attempt failed, for the person who asked for it. */
   interrupted: string;
+  /** What a person reads of a run an unexpected error stopped, when the general sentence does not
+   * say enough. */
+  failed?: string;
+  /** Errors besides `DomainError` whose own message is written for people. */
+  readable?(error: unknown): boolean;
   /** Does the work, renewing the lease between long steps; returns the result to store. */
   run(job: ClaimedJob, lease: Lease): Promise<unknown>;
   /** Checks, in the transaction storing the result, that it may still be stored. */
@@ -49,12 +55,20 @@ export const scheduleRule = z.discriminatedUnion('kind', [
         .max(366 * 24 * 60),
     })
     .strict(),
+  /** Every day at this hour of Bucharest's clock, whatever the season. */
+  z.object({ kind: z.literal('daily'), hour: z.number().int().min(0).max(23) }).strict(),
 ]);
 export type ScheduleRule = z.infer<typeof scheduleRule>;
 
 /** The first slot after `now` of a rule whose last slot was `slot`: slots missed while no
  * worker ran are run once, not caught up one by one. */
 export function nextSlot(rule: ScheduleRule, slot: number, now: number) {
+  if (rule.kind === 'daily') {
+    const after = Math.max(slot, now);
+    const today = bucharestDate(after);
+    const at = bucharestHour(today, rule.hour);
+    return at > after ? at : bucharestHour(addDays(today, 1), rule.hour);
+  }
   const period = rule.minutes * 60_000;
   return slot + (Math.floor(Math.max(now - slot, 0) / period) + 1) * period;
 }
@@ -63,8 +77,26 @@ export function nextSlot(rule: ScheduleRule, slot: number, now: number) {
 export const scheduledJobId = (scheduleId: string, slot: number) =>
   derivedId('schedule', scheduleId, String(slot));
 
-const message = (error: unknown) =>
-  (error instanceof Error ? error.message : 'Lucrarea a eșuat.').slice(0, 500);
+const unexpected = 'Lucrarea s-a oprit din cauza unei erori interne.';
+
+/** What the server's log says of an unexpected error: its kind, code and place. Never its message,
+ * which may hold a statement's values or a document's text. */
+function traceOf(error: unknown) {
+  const cause = error instanceof Error ? error.cause : undefined;
+  const code = [cause, error].map((item) => (item as { code?: unknown } | undefined)?.code);
+  return {
+    error: error instanceof Error ? error.name : typeof error,
+    code: code.find((item) => typeof item === 'string') ?? null,
+    at:
+      error instanceof Error
+        ? (error.stack ?? '')
+            .split('\n')
+            .filter((line) => /^\s*at .*:\d+\)?$/.test(line))
+            .slice(0, 8)
+            .map((line) => line.trim())
+        : [],
+  };
+}
 
 export class Jobs {
   private readonly handlers = new Map<string, JobHandler>();
@@ -281,12 +313,15 @@ export class Jobs {
         requireCondition(saved.length, 'LEASE_LOST', lost, 409);
       });
     } catch (error) {
+      const told = error instanceof DomainError || handler.readable?.(error);
+      if (!told) console.error('Job failed', { job: job.id, kind: job.kind, ...traceOf(error) });
+      const reason = told ? (error as Error).message.slice(0, 500) : (handler.failed ?? unexpected);
       // Only the holder of the lease records the failure; a lost lease leaves the job to its
       // new holder.
       await this.db.write((tx) =>
         tx
           .update(jobs)
-          .set({ status: 'failed', error: message(error), leaseUntil: null })
+          .set({ status: 'failed', error: reason, leaseUntil: null })
           .where(
             and(
               eq(jobs.companyId, job.companyId),

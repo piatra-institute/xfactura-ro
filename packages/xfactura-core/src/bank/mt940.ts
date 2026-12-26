@@ -1,6 +1,7 @@
 import { requireCondition } from '../errors';
 import { isSupportedCurrency } from '../money';
 import { dateSchema } from '../values';
+import { informationDetails } from './mt940-information';
 import {
   bankAccount,
   bankNumber,
@@ -77,6 +78,13 @@ function balance(field: Field, anchor: string) {
     date: shortDate(found[2], anchor),
     amount: signedBankAmount(bankNumber(found[4], ','), found[1] === 'D' ? 'DBIT' : 'CRDT'),
   };
+}
+/** The closing dates of a file's statements, from their final balances (field 62F), before the
+ * financial year that dates its entries is known. Its two-digit years are of this century. */
+export function mt940Closings(text: string): string[] {
+  return [...text.matchAll(/^:62F:[CD](\d{2})(\d{2})(\d{2})/gm)].map((found) =>
+    dateSchema.parse(`20${found[1]}-${found[2]}-${found[3]}`),
+  );
 }
 export function parseMt940(
   text: string,
@@ -226,7 +234,7 @@ export function parseMt940(
         reversal: marker.startsWith('R'),
         raw: `:61:${field.value}${information ? `\n:86:${information}` : ''}`,
         charges: [],
-        details: [],
+        details: informationDetails(information, amount, account),
       });
     }
     requireCondition(

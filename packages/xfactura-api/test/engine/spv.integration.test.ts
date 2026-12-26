@@ -1,8 +1,9 @@
-import { afterAll, describe, expect, test } from 'bun:test';
+import { afterAll, describe, expect, spyOn, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import { strToU8, zipSync } from 'fflate';
 import { calculateInvoice, fromInvoicer, writeInvoice } from 'xfactura-core/einvoice';
 import type { ActionView } from '../../source/engine/kernel/actions';
+import { EFacturaRefused } from '../../source/engine/adapters/anaf-efactura';
 import { FakeEFactura } from './fakes/efactura';
 import { salesCompany } from './fixtures/sales';
 import { invoiceXml } from './fixtures/invoice';
@@ -88,6 +89,24 @@ describe('submissions', () => {
     expect(resolved).toMatchObject({ state: 'accepted', uploadId: fake.uploads[0]!.uploadId });
   });
 
+  test('an internal error during an upload is told in general, without its values', async () => {
+    const { fake, issue, submit } = await company();
+    const invoice = await issue();
+    fake.upload = () => Promise.reject(new Error('Failed query: params: SEALED'));
+    const logged = spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      expect(await submit(invoice.documentId)).toMatchObject({
+        state: 'uncertain',
+        detail:
+          'Transmiterea s-a oprit din cauza unei erori interne; rezultatul se află la sincronizare.',
+      });
+      expect(JSON.stringify(logged.mock.calls)).toContain('SPV upload failed');
+      expect(JSON.stringify(logged.mock.calls)).not.toContain('SEALED');
+    } finally {
+      logged.mockRestore();
+    }
+  });
+
   test('an upload is confirmed absent only once its whole horizon is synced', async () => {
     const { fake, issue, submit, sync, s } = await company();
     const invoice = await issue();
@@ -104,6 +123,24 @@ describe('submissions', () => {
     expect(
       (await s.list<Submission>(s.owner, 'spv.submissions')).map((item) => item.state),
     ).toEqual(['absent', 'submitted']);
+  });
+
+  test('an upload whose answer ANAF does not deliver is not called absent', async () => {
+    const { fake, issue, submit, sync } = await company();
+    const invoice = await issue();
+    fake.script = ['lost_response'];
+    const uncertain = await submit(invoice.documentId);
+    const download = fake.download.bind(fake);
+    fake.download = () => Promise.reject(new EFacturaRefused('Fișierul nu poate fi descărcat.'));
+    fake.advance(4 * day);
+    const read = await sync('2026-03-10T00:00:00Z');
+    expect(read).toMatchObject({ submissions: {}, undelivered: [expect.any(String)] });
+    fake.download = download;
+    fake.advance(day);
+    expect(await sync('2026-03-10T00:00:00Z')).toMatchObject({
+      submissions: { [uncertain.id]: 'accepted' },
+      undelivered: [],
+    });
   });
 
   test('a slow upload stays submitted until ANAF has processed it', async () => {

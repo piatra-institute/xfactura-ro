@@ -174,6 +174,7 @@ export const workKinds = [
   'spv.message',
   'evidence.unused',
   'automation.paused',
+  'schedule.failed',
   'template.graduation',
   'template.candidate',
 ] as const;
@@ -3090,6 +3091,9 @@ export interface WorkSources {
   trade?: TradeWorkOf;
   /** Retail's e-Factura deadlines and cash registers' obligations; none without it. */
   retail?: RetailWorkOf;
+  /** Detectors kept beside what they watch: the daily runs' failures, the SPV messages ANAF does
+   * not deliver. */
+  modules?: readonly Detector[];
   /** Operation metadata and input schemas for human names and step completeness. */
   operations?: () => OperationRegistry;
   /** Registered treatments for human names and proposal input completeness. */
@@ -3121,6 +3125,7 @@ export function workDetectors(sources: WorkSources): Detector[] {
     documentsDetector,
     bankDetector,
     spvDetector,
+    ...(sources.modules ?? []),
     evidenceDetector,
     autonomyDetector(sources.autonomy, sources.treatments),
   ];
@@ -3190,7 +3195,7 @@ function stepCompleteness(
 }
 
 export class Work {
-  private readonly byKind = new Map<WorkKind, Detector>();
+  private readonly byKind = new Map<WorkKind, Detector[]>();
 
   constructor(
     private readonly commands: Commands,
@@ -3203,7 +3208,8 @@ export class Work {
     } = {},
   ) {
     for (const detector of detectors)
-      for (const kind of detector.kinds) this.byKind.set(kind, detector);
+      for (const kind of detector.kinds)
+        this.byKind.set(kind, [...(this.byKind.get(kind) ?? []), detector]);
   }
 
   /** What this principal may invoke and read now, under `role`. */
@@ -3320,7 +3326,7 @@ export class Work {
         due: draft.due,
         period: draft.period,
         // The fingerprint is the item's own, whatever the caller reads of it.
-        message: caller.cnps ? shown.message : maskCnpText(shown.message),
+        message: caller.cnps ? shown.message : maskCnpText(shown.message, false, [], true),
         ...(draft.causes?.length
           ? {
               causes: caller.cnps
@@ -3544,11 +3550,14 @@ export class Work {
   /** The item of this kind about this subject, if it still waits. */
   private async find(context: WorkContext, id: string, caller: Caller) {
     const { kind, subject } = parseItemId(id);
-    const detector = this.byKind.get(kind)!;
-    const batch = await detector.list(context, { after: null, limit: 50, only: subject.id });
+    const found: Draft[] = [];
+    for (const detector of this.byKind.get(kind)!)
+      found.push(
+        ...(await detector.list(context, { after: null, limit: 50, only: subject.id })).items,
+      );
     const asOfSeq = await auditHead(context.tx, context.companyId);
-    const known = await this.stepCnps(context.tx, context.companyId, batch.items, caller);
-    const item = this.finish(batch.items, asOfSeq, caller, known).find(
+    const known = await this.stepCnps(context.tx, context.companyId, found, caller);
+    const item = this.finish(found, asOfSeq, caller, known).find(
       (candidate) => candidate.id === id,
     );
     return { kind, subject, asOfSeq, item: item ? (({ cursor: _, ...rest }) => rest)(item) : null };

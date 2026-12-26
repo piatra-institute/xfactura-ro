@@ -491,6 +491,9 @@ export interface MovementRecord {
   amountMinor: bigint;
   reference: string;
   counterparty: string | null;
+  /** The payments the bank booked as this one entry (a salaries batch), in its order; absent when
+   * it is a single one. Signed like the movement; null when the bank gave no amount. */
+  parts?: readonly { amountMinor: bigint | null }[];
 }
 
 export interface PartyRecord {

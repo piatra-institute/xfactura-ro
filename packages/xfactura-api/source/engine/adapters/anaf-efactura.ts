@@ -16,9 +16,21 @@ import {
 export type AnafEnvironment = 'test' | 'prod';
 
 /** ANAF refused the request: it was received and not processed. */
-export class EFacturaRefused extends Error {}
+export class EFacturaRefused extends Error {
+  constructor(
+    message: string,
+    /** The HTTP status it refused with; none when the answer itself says so. */
+    readonly status?: number,
+  ) {
+    super(message);
+  }
+}
+/** The company has no valid authorization to call with: no request can be made for it. */
+export class EFacturaUnauthorized extends EFacturaRefused {}
 /** A documented call limit (MF/eFactura-limite) would be exceeded: nothing was sent. */
 export class EFacturaRateLimited extends EFacturaUnavailable {}
+/** The day's downloads of one message are used up: the others can still be asked for. */
+export class EFacturaMessageLimited extends EFacturaRateLimited {}
 
 const DAY_LIMITS = { status: 100, download: 10, list: 100_000 } as const;
 const PER_MINUTE = 1000;
@@ -43,7 +55,7 @@ export class CallLimits {
       const key = `${bucharestDay(this.now())}|${kind}|${subject}`;
       const used = this.daily.get(key) ?? 0;
       if (used >= DAY_LIMITS[kind])
-        throw new EFacturaRateLimited(
+        throw new (kind === 'download' ? EFacturaMessageLimited : EFacturaRateLimited)(
           `Limita ANAF de ${DAY_LIMITS[kind]} apeluri pe zi pentru ${subject} a fost atinsă.`,
         );
       this.daily.set(key, used + 1);
@@ -84,6 +96,18 @@ export function anafTimestamp(text: string) {
 
 const attribute = (xml: string, name: string) => new RegExp(`\\b${name}="([^"]*)"`).exec(xml)?.[1];
 
+/**
+ * What ANAF sends, its headers or a body: the connection can stall or drop during either, and a
+ * body can be cut short, so whatever goes wrong here is a request without an answer.
+ */
+async function answered<T>(reading: Promise<T>): Promise<T> {
+  try {
+    return await reading;
+  } catch {
+    throw new EFacturaUnavailable('ANAF nu a răspuns.');
+  }
+}
+
 export class AnafEFactura implements EFacturaPort {
   private readonly base: string;
   private readonly fetch: typeof fetch;
@@ -106,22 +130,22 @@ export class AnafEFactura implements EFacturaPort {
   }
 
   private async call(cif: string, path: string, init: RequestInit = {}) {
-    let response: Response;
-    try {
-      response = await this.fetch(`${this.base}/${path}`, {
+    // Not ANAF's answer: an error of the token's own store keeps its class.
+    const token = await this.options.token(cif);
+    const response = await answered(
+      this.fetch(`${this.base}/${path}`, {
         ...init,
-        headers: { ...init.headers, Authorization: `Bearer ${await this.options.token(cif)}` },
+        headers: { ...init.headers, Authorization: `Bearer ${token}` },
         signal: AbortSignal.timeout(this.options.timeout ?? 60_000),
-      });
-    } catch (error) {
-      throw new EFacturaUnavailable((error as Error).message);
-    }
+      }),
+    );
     if (response.status === 429)
       throw new EFacturaRateLimited('ANAF a refuzat apelul: prea multe apeluri.');
     if (response.status >= 500) throw new EFacturaUnavailable(`ANAF a răspuns ${response.status}.`);
     if (!response.ok)
       throw new EFacturaRefused(
-        `ANAF a răspuns ${response.status}: ${(await response.text()).slice(0, 500)}`,
+        `ANAF a răspuns ${response.status}: ${(await answered(response.text())).slice(0, 500)}`,
+        response.status,
       );
     return response;
   }
@@ -136,7 +160,7 @@ export class AnafEFactura implements EFacturaPort {
       headers: { 'Content-Type': 'text/plain' },
       body: text,
     });
-    const reply = await response.text();
+    const reply = await answered(response.text());
     const index = attribute(reply, 'index_incarcare');
     if (attribute(reply, 'ExecutionStatus') !== '0' || !index)
       throw new EFacturaRefused(attribute(reply, 'errorMessage') ?? reply.slice(0, 500));
@@ -145,7 +169,8 @@ export class AnafEFactura implements EFacturaPort {
 
   async status({ cif, uploadId }: { cif: string; uploadId: string }): Promise<UploadStatus> {
     await this.limits.take('status', uploadId);
-    const reply = await (await this.call(cif, `stareMesaj?id_incarcare=${uploadId}`)).text();
+    const response = await this.call(cif, `stareMesaj?id_incarcare=${uploadId}`);
+    const reply = await answered(response.text());
     const state = attribute(reply, 'stare');
     const messageId = attribute(reply, 'id_descarcare');
     if (state === 'ok' && messageId) return { state: 'ok', messageId };
@@ -157,12 +182,11 @@ export class AnafEFactura implements EFacturaPort {
 
   async messages({ cif, from, to, page }: { cif: string; from: number; to: number; page: number }) {
     await this.limits.take('list', cif);
-    const reply = (await (
-      await this.call(
-        cif,
-        `listaMesajePaginatieFactura?startTime=${from}&endTime=${to - 1}&cif=${cif}&pagina=${page}`,
-      )
-    ).json()) as {
+    const response = await this.call(
+      cif,
+      `listaMesajePaginatieFactura?startTime=${from}&endTime=${to - 1}&cif=${cif}&pagina=${page}`,
+    );
+    const reply = (await answered(response.json())) as {
       mesaje?: {
         data_creare: string;
         id_solicitare: string;
@@ -197,8 +221,30 @@ export class AnafEFactura implements EFacturaPort {
   async download({ cif, messageId }: { cif: string; messageId: string }) {
     await this.limits.take('download', messageId);
     const response = await this.call(cif, `descarcare?id=${messageId}`);
-    return new Uint8Array(await response.arrayBuffer());
+    const bytes = new Uint8Array(await answered(response.arrayBuffer()));
+    // A refusal comes with status 200 too, as text (JSON with `eroare`) in place of the archive.
+    const head = new TextDecoder().decode(bytes.subarray(0, 2000)).trimStart();
+    if (/^[{[<]/.test(head)) throw refusedDownload(head);
+    return bytes;
   }
+}
+
+function refusedDownload(answer: string) {
+  let reason: string | undefined;
+  try {
+    const { eroare } = JSON.parse(answer) as { eroare?: unknown };
+    if (typeof eroare === 'string' && eroare) reason = eroare.slice(0, 500);
+  } catch {
+    // Not JSON (a page): only that it is no archive is known.
+  }
+  if (!reason) return new EFacturaRefused('ANAF a răspuns fără arhiva mesajului.');
+  if (!/s-au f[aă]cut deja|limit|num[aă]r(?:ul)? maxim/i.test(reason))
+    return new EFacturaRefused(reason);
+  // "S-au facut deja 10 descarcari de mesaj in cursul zilei" is of this message; another limit
+  // is of every call.
+  return /desc[aă]rc[aă]ri/i.test(reason)
+    ? new EFacturaMessageLimited(reason)
+    : new EFacturaRateLimited(reason);
 }
 
 /** ANAF's OAuth endpoints (ANAF/OAuth: logincert.anaf.ro, authorization code, JWT tokens; the
@@ -224,9 +270,8 @@ export function anafAuthorizeUrl(client: Omit<AnafClient, 'clientSecret'>, state
 }
 
 async function tokenRequest(client: AnafClient, body: Record<string, string>, http: typeof fetch) {
-  let response: Response;
-  try {
-    response = await http(anafOAuth.token, {
+  const response = await answered(
+    http(anafOAuth.token, {
       method: 'POST',
       headers: {
         Authorization: `Basic ${Buffer.from(`${client.clientId}:${client.clientSecret}`).toString('base64')}`,
@@ -234,13 +279,13 @@ async function tokenRequest(client: AnafClient, body: Record<string, string>, ht
       },
       body: new URLSearchParams({ ...body, token_content_type: 'jwt' }),
       signal: AbortSignal.timeout(30_000),
-    });
-  } catch (error) {
-    throw new EFacturaUnavailable((error as Error).message);
-  }
+    }),
+  );
   if (!response.ok)
-    throw new EFacturaRefused(`ANAF a refuzat tokenul: ${(await response.text()).slice(0, 500)}`);
-  const json = (await response.json()) as {
+    throw new EFacturaUnauthorized(
+      `ANAF a refuzat tokenul: ${(await answered(response.text())).slice(0, 500)}`,
+    );
+  const json = (await answered(response.json())) as {
     access_token: string;
     refresh_token: string;
     expires_in: number;

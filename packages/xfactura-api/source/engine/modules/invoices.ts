@@ -4,7 +4,11 @@ import { requireCondition } from 'xfactura-core/errors';
 import { canonical, hashOf } from 'xfactura-core/hash';
 import { documentIdentity, normalizedTaxId } from 'xfactura-core/documents/schemas';
 import { invoiceKinds } from 'xfactura-core/ro/treatments/invoices';
-import { parseInvoiceXml, type InvoiceDocument } from 'xfactura-core/ubl/invoice-document';
+import {
+  parseInvoiceXml,
+  recordedAs,
+  type InvoiceDocument,
+} from 'xfactura-core/ubl/invoice-document';
 import type { Transaction } from '../db/database';
 import type { PartyIdentities } from '../db/identity';
 import { companies, documents, evidence } from '../db/schema';
@@ -19,7 +23,8 @@ export const importInput = z.object({ evidenceId: z.uuid() }).strict();
  * Records an e-Factura invoice or credit note from its XML, from ANAF's SPV (`spv`) or uploaded
  * (`upload`). The company must be its supplier or its customer. One document per supplier,
  * number, date and type: the same invoice from another file is the same document if its content
- * is identical, and a conflict otherwise. A copy read earlier from a PDF stays a document of its
+ * is identical, and a conflict otherwise (`recordedAs`: also for one recorded before the reader kept
+ * the due date, the addresses and the quantities). A copy read earlier from a PDF stays a document of its
  * own, in the same group (`joinIdentityGroup`).
  */
 export async function recordInvoice(
@@ -58,7 +63,7 @@ export async function recordInvoice(
     .where(and(eq(documents.companyId, actor.companyId), eq(documents.sourceKey, sourceKey)));
   if (existing) {
     requireCondition(
-      existing.body === content,
+      recordedAs(existing.body, body),
       'DOCUMENT_CONFLICT',
       'Există deja un document cu același furnizor, număr și dată, dar cu alt conținut.',
       409,

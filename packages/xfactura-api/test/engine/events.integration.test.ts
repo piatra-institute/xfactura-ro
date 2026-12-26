@@ -1,3 +1,4 @@
+import { DomainError } from 'xfactura-core/errors';
 import { afterAll, describe, expect, spyOn, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -12,6 +13,7 @@ import {
   schedules,
   user,
 } from '../../source/engine/db/schema';
+import { LocalObjectStore } from '../../source/engine/adapters/object-store';
 import type { Actor } from '../../source/engine/kernel/commands';
 import { eventClasses, resultKind, type Ref } from '../../source/engine/kernel/events';
 import {
@@ -328,6 +330,64 @@ describe('jobs', () => {
       status: 'failed',
       error: 'Întreruptă repetat.',
     });
+  });
+
+  test('a failure tells people what was written for them, the log the rest without values', async () => {
+    const s = await fresh();
+    const errors: Error[] = [
+      Object.assign(new Error('insert into "t" values (?) params: POPESCU ANA'), {
+        code: 'SQLITE_FULL',
+      }),
+      new DomainError('RIGHTS', 'Rolul nu permite exportul.', 403),
+      new RangeError('Serviciul a refuzat.'),
+    ];
+    const runner = new Jobs(s.db);
+    runner.add({
+      ...echo([], () => Promise.reject(errors.shift()!)),
+      readable: (error) => error instanceof RangeError,
+    });
+    const logged: unknown[] = [];
+    const log = console.error;
+    console.error = (...parts: unknown[]) => void logged.push(...parts);
+    const told: (string | null)[] = [];
+    try {
+      for (let round = 0; round < 3; round++) {
+        const queued = await queue(s);
+        await runner.runOne();
+        told.push((await job(s, queued!.id)).error);
+      }
+    } finally {
+      console.error = log;
+    }
+    expect(told).toEqual([
+      'Lucrarea s-a oprit din cauza unei erori interne.',
+      'Rolul nu permite exportul.',
+      'Serviciul a refuzat.',
+    ]);
+    expect(logged).toHaveLength(2);
+    expect(JSON.stringify(logged)).toContain('SQLITE_FULL');
+    expect(JSON.stringify(logged)).not.toContain('POPESCU');
+  });
+
+  test('an export that fails inside says what to do, not what failed', async () => {
+    const s = await fresh();
+    await s.evidence();
+    const stored = spyOn(LocalObjectStore.prototype, 'get').mockRejectedValue(
+      new Error('EIO /srv/objects'),
+    );
+    const logged = spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const { id } = await s.invoke<{ id: string }>(s.reviewer, 'exports.request');
+      await s.engine.jobs.runOne();
+      expect(await job(s, id)).toMatchObject({
+        status: 'failed',
+        error: 'Lucrarea s-a oprit din cauza unei erori interne. Cereți un export nou.',
+      });
+      expect(stored).toHaveBeenCalled();
+    } finally {
+      stored.mockRestore();
+      logged.mockRestore();
+    }
   });
 
   test('a schedule queues each slot once, however many workers race for it', async () => {

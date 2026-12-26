@@ -186,6 +186,16 @@ type Movement = {
   reference: string;
   counterparty: string | null;
   counterpartyAccount: string | null;
+  transactionCode: string | null;
+  parts:
+    | {
+        part: number;
+        amount: string;
+        counterparty: string | null;
+        counterpartyAccount: string | null;
+        reference: string;
+      }[]
+    | null;
   state: string;
 };
 type OpenItem = {
@@ -558,10 +568,12 @@ const fee = (month: string): BankRow => ({
   text: 'Comision administrare cont',
 });
 
-/** BNR's rates, a file somebody downloads: the euro of the previous year's end. */
-const bnr = async (c: Company) =>
-  c.agent('fx.importBnr', {
-    evidenceId: await c.file(
+/** BNR's rates, a file somebody downloads: the euro of the previous year's end. The file reaches
+ * the year's end too, which the engine refuses before that day, so it is imported as of it. */
+const bnr = async (c: Company) => {
+  c.tally.add('agent', 'fx.importBnr');
+  return c.s.importRatesAhead(
+    await c.file(
       'nbrfxrates.xml',
       `<?xml version="1.0" encoding="utf-8"?>
 <DataSet xmlns="http://www.bnr.ro/xsd"><Header><Publisher>National Bank of Romania</Publisher><PublishingDate>2026-12-31</PublishingDate><MessageType>DR</MessageType></Header>
@@ -570,7 +582,8 @@ const bnr = async (c: Company) =>
 </Body></DataSet>`,
       'application/xml',
     ),
-  });
+  );
+};
 
 describe('the two inputs alone', () => {
   test('the statement and the messages lead to proposals and questions, none of them approved', async () => {
@@ -604,21 +617,41 @@ describe('the two inputs alone', () => {
     ]);
     expect(await c.work({ kinds: ['document.unproposed'] })).toHaveLength(5);
 
-    // What the parsers read and the reads drop: the bank's transaction code (a fee is CHRG),
-    // the invoice's quantity, the seller's address.
+    // What the parsers read, the reads return: the bank's transaction code, which explained the
+    // fee (CHRG), and no payment by a transfer's.
     report.push(`movement fields: ${Object.keys(movements[0]!).join(' ')}`);
-    expect(Object.keys(movements[0]!)).not.toContain('transactionCode');
+    expect(movements.map((item) => item.transactionCode)).toEqual([
+      ...Array.from({ length: 5 }, () => 'PMNT/ICDT/DMCT'),
+      'PMNT/MDOP/CHRG',
+    ]);
+    expect(made[0]!.basis?.reasons).toContain('bank_code');
     const [bought] = (await c.list<Doc>('documents.list')).filter((d) => d.number === 'G-01');
     // The XML states ten pieces, the seller's address, its account and the due date.
-    const read = await c.agent<{ body: { lines: object[]; supplier: object } }>('documents.get', {
-      id: bought!.id,
-    });
+    const read = await c.agent<{
+      body: { lines: object[]; supplier: object; dueDate: string; payeeIbans: string[] };
+    }>('documents.get', { id: bought!.id });
     report.push(`invoice fields: ${Object.keys(read.body).join(' ')}`);
-    expect(Object.keys(read.body)).not.toContain('dueDate');
-    expect(Object.keys(read.body)).not.toContain('payeeIbans');
     report.push(`invoice line fields: ${Object.keys(read.body.lines[0]!).join(' ')}`);
-    expect(Object.keys(read.body.lines[0]!)).not.toContain('quantity');
-    expect(Object.keys(read.body.supplier)).not.toContain('address');
+    expect(read.body).toMatchObject({
+      dueDate: '2026-12-31',
+      payeeIbans: [ibanOf('BTRL', '203')],
+      lines: [{ quantity: '10', unitCode: 'H87' }],
+      supplier: {
+        address: {
+          lines: ['Str. Depozitului 3'],
+          city: 'Brasov',
+          subdivision: 'RO-BV',
+          country: 'RO',
+        },
+      },
+    });
+    // Today the debt does not take the due date over.
+    const booked = await c.book('invoices.recognize', { documentId: bought!.id, account: '628' });
+    const debt = (await c.list<OpenItem>('openItems.list', { openOnly: true })).find(
+      (item) => item.document === 'G-01',
+    );
+    expect(booked.status).toBe('posted');
+    expect(debt).toMatchObject({ balance: '-1210.00', dueDate: null });
   }, 60_000);
 
   test('today: a month closes with invoices unbooked, no payroll, no VAT settlement', async () => {
@@ -1094,8 +1127,9 @@ describe('a quarter, January to March 2026', () => {
         name: owner,
       },
     ]);
-    // A third input: the micro tax reads the euro of 31 December, which nothing fetches. The
-    // engine proposes it blocked, so the reason shows, and again once the rate is there.
+    // A third input: the micro tax reads the euro of 31 December, which nothing fetches while
+    // the daily import is off. The engine proposes it blocked, so the reason shows, and again
+    // once the rate is there.
     const micro = async () =>
       (await c.proposals()).find((item) => item.subject === 'micro:2026-Q1:1')!;
     expect(issues(await micro(), 'block')).toEqual(['FX_RATE']);
@@ -1514,7 +1548,7 @@ describe('money and documents beyond the plain invoice', () => {
       originalDocumentId: doc('H-01').id,
       account: '628',
     });
-    // Goods without their stock lines, and with a quantity the document's read does not show.
+    // Goods without their stock lines, whose quantity the document states.
     await attempt('goods without their stock', 'invoices.recognize', {
       documentId: doc('G-01').id,
       account: '371',
@@ -1531,11 +1565,37 @@ describe('money and documents beyond the plain invoice', () => {
     expect(outcome['goods without their stock']).toBe('blocked: ACCOUNT');
   }, 60_000);
 
-  test('today: a salaries batch of the bank keeps only its first employee', async () => {
+  test('a salaries batch of the bank keeps every employee it pays, and is proposed against their pay', async () => {
     const c = await company();
-    const text = `<?xml version="1.0" encoding="UTF-8"?><Document xmlns="urn:iso:std:iso:20022:tech:xsd:camt.053.001.02"><BkToCstmrStmt><GrpHdr><MsgId>B</MsgId><CreDtTm>2026-01-31T23:30:00+02:00</CreDtTm></GrpHdr><Stmt><Id>B</Id><Acct><Id><IBAN>${ownIban}</IBAN></Id><Ccy>RON</Ccy></Acct>${[
-      ['OPBD', '50000.00', '2026-01-01'],
-      ['CLBD', '41225.00', '2026-01-31'],
+    await c.person('parties.create', {
+      kind: 'ro_public_institution',
+      country: 'RO',
+      name: 'ANAF',
+    });
+    for (const [lastName, firstName, code, baseSalary] of [
+      ['Ionescu', 'Dan', cnp('190010117002'), '8000'],
+      ['Marin', 'Elena', cnp('291030417002'), '7000'],
+    ] as const) {
+      const employee = await c.person<{ id: string }>('payroll.employees.record', {
+        lastName,
+        firstName,
+        cnp: code,
+        healthFund: 'RO-GL',
+      });
+      await c.person('payroll.contracts.record', {
+        employeeId: employee.id,
+        number: `CIM-${lastName}`,
+        startDate: '2024-03-01',
+        effectiveFrom: '2024-03-01',
+        dailyHours: 8,
+        mainJob: true,
+        occupation: '251201',
+        baseSalary,
+      });
+    }
+    const text = `<?xml version="1.0" encoding="UTF-8"?><Document xmlns="urn:iso:std:iso:20022:tech:xsd:camt.053.001.02"><BkToCstmrStmt><GrpHdr><MsgId>B</MsgId><CreDtTm>2026-02-18T23:30:00+02:00</CreDtTm></GrpHdr><Stmt><Id>B</Id><Acct><Id><IBAN>${ownIban}</IBAN></Id><Ccy>RON</Ccy></Acct>${[
+      ['OPBD', '50000.00', '2026-02-01'],
+      ['CLBD', '41225.00', '2026-02-18'],
     ]
       .map(
         ([code, amount, date]) =>
@@ -1543,7 +1603,7 @@ describe('money and documents beyond the plain invoice', () => {
       )
       .join(
         '',
-      )}<Ntry><Amt Ccy="RON">8775.00</Amt><CdtDbtInd>DBIT</CdtDbtInd><Sts>BOOK</Sts><BookgDt><Dt>2026-01-10</Dt></BookgDt><AcctSvcrRef>BATCH</AcctSvcrRef><NtryDtls>${[
+      )}<Ntry><Amt Ccy="RON">8775.00</Amt><CdtDbtInd>DBIT</CdtDbtInd><Sts>BOOK</Sts><BookgDt><Dt>2026-02-10</Dt></BookgDt><AcctSvcrRef>BATCH</AcctSvcrRef><NtryDtls>${[
       ['Ionescu Dan', '4680.00'],
       ['Marin Elena', '4095.00'],
     ]
@@ -1552,14 +1612,46 @@ describe('money and documents beyond the plain invoice', () => {
           `<TxDtls><AmtDtls><TxAmt><Amt Ccy="RON">${amount}</Amt></TxAmt></AmtDtls><RltdPties><Cdtr><Nm>${name}</Nm></Cdtr></RltdPties><RmtInf><Ustrd>Salariu</Ustrd></RmtInf></TxDtls>`,
       )
       .join('')}</NtryDtls></Ntry></Stmt></BkToCstmrStmt></Document>`;
-    await c.at('2026-02-05');
+    await c.at('2026-02-20');
+    await c.person('payroll.runs.prepare', { month: '2026-01', entries: [] });
+    await c.worker();
+    const [authority] = await c.list<Asked>('questions.list', { status: 'open', limit: 200 });
+    await c.person('questions.answer', {
+      questionId: authority!.id,
+      value: { value: 'authority' },
+    });
+    await c.worker();
+    const payroll = (await c.proposals()).find((item) => item.treatment === 'payroll.recognize');
+    await c.settle(payroll!);
     await c.agent('bank.import', {
       evidenceId: await c.file('extras.xml', text, 'application/xml'),
       financialYearId: c.s.year.id,
     });
     const movements = await c.list<Movement>('bank.movements', {});
     expect(movements).toHaveLength(1);
-    expect(movements[0]).toMatchObject({ amount: '-8775.00', counterparty: 'Ionescu Dan' });
+    const [batch] = movements;
+    expect(batch).toMatchObject({
+      amount: '-8775.00',
+      counterparty: null,
+      parts: [
+        { part: 1, amount: '-4680.00', counterparty: 'Ionescu Dan', reference: 'Salariu' },
+        { part: 2, amount: '-4095.00', counterparty: 'Marin Elena', reference: 'Salariu' },
+      ],
+    });
+    await c.worker();
+    // The month's pay is what both are owed, and each is settled by its own net, to be approved.
+    const settled = (await c.proposals()).find((item) => item.subject === `movement:${batch!.id}`);
+    expect([
+      settled!.treatment,
+      settled!.status,
+      settled!.createdBy,
+      lines(settled!).sort(),
+    ]).toEqual([
+      'bank.settle',
+      'proposed',
+      'system',
+      ['C 5121 8775.00', 'D 421 4095.00', 'D 421 4680.00'],
+    ]);
   }, 60_000);
 });
 
