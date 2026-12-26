@@ -150,6 +150,24 @@ describe('inbox', () => {
     expect(purchases.map((item) => item.number).sort()).toEqual(['F-10', 'F-11']);
   });
 
+  test('the day SPV made an invoice available is the day its VAT can be deducted from', async () => {
+    const { fake, sync, s } = await company();
+    // 1 April at 00:30 in Bucharest, still 31 March in UTC.
+    fake.now = Date.parse('2026-03-31T21:30:00Z');
+    fake.deliver('12345678', invoiceXml({ number: 'F-12', date: '2026-03-30' }));
+    await sync('2026-03-10T00:00:00Z');
+    const [document] = await s.list<{ id: string }>(s.owner, 'documents.list', {
+      kinds: ['invoice.received'],
+    });
+    const proposal = await s.propose('invoices.recognize', {
+      documentId: document!.id,
+      account: '628',
+    });
+    expect(proposal.effect?.taxEntries).toMatchObject([
+      { taxPoint: '2026-03-30', taxPeriod: '2026-04', attributes: { heldOn: '2026-04-01' } },
+    ]);
+  });
+
   test('sent invoices confirm or contradict the imported history', async () => {
     const { fake, sync, s } = await company();
     const record = (id: string, number: string, price: number) => ({

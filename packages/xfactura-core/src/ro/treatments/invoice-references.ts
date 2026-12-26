@@ -1,11 +1,12 @@
-import type { AnswerRecord, Issue, Loaded } from '../../kernel';
+import type { AnswerRecord, Issue, JsonValue, Loaded } from '../../kernel';
 import { divRound, formatMoney, parseMoney, parseScaled } from '../../money';
 import { questionIssue, questionKinds } from '../../questions/kinds';
 import { namesInvoice, type InvoiceDocument } from '../../ubl/invoice-document';
 
 /*
  * What a document says of the invoices it refers to: which original invoice each line of a credit
- * note corrects, and which advance a final invoice deducts. The document is read, never guessed:
+ * note corrects, which advance a final invoice deducts, and whether a discount for paying early is
+ * a financial or a trade one. The document is read, never guessed:
  * a reference it gives, a number it writes, or a person's answer to the question the engine asks
  * when it gives neither.
  */
@@ -317,6 +318,123 @@ export function advanceDeductions(
           ];
     }),
   ];
+}
+
+// A discount for paying before the due date: «scont» says so alone. Another word for a discount
+// says so only beside words for paying early, soon or in cash, and may still be a lower price:
+// «Reducere pentru plata în avans» is either.
+const discountForms = '(ul|ului|uri|urile|urilor)?';
+const cashDiscount = new RegExp(
+  `(^|[^\\p{L}])(s[ck]onto?${discountForms}|cash\\s+discount)(?!\\p{L})`,
+  'iu',
+);
+const anyDiscount = new RegExp(
+  `(^|[^\\p{L}])(discount${discountForms}|rabat${discountForms}|reducer(e|ea|i|ii|ile|ilor)|remiz[aăe]\\p{L}*|bonifica[tțţ]i\\p{L}*|rebate)(?!\\p{L})`,
+  'iu',
+);
+// A number of days under 30: a longer one is the invoice's own term, and so is «în termen».
+const soon =
+  '([iî]n|la|p[aâ]n[aă]\\s+la)\\s+(termen\\s+de\\s+)?((primele|maxim(um)?|max\\.?|cel\\s+mult)\\s+)?[12]?\\d\\s+(de\\s+)?zile';
+const byDay = 'p[aâ]n[aă]\\s+la\\s+(data\\s+de\\s+)?\\d{1,2}(?!\\d|\\s*(de\\s+)?zile)';
+const payingEarly = [
+  new RegExp(
+    `(^|[^\\p{L}])(pl[aă]t(a|ă|e|ei|it|ită|ind|ire|irea)?|pl[aă][tțţ]i(i|le|lor|t|tă)?|achit\\p{L}*)(?!\\p{L}).{0,40}?(?<!\\p{L})([iî]n\\s+avans|anticipat\\p{L}*|[iî]nainte|mai\\s+devreme|prompt\\p{L}*|rapid\\p{L}*|imediat\\p{L}*|pe\\s+loc|cash|numerar|${soon}|${byDay})(?!\\p{L})`,
+    'iu',
+  ),
+  /(^|[^\p{L}])(early|prompt)\s+payment(?!\p{L})/iu,
+];
+const tradeDiscount = /(^|[^\p{L}])comercial/iu;
+/** Whether a deduction speaks of a discount for paying early: in one sentence, and not of a
+ * trade discount («comercial») beside the invoice's term of payment. */
+export const readsAsEarlyPayment = ({ text }: Pick<AdvanceDeduction, 'text'>) =>
+  cashDiscount.test(text) ||
+  text
+    .split(/[.;!?]\s+(?=\p{Lu})|\n/u)
+    .some(
+      (sentence) =>
+        anyDiscount.test(sentence) &&
+        !tradeDiscount.test(sentence) &&
+        payingEarly.some((words) => words.test(sentence)),
+    );
+
+// A trade discount granted after the invoice: «discount», «reducere», «risturn», «remiză»,
+// «rabat», «bonus», «bonificație». Goods carry some of the words: a pipe reducer is a «reducere»
+// (PVC 110/75; not «2 x 50 lei»), «rabatabil» folds, a «Bonus Pack» is a product.
+const pipeReducer =
+  '(?!\\s+((?!pre[tțţ]|comercial|valor)\\p{L}+\\s+){0,2}(pvc|ppr|pehd|inox|cupru|alam[aă]|font[aă]|o[tțţ]el|zincat\\p{L}*|fil[ie]t\\p{L}*|concentric\\p{L}*|excentric\\p{L}*|dn|ø|(?!\\d+\\s*[x×]\\s*\\d+([.,]\\d+)?\\s*(lei|ron|eur|euro|€|%))\\d+([.,]\\d+)?\\s*([x×/"”]|mm)))';
+const rebateWords = new RegExp(
+  `(^|[^\\p{L}])(discount${discountForms}|rabat${discountForms}|risturn\\p{L}*|remiz[aăe]\\p{L}*|bonifica[tțţ]i\\p{L}*|rebate|reducer(e|ea|i|ii|ile|ilor)(?!\\p{L})${pipeReducer}|bonus${discountForms}(?=\\s*($|[-:,;(%\\d]|(de|pentru|la|din|aferent|conform|cantitativ|comercial|anual|trimestrial|lunar|volum|v[aâ]nz[aă]ri|fidelitate|target)(?!\\p{L}))))(?!\\p{L})`,
+  'iu',
+);
+/** Whether a credit note's lines speak of a discount, not of goods returned or an error. */
+export const readsAsRebate = (body: Pick<InvoiceDocument, 'lines'>) =>
+  body.lines.some((line) => rebateWords.test([line.description, line.note ?? ''].join(' ').trim()));
+
+/** The clauses that tell the two kinds of discount apart. */
+export const DISCOUNT_CLAUSES = ['OMFP1802/2014:pct.76', 'OMFP1802/2014:pct.77'];
+
+/** The answers to `DISCOUNT_KIND`. */
+const discountKinds = ['financial', 'trade', 'other'];
+
+/**
+ * Whether each of an invoice's discounts for paying early is a financial one (for paying before
+ * the due date: 667 at the supplier, 767 at the buyer, OMFP 1802/2014 pct. 77) or a trade one (a
+ * lower price, inside the revenue or the cost, pct. 76 alin. (1)), as a person answered; the
+ * document does not say, so an unanswered one is a question (`DISCOUNT_KIND`). A person may also
+ * answer that it is no discount (an advance or another regularization): like a trade one, it then
+ * lowers the account the invoice books. `minor` is the financial discount per VAT category.
+ */
+export function earlyPaymentDiscounts(input: {
+  documentId: string;
+  body: InvoiceDocument;
+  deductions: readonly AdvanceDeduction[];
+  loaded: Loaded;
+  sale: boolean;
+}): {
+  minor: Map<string, bigint>;
+  answers: { deduction: string; value: string; questionId: string; answerId: string }[];
+  issues: Issue[];
+} {
+  const { body, loaded } = input;
+  const unit = body.currency === 'RON' ? 'lei' : body.currency;
+  const minor = new Map<string, bigint>();
+  const issues: Issue[] = [];
+  const answers = input.deductions.flatMap((deduction) => {
+    const question = fitted(
+      () =>
+        `Factura ${body.number}: ${deduction.label}, de ${formatMoney(deduction.minor, body.currency)} ${unit}, este un scont pentru plata înainte de scadență sau o reducere comercială, adică un preț mai mic convenit între părți?`,
+    );
+    const answer = choiceAnswer(loaded, input.documentId, question);
+    if (!answer || !discountKinds.includes(answer.value)) {
+      const issue = choiceIssue('DISCOUNT_KIND', input.documentId, question, [
+        {
+          value: 'financial',
+          label: `Scont pentru plata înainte de scadență (contul ${input.sale ? '667' : '767'})`,
+        },
+        {
+          value: 'trade',
+          label: `Reducere comercială, scăzută din ${input.sale ? 'venit' : 'cost'}`,
+        },
+        { value: 'other', label: 'Nu este o reducere (avans sau altă regularizare)' },
+      ]);
+      issues.push({
+        ...issue,
+        details: { ...(issue.details as Record<string, JsonValue>), clauses: DISCOUNT_CLAUSES },
+      });
+      return [];
+    }
+    if (answer.value === 'financial')
+      minor.set(deduction.key, (minor.get(deduction.key) ?? 0n) + deduction.minor);
+    return [
+      {
+        deduction: `${deduction.kind}:${deduction.ref}`,
+        value: answer.value,
+        questionId: answer.record.questionId,
+        answerId: answer.record.answerId,
+      },
+    ];
+  });
+  return { minor, answers, issues };
 }
 
 /** What identified the advance a deduction settles. */

@@ -5,6 +5,7 @@ import {
   d406DomesticReverseChargeCodes,
   d406ExemptCodes,
   d406FlatRateCodes,
+  d406LateCodes,
   d406NonPayerSaleCode,
   d406RegimeCodes,
   d406SpecialCodes,
@@ -90,6 +91,7 @@ export const d406CodeReadingSources = {
     ['trade', d406TradeCodes],
     ['regime', d406RegimeCodes],
     ['special', d406SpecialCodes],
+    ['late', d406LateCodes],
   ],
   maps: [
     ['cash-vat-release', releaseCodes, d406CashVatReleaseCode],
@@ -236,9 +238,8 @@ export const d406UnreadTaxCodeGroups: readonly D406UnreadGroup[] = Object.freeze
   ),
   group(
     'regularization',
-    '"Regularizări taxă dedusă" (Achizitii ded 100% rows 118–121, the other purchases sheets rows 116–122; D300 rd. 34) other than the rows REG-310 reports (309101, 309106, 309107).',
-    '309102 309103 309104 309105 349101 349104 349105 349106 359101 359102 359103 359104 359105',
-    '359106 359107 369101 369102 369103 369104 369105 369106 369107',
+    '"Regularizări taxă dedusă" (Achizitii ded 100% rows 118–121, the other purchases sheets rows 116–122; D300 rd. 34) at 20% and 24%, rates no late deduction of the engine has.',
+    '309104 309105 349104 349105 359104 359105 369104 369105',
   ),
   group(
     'regularization',

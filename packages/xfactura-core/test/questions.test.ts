@@ -36,6 +36,7 @@ describe('question kinds', () => {
       'receivable.collectibility',
       'retail.goods',
       'stock.item',
+      'supply.date',
       'vat.refund',
       'vehicle.use',
       'year.figures',

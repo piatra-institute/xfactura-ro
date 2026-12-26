@@ -484,6 +484,12 @@ describe('D300 checks', () => {
     expect(
       checkD300(model({ R22_1: 30000, R22_2: 6300, R28_2: 6300 }, { refundRequested: true })),
     ).toEqual([]);
+    // «mai mic de 5.000 lei inclusiv» is carried forward (art. 303 alin. (7)): exactly 5,000 too,
+    // which ANAF's structure would let through.
+    const balance = (vat: number) =>
+      codes(model({ R22_1: 23810, R22_2: vat, R28_2: vat }, { refundRequested: true }));
+    expect(balance(5000)).toEqual(['error:D300_REFUND']);
+    expect(balance(5001)).toEqual([]);
     expect(codes(model({ valoare_a: 10, valoare_a1: 11, tva_b: 2, tva_b1: 3 }))).toEqual([
       'error:D300_INFORMATIVE',
       'error:D300_INFORMATIVE',

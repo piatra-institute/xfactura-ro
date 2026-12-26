@@ -24,6 +24,7 @@ import {
   checkD406,
   d406ConvertedAmount,
   d406InvoiceTaxBase,
+  d406LatePurchaseMonth,
   d406LineParts,
   d406Layout,
   d406Namespace,
@@ -32,6 +33,7 @@ import {
   type D406,
   type D406Address,
   type D406ConversionReading,
+  type D406LatePurchaseReading,
   type D406Currency,
   type D406Invoice,
   type D406Journal,
@@ -136,7 +138,8 @@ const annual = (period: string) => /^\d{4}$/.test(period);
  * and 419 (clienți creditori); suppliers on 401, 404 (furnizori de imobilizări), 408 (facturi
  * nesosite) and 409x (furnizori debitori). Their lines name the partner. The other accounts kept
  * by partner (461, 462, 455x, 542) are reported without one, a choice left to the expert, except
- * a refund a credit note opened there (`refunds` in `booksOf`), which continues its invoice's.
+ * a refund a credit note opened there, which continues its invoice's, and the receivable of a
+ * fixed asset sold (`refunds` in `booksOf`).
  */
 const partnerAccounts: Readonly<Record<string, 'customer' | 'supplier'>> = {
   '4111': 'customer',
@@ -215,6 +218,10 @@ function creditParts(input: Record<string, unknown>, parts: Part[]): Part[] {
 }
 /** A finance lease's instalment part: its principal on 167, repaying the lease named. */
 const isLeasePart = (part: Part) => syntheticOf(part.account) === '167' && part.lease !== undefined;
+/** An invoice's financial discount (667 on a sale, 767 on a purchase): it lowers the base of the
+ * parts beside it, whose lines carry the VAT, and is no base line of its own. */
+const isFinancialDiscount = (part: Part) =>
+  part.amount.startsWith('-') && /^(667|767)/.test(part.account);
 /** The exchange difference a lease's principal books with it (the functions of accounts 167,
  * 668/768 and 665/765; `invoices.recognize`). */
 const leaseDifference = /^(668|768|6651|7651)$/;
@@ -315,7 +322,7 @@ const journals: Readonly<Record<string, { description: string; type: string }>> 
 
 /**
  * GoodsServicesID of an invoice line by the account it was booked on (OMFP 1802/2014): services
- * on 704–706 and on the third-party services of 61x–62x; goods on 701–703 and 707, on the
+ * on 704–706 and on the third-party services of 61x–62x; goods on 701–703, 707 and 709, on the
  * materials and merchandise of 60x and on tangible fixed assets (21x). A line booked elsewhere is
  * a problem. The classification awaits the expert's review.
  */
@@ -326,8 +333,12 @@ const productKinds: readonly [RegExp, 'goods' | 'services'][] = [
   [/^70[4-6]/, 'services'],
   [/^6[12]/, 'services'],
   [/^70[1-37]/, 'goods'],
+  // Discounts granted after the invoice, as those received (609, below).
+  [/^709/, 'goods'],
   [/^60/, 'goods'],
   [/^21/, 'goods'],
+  // A fixed asset sold.
+  [/^7583/, 'goods'],
   // Goods received into the stock register (G1): raw materials, goods, packaging.
   [/^3[0-8]/, 'goods'],
 ];
@@ -415,13 +426,15 @@ async function booksOf(tx: Transaction, companyId: string, period: string) {
   // The refunds credit notes opened until the period's end beyond their originals' balances (462
   // owed to a customer, 461 owed by a supplier: `invoices.credit`, `invoices.euConsumer`), in
   // whichever period: each is its partner's line, as the receivable or payable it continues,
-  // until it is paid back, collected or offset.
+  // until it is paid back, collected or offset. So is the receivable of a fixed asset sold
+  // (461, `invoices.recognize`), its buyer's.
   const refunds = new Map(
     (
       await tx
         .select({
           id: openItems.id,
           account: openItems.controlAccount,
+          treatment: proposals.treatmentId,
           documentId: proposals.documentId,
           input: proposalVersions.input,
         })
@@ -449,7 +462,11 @@ async function booksOf(tx: Transaction, companyId: string, period: string) {
               creditRefundAccounts.sale,
               creditRefundAccounts.purchase,
             ]),
-            inArray(proposals.treatmentId, ['invoices.credit', 'invoices.euConsumer']),
+            inArray(proposals.treatmentId, [
+              'invoices.credit',
+              'invoices.euConsumer',
+              'invoices.recognize',
+            ]),
             lte(entries.date, end),
           ),
         )
@@ -457,7 +474,9 @@ async function booksOf(tx: Transaction, companyId: string, period: string) {
       row.id,
       {
         role:
-          row.account === creditRefundAccounts.sale ? ('customer' as const) : ('supplier' as const),
+          row.account === creditRefundAccounts.sale || row.treatment === 'invoices.recognize'
+            ? ('customer' as const)
+            : ('supplier' as const),
         // The credit note: the posted version's document first, as `recognized` reads it.
         documentId:
           ((JSON.parse(row.input) as { documentId?: string }).documentId ?? row.documentId) || null,
@@ -633,7 +652,9 @@ async function booksOf(tx: Transaction, companyId: string, period: string) {
         ? [
             [
               row.entryId,
-              row.treatmentId === 'invoices.credit' ? creditParts(given, parts) : parts,
+              row.treatmentId === 'invoices.credit'
+                ? creditParts(given, parts)
+                : parts.filter((part) => !isFinancialDiscount(part)),
             ] as const,
           ]
         : [];
@@ -1197,6 +1218,34 @@ export function d406Declaration(
         }
         return unionScheme;
       };
+      // In which month a purchase held after its tax point's period is listed
+      // (`ro.d406.late_purchases`): the file follows its entry, so another month than the entry's
+      // is a problem, never an invoice section apart from the ledger.
+      let latePurchases: D406LatePurchaseReading | null | undefined;
+      const latePurchaseListed = async (entry: string, held: string, number: number) => {
+        if (latePurchases === undefined) {
+          context ??= await rules(tx, companyId);
+          try {
+            latePurchases = context.param<D406LatePurchaseReading>(
+              'ro.d406.late_purchases',
+              'reporting_period_start',
+              books.start,
+            );
+          } catch (error) {
+            if (!(error instanceof RuleGapError)) throw error;
+            problem('RULE_GAP', error.message);
+            latePurchases = null;
+          }
+        }
+        if (
+          latePurchases &&
+          d406LatePurchaseMonth(latePurchases, { entry, held }) !== entry.slice(0, 7)
+        )
+          problem(
+            'D406_LATE_PURCHASE',
+            `Factura din nota ${number}, primită la ${held}, se înscrie în D406 al lunii primirii, iar nota ei este din ${entry}: fișierul nu poate despărți factura de notă.`,
+          );
+      };
       // How the file writes amounts in a currency (`ro.d406.conversion`): a line whose lei no
       // rate gives, and an invoice line's TaxBase; read once, a gap a problem only of a file that
       // needs it.
@@ -1368,11 +1417,19 @@ export function d406Declaration(
             : d406RatedAdjustments.includes(tax.code)
               ? attributes.rate
               : undefined;
+          // Deducted after its tax point's period, once the invoice was held: D300 rd. 33.
+          const late =
+            attributes.heldOn !== undefined &&
+            attributes.cashVat === undefined &&
+            /^S-/.test(tax.code);
+          if (late && attributes.correctsTaxPeriod === undefined)
+            await latePurchaseListed(header.date, attributes.heldOn!, number);
           const code = d406VatTaxCode({
             direction: tax.direction,
             code: tax.code,
             ...(rate ? { rate } : {}),
             ...(deduction ? { deduction } : {}),
+            ...(late ? { late } : {}),
             // VAT a company outside VAT owes through the special return (art. 307 alin. (2)).
             ...(attributes.regime === 'special' ? { special: true } : {}),
             // A sale of the company under VAT on collection, or a purchase from a supplier in it.
@@ -1395,7 +1452,7 @@ export function d406Declaration(
           if (code === undefined) {
             problem(
               'D406_TAX_CODE',
-              `Operațiunile ${tax.direction === 'output' ? 'cu TVA colectată' : 'cu TVA deductibilă'} cu codul ${tax.code}${rate ? ` (${rate}%)` : ''}${deduction === 'partial' ? ', deduse parțial,' : deduction === 'none' ? ', fără drept de deducere,' : ''} nu au un cod de taxă SAF-T stabilit (nota ${number}).`,
+              `Operațiunile ${tax.direction === 'output' ? 'cu TVA colectată' : 'cu TVA deductibilă'} cu codul ${tax.code}${rate ? ` (${rate}%)` : ''}${late ? ', deduse după perioada exigibilității,' : ''}${deduction === 'partial' ? ', deduse parțial,' : deduction === 'none' ? ', fără drept de deducere,' : ''} nu au un cod de taxă SAF-T stabilit (nota ${number}).`,
             );
             continue;
           }
@@ -1532,9 +1589,18 @@ export function d406Declaration(
             )
               retailAdded.add(index).add(index - 1);
           });
+        // An invoice's financial discount (Dr 667 beside its revenue, Cr 767 beside its cost): the
+        // line it lowers the price of carries the VAT.
+        const discounted = (line: (typeof own)[number]) =>
+          vat.length > 0 &&
+          ((/^667/.test(line.account) && line.side === 'D' && sold) ||
+            (/^767/.test(line.account) &&
+              line.side === 'C' &&
+              own.some((other) => other.side === 'D' && isBase(other))));
         const found = baseLinesOf(
           own.flatMap((line, index) =>
             isBase(line) &&
+            !discounted(line) &&
             (!zReport || /^70/.test(line.account)) &&
             !(sold && /^(3|60|711)/.test(line.account)) &&
             !(adjusted && /^(3|60|711)/.test(line.account)) &&
@@ -1796,6 +1862,9 @@ export function d406Declaration(
         }
         if (!partnerLine || !baseLine || !party) continue;
         const vat = entryVat.get(header.id) ?? [];
+        // VAT without a code is a problem named with its entry (`vatOf`), not an invoice without VAT.
+        if (!vat.length && (taxesOf.get(header.id) ?? []).some((tax) => tax.tax === 'VAT'))
+          continue;
         if (!vat.length) {
           problem(
             'D406_TAX_CODE',

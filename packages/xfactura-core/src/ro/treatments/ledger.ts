@@ -19,6 +19,7 @@ import { isSupportedCurrency, LEDGER_CURRENCY, parseMoney } from '../../money';
 import { isLocalDate, type LocalDate } from '../../time';
 import { controlKindOf } from '../chart';
 import { reverseStock } from '../stock/valuation';
+import { correctionPeriod } from '../vat-periods';
 
 const date = z
   .string()
@@ -373,6 +374,15 @@ export const reversedAttributes = (attributes: Readonly<Record<string, string>>)
     ]),
   );
 
+/** A tax entry's attributes for its storno in `period`: the day its invoice was held stays only
+ * where the storno is declared with the entry it cancels, on the return's same row. */
+function heldIn(tax: TaxEntrySpec, period: string): Readonly<Record<string, string>> {
+  const { heldOn, ...rest } = tax.attributes;
+  return heldOn !== undefined && correctionPeriod(period, tax.taxPeriod) === tax.taxPeriod
+    ? tax.attributes
+    : rest;
+}
+
 /**
  * Reverses a posted entry in full by storno. The original stays untouched; each line and tax
  * entry is mirrored, linked to its origin and reported in the period of the reversal. A
@@ -444,8 +454,9 @@ export const reversal: Treatment<ReversalInput> = {
           }
         : {}),
     }));
-    // The reversal is reported in its own VAT period; the period it corrects stays recorded.
-    const taxPeriod = vatPeriodOf(loaded, input.date);
+    // The reversal is reported in its own VAT period, or in the entry's when that one is later;
+    // the period it corrects stays recorded.
+    const ownPeriod = vatPeriodOf(loaded, input.date);
     const taxEntries: TaxEntrySpec[] = entry.taxEntries.map((tax) => ({
       ...tax,
       key: `reversal:${tax.key}`,
@@ -455,10 +466,10 @@ export const reversal: Treatment<ReversalInput> = {
       ledgerBani: -tax.ledgerBani,
       taxPoint: input.date,
       exigibility: tax.exigibility === null ? null : input.date,
-      taxPeriod: tax.taxPeriod === null ? null : taxPeriod,
+      taxPeriod: tax.taxPeriod === null ? null : correctionPeriod(ownPeriod, tax.taxPeriod),
       // Amounts and counts among its attributes carry its sign (`signedAttributes`).
       attributes: {
-        ...reversedAttributes(tax.attributes),
+        ...reversedAttributes(heldIn(tax, ownPeriod)),
         ...(tax.taxPeriod ? { correctsTaxPeriod: tax.taxPeriod } : {}),
       },
       originTaxEntry: `${entry.id}:${tax.key}`,

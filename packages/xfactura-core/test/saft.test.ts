@@ -1077,6 +1077,25 @@ describe('D406 VAT codes of the engine', () => {
 });
 
 describe('D406 outside VAT and after a late registration', () => {
+  test('a purchase deducted once its invoice was held is a regularization of its rate', () => {
+    const late = (code: string, deduction: 'full' | 'half' | 'none' | 'prorata') =>
+      d406VatTaxCode({ direction: 'input', code, deduction, late: true });
+    expect([late('S-21', 'full'), late('S-11', 'full'), late('S-19', 'full')]).toEqual([
+      '309106',
+      '309107',
+      '309101',
+    ]);
+    expect([late('S-21', 'half'), late('S-21', 'none'), late('S-21', 'prorata')]).toEqual([
+      '349106',
+      '359106',
+      '369106',
+    ]);
+    // Achizitii ded 50% marks its rows at 11%, 9% and 5% "x - Inactiv".
+    expect(late('S-11', 'half')).toBeUndefined();
+    // In its own period the purchase keeps its code.
+    expect(d406VatTaxCode({ direction: 'input', code: 'S-21', deduction: 'full' })).toBe('301104');
+  });
+
   test('a late registration is reported by rate under the regularizations of D300 rd. 16 and 33', () => {
     for (const row of d406RegimeCodes) {
       const code = vatTaxCodes[row.taxCode]!;

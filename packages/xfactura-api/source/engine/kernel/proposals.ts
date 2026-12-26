@@ -747,12 +747,12 @@ export class Proposals {
     basis: Basis | null = null,
   ): Promise<Evaluated> {
     let state = await loadState(tx, companyId, treatment.plan(input));
-    const followUp = treatment.followUp?.(input, state.loaded);
-    if (followUp) state = mergeStates(state, await loadState(tx, companyId, followUp));
     // The answers the basis cites, as the person gave them: a treatment that needs a fact reads
     // only those, and a later answer makes the version stale.
     const cited = await basisAnswers(tx, companyId, basis, this.commands.sealer);
-    const loaded: Loaded = { ...state.loaded, answers: cited.answers };
+    const followUp = treatment.followUp?.(input, { ...state.loaded, answers: cited.answers });
+    if (followUp) state = mergeStates(state, await loadState(tx, companyId, followUp));
+    const loaded: Loaded = { ...state.loaded, answers: cited.answers, today: this.today() };
     let readSet = state.readSet;
     const mode = await this.mode(tx, companyId);
     const rules = new RuleContext(this.register, mode);

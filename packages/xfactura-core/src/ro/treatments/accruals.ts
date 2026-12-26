@@ -2,6 +2,7 @@ import { z } from 'zod';
 import type { Effect, Issue, LineSpec, Treatment } from '../../kernel';
 import { formatMoney, LEDGER_CURRENCY, parseMoney } from '../../money';
 import { isLocalDate, type LocalDate } from '../../time';
+import { invoiceKinds } from './invoices';
 
 const block = (code: string, message: string, path?: string): Issue => ({
   code,
@@ -129,7 +130,8 @@ export type AccrualSettlementInput = z.infer<typeof accrualSettlementInput>;
  * The invoice for an accrued service has been booked: the accrual is reversed on the invoice's
  * day (Dr 408 / Cr expense, or Dr revenue / Cr 418), so the period keeps the expense or revenue
  * once, from the accrual, and the difference between the invoice and the estimate falls in the
- * invoice's month.
+ * invoice's month. Only a booked invoice reverses it, and never before the accrual's own day:
+ * either would take the expense or revenue out of its period.
  */
 export const accrualSettlement: Treatment<AccrualSettlementInput> = {
   id: 'accruals.settle',
@@ -142,7 +144,8 @@ export const accrualSettlement: Treatment<AccrualSettlementInput> = {
   subject: (input) => `accrual-settlement:${input.accrualId}`,
   plan: (input) => ({
     documents: [input.documentId],
-    openItems: [{ ids: [input.accrualId], schedules: true }],
+    // With what the invoice's booking opened: a receivable or a payable of the document.
+    openItems: [{ ids: [input.accrualId], schedules: true }, { documentId: input.documentId }],
   }),
   evaluate(input, loaded) {
     const issues: Issue[] = [];
@@ -158,6 +161,34 @@ export const accrualSettlement: Treatment<AccrualSettlementInput> = {
     if (!document) issues.push(block('DOCUMENT', 'Factura nu este disponibilă.', 'documentId'));
     else if (document.partyId !== item.partyId)
       issues.push(block('PARTY', 'Factura este a altui partener.', 'documentId'));
+    const revenue = item.kind === 'accrual.receivable';
+    if (document) {
+      if (document.kind !== (revenue ? invoiceKinds.sale : invoiceKinds.purchase))
+        issues.push(
+          block(
+            'DOCUMENT_KIND',
+            `Documentul nu este o factură ${revenue ? 'emisă clientului' : 'primită de la furnizor'}: doar factura stornează poziția.`,
+            'documentId',
+          ),
+        );
+      else if (![...loaded.openItems.values()].some((other) => other.documentId === document.id))
+        issues.push(
+          block(
+            'DOCUMENT_UNBOOKED',
+            'Factura nu este înregistrată: înregistrați-o întâi, apoi stornați poziția.',
+            'documentId',
+          ),
+        );
+    }
+    const accruedOn = item.schedule?.rows[0]?.due;
+    if (accruedOn && input.date < accruedOn)
+      issues.push(
+        block(
+          'DATE',
+          `Poziția este înregistrată la ${accruedOn}: nu se poate storna la ${input.date}, înainte de ea.`,
+          'date',
+        ),
+      );
     const open = item.normalSide === 'C' ? -item.balanceBani : item.balanceBani;
     if (open <= 0n) issues.push(block('SETTLED', 'Poziția este deja stornată.', 'accrualId'));
     const account = item.schedule?.rows[0]?.counterAccount;
@@ -167,7 +198,6 @@ export const accrualSettlement: Treatment<AccrualSettlementInput> = {
       );
     if (issues.length) return { effect: null, issues };
 
-    const revenue = item.kind === 'accrual.receivable';
     const accrued = { openItem: item.id, partyId: item.partyId };
     const lines: LineSpec[] = revenue
       ? [

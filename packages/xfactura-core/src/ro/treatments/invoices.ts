@@ -34,6 +34,7 @@ import {
 import { selectRate, type AdjustmentRate } from '../fx';
 import { carryingRelease, INDEXED_LEASE_METHOD } from '../financing';
 import { creditPartner } from './settlement';
+import { correctionPeriod, vatPeriodEnd } from '../vat-periods';
 import {
   cashVatClauses,
   creditSplit,
@@ -42,7 +43,7 @@ import {
   type CashVatAmounts,
   type CashVatParty,
 } from '../cash-vat';
-import { normalizePlate, questionIssue } from '../../questions/kinds';
+import { normalizePlate, questionIssue, type SupplyDateAnswer } from '../../questions/kinds';
 import {
   exemptCodes,
   exemptionBases,
@@ -63,6 +64,10 @@ import {
 } from '../../ubl/invoice-document';
 import {
   advanceDeductions,
+  DISCOUNT_CLAUSES,
+  earlyPaymentDiscounts,
+  readsAsEarlyPayment,
+  readsAsRebate,
   checkedCategories,
   listed,
   tieAdvanceDeductions,
@@ -234,6 +239,145 @@ function chargeabilityIssues(
   return issues;
 }
 
+/**
+ * A sale's invoice without the supply's date, for a customer whose work or goods of an earlier
+ * month wait on 418: the accrual shows a supply already made, whose VAT belongs to its own month
+ * (art. 282 alin. (1)), so the date is asked, not taken from the issue date. An invoice for a
+ * period that begins after the accrual is for something else.
+ */
+function supplyIssues(
+  invoice: Invoice,
+  chargeable: ReturnType<typeof chargeabilityOf>,
+  loaded: Loaded,
+): Issue[] {
+  if (invoice.direction !== 'sale' || chargeable.basis !== 'issue_date') return [];
+  const month = chargeable.date.slice(0, 7);
+  const start = invoice.body.invoicePeriod?.start;
+  const accrued = [...loaded.openItems.values()]
+    .filter(
+      (item) =>
+        item.kind === 'accrual.receivable' &&
+        item.partyId === invoice.record.partyId &&
+        item.balanceBani !== 0n &&
+        item.origin !== undefined &&
+        item.origin.date.slice(0, 7) < month &&
+        !(start && start > item.origin.date),
+    )
+    .sort((a, b) => a.origin!.date.localeCompare(b.origin!.date) || a.id.localeCompare(b.id));
+  if (!accrued.length) return [];
+  const held = listed(
+    accrued.map(
+      (item) => `${formatMoney(item.balanceBani, LEDGER_CURRENCY)} lei din ${item.origin!.date}`,
+    ),
+  );
+  const asked = questionIssue(
+    'SUPPLY_DATE',
+    `Factura nu înscrie data livrării sau a prestării (BT-72), iar clientul are deja venituri înregistrate prin contul 418, înainte de facturare: ${held}. TVA este exigibilă la data faptului generator, nu la data facturii (art. 282 alin. (1) din Codul fiscal). Indicați această dată, chiar dacă factura privește altă operațiune: data livrării sau a încheierii serviciului; pentru construcții-montaj, consultanță și alte servicii cu decontări succesive, data situației de lucrări sau a raportului ori, dacă așa prevede contractul, data acceptării (art. 281 alin. (7)); pentru chirii, utilități și alte livrări sau prestări continue, data de plată din contract sau, în lipsa ei, data facturii (art. 281 alin. (8)).`,
+    {
+      kind: 'supply.date',
+      subject: { kind: 'document', id: invoice.record.id },
+      params: { number: invoice.body.number, issueDate: invoice.body.issueDate },
+    },
+    'block',
+    'serviceDate',
+  );
+  return [
+    {
+      ...asked,
+      details: {
+        ...(asked.details as Record<string, JsonValue>),
+        openItems: accrued.map((item) => item.id),
+        clauses: [...RATE_CLAUSES.slice(0, 2), 'ANAF/Cod-fiscal-consolidat:art.281(8)'],
+      },
+    },
+  ];
+}
+
+/** A supply's date a person states, in another VAT period than the invoice's: the period its VAT
+ * goes to is confirmed, since a slip in the date moves it in silence. */
+function statedSupplyIssues(
+  document: InvoiceDocument,
+  body: InvoiceDocument,
+  period: string,
+  loaded: Loaded,
+): Issue[] {
+  const supplied = body.deliveryDate;
+  if (!supplied || supplied === document.deliveryDate) return [];
+  const own = vatPeriodOf(loaded, date(document.issueDate));
+  if (vatPeriodOf(loaded, date(supplied)) === own) return [];
+  return [
+    {
+      ...warn(
+        'SUPPLY_PERIOD',
+        `Data indicată pentru livrare sau prestare, ${supplied}, este în altă perioadă fiscală decât factura, emisă la ${document.issueDate} (perioada ${own}): TVA se colectează în perioada ${period}. Confirmați data.`,
+      ),
+      path: 'serviceDate',
+      details: { supplied, period, issuePeriod: own, clauses: RATE_CLAUSES.slice(0, 2) },
+    },
+  ];
+}
+
+/** How the day the company came to hold a purchase's invoice is known: SPV's date of an e-Factura
+ * (the day it could be downloaded, OUG nr. 120/2021 art. 4 alin. (7)), a person's, or the issue
+ * date standing for it. */
+export type HeldBasis = 'spv' | 'stated' | 'issue_date';
+
+/**
+ * The day a purchase's invoice was held, a condition of the deduction (Codul fiscal art. 299 alin.
+ * (1) lit. a)). SPV's date is evidence a person does not override; without one, the day a person
+ * states, which cannot be before the invoice was issued or after today.
+ */
+function heldOf(
+  input: RecognitionInput,
+  invoice: Invoice,
+  today: LocalDate | undefined,
+): { date: LocalDate; basis: HeldBasis; issues: Issue[] } {
+  const issued = date(invoice.body.issueDate);
+  const spv = invoice.record.receivedOn;
+  const issues: Issue[] = [];
+  if (input.heldOn !== undefined) {
+    if (invoice.direction === 'sale')
+      issues.push(
+        block('HELD_DATE', 'Data primirii facturii se indică doar pentru o achiziție.', 'heldOn'),
+      );
+    else if (spv && input.heldOn !== spv)
+      issues.push(
+        block(
+          'HELD_DATE',
+          `Factura a fost disponibilă în SPV la ${spv}: aceasta este data primirii ei (art. 4 alin. (7) din OUG nr. 120/2021), nu ${input.heldOn}.`,
+          'heldOn',
+        ),
+      );
+    else if (input.heldOn < issued)
+      issues.push(
+        block(
+          'HELD_DATE',
+          `Factura este emisă la ${issued}: nu putea fi primită la ${input.heldOn}.`,
+          'heldOn',
+        ),
+      );
+    else if (today && input.heldOn > today)
+      issues.push(
+        block(
+          'HELD_DATE',
+          `Data primirii facturii, ${input.heldOn}, este în viitor: indicați o dată de cel mult ${today}.`,
+          'heldOn',
+        ),
+      );
+  }
+  return spv
+    ? { date: spv, basis: 'spv', issues }
+    : input.heldOn !== undefined
+      ? { date: date(input.heldOn), basis: 'stated', issues }
+      : { date: issued, basis: 'issue_date', issues };
+}
+
+/** The clauses a deduction later than its tax point rests on. */
+const LATE_DEDUCTION_CLAUSES = [
+  'ANAF/Cod-fiscal-consolidat:art.299(1)(a)',
+  'OPANAF174/2026:rd.33-34',
+];
+
 /** No deduction from a supplier entered in the register of inactive taxpayers. */
 const INACTIVE_CLAUSE = 'ANAF/Cod-fiscal-consolidat:art.11(7)';
 const inactiveExceptions = {
@@ -264,6 +408,25 @@ function invoiceOf(loaded: Loaded, id: string, credit: boolean): Invoice | Issue
       ? 'sale'
       : 'purchase';
   return { record, body: invoiceDocumentSchema.parse(record.body), direction };
+}
+
+/** A sale's document with the supply's date a person states, in the input or as the cited answer
+ * to the question about it (`supply.date`), when the document gives none. */
+function withSupply(
+  input: RecognitionInput,
+  kind: string,
+  body: InvoiceDocument,
+  loaded: Loaded,
+): InvoiceDocument {
+  if (kind !== invoiceKinds.sale || body.deliveryDate || body.taxPointDate) return body;
+  const answer = [...loaded.answers.values()].find(
+    (record) =>
+      record.kind === 'supply.date' &&
+      record.subject.kind === 'document' &&
+      record.subject.id === input.documentId,
+  );
+  const supplied = input.serviceDate ?? (answer?.value as SupplyDateAnswer | undefined)?.suppliedOn;
+  return supplied ? { ...body, deliveryDate: supplied } : body;
 }
 
 export const vatEntry = (
@@ -400,6 +563,8 @@ export const recognitionInput = z
             vehicle: registration.optional(),
             /** The advance (its open item) a negative part on 419, 4091 or 4092 settles. */
             advance: z.uuid().optional(),
+            /** On a part of a sale on 7583: the fixed asset sold (its card). */
+            asset: z.uuid().optional(),
             /** The finance lease (its open item on 167) whose principal a part on 167 repays. */
             lease: z.uuid().optional(),
             /** That principal in the lease's currency, when the invoice is in another (a lease
@@ -419,7 +584,17 @@ export const recognitionInput = z
       .min(1)
       .max(50)
       .optional(),
-    /** When the service was provided, if it differs from the tax point. */
+    /** The day the company came to hold a purchase's invoice, as a person knows it, when it did not
+     * come through SPV (whose date the document carries); the issue date without it. The VAT is
+     * deducted in the period of the later of this day and the tax point (Codul fiscal art. 299
+     * alin. (1) lit. a), art. 301 alin. (2)). */
+    heldOn: z
+      .string()
+      .refine((value): boolean => isLocalDate(value))
+      .optional(),
+    /** When the service was provided, if it differs from the tax point. On a sale whose invoice
+     * gives neither the supply's date (BT-72) nor a tax point (BT-7) it is the supply's date, and
+     * so the tax point's (Codul fiscal art. 281, art. 282 alin. (1)). */
     serviceDate: z
       .string()
       .refine((value): boolean => isLocalDate(value))
@@ -610,7 +785,9 @@ export function deductInvoiceVat(
  * goes on one account, or its VAT categories are split over accounts (`allocations`), each part
  * with its own deduction: one tax entry per category, one line per part. A purchase reads ANAF's
  * status of a Romanian supplier on the tax point, when one was checked: from a supplier then
- * inactive, no part deducts VAT. Under VAT on collection (cashVatOf) the VAT, or the deduction,
+ * inactive, no part deducts VAT. A purchase deducts in the VAT period of the later of its tax point
+ * and the day its invoice is held (`heldOf`), its rate and its supplier's status staying the tax
+ * point's. Under VAT on collection (cashVatOf) the VAT, or the deduction,
  * waits on 4428 with no exigibility until the collection or payment releases it.
  */
 export const invoiceRecognition: Treatment<RecognitionInput> = {
@@ -640,6 +817,7 @@ export const invoiceRecognition: Treatment<RecognitionInput> = {
             ],
           }
         : {}),
+      ...(input.allocations?.some((part) => part.asset) ? { assets: true } : {}),
       ...(input.stock ? { stock: invoiceStockQuery(input.stock) } : {}),
       ...(input.retail ? { stock: retailReceiptQuery(input.retail).stock! } : {}),
       ...(advances.length || leases.length
@@ -657,7 +835,7 @@ export const invoiceRecognition: Treatment<RecognitionInput> = {
     const record = loaded.documents.get(input.documentId);
     const parsed = invoiceDocumentSchema.safeParse(record?.body);
     if (!record || !parsed.success) return null;
-    const body = parsed.data;
+    const body = withSupply(input, record.kind, parsed.data, loaded);
     const plan: ReadPlan = {};
     // The rates up to the issue date (accounting) and up to the tax point (VAT), which a supply
     // date (BT-72) can put weeks earlier.
@@ -707,23 +885,50 @@ export const invoiceRecognition: Treatment<RecognitionInput> = {
         },
       ];
       if (named.length) plan.documents = [...new Set(named)].sort();
+      // One settled with its VAT: how the entry that opened it held that VAT.
+      const gross = (input.allocations ?? []).flatMap((part) => {
+        const held = part.advance ? loaded.openItems.get(part.advance) : undefined;
+        return held && part.deduction === 'none' && record.kind === invoiceKinds.purchase
+          ? [held.originEntryId]
+          : [];
+      });
+      if (gross.length) plan.entries = [...new Set(gross)].sort();
     }
+    // Work accrued on 418 for the customer of an invoice that does not say when it was supplied.
+    if (
+      record.kind === invoiceKinds.sale &&
+      record.partyId &&
+      chargeabilityOf(body).basis === 'issue_date'
+    )
+      plan.openItems = [
+        ...(plan.openItems ?? []),
+        { partyId: record.partyId, kind: 'accrual.receivable', openOnly: true, origins: true },
+      ];
     return plan.fx || plan.partyStatus || plan.openItems ? plan : null;
   },
   evaluate(input, loaded, rules) {
-    const invoice = invoiceOf(loaded, input.documentId, false);
-    if ('code' in invoice) return { effect: null, issues: [invoice] };
+    const document = invoiceOf(loaded, input.documentId, false);
+    if ('code' in document) return { effect: null, issues: [document] };
+    const invoice = {
+      ...document,
+      body: withSupply(input, document.record.kind, document.body, loaded),
+    };
     const { body, direction } = invoice;
     // The supply's date when the document states it (BT-72), else BT-7 or the issue date: it
-    // gives the rate, the exigibility and so the VAT period (art. 282 alin. (1), 291 alin. (4)).
+    // gives the rate and the exigibility (art. 282 alin. (1), 291 alin. (4)), so a sale's VAT
+    // period. A purchase deducts once its invoice is held too (`held`, below).
     const chargeable = chargeabilityOf(body);
     const taxPoint = chargeable.date;
-    const taxPeriod = vatPeriodOf(loaded, taxPoint);
+    const pointPeriod = vatPeriodOf(loaded, taxPoint);
+    const held = heldOf(input, invoice, loaded.today);
     const vat = vatCategories(invoice, loaded, rules, taxPoint);
     const amounts = amountsFor(invoice, loaded, rules, taxPoint);
     const issues = [
       ...vat.issues,
       ...chargeabilityIssues(body, chargeable, rules),
+      ...supplyIssues(invoice, chargeable, loaded),
+      ...statedSupplyIssues(document.body, body, pointPeriod, loaded),
+      ...held.issues,
       ...amounts.issues,
     ];
     const parts: {
@@ -733,6 +938,7 @@ export const invoiceRecognition: Treatment<RecognitionInput> = {
       deduction: 'full' | 'none' | 'limited' | 'prorata';
       vehicle?: string;
       advance?: string;
+      asset?: string;
       lease?: string;
       principal?: string;
       vatExpense?: string;
@@ -745,12 +951,83 @@ export const invoiceRecognition: Treatment<RecognitionInput> = {
         ...(input.vehicle === undefined ? {} : { vehicle: input.vehicle }),
       })),
     ];
+    // A discount for paying early that a person called financial goes to 667 or 767 beside the
+    // revenue or the cost, which then hold the price before it. Booked on one account, the engine
+    // splits it; an allocation states it itself, as a negative part.
+    const discountAccount = direction === 'sale' ? '667' : '767';
+    const discountsOf = (except: ReadonlySet<string>, categories: ReadonlySet<string>) =>
+      earlyPaymentDiscounts({
+        documentId: invoice.record.id,
+        body,
+        deductions: advanceDeductions(body, []).filter(
+          (deduction) =>
+            !except.has(`${deduction.kind}:${deduction.ref}`) &&
+            (readsAsEarlyPayment(deduction) || categories.has(deduction.key)),
+        ),
+        loaded,
+        sale: direction === 'sale',
+      });
+    if (!input.allocations)
+      for (const [key, minor] of discountsOf(new Set(), new Set()).minor) {
+        const part = parts.find((item) => item.vat === key);
+        if (!part) continue;
+        part.amount = formatMoney(parseMoney(part.amount, body.currency) + minor, body.currency);
+        parts.push({
+          account: discountAccount,
+          vat: key,
+          amount: formatMoney(-minor, body.currency),
+          deduction: input.deduction,
+        });
+      }
     // Advances: received from customers on 419, paid to suppliers on 4091 (stocks) or 4092
     // (services), each an open item of the partner.
     const advanceAccount = direction === 'sale' ? /^419$/ : /^409[12]$/;
     const advanceKind = direction === 'sale' ? 'advance.received' : 'advance.paid';
     const isAdvance = parts.map((part) => advanceAccount.test(part.account));
     const negative = parts.map((part) => part.amount.startsWith('-'));
+    const isDiscount = parts.map(
+      (part, p) => negative[p]! && part.account.split('.')[0] === discountAccount,
+    );
+    // A fixed asset sold: its price is revenue from transferring assets (7583), not turnover, and
+    // its buyer a sundry debtor (461), OMFP 1802/2014's functions of 7583 and 461. The asset
+    // leaves the books on its own (`assets.derecognize`).
+    const isAssetSale = parts.map(
+      (part) => direction === 'sale' && part.account.split('.')[0] === '7583',
+    );
+    parts.forEach((part, index) => {
+      if (!isAssetSale[index] && !part.asset) return;
+      const path = input.allocations ? `allocations.${index}` : 'account';
+      const asset = part.asset ? loaded.assets.get(part.asset) : undefined;
+      if (!isAssetSale[index])
+        issues.push(
+          block('ASSET', 'Mijlocul fix vândut se indică doar pe o parte din contul 7583.', path),
+        );
+      else if (!asset)
+        issues.push(
+          block(
+            'ASSET',
+            'Indicați mijlocul fix vândut, din registrul imobilizărilor: contul 7583 cuprinde doar prețul activelor cedate.',
+            path,
+          ),
+        );
+      else if (parts.some((other, j) => j < index && other.asset === part.asset))
+        issues.push(block('ASSET', `Mijlocul fix ${asset.number} este indicat de două ori.`, path));
+      else if (!asset.disposedOn)
+        issues.push(
+          warn(
+            'ASSET_NOT_DISPOSED',
+            `Mijlocul fix ${asset.number} (${asset.name}) nu este scos din evidență: înregistrați ieșirea lui prin vânzare și nota de scoatere din evidență, altfel rămâne în registru și se amortizează în continuare.`,
+          ),
+        );
+    });
+    if (isAssetSale.some(Boolean) && !isAssetSale.every(Boolean))
+      issues.push(
+        block(
+          'ACCOUNT_MIX',
+          'Prețul mijloacelor fixe vândute se încasează prin debitori diverși (461), iar celelalte vânzări prin clienți (4111): o factură care le cuprinde pe ambele nu este încă tratată.',
+          'allocations',
+        ),
+      );
     // A finance lease's instalment: its principal repays the lease on 167, its interest is on 666,
     // and the lessor is held on 404 (OMFP 1802/2014, the functions of accounts 167, 404 and 666).
     const isLease = parts.map((part) => part.account.split('.')[0] === '167');
@@ -835,6 +1112,8 @@ export const invoiceRecognition: Treatment<RecognitionInput> = {
       if (
         !isAdvance[index] &&
         !isLease[index] &&
+        !isDiscount[index] &&
+        !isAssetSale[index] &&
         (direction === 'sale'
           ? !part.account.startsWith('70')
           : !purchaseAccount.test(part.account) &&
@@ -845,14 +1124,18 @@ export const invoiceRecognition: Treatment<RecognitionInput> = {
           block(
             'ACCOUNT',
             direction === 'sale'
-              ? 'Folosiți un cont de venituri (70x) sau de avansuri (419).'
+              ? 'Folosiți un cont de venituri (70x), de avansuri (419) sau, pentru un mijloc fix vândut, contul 7583.'
               : 'Folosiți un cont de cheltuieli (6xx), de imobilizări (20x, 21x) sau de avansuri (4091, 4092).',
             input.allocations ? `allocations.${index}.account` : 'account',
           ),
         );
-      if (negative[index] && !isAdvance[index])
+      if (negative[index] && !isAdvance[index] && !isDiscount[index])
         issues.push(
-          block('ALLOCATION', 'Doar un avans se scade cu o sumă negativă (419, 4091, 4092).', path),
+          block(
+            'ALLOCATION',
+            'Doar un avans (419, 4091, 4092) sau un scont (667 la vânzare, 767 la cumpărare) se scade cu o sumă negativă.',
+            path,
+          ),
         );
       if (isAdvance[index] && negative[index]) {
         const held = part.advance ? loaded.openItems.get(part.advance) : undefined;
@@ -873,27 +1156,50 @@ export const invoiceRecognition: Treatment<RecognitionInput> = {
         issues.push(
           block('ADVANCE', 'Avansul se indică doar pe linia negativă care îl regularizează.', path),
         );
-      if (isAdvance[index] && direction === 'purchase' && part.deduction !== 'full')
-        issues.push(block('ADVANCE', 'Avansurile se înregistrează cu TVA dedusă integral.', path));
+      if (
+        isAdvance[index] &&
+        direction === 'purchase' &&
+        part.deduction !== 'full' &&
+        part.deduction !== 'none'
+      )
+        issues.push(
+          block('ADVANCE', 'TVA aferentă unui avans plătit se deduce integral sau deloc.', path),
+        );
     });
-    if (amounts.fx && negative.some(Boolean))
+    if (amounts.fx && isDiscount.some(Boolean))
+      issues.push(
+        block(
+          'DISCOUNT_CURRENCY',
+          'Sconturile acordate pe facturi în valută nu pot fi înregistrate încă.',
+        ),
+      );
+    if (amounts.fx && negative.some((is, p) => is && isAdvance[p]))
       issues.push(
         block('ADVANCE_CURRENCY', 'Regularizarea avansurilor în valută nu este încă suportată.'),
       );
-    for (const item of vat.categories)
+    // A category deducting an advance deducts its VAT whole, or not at all: then the advance is
+    // held with its VAT, as is everything else the company buys without deducting.
+    for (const item of vat.categories) {
+      const members = parts.filter((part) => part.vat === item.key);
       if (
-        parts.some((part, p) => part.vat === item.key && negative[p]) &&
-        parts.some((part) => part.vat === item.key && part.deduction !== 'full')
+        parts.some((part, p) => part.vat === item.key && negative[p] && isAdvance[p]) &&
+        !members.every((part) => part.deduction === 'full') &&
+        !(direction === 'purchase' && members.every((part) => part.deduction === 'none'))
       )
         issues.push(
           block(
             'ADVANCE',
-            `Categoria ${item.key} scade un avans: părțile ei se înregistrează cu TVA dedusă.`,
+            `Categoria ${item.key} scade un avans: toate părțile ei se înregistrează la fel, cu TVA dedusă integral sau cu TVA nededusă.`,
             'allocations',
           ),
         );
+    }
     const assets = parts.filter((part) => fixedAsset.test(part.account)).length;
-    if (direction === 'purchase' && assets && assets !== parts.length)
+    if (
+      direction === 'purchase' &&
+      assets &&
+      assets !== parts.length - isDiscount.filter(Boolean).length
+    )
       issues.push(
         block(
           'ACCOUNT_MIX',
@@ -944,6 +1250,26 @@ export const invoiceRecognition: Treatment<RecognitionInput> = {
         : body.currency === LEDGER_CURRENCY
           ? absolute(held.balanceBani)
           : undefined;
+    // An advance settled without deducting is held with its VAT: what it charged, from the tax
+    // entry that opened it (`undefined` for one carried in with an opening).
+    const withVat = parts.map(
+      (part, p) =>
+        direction === 'purchase' && isAdvance[p]! && negative[p]! && part.deduction === 'none',
+    );
+    const charged = (part: (typeof parts)[number]) => {
+      const held = part.advance ? loaded.openItems.get(part.advance) : undefined;
+      return (
+        held &&
+        loaded.entries
+          .get(held.originEntryId)
+          ?.taxEntries.find(
+            (tax) =>
+              tax.documentId === held.documentId &&
+              tax.direction === 'input' &&
+              (tax.key === 'vat' || tax.key === `vat:${part.vat}`),
+          )
+      );
+    };
     const advanceParts: AdvancePart[] = parts.flatMap((part, p) => {
       if (!isAdvance[p] || !negative[p]) return [];
       const held = part.advance ? loaded.openItems.get(part.advance) : undefined;
@@ -952,7 +1278,32 @@ export const invoiceRecognition: Treatment<RecognitionInput> = {
         held.partyId === invoice.record.partyId &&
         held.controlAccount === part.account;
       const opened = valid ? advanceInvoice(part.advance) : undefined;
-      const open = valid ? holds(held) : undefined;
+      const tax = valid && withVat[p] ? charged(part) : undefined;
+      // How the advance holds its VAT must be how this invoice settles it: otherwise the VAT
+      // stays on the advance's account, or is taken off it twice.
+      if (valid && direction === 'purchase') {
+        const document = held.documentId ? loaded.documents.get(held.documentId) : undefined;
+        const invoiced = document ? invoiceDocumentSchema.safeParse(document.body) : undefined;
+        const kept =
+          invoiced?.success &&
+          invoiced.data.currency === LEDGER_CURRENCY &&
+          held.balanceBani > ron(invoiced.data.totals.net);
+        if (withVat[p] ? tax && tax.deductibleBani !== 0n : kept)
+          issues.push(
+            block(
+              'ADVANCE',
+              withVat[p]
+                ? `TVA avansului din factura ${opened?.number ?? ''} a fost dedusă: factura finală îl regularizează fără TVA, cu TVA dedusă integral.`
+                : `Avansul din factura ${opened?.number ?? ''} este înregistrat cu TVA inclusă, pentru că TVA nu a fost dedusă: factura finală îl regularizează tot cu TVA inclusă, fără deducere.`,
+              `allocations.${p}`,
+            ),
+          );
+      }
+      const balance = valid ? holds(held) : undefined;
+      const open =
+        !withVat[p] || balance === undefined
+          ? balance
+          : tax && divRound(balance * tax.baseBani, tax.baseBani + tax.taxBani, 'halfAwayFromZero');
       return [
         {
           index: p,
@@ -990,7 +1341,11 @@ export const invoiceRecognition: Treatment<RecognitionInput> = {
         .map((held) => {
           const balance = absolute(held.balanceBani);
           const number = held.origin?.documentNumber;
-          const minor = holds(held);
+          // One held with its VAT does not tell its net amount, which the invoice deducts.
+          const minor =
+            withVat.some(Boolean) || (direction === 'purchase' && vat.status === 'non_vat')
+              ? undefined
+              : holds(held);
           return {
             id: held.id,
             label: `Avansul ${number ? `din factura ${number}, ` : ''}de ${formatMoney(balance, LEDGER_CURRENCY)} lei, în contul ${held.controlAccount}${held.origin ? `, din ${held.origin.date}` : ''}`,
@@ -1014,6 +1369,31 @@ export const invoiceRecognition: Treatment<RecognitionInput> = {
       issues.push(...tied.issues);
       advanceTies = tied.ties;
     }
+    // Asked once the deductions that settle advances are known.
+    const discounts = issues.some((issue) => issue.code.startsWith('ADVANCE'))
+      ? undefined
+      : discountsOf(
+          new Set(advanceTies.map((tie) => tie.deduction)),
+          new Set(input.allocations ? parts.flatMap((p, i) => (isDiscount[i] ? [p.vat] : [])) : []),
+        );
+    if (discounts) issues.push(...discounts.issues);
+    if (input.allocations && discounts && !discounts.issues.length)
+      for (const { key } of vat.categories) {
+        const booked = parts.reduce(
+          (sum, part, p) => (isDiscount[p] && part.vat === key ? sum - docMinor(part.amount) : sum),
+          0n,
+        );
+        const answered = discounts.minor.get(key) ?? 0n;
+        if (booked !== answered)
+          issues.push({
+            ...block(
+              'DISCOUNT_KIND',
+              `Sconturile din categoria ${key} însumează ${formatMoney(answered, body.currency)} ${body.currency}: repartizați exact această sumă, cu minus, în contul ${discountAccount}, iar celelalte părți la prețul dinaintea scontului (repartizat acum: ${formatMoney(booked, body.currency)} ${body.currency}).`,
+              'allocations',
+            ),
+            details: { clauses: DISCOUNT_CLAUSES },
+          });
+      }
     if (ron(body.totals.prepaid) !== 0n)
       issues.push(block('PREPAID', 'Facturile cu avans dedus cer tratamentul de avansuri.'));
     if (body.totals.rounding !== '0.00')
@@ -1079,12 +1459,73 @@ export const invoiceRecognition: Treatment<RecognitionInput> = {
         ? { issues: [], decided: [] }
         : vehicleIssues(input, invoice, parts, vat.categories, isAdvance, loaded, taxPoint);
     issues.push(...vehicles.issues);
-    const cash = cashVatOf(input, invoice, loaded, vat.status, supplier, isAdvance);
+    const cash = cashVatOf(
+      input,
+      invoice,
+      loaded,
+      vat.status,
+      supplier,
+      // An advance whose VAT is not deducted has no deduction to defer.
+      isAdvance.map(
+        (advance, p) => advance && (direction === 'sale' || parts[p]!.deduction !== 'none'),
+      ),
+    );
     issues.push(...cash.issues);
     const exemption = exemptionIssues(input, invoice, vat.categories, loaded);
     issues.push(...exemption.issues);
     const prorata = prorataOf(input, invoice, parts, vat.categories, loaded, taxPoint, cash.party);
     issues.push(...prorata.issues);
+    // The deduction right is used in the period its conditions are met (art. 301 alin. (2)): the
+    // later of the tax point and the day the invoice is held. Under VAT on collection the VAT
+    // waits for the payment too (art. 297 alin. (2) and (3)): the deferral is recorded in that
+    // period, and a payment made before it releases the VAT there (`bookRelease`).
+    const deductionDay = [taxPoint, held.date].sort()[1]!;
+    const taxPeriod = direction === 'purchase' ? vatPeriodOf(loaded, deductionDay) : pointPeriod;
+    const late = taxPeriod !== pointPeriod;
+    if (
+      late &&
+      deductionDay.slice(0, 4) !== taxPoint.slice(0, 4) &&
+      parts.some((part) => part.deduction === 'prorata')
+    )
+      issues.push(
+        block(
+          'PRORATA_LATE_YEAR',
+          `TVA exigibilă la ${taxPoint} se deduce în ${taxPeriod}, în alt an: deducerea pe bază de pro rata între doi ani (art. 300 alin. (11) și (14) din Codul fiscal) nu este încă acoperită.`,
+          input.allocations ? 'allocations' : 'deduction',
+        ),
+      );
+    if (late && deducts) {
+      const known = {
+        spv: `este disponibilă în SPV de la ${held.date}`,
+        stated: `a fost primită la ${held.date}`,
+        issue_date: `este emisă la ${held.date}`,
+      }[held.basis];
+      const message = `TVA este exigibilă la ${taxPoint}, dar factura ${known}: ${cash.party ? `se deduce la plată (TVA la încasare), dar nu înainte de decontul perioadei ${taxPeriod}` : `se deduce în decontul perioadei ${taxPeriod}, nu în cel al perioadei ${pointPeriod}, la rândul de regularizări`} (art. 299 alin. (1) lit. a) și art. 301 alin. (2) din Codul fiscal). Cota rămâne cea de la data exigibilității.`;
+      issues.push({
+        ...(held.basis === 'stated'
+          ? warn('LATE_DEDUCTION', `${message} Confirmați data primirii.`)
+          : { code: 'LATE_DEDUCTION', severity: 'info' as const, message }),
+        details: {
+          taxPoint,
+          heldOn: held.date,
+          basis: held.basis,
+          clauses: LATE_DEDUCTION_CLAUSES,
+        },
+      });
+    }
+    // Only the issue date stands for the day it was received, and the invoice reached the books
+    // after that period ended: a person says when it was received.
+    const recordedOn = invoice.record.recordedOn;
+    const until = vatPeriodEnd(taxPeriod);
+    if (deducts && held.basis === 'issue_date' && recordedOn && recordedOn > until)
+      issues.push({
+        ...warn(
+          'HELD_DATE_ASSUMED',
+          `Factura nu are o dată de primire din SPV și a fost adăugată în aplicație la ${recordedOn}, după încheierea perioadei ${taxPeriod}. TVA se deduce în perioada în care factura a fost primită (art. 299 alin. (1) lit. a) și art. 301 alin. (2) din Codul fiscal): indicați data primirii sau confirmați că a fost primită până la ${until}.`,
+        ),
+        path: 'heldOn',
+        details: { recordedOn, taxPeriod, clauses: LATE_DEDUCTION_CLAUSES },
+      });
     if (input.serviceDate && input.serviceDate.slice(0, 7) !== taxPoint.slice(0, 7))
       issues.push(
         warn(
@@ -1124,8 +1565,40 @@ export const invoiceRecognition: Treatment<RecognitionInput> = {
     const partTax = parts.map(() => 0n);
     const partTaxMinor = parts.map(() => 0n);
     categories.forEach((item, c) => {
-      const members = parts.flatMap((part, p) => (part.vat === item.key ? [p] : []));
+      // A financial discount lowers the VAT base (art. 286 alin. (4) lit. a)): the other parts
+      // bear the VAT that is left, 667 or 767 none.
+      const members = parts.flatMap((part, p) =>
+        part.vat === item.key && !isDiscount[p] ? [p] : [],
+      );
       const weights = members.map((p) => partMinor[p]!);
+      // A category that settles advances with their VAT: each takes off the VAT it was charged
+      // (all it still holds, when settled whole), and the other parts bear the rest.
+      if (members.some((p) => withVat[p])) {
+        const left = new Map<string, bigint>();
+        let rest = categoryTax[c]!;
+        for (const p of members.filter((index) => withVat[index])) {
+          const part = parts[p]!;
+          const net = -partMinor[p]!;
+          const from = charged(part);
+          const own = from
+            ? divRound(net * from.taxBani, from.baseBani, 'halfAwayFromZero')
+            : divRound(net * ron(item.rate ?? '0'), 10_000n, 'halfAwayFromZero');
+          const id = part.advance!;
+          const balance = left.get(id) ?? loaded.openItems.get(id)!.balanceBani;
+          const off = balance - net - own;
+          const taken = off <= 1n && off >= -1n ? balance - net : own;
+          left.set(id, balance - net - taken);
+          partTax[p] = -taken;
+          rest += taken;
+        }
+        const others = members.filter((index) => !withVat[index]);
+        share(
+          rest,
+          others.map((p) => partMinor[p]!),
+        ).forEach((value, i) => (partTax[others[i]!] = value));
+        members.forEach((p) => (partTaxMinor[p] = partTax[p]!));
+        return;
+      }
       // A category deducting an advance has only deductible parts: its VAT is booked whole.
       if (weights.some((weight) => weight < 0n)) {
         partTax[members[0]!] = categoryTax[c]!;
@@ -1153,10 +1626,17 @@ export const invoiceRecognition: Treatment<RecognitionInput> = {
     const item = {
       ref: 'counterparty',
       kind: direction === 'sale' ? ('receivable' as const) : ('payable' as const),
+      // The buyer of a fixed asset is a sundry debtor (461), other customers are on 4111.
       // Suppliers of fixed assets, and lessors invoicing a finance lease, are held on 404, other
       // suppliers on 401.
       controlAccount:
-        direction === 'sale' ? '4111' : assets || isLease.some(Boolean) ? '404' : '401',
+        direction === 'sale'
+          ? isAssetSale.some(Boolean)
+            ? '461'
+            : '4111'
+          : assets || isLease.some(Boolean)
+            ? '404'
+            : '401',
       partyId,
       currency: fx?.code ?? LEDGER_CURRENCY,
       normalSide: direction === 'sale' ? ('D' as const) : ('C' as const),
@@ -1178,7 +1658,10 @@ export const invoiceRecognition: Treatment<RecognitionInput> = {
     const deductedMinor = parts.map((part, p) => portion(partTaxMinor[p]!, part));
     if (direction === 'sale')
       lines.push(
-        line({ account: '4111', side: 'D', bani: gross, openItem: item.ref, partyId }, fx?.gross),
+        line(
+          { account: item.controlAccount, side: 'D', bani: gross, openItem: item.ref, partyId },
+          fx?.gross,
+        ),
       );
     // A lease part repays principal in the lease's currency, releasing its carrying amount in
     // proportion (all of it when the lease is paid off); the difference from the invoice's lei is
@@ -1253,6 +1736,14 @@ export const invoiceRecognition: Treatment<RecognitionInput> = {
         lines.push(...leaseLines(p));
         return;
       }
+      if (isDiscount[p]) {
+        lines.push({
+          account: part.account,
+          side: direction === 'sale' ? 'D' : 'C',
+          bani: -partNet[p]!,
+        });
+        return;
+      }
       partLines[p] = lines.length;
       lines.push(
         line(
@@ -1261,6 +1752,9 @@ export const invoiceRecognition: Treatment<RecognitionInput> = {
             side: direction === 'sale' ? 'C' : 'D',
             bani: partNet[p]! + (kept ? partTax[p]! - deducted[p]! : 0n),
             ...advance,
+            ...(isAssetSale[p]
+              ? { memo: `Vânzare mijloc fix ${loaded.assets.get(part.asset!)!.number}` }
+              : {}),
           },
           partMinor[p]! + (kept ? partTaxMinor[p]! - deductedMinor[p]! : 0n),
         ),
@@ -1350,6 +1844,12 @@ export const invoiceRecognition: Treatment<RecognitionInput> = {
             ? { option: 'art.292(3)' }
             : {}),
           ...(cash.party && !exempt ? { cashVat: cash.party, invoice: invoice.record.id } : {}),
+          // Capital goods supplied, which the pro-rata leaves out (art. 300 alin. (7) lit. a)).
+          ...(isAssetSale.some(Boolean)
+            ? { assets: members.map((p) => parts[p]!.asset!).join(' ') }
+            : {}),
+          // Declared after its tax point's period: D300 rd. 33 for the VAT it deducts.
+          ...(late ? { heldOn: held.date } : {}),
         },
       });
     });
@@ -1452,6 +1952,11 @@ export const invoiceRecognition: Treatment<RecognitionInput> = {
           ...(chargeable.supplied
             ? { supplyDate: chargeable.supplied, taxPointBasis: chargeable.basis }
             : {}),
+          ...(late
+            ? {
+                held: { date: held.date, basis: held.basis, clauses: LATE_DEDUCTION_CLAUSES },
+              }
+            : {}),
           ...(categories.length === 1
             ? { category: categories[0]!.category, rate: categories[0]!.rate }
             : { categories: categories.map((category) => category.key) }),
@@ -1485,6 +1990,7 @@ export const invoiceRecognition: Treatment<RecognitionInput> = {
                 ),
               }
             : {}),
+          ...(discounts?.answers.length ? { discounts: discounts.answers } : {}),
           ...(advanceTies.length
             ? {
                 advances: advanceTies.map((tie) => ({
@@ -2022,12 +2528,14 @@ export const creditInput = z
     otherOriginalDocumentIds: z.array(z.uuid()).min(1).max(19).optional(),
     /** The revenue or expense account the original invoice used, for every line. */
     account: z.string().regex(accountCodePattern).optional(),
-    /** The original's deduction; `prorata` at the provisional pro-rata of the credit note's tax
-     * point, in the original's year. */
-    deduction: z.enum(['full', 'none', 'limited', 'prorata']).default('full'),
+    /** A purchase's: the original's deduction. Without it, it is read from the VAT the original
+     * deducted (`originalDeduction`); stated, it may not take back more. `prorata` at the
+     * provisional pro-rata of the credit note's tax point, in the original's year. */
+    deduction: z.enum(['full', 'none', 'limited', 'prorata']).optional(),
     /** Instead of `account`: each VAT category of the credit note split over the accounts the
      * original used, as positive amounts in the credit note's currency (lei for one in lei), each
-     * part with the original's deduction. */
+     * part with the original's deduction, stated only where it cannot be read from the original:
+     * one that deducted the VAT of some of its parts and not of others. */
     allocations: z
       .array(
         z
@@ -2035,7 +2543,7 @@ export const creditInput = z
             account: z.string().regex(accountCodePattern),
             vat: z.string().regex(/^(S-\d{1,2}(\.\d{1,2})?|O|E|K|G)$/),
             amount: z.string().regex(/^(0|[1-9]\d{0,15})(\.\d{1,2})?$/),
-            deduction: z.enum(['full', 'none', 'limited', 'prorata']).default('full'),
+            deduction: z.enum(['full', 'none', 'limited', 'prorata']).optional(),
             /** On a note correcting several invoices, the invoice this part corrects (its
              * document); its categories' amounts are those of the lines tied to it. */
             original: z.uuid().optional(),
@@ -2266,6 +2774,91 @@ const originalsOf = (
   input: Pick<CreditInput, 'originalDocumentId' | 'otherOriginalDocumentIds'>,
 ) => [input.originalDocumentId, ...(input.otherOriginalDocumentIds ?? [])];
 
+/** The clauses of what a credit note takes back of a purchase's deduction. */
+const CREDIT_DEDUCTION_CLAUSES = [
+  'ANAF/Cod-fiscal-consolidat:art.304',
+  'ANAF/Cod-fiscal-consolidat:norme.art.304.pct.78',
+];
+
+/** What a purchase deducted of a category's VAT, as its tax entry holds it: one way for the whole
+ * category; `split` when its parts deducted differently, which the entry does not tell apart; or
+ * `unknown`, for an original without a tax entry of that category in the books. */
+type OriginalDeduction = {
+  kind: Deduction | 'split' | 'unknown';
+  /** Of the original (`tax`, `deducted`), and what earlier credit notes left of them. */
+  tax: bigint;
+  deducted: bigint;
+  left: { tax: bigint; deducted: bigint };
+  /** The provisional pro-rata it deducted at. */
+  percent: number;
+  /** How many credit notes already reduced it, each rounded on its own. */
+  notes: number;
+};
+
+/**
+ * How the original deducted the VAT of the category `key` (its tax entry's), from the entry that
+ * booked it (`origin`), and what the credit notes booked on it since have taken back
+ * (`loaded.entries`, reversed ones left out). A company outside VAT on the original's tax point
+ * deducted nothing, whether or not the entry is in the books. Half of the VAT deducted is the
+ * limited share only on an original with one cost line per category: with more, a part deducted
+ * in full beside one not deducted could add up to it.
+ */
+function originalDeduction(
+  original: Invoice,
+  origin: PostedEntry | undefined,
+  key: string,
+  loaded: Loaded,
+  outside: boolean,
+  limited: () => bigint,
+): OriginalDeduction {
+  const entry = origin?.taxEntries.find(
+    (tax) => tax.documentId === original.record.id && tax.key === key && tax.direction === 'input',
+  );
+  if (!entry || !origin) {
+    const none = { tax: 0n, deducted: 0n };
+    return { kind: outside ? 'none' : 'unknown', ...none, left: none, percent: 0, notes: 0 };
+  }
+  const booked = [...loaded.entries.values()].flatMap((posted) =>
+    posted.taxEntries.map((tax) => ({ tax, id: `${posted.id}:${tax.key}` })),
+  );
+  const reversed = new Set(
+    booked.flatMap(({ tax }) =>
+      tax.key.startsWith('reversal:') && tax.originTaxEntry ? [tax.originTaxEntry] : [],
+    ),
+  );
+  const earlier = booked.filter(
+    ({ tax, id }) =>
+      tax.originTaxEntry === `${original.record.id}:${key}` &&
+      !tax.key.startsWith('reversal:') &&
+      !reversed.has(id),
+  );
+  const { taxBani: tax, deductibleBani: deducted } = entry;
+  const costs = origin.lines.filter(
+    (line) => line.side === 'D' && !line.openItem && !/^442[68]/.test(line.account),
+  ).length;
+  const kind = (): OriginalDeduction['kind'] => {
+    if (deducted === tax) return 'full';
+    if (deducted === 0n) return 'none';
+    if (entry.attributes.prorata !== undefined)
+      return BigInt(entry.attributes.prorataTax ?? '0') === tax ? 'prorata' : 'split';
+    return costs === origin.taxEntries.length &&
+      deducted === deductInvoiceVat(tax, 'limited', limited())
+      ? 'limited'
+      : 'split';
+  };
+  return {
+    kind: kind(),
+    tax,
+    deducted,
+    left: {
+      tax: earlier.reduce((sum, item) => sum + item.tax.taxBani, tax),
+      deducted: earlier.reduce((sum, item) => sum + item.tax.deductibleBani, deducted),
+    },
+    percent: Number(entry.attributes.prorata ?? 0),
+    notes: earlier.length,
+  };
+}
+
 /** `invoices.credit` against one invoice. */
 function creditOne(input: CreditInput, loaded: Loaded, rules: RuleContext): Evaluation {
   const credit = invoiceOf(loaded, input.documentId, true);
@@ -2344,7 +2937,7 @@ function creditOne(input: CreditInput, loaded: Loaded, rules: RuleContext): Eval
   // if it repeats the original supply's date (BT-72); its rates are the original's, read on the
   // original's tax point, and so is its exchange rate.
   const taxPoint = creditTaxPoint(credit.body);
-  const taxPeriod = vatPeriodOf(loaded, taxPoint);
+  const ownPeriod = vatPeriodOf(loaded, taxPoint);
   const originalTaxPoint = taxPointOf(original.body);
   const originalVat = vatCategories(original, loaded, rules, originalTaxPoint);
   issues.push(...originalVat.issues);
@@ -2368,7 +2961,7 @@ function creditOne(input: CreditInput, loaded: Loaded, rules: RuleContext): Eval
         'Nota de credit păstrează categoriile și cotele TVA ale facturii inițiale.',
       ),
     );
-  const parts = input.allocations ?? [
+  const stated = input.allocations ?? [
     ...categories.map((item) => ({
       account: input.account!,
       vat: item.key,
@@ -2446,6 +3039,58 @@ function creditOne(input: CreditInput, loaded: Loaded, rules: RuleContext): Eval
   const deferring = deferral && !('code' in deferral) ? deferral : null;
 
   const purchase = credit.direction === 'purchase';
+  // What the original deducted of each category's VAT: a credit note takes back only that (art.
+  // 304 alin. (1) lit. b); norme pct. 78 alin. (5) lit. a)).
+  const limitedOnce = () => limitedVatShare(rules, originalTaxPoint);
+  const deductions = categories.map((category) =>
+    purchase && category.category === 'S' && category.minorTax !== 0n
+      ? originalDeduction(
+          original,
+          loaded.entries.get(item!.originEntryId),
+          originalKeys.length === 1 ? 'vat' : `vat:${category.key}`,
+          loaded,
+          originalVat.status === 'non_vat',
+          limitedOnce,
+        )
+      : null,
+  );
+  const parts = stated.map((part) => {
+    const kind = deductions[categories.findIndex((category) => category.key === part.vat)]?.kind;
+    const read = kind === 'split' || kind === 'unknown' ? undefined : kind;
+    return { ...part, deduction: part.deduction ?? read ?? ('full' as const) };
+  });
+  categories.forEach((category, c) => {
+    const found = deductions[c];
+    if (
+      (found?.kind === 'split' || found?.kind === 'unknown') &&
+      stated.some((part) => part.vat === category.key && part.deduction === undefined)
+    )
+      issues.push({
+        ...block(
+          'CREDIT_DEDUCTION',
+          found.kind === 'split'
+            ? `Din TVA pe cota de ${category.rate}% a facturii ${original.body.number}, ${formatMoney(found.tax, LEDGER_CURRENCY)} lei, s-au dedus ${formatMoney(found.deducted, LEDGER_CURRENCY)} lei, diferit pe părțile ei: indicați pentru fiecare parte a notei de credit deducerea pe care a avut-o partea corectată.`
+            : `TVA dedusă la factura ${original.body.number} nu este în registre: indicați cum a fost dedusă: integral, deloc, în proporție de 50% sau pe bază de pro rata.`,
+          input.allocations ? 'allocations' : 'deduction',
+        ),
+        details: { clauses: CREDIT_DEDUCTION_CLAUSES },
+      });
+  });
+  // A discount granted after the invoice has its own account, 609 or 709, unless it corrects the
+  // cost of goods still held (OMFP 1802/2014 pct. 76): the note's words suggest one, a person
+  // decides. 609 also enters a microenterprise's tax base (art. 53 alin. (2) lit. a)).
+  const onPrice = stated.filter((part) => !/^(3|609|709|667|767|475|758)/.test(part.account));
+  if (onPrice.length && readsAsRebate(credit.body))
+    issues.push({
+      ...warn(
+        'DISCOUNT_ACCOUNT',
+        purchase
+          ? `Nota de credit ${credit.body.number} pare să acorde o reducere comercială ulterioară facturării. Pentru servicii și pentru bunuri care nu mai sunt în gestiune, reducerea se înregistrează în contul 609, iar pentru stocurile aflate încă în gestiune scade costul lor (OMFP 1802/2014 pct. 76). Confirmați contul ${listed([...new Set(onPrice.map((part) => part.account))])} doar dacă nota corectează prețul sau cantitatea facturată.`
+          : `Nota de credit ${credit.body.number} pare să acorde o reducere comercială ulterioară facturării, care se înregistrează în contul 709 (OMFP 1802/2014 pct. 76). Confirmați contul ${listed([...new Set(onPrice.map((part) => part.account))])} doar dacă nota corectează prețul sau cantitatea facturată.`,
+      ),
+      details: { clauses: [DISCOUNT_CLAUSES[0]!] },
+    });
+  if (issues.some((issue) => issue.severity === 'block')) return { effect: null, issues };
   const partyId = credit.record.partyId!;
   const quote = (rate: FxRate) => ({ rate: rate.rate, multiplier: rate.multiplier });
   const grossMinor = minor(credit.body.totals.gross);
@@ -2530,6 +3175,69 @@ function creditOne(input: CreditInput, loaded: Loaded, rules: RuleContext): Eval
   const portion = (amount: bigint, part: (typeof parts)[number]) =>
     purchase ? deductInvoiceVat(amount, part.deduction, limited, percent) : 0n;
   const deducted = parts.map((part, p) => portion(partTax[p]!, part));
+  // Each category's deduction taken back, against what the original deducted: at its own share
+  // when it deducted one way, and never past what earlier credit notes left. Notes on parts of an
+  // invoice round each on its own: the bani over go off the largest part, and the note that takes
+  // the last of the VAT takes the last of the deduction.
+  for (const [c, category] of categories.entries()) {
+    const found = deductions[c];
+    if (!found || found.kind === 'unknown') continue;
+    const { kind, left } = found;
+    const members = parts.flatMap((part, p) => (part.vat === category.key ? [p] : []));
+    const taken = members.reduce((sum, p) => sum + deducted[p]!, 0n);
+    const total = members.reduce((sum, p) => sum + partTax[p]!, 0n);
+    const half = kind === 'limited' ? limitedOnce() : 0n;
+    const own =
+      kind === 'split'
+        ? null
+        : members.reduce(
+            (sum, p) => sum + deductInvoiceVat(partTax[p]!, kind, half, found.percent),
+            0n,
+          );
+    // A note in a currency states its VAT in lei itself: only the share is compared.
+    const limits = [...(own === null ? [] : [own]), ...(foreign ? [] : [left.deducted])];
+    const most = limits.reduce<bigint | null>(
+      (least, value) => (least === null || value < least ? value : least),
+      null,
+    );
+    const slack = BigInt(members.length + found.notes);
+    if (taken !== 0n && most !== null && taken > most + slack) {
+      issues.push({
+        ...block(
+          'CREDIT_DEDUCTION',
+          `Nota de credit ar scoate din deducere ${formatMoney(taken, LEDGER_CURRENCY)} lei pe cota de ${category.rate}%, mai mult decât s-a dedus pentru partea corectată a facturii ${original.body.number}: cel mult ${formatMoney(most < 0n ? 0n : most, LEDGER_CURRENCY)} lei. Se ajustează doar TVA dedusă (art. 304 alin. (1) lit. b) din Codul fiscal, norme pct. 78 alin. (5) lit. a)); restul reduce cheltuiala.`,
+          input.allocations ? 'allocations' : 'deduction',
+        ),
+        details: {
+          tax: formatMoney(found.tax, LEDGER_CURRENCY),
+          deducted: formatMoney(found.deducted, LEDGER_CURRENCY),
+          left: formatMoney(left.deducted, LEDGER_CURRENCY),
+          clauses: CREDIT_DEDUCTION_CLAUSES,
+        },
+      });
+      continue;
+    }
+    // The least it must take back: its share or, of a split original, what the VAT it did not
+    // deduct cannot cover.
+    const least = own ?? (foreign ? 0n : total - (left.tax - left.deducted));
+    if (taken + slack < least)
+      issues.push({
+        ...warn(
+          'CREDIT_DEDUCTION_LESS',
+          `Nota de credit scoate din deducere ${formatMoney(taken, LEDGER_CURRENCY)} lei pe cota de ${category.rate}%, deși pentru partea corectată a facturii ${original.body.number} s-au dedus ${formatMoney(least, LEDGER_CURRENCY)} lei. Confirmați că diferența a fost deja ajustată.`,
+        ),
+        details: { clauses: CREDIT_DEDUCTION_CLAUSES },
+      });
+    else if (!foreign && taken !== 0n) {
+      const target = total === left.tax || taken > left.deducted ? left.deducted : taken;
+      const difference = target - taken;
+      if (difference !== 0n && difference <= slack && -difference <= slack) {
+        const largest = members.reduce((a, b) => (deducted[b]! > deducted[a]! ? b : a));
+        deducted[largest] = deducted[largest]! + difference;
+      }
+    }
+  }
+  if (issues.some((issue) => issue.severity === 'block')) return { effect: null, issues };
   const deductedMinor = parts.map((part, p) => portion(partTaxMinor[p]!, part));
   // A line of a credit note in a currency records its currency amount (negative, as its lei)
   // and the rate it was converted at.
@@ -2596,7 +3304,12 @@ function creditOne(input: CreditInput, loaded: Loaded, rules: RuleContext): Eval
     const ledger = purchase ? deductedTax : categoryTax[c]!;
     const ledgerMinor = purchase ? deductedTaxMinor : category.minorTax;
     const originKey = originalKeys.length === 1 ? 'vat' : `vat:${category.key}`;
-    const originCode = originalEntries.get(originKey)?.code;
+    const origin = originalEntries.get(originKey);
+    const originCode = origin?.code;
+    // Never before the VAT it corrects is declared: a note of October on an invoice deducted in
+    // November is of November too, on the same row of the return.
+    const taxPeriod = correctionPeriod(ownPeriod, origin?.taxPeriod);
+    const heldOn = taxPeriod === ownPeriod ? undefined : origin?.attributes.heldOn;
     // A purchase outside the scope of VAT reduces its base where the original recorded one.
     if (outside && originCode !== 'O') continue;
     if (exempt && !originCode)
@@ -2670,6 +3383,9 @@ function creditOne(input: CreditInput, loaded: Loaded, rules: RuleContext): Eval
           ...entry.attributes,
           ...mixedAttributes,
           ...(exempt || outside ? { category: category.category } : {}),
+          ...(heldOn ? { heldOn } : {}),
+          // Capital goods returned, which the pro-rata leaves out as it left out their sale.
+          ...(origin?.attributes.assets ? { assets: origin.attributes.assets } : {}),
         },
       };
     };
@@ -3063,7 +3779,7 @@ function creditSeveral(input: CreditInput, loaded: Loaded, rules: RuleContext): 
       {
         documentId: input.documentId,
         originalDocumentId: original.record.id,
-        deduction: input.deduction,
+        ...(input.deduction === undefined ? {} : { deduction: input.deduction }),
         ...(parts
           ? { allocations: parts.map(({ original: _original, ...item }) => item) }
           : { account: input.account! }),

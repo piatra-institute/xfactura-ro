@@ -475,6 +475,16 @@ export function d406LineParts(
   return d406CurrencyParts(amount, recorded ? { ...currency, rate: recorded } : currency);
 }
 
+/** Where a purchase whose invoice was held after its tax point's period is listed
+ * (`ro.d406.late_purchases`): in the month of its entry, or in the one it was held in. */
+export type D406LatePurchaseReading = { month: 'entry' | 'held' };
+
+/** The month whose file lists such a purchase, by the reading. */
+export const d406LatePurchaseMonth = (
+  reading: D406LatePurchaseReading,
+  purchase: { entry: string; held: string },
+) => (reading.month === 'held' ? purchase.held : purchase.entry).slice(0, 7);
+
 /** An invoice line's TaxBase in lei by the reading: its share of its tax entry's base, or its own
  * amount at the invoice's rate. */
 export const d406InvoiceTaxBase = (

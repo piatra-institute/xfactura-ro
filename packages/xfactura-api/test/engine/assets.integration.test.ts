@@ -94,6 +94,59 @@ async function openAssets(
 }
 
 describe('fixed assets', () => {
+  // 10,000 of price on 7583 and its VAT, owed by a sundry debtor; the asset leaves the books on
+  // its own, and the price is no turnover (70x).
+  test('an asset sold on an invoice: its price on 7583 and 461, beside its disposal', async () => {
+    const { s, register } = await company();
+    const { id: assetId } = await register({
+      number: 'MF-007',
+      name: 'Utilaj',
+      value: '12000.00',
+      lifeMonths: 36,
+      fiscalLifeMonths: 36,
+    });
+    const { id: evidenceId } = await s.invoke<{ id: string }>(s.owner, 'evidence.record', {
+      filename: 'V-MF7.xml',
+      mediaType: 'application/xml',
+      base64: Buffer.from(
+        invoiceXml({
+          number: 'V-MF7',
+          direction: 'sale',
+          date: '2026-03-25',
+          net: '10000.00',
+          tax: '2100.00',
+          gross: '12100.00',
+        }),
+      ).toString('base64'),
+    });
+    const document = await s.invoke<{ id: string }>(s.owner, 'invoices.import', { evidenceId });
+    const input = (part: object, account = '7583') => ({
+      documentId: document.id,
+      allocations: [{ account, vat: 'S-21', amount: '10000.00', ...part }],
+    });
+    const unnamed = await s.propose('invoices.recognize', input({}));
+    expect(codes(unnamed)).toEqual(['ASSET']);
+    const other = await s.revise('invoices.recognize', unnamed, input({ asset: assetId }, '704'));
+    expect(codes(other)).toEqual(['ASSET']);
+    const early = await s.revise('invoices.recognize', other, input({ asset: assetId }));
+    expect(early.issues.map((issue) => [issue.severity, issue.code])).toEqual([
+      ['ack', 'ASSET_NOT_DISPOSED'],
+    ]);
+    await s.invoke(s.owner, 'assets.dispose', {
+      assetId,
+      date: '2026-03-25',
+      evidenceId: (await s.evidence('pv-predare.pdf')).id,
+    });
+    const sold = await s.revise('invoices.recognize', early, input({ asset: assetId }));
+    expect(codes(sold)).toEqual([]);
+    expect(lines(sold)).toEqual(['D 461 12100.00', 'C 7583 10000.00', 'C 4427 2100.00']);
+    await s.post(await s.approve(sold));
+    const [owed] = await s.list<{ balance: string; account: string }>(s.owner, 'openItems.list', {
+      kind: 'receivable',
+    });
+    expect(owed).toMatchObject({ balance: '12100.00' });
+  });
+
   test('bought on an invoice (404), then depreciated monthly from the month after commissioning', async () => {
     let sequence = 0;
     const { s, register, depreciate } = await company({

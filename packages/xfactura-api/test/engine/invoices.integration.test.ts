@@ -18,8 +18,11 @@ afterAll(async () => {
 });
 
 /** A company registered for VAT (or not) from the start of 2026. */
-async function company(status: 'normal_vat' | 'non_vat' = 'normal_vat') {
-  const s = await scenario();
+async function company(
+  status: 'normal_vat' | 'non_vat' = 'normal_vat',
+  options: Parameters<typeof scenario>[0] = {},
+) {
+  const s = await scenario(options);
   open.push(s);
   const { id: evidenceId } = await s.evidence('certificat-tva.pdf');
   await s.invoke(s.owner, 'profile.record', {
@@ -689,6 +692,144 @@ describe('advances (419, 4091, 4092)', () => {
     });
     await s.post(await s.approve(settled));
     expect(await balance(s, '4092')).toEqual({ debit: '0.00', credit: '0.00' });
+  });
+
+  // Without a day from SPV, only a file added after the month raises the day of receipt.
+  test('a file added after its month asks when the invoice was received', async () => {
+    let now = Date.parse('2026-10-31T10:00:00Z');
+    const s = await company('normal_vat', { clock: () => now, filesArrive: true });
+    const invoice = (number: string) =>
+      importInvoice(s, {
+        number,
+        date: '2026-10-20',
+        net: '100.00',
+        tax: '21.00',
+        gross: '121.00',
+      });
+    const inTime = await invoice('F-IN-TIME');
+    now = Date.parse('2026-11-03T10:00:00Z');
+    const after = await invoice('F-AFTER');
+    const propose = (documentId: string) =>
+      s.propose('invoices.recognize', { documentId, account: '628' });
+    expect(codes(await propose(inTime.id))).toEqual([]);
+    const asking = await propose(after.id);
+    expect(codes(asking)).toEqual(['HELD_DATE_ASSUMED']);
+    expect(asking.effect?.taxEntries[0]?.taxPeriod).toBe('2026-10');
+    const stated = await s.revise('invoices.recognize', asking, {
+      documentId: after.id,
+      account: '628',
+      heldOn: '2026-11-02',
+    });
+    expect(codes(stated)).not.toContain('HELD_DATE_ASSUMED');
+    expect(stated.effect?.taxEntries[0]?.taxPeriod).toBe('2026-11');
+  });
+
+  // A company outside VAT carries the VAT in cost: the advance is held with it, and the final
+  // invoice takes the same amount off, so that 4092 closes and the expense holds all the VAT.
+  test('an advance paid without deducting its VAT is held and settled with it', async () => {
+    const s = await company('non_vat');
+    const invoice = (number: string, net: string, tax: string, gross: string, deducted?: string) =>
+      importInvoice(s, {
+        number,
+        date: number.startsWith('F-AVN') ? '2026-10-05' : '2026-10-25',
+        net,
+        tax,
+        gross,
+        ...(deducted
+          ? {
+              lines: [
+                { rate: '21', net: '1000.00' },
+                { rate: '21', net: `-${deducted}`, name: 'Avans achitat F-AVN' },
+              ],
+            }
+          : {}),
+      });
+    const advance = await invoice('F-AVN', '333.33', '70.00', '403.33');
+    const allocations = [{ account: '4092', vat: 'S-21', amount: '333.33', deduction: 'none' }];
+    expect(
+      codes(
+        await s.propose('invoices.recognize', {
+          documentId: advance.id,
+          allocations: [{ ...allocations[0], deduction: 'limited' }],
+        }),
+      ),
+    ).toContain('ADVANCE');
+    const [proposal] = (await s.invoke<{ items: ProposalView[] }>(s.owner, 'proposals.list', {}))
+      .items;
+    const opened = await s.revise('invoices.recognize', proposal!, {
+      documentId: advance.id,
+      allocations,
+    });
+    expect(codes(opened)).toEqual([]);
+    expect(lines(opened)).toEqual(['D 4092 403.33', 'C 401 403.33']);
+    await s.post(await s.approve(opened));
+    const held = await advanceOf(s, 'advance.paid');
+    // 1,000.00 less 333.33 is 666.67, VAT 140.00 (210.00 on the whole).
+    const final = await invoice('F-FINN', '666.67', '140.00', '806.67', '333.33');
+    const booked = await s.book('invoices.recognize', {
+      documentId: final.id,
+      allocations: [
+        { account: '628', vat: 'S-21', amount: '1000.00', deduction: 'none' },
+        { account: '4092', vat: 'S-21', amount: '-333.33', deduction: 'none', advance: held.id },
+      ],
+    });
+    expect(lines(booked)).toEqual(['D 628 1210.00', 'D 4092 -403.33', 'C 401 806.67']);
+    expect(await balance(s, '4092')).toEqual({ debit: '0.00', credit: '0.00' });
+  });
+
+  // The advance and the final invoice hold the VAT the same way, or 4092 would keep it.
+  test('an advance is settled the way its VAT was booked', async () => {
+    const s = await company();
+    const settle = async (number: string, held: 'full' | 'none', settled: 'full' | 'none') => {
+      const advance = await importInvoice(s, {
+        number,
+        date: '2026-10-05',
+        net: '1000.00',
+        tax: '210.00',
+        gross: '1210.00',
+      });
+      const before = await s.list<{ id: string }>(s.owner, 'openItems.list', {
+        kind: 'advance.paid',
+      });
+      await s.book('invoices.recognize', {
+        documentId: advance.id,
+        allocations: [{ account: '4092', vat: 'S-21', amount: '1000.00', deduction: held }],
+      });
+      const opened = (
+        await s.list<{ id: string }>(s.owner, 'openItems.list', { kind: 'advance.paid' })
+      ).find((item) => !before.some((earlier) => earlier.id === item.id))!;
+      const final = await importInvoice(s, {
+        number: `${number}-FIN`,
+        date: '2026-10-25',
+        net: '2000.00',
+        tax: '420.00',
+        gross: '2420.00',
+        lines: [
+          { rate: '21', net: '3000.00' },
+          { rate: '21', net: '-1000.00', name: `Avans achitat ${number}` },
+        ],
+      });
+      return s.propose('invoices.recognize', {
+        documentId: final.id,
+        allocations: [
+          { account: '628', vat: 'S-21', amount: '3000.00', deduction: settled },
+          {
+            account: '4092',
+            vat: 'S-21',
+            amount: '-1000.00',
+            deduction: settled,
+            advance: opened.id,
+          },
+        ],
+      });
+    };
+    expect(codes(await settle('F-AVA', 'none', 'full'))).toContain('ADVANCE');
+    expect(codes(await settle('F-AVB', 'full', 'none'))).toContain('ADVANCE');
+    expect(lines(await settle('F-AVC', 'none', 'none'))).toEqual([
+      'D 628 3630.00',
+      'D 4092 -1210.00',
+      'C 401 2420.00',
+    ]);
   });
 
   test('a negative part settles a named advance of the partner, and never more than it holds', async () => {
@@ -1381,7 +1522,107 @@ describe('advances (419, 4091, 4092)', () => {
     }, 120_000);
   });
 
-  // «Reducere pentru plata în avans» is an early-payment discount, «Discount curs avansat» a
+  /** Answers the question a proposal asks, and proposes it again with the answer. */
+  const answered = async (s: Scenario, asking: ProposalView, input: object, value: string) => {
+    const { question } = asking.issues.at(-1)!.details as { question: Record<string, unknown> };
+    const asked = await s.invoke<{ id: string }>(s.owner, 'questions.ask', question);
+    await s.invoke(s.owner, 'questions.answer', { questionId: asked.id, value: { value } });
+    const earlier = asking.basis?.answers.map((answer) => answer.questionId) ?? [];
+    return s.invoke<ProposalView>(s.owner, 'proposals.revise', {
+      proposalId: asking.id,
+      version: asking.version,
+      input,
+      basis: { answers: [...earlier, asked.id] },
+    });
+  };
+
+  // 1,000 less 50 for paying early, VAT on 950: the words fit a price agreed for paying in
+  // advance (one net amount, OMFP 1802/2014 pct. 76) and a discount for paying before the due
+  // date (667 or 767, pct. 77), so a person says which.
+  test('a discount for paying early is a trade or a financial one, as a person answers', async () => {
+    const s = await company();
+    const discounted = async (number: string, direction: 'sale' | 'purchase') => ({
+      documentId: (
+        await importInvoice(s, {
+          number,
+          direction,
+          date: '2026-10-25',
+          lineNet: '1000.00',
+          net: '950.00',
+          tax: '199.50',
+          gross: '1149.50',
+          lines: [{ rate: '21', net: '1000.00' }],
+          allowances: [{ rate: '21', amount: '50.00', reason: 'Scont pentru plata anticipată' }],
+        })
+      ).id,
+    });
+    const sale = { ...(await discounted('V-SC1', 'sale')), account: '704' };
+    const asking = await s.propose('invoices.recognize', sale);
+    expect(codes(asking)).toEqual(['DISCOUNT_KIND']);
+    expect(asking.issues[0]!.message).toBe(
+      'Factura V-SC1: reducerea „Scont pentru plata anticipată”, de 50.00 lei, este un scont pentru plata înainte de scadență sau o reducere comercială, adică un preț mai mic convenit între părți?',
+    );
+    const financial = await answered(s, asking, sale, 'financial');
+    expect(codes(financial)).toEqual([]);
+    expect(lines(financial)).toEqual([
+      'D 4111 1149.50',
+      'C 704 1000.00',
+      'D 667 50.00',
+      'C 4427 199.50',
+    ]);
+    expect(financial.effect?.taxEntries[0]).toMatchObject({ base: '950.00', amount: '199.50' });
+    await s.post(await s.approve(financial));
+
+    const cost = { ...(await discounted('F-SC1', 'purchase')), account: '628' };
+    const bought = await answered(
+      s,
+      await s.propose('invoices.recognize', cost),
+      cost,
+      'financial',
+    );
+    expect(lines(bought)).toEqual([
+      'D 628 1000.00',
+      'C 767 50.00',
+      'D 4426 199.50',
+      'C 401 1149.50',
+    ]);
+    // Split over accounts, the discount is a part of its own, and must be the one answered.
+    const { documentId } = await discounted('F-SC2', 'purchase');
+    const split = (discount: string, price: string) => ({
+      documentId,
+      allocations: [
+        { account: '628', vat: 'S-21', amount: price, deduction: 'none' },
+        ...(discount === '0' ? [] : [{ account: '767', vat: 'S-21', amount: discount }]),
+      ],
+    });
+    const first = await s.propose('invoices.recognize', split('0', '950.00'));
+    expect(codes(first)).toEqual(['DISCOUNT_KIND']);
+    const refused = await answered(s, first, split('0', '950.00'), 'financial');
+    expect(refused.issues.map((issue) => [issue.severity, issue.code])).toEqual([
+      ['block', 'DISCOUNT_KIND'],
+    ]);
+    const kept = await s.revise('invoices.recognize', refused, split('-50.00', '1000.00'));
+    // The VAT not deducted stays in the cost, none of it in 767.
+    expect(lines(kept)).toEqual(['D 628 1199.50', 'C 767 50.00', 'C 401 1149.50']);
+    // Two costs that deduct differently bear 119.70 and 79.80 of it, by their prices.
+    const mixed = await s.revise('invoices.recognize', kept, {
+      documentId,
+      allocations: [
+        { account: '628', vat: 'S-21', amount: '600.00', deduction: 'none' },
+        { account: '623', vat: 'S-21', amount: '400.00' },
+        { account: '767', vat: 'S-21', amount: '-50.00' },
+      ],
+    });
+    expect(lines(mixed)).toEqual([
+      'D 628 719.70',
+      'D 623 400.00',
+      'C 767 50.00',
+      'D 4426 79.80',
+      'C 401 1149.50',
+    ]);
+  });
+
+  // «Reducere pentru plata în avans» is a discount for paying early, «Discount curs avansat» a
   // course's name: neither settles an advance while the partner holds none.
   test('a discount that speaks of an advance books as a discount, asked only when one is open', async () => {
     const s = await company();
@@ -1397,17 +1638,17 @@ describe('advances (419, 4091, 4092)', () => {
         lines: [{ rate: '21', net: '1000.00' }],
         allowances: [{ rate: '21', amount: '50.00', reason: 'Reducere pentru plata în avans' }],
       });
-    const first = await s.propose('invoices.recognize', {
-      documentId: (await discounted('V-DISC1')).id,
-      account: '704',
-    });
+    const trade = async (documentId: string) => {
+      const input = { documentId, account: '704' };
+      const asking = await s.propose('invoices.recognize', input);
+      expect(codes(asking)).toEqual(['DISCOUNT_KIND']);
+      return answered(s, asking, input, 'trade');
+    };
+    const first = await trade((await discounted('V-DISC1')).id);
     expect(codes(first)).toEqual([]);
     expect(lines(first)).toEqual(['D 4111 1149.50', 'C 704 950.00', 'C 4427 199.50']);
     // A discount is not checked as a settlement: a VAT a ban off is booked as on any invoice.
-    const off = await s.propose('invoices.recognize', {
-      documentId: (await discounted('V-DISC0', '199.51', '1149.51')).id,
-      account: '704',
-    });
+    const off = await trade((await discounted('V-DISC0', '199.51', '1149.51')).id);
     expect(codes(off)).toEqual([]);
     const course = await importInvoice(s, {
       number: 'F-CURS',
@@ -1452,11 +1693,25 @@ describe('advances (419, 4091, 4092)', () => {
     ]);
     const asked = await s.invoke<{ id: string }>(s.owner, 'questions.ask', question);
     await s.invoke(s.owner, 'questions.answer', { questionId: asked.id, value: { value: 'none' } });
-    const booked = await s.invoke<ProposalView>(s.owner, 'proposals.revise', {
+    const discount = await s.invoke<ProposalView>(s.owner, 'proposals.revise', {
       proposalId: asking.id,
       version: asking.version,
       input,
       basis: { answers: [asked.id] },
+    });
+    // Not an advance: then which discount it is.
+    expect(codes(discount)).toEqual(['DISCOUNT_KIND']);
+    const kind = await s.invoke<{ id: string }>(
+      s.owner,
+      'questions.ask',
+      (discount.issues[0]!.details as { question: Record<string, unknown> }).question,
+    );
+    await s.invoke(s.owner, 'questions.answer', { questionId: kind.id, value: { value: 'trade' } });
+    const booked = await s.invoke<ProposalView>(s.owner, 'proposals.revise', {
+      proposalId: discount.id,
+      version: discount.version,
+      input,
+      basis: { answers: [asked.id, kind.id] },
     });
     expect(codes(booked)).toEqual([]);
     expect(lines(booked)).toEqual(lines(first));

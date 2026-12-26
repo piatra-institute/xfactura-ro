@@ -356,6 +356,7 @@ export const questionKindNames: Record<string, string> = {
   'profit.losses': 'pierderile fiscale de recuperat',
   'obligation.filed': 'recipisa declarației depuse în afara aplicației',
   'vat.refund': 'opțiunea de rambursare sau reportare a TVA',
+  'supply.date': 'data livrării sau a prestării',
   'capitalGood.use': 'utilizarea bunului de capital',
   'farmer.register': 'înscrierea în Registrul agricultorilor',
   'nonresident.payee': 'natura venitului plătit nerezidentului',

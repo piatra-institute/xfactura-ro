@@ -1105,11 +1105,11 @@ export function checkD300(model: D300): D300Check[] {
       'rows.R38_2',
       `Soldul de plată (${label('R35_2')}) și soldul negativ reportat (${label('R38_2')}) din perioada precedentă nu pot fi completate amândouă.`,
     );
-  if (model.refundRequested && get('R42_2') < 5000n)
+  if (model.refundRequested && get('R42_2') <= 5000n)
     error(
       'D300_REFUND',
       'refundRequested',
-      `Rambursarea se poate solicita doar pentru un sold negativ (${label('R42_2')}) de cel puțin 5.000 lei.`,
+      `Rambursarea se poate solicita doar pentru un sold negativ (${label('R42_2')}) mai mare de 5.000 lei; unul de cel mult 5.000 lei se reportează (art. 303 alin. (7) din Codul fiscal).`,
     );
   for (const [whole, part] of [
     ['valoare_a', 'valoare_a1'],

@@ -875,6 +875,225 @@ describe('D406 from the books', () => {
     120_000,
   );
 
+  // The accounts of a discount for paying early (667, 767), of the discounts granted after the
+  // invoice (609, 709) and of a fixed asset sold (7583, its buyer on 461).
+  const discountsAndAsset = async (validator?: DeclarationValidator) => {
+    const books = await september(validator);
+    const { s, document } = books;
+    const invoice = (direction: 'sale' | 'purchase', input: Record<string, unknown>) =>
+      document({
+        direction,
+        counterparty: direction === 'sale' ? '14399840' : '26000039',
+        ...input,
+      });
+    const early = async (direction: 'sale' | 'purchase', number: string, account: string) => {
+      const { id: documentId } = await invoice(direction, {
+        number,
+        date: '2026-09-18',
+        net: '950.00',
+        tax: '199.50',
+        gross: '1149.50',
+        lines: [
+          { rate: '21', net: '1000.00', name: 'Servicii de consultanță' },
+          { rate: '21', net: '-50.00', name: 'Scont pentru plata anticipată' },
+        ],
+      });
+      const input = { documentId, account };
+      const asking = await s.propose('invoices.recognize', input);
+      const { question } = asking.issues[0]!.details as { question: Record<string, unknown> };
+      const asked = await s.invoke<{ id: string }>(s.owner, 'questions.ask', question);
+      await s.invoke(s.owner, 'questions.answer', {
+        questionId: asked.id,
+        value: { value: 'financial' },
+      });
+      const booked = await s.invoke<ProposalView>(s.owner, 'proposals.revise', {
+        proposalId: asking.id,
+        version: asking.version,
+        input,
+        basis: { answers: [asked.id] },
+      });
+      await s.post(await s.approve(booked));
+      return documentId;
+    };
+    const sold = await early('sale', 'V-SCONT', '704');
+    const bought = await early('purchase', 'F-SCONT', '628');
+    const rebate = async (
+      direction: 'sale' | 'purchase',
+      originalDocumentId: string,
+      originalNumber: string,
+      account: string,
+    ) => {
+      const note = await invoice(direction, {
+        credit: true,
+        number: `NC-${account}`,
+        originalNumber,
+        date: '2026-09-28',
+        net: '100.00',
+        tax: '21.00',
+        gross: '121.00',
+        lines: [{ rate: '21', net: '100.00', name: 'Discount de volum' }],
+      });
+      await s.book('invoices.credit', { documentId: note.id, originalDocumentId, account });
+    };
+    await rebate('sale', sold, 'V-SCONT', '709');
+    await rebate('purchase', bought, 'F-SCONT', '609');
+    const { id: assetId } = await s.invoke<{ id: string }>(s.owner, 'assets.register', {
+      catalogCode: '2.2.9',
+      account: '214',
+      depreciationAccount: '2814',
+      commissionedOn: '2026-09-01',
+      evidenceId: (await s.evidence('pv-monitor.pdf')).id,
+      number: 'MF-002',
+      name: 'Monitor',
+      value: '3000.00',
+      lifeMonths: 36,
+      fiscalLifeMonths: 36,
+    });
+    await s.invoke(s.owner, 'assets.dispose', {
+      assetId,
+      date: '2026-09-24',
+      evidenceId: (await s.evidence('pv-predare.pdf')).id,
+    });
+    const asset = await invoice('sale', {
+      number: 'V-MF2',
+      date: '2026-09-24',
+      net: '2500.00',
+      tax: '525.00',
+      gross: '3025.00',
+      lines: [{ rate: '21', net: '2500.00', name: 'Monitor' }],
+    });
+    await s.book('invoices.recognize', {
+      documentId: asset.id,
+      allocations: [{ account: '7583', vat: 'S-21', amount: '2500.00', asset: assetId }],
+    });
+    return books;
+  };
+
+  // Two purchases of September 2026 received in October, one of them fuel deducted by half.
+  const latePurchases = async (validator?: DeclarationValidator) => {
+    const books = await september(validator);
+    const { s, document } = books;
+    const late = async (
+      number: string,
+      input: Record<string, unknown>,
+      xml: Partial<XmlInput> = {},
+    ) => {
+      const bought = await document({
+        number,
+        counterparty: '26000039',
+        date: '2026-09-29',
+        net: '200.00',
+        tax: '42.00',
+        gross: '242.00',
+        lines: [{ rate: '21', net: '200.00', name: number }],
+        ...xml,
+      });
+      const booking = await s.propose('invoices.recognize', {
+        documentId: bought.id,
+        heldOn: '2026-10-02',
+        ...input,
+      });
+      await s.post(
+        await s.approve(
+          booking,
+          s.reviewer,
+          booking.issues.filter((issue) => issue.severity === 'ack').map((issue) => issue.code),
+        ),
+      );
+    };
+    await late('F-TARZIU', { account: '628' });
+    await late('Motorină', { account: '6022', deduction: 'limited' });
+    return { ...books, late };
+  };
+
+  test('a purchase received the next month is a regularization, in the month of its entry', async () => {
+    const { s, prepare } = await latePurchases();
+    const file = await fileOf(
+      s,
+      await prepare('2026-09', { contact, accounts: { '623': '6231' } }),
+    );
+    const codesOf = (number: string) =>
+      taxCodes(transactionLines(file, number)).filter((line) => line.length > 1);
+    expect(codesOf('F-TARZIU')).toEqual([['628', '309106 200.00 42.00']]);
+    expect(codesOf('Motorină').map((line) => line[1]!.slice(0, 6))).toEqual(['349106']);
+    const invoices = children(children(file, 'SourceDocuments')[0]!, 'PurchaseInvoices')[0]!;
+    expect(children(invoices, 'Invoice').map((invoice) => value(invoice, 'InvoiceNo'))).toEqual(
+      expect.arrayContaining(['F-TARZIU', 'Motorină']),
+    );
+  });
+
+  test('half a deduction at 11%, received the next month, has no code: said once, by its entry', async () => {
+    const { s, late, prepare } = await latePurchases();
+    await late(
+      'F-JUM',
+      {
+        account: '6022',
+        deduction: 'limited',
+      },
+      {
+        tax: '22.00',
+        gross: '222.00',
+        rate: '11',
+        lines: [{ rate: '11', net: '200.00', name: 'F-JUM' }],
+      },
+    );
+    const refused = await s.refused(prepare('2026-09', { contact, accounts: { '623': '6231' } }));
+    const problems = (refused?.details as { problems: { code: string; message: string }[] })
+      .problems;
+    expect(problems.map((item) => item.code)).toEqual(['D406_TAX_CODE']);
+    expect(problems[0]!.message).toContain(
+      'S-11, deduse după perioada exigibilității, nu au un cod de taxă SAF-T',
+    );
+  });
+
+  official(
+    "purchases received the next month pass ANAF's SAF-T validator",
+    async () => {
+      const { prepare } = await latePurchases(kits());
+      const prepared = await prepare('2026-09', { contact, accounts: { '623': '6231' } });
+      expect([prepared.state, prepared.steps.at(-1)?.detail ?? null]).toEqual([
+        'validated_official',
+        null,
+      ]);
+    },
+    120_000,
+  );
+
+  test('discounts and a fixed asset sold are reported on their own accounts', async () => {
+    const { s, prepare } = await discountsAndAsset();
+    const file = await fileOf(
+      s,
+      await prepare('2026-09', { contact, accounts: { '623': '6231' } }),
+    );
+    // The price before the discount carries the VAT of what is left; 667 and 767 carry none.
+    expect(taxCodes(transactionLines(file, 'V-SCONT')).filter((line) => line.length > 1)).toEqual([
+      ['704', '310344 950.00 199.50'],
+    ]);
+    expect(taxCodes(transactionLines(file, 'V-MF2')).filter((line) => line.length > 1)).toEqual([
+      ['7583', '310344 2500.00 525.00'],
+    ]);
+    const accounts = children(children(file, 'GeneralLedgerAccounts')[0]!, 'Account');
+    const type = (id: string) =>
+      value(
+        accounts.find((account) => value(account, 'AccountID') === id)!,
+        'AccountType',
+      );
+    expect([type('609'), type('709')]).toEqual(['Pasiv', 'Activ']);
+  });
+
+  official(
+    "discounts and a fixed asset sold pass ANAF's SAF-T validator",
+    async () => {
+      const { prepare } = await discountsAndAsset(kits());
+      const prepared = await prepare('2026-09', { contact, accounts: { '623': '6231' } });
+      expect([prepared.state, prepared.steps.at(-1)?.detail ?? null]).toEqual([
+        'validated_official',
+        null,
+      ]);
+    },
+    120_000,
+  );
+
   test('a credit note correcting two invoices reports each line under its own invoice', async () => {
     const { s, prepare, credit } = await creditOnTwo();
     const d300 = async () =>

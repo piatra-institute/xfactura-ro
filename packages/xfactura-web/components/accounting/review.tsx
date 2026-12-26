@@ -23,6 +23,7 @@ import {
   Cell,
   Chip,
   Column,
+  DateField,
   Row,
   Table,
   TableBody,
@@ -302,6 +303,57 @@ function TechnicalTree({ value, parent = '' }: { value: Unshown; parent?: string
 /** A section's facts, each with its label. */
 const factsText = (facts: Fact[]) => facts.map((fact) => `${fact.label} ${fact.value}`).join(' · ');
 
+type ProposalIssue = ProposalRead['issues'][number];
+
+/** The proposal's input with the day its invoice was received, for `proposals.revise`; null when
+ * this reader is not given the input, which then cannot be sent back whole. */
+export const heldDateRevision = (
+  proposal: ProposalRead,
+  heldOn: string,
+): { proposalId: string; version: number; input: Record<string, unknown> } | null =>
+  proposal.input && !proposal.redacted
+    ? {
+        proposalId: proposal.id,
+        version: proposal.version,
+        input: { ...proposal.input, heldOn },
+      }
+    : null;
+
+/** The day the invoice was received, stated where the engine assumed it (`HELD_DATE_ASSUMED`):
+ * at most the day its file was added. */
+function HeldDateForm({
+  issue,
+  disabled,
+  onState,
+}: {
+  issue: ProposalIssue;
+  disabled: boolean;
+  onState: (heldOn: string) => void;
+}) {
+  const recordedOn = (issue.details as { recordedOn?: unknown } | undefined)?.recordedOn;
+  return (
+    <form
+      className="acc-checklist-date"
+      aria-label="Data primirii facturii"
+      onSubmit={(event) => {
+        event.preventDefault();
+        const heldOn = field(new FormData(event.currentTarget), 'heldOn');
+        if (heldOn) onState(heldOn);
+      }}
+    >
+      <DateField
+        label="Data primirii facturii"
+        name="heldOn"
+        isRequired
+        {...(typeof recordedOn === 'string' ? { maxValue: recordedOn } : {})}
+      />
+      <Button type="submit" isDisabled={disabled}>
+        Folosește această dată
+      </Button>
+    </form>
+  );
+}
+
 /**
  * A proposal's review: the retained evidence beside the exact effect, the warnings a person
  * confirms, and the decision on this exact version (approve, or post once approved) or its
@@ -346,6 +398,7 @@ export function ProposalCard({
     setBusy(false);
     return done;
   };
+  const assumed = warnings.find((issue) => issue.code === 'HELD_DATE_ASSUMED');
   const open = proposal.status !== 'posted' && proposal.status !== 'withdrawn';
   const presented = useMemo(() => (effect ? presentEffect(effect) : null), [effect]);
   const partners = useLinePartners(presented?.lines ?? [], !!effect && !proposal.redacted);
@@ -555,6 +608,23 @@ export function ProposalCard({
             </label>
           ))}
         </fieldset>
+      ) : null}
+      {assumed &&
+      proposal.status === 'proposed' &&
+      permitted('proposals.revise') &&
+      proposal.input ? (
+        <HeldDateForm
+          issue={assumed}
+          disabled={busy || !available}
+          onState={(heldOn) => {
+            const revision = heldDateRevision(proposal, heldOn);
+            if (revision)
+              void run(
+                () => invoke('proposals.revise', revision),
+                'Data primirii a fost înregistrată: verificați noua versiune.',
+              );
+          }}
+        />
       ) : null}
       {withdrawing ? (
         <form

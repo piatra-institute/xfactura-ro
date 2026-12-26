@@ -25,6 +25,12 @@ export const stockAnchors: Readonly<Record<string, readonly Anchor[]>> = {
       to: 'tranzacțiilor efectuate cu acelaşi terț, în decursul unei perioade determinate.',
     },
   ],
+  'OMFP1802/2014:pct.77': [
+    {
+      from: '77. ‐ (1) Reducerile financiare sunt sub formă de sconturi de decontare',
+      to: '(contul 667 "Cheltuieli privind sconturile acordate").',
+    },
+  ],
   'OMFP1802/2014:pct.88': [
     {
       from: '88. ‐ (1) Activele de natura stocurilor se evaluează la cost',

@@ -38,7 +38,7 @@ const withoutWallTime = (value: unknown): unknown =>
  */
 async function month(wall: number) {
   setSystemTime(wall);
-  const s = await scenario({ clock: () => engineTime, ids: sequence() });
+  const s = await scenario({ clock: () => engineTime, ids: sequence(), filesArrive: true });
   try {
     const file = (name: string) => s.evidence(name, `conținutul fișierului ${name}`);
     // Segregation of duties from April: in March a person still approves their own work, and the

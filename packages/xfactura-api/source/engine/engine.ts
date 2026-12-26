@@ -2624,9 +2624,9 @@ export class Engine {
       define({
         id: 'vat.etva.check',
         description:
-          'Compară decontul D300 al perioadei cu decontul precompletat RO e-TVA, rând cu rând, la pragul diferențelor semnificative cât a fost în vigoare, și arată facturile e-Factura neînregistrate și cele înregistrate în afara e-Factura.',
+          'Compară decontul D300 al perioadei cu decontul precompletat RO e-TVA, rând cu rând, la pragul diferențelor semnificative cât a fost în vigoare, și arată facturile e-Factura neînregistrate, cele cu TVA dedusă într-o perioadă următoare și cele înregistrate în afara e-Factura.',
         summary:
-          "Compares a period's D300 VAT return with ANAF's pre-filled RO e-TVA return row by row at the significance threshold while the law set one, and shows e-Factura invoices not recorded and invoices recorded outside e-Factura.",
+          "Compares a period's D300 VAT return with ANAF's pre-filled RO e-TVA return row by row at the significance threshold while the law set one, with e-Factura invoices not recorded or deducted later, and those recorded outside e-Factura.",
         toolset: 'tax',
         dataClasses: ['books', 'tax'],
         reversible: true,
@@ -2642,7 +2642,11 @@ export class Engine {
           rows: z.array(z.unknown()),
           significant: z.number().nullable(),
           notice: z.string().optional(),
-          documents: ok({ notBooked: z.array(z.unknown()), outsideEfactura: z.array(z.unknown()) }),
+          documents: ok({
+            notBooked: z.array(z.unknown()),
+            deductedLater: z.array(z.unknown()),
+            outsideEfactura: z.array(z.unknown()),
+          }),
         }),
         run: (actor, _key, input) => this.etva.check(actor, input),
       }),

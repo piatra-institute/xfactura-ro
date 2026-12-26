@@ -1,8 +1,11 @@
 import { z } from 'zod';
 import { vatPeriodOf, type Effect, type Issue, type LineSpec, type Treatment } from '../../kernel';
 import { formatMoney } from '../../money';
-import { monthEnd, monthStart, parseLocalDate, type LocalDate, type Month } from '../../time';
+import { parseLocalDate } from '../../time';
 import { taxDue } from './due';
+import { vatPeriodEnd, vatPeriodStart } from '../vat-periods';
+
+export { vatPeriodEnd };
 
 const block = (code: string, message: string, path?: string): Issue => ({
   code,
@@ -33,24 +36,6 @@ export const vatSettlementInput = z
   })
   .strict();
 export type VatSettlementInput = z.infer<typeof vatSettlementInput>;
-
-/** The first day of a VAT period. */
-function vatPeriodStart(period: string): LocalDate {
-  const quarter = /^(\d{4})-Q([1-4])$/.exec(period);
-  if (quarter)
-    return monthStart(
-      `${quarter[1]}-${String(Number(quarter[2]) * 3 - 2).padStart(2, '0')}` as Month,
-    );
-  return monthStart(period as Month);
-}
-
-/** The last day of a VAT period. */
-export function vatPeriodEnd(period: string): LocalDate {
-  const quarter = /^(\d{4})-Q([1-4])$/.exec(period);
-  if (quarter)
-    return monthEnd(`${quarter[1]}-${String(Number(quarter[2]) * 3).padStart(2, '0')}` as Month);
-  return monthEnd(period as Month);
-}
 
 /**
  * Settles a VAT period: clears what its tax entries booked on 4427 (output) and 4426 (deductible

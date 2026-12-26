@@ -86,6 +86,8 @@ export async function scenario(
     vies?: ViesPort;
     /** The engine's time; the wall's by default. */
     clock?: () => number;
+    /** Files are received at the engine's time: for a test of what their day decides. */
+    filesArrive?: boolean;
     /** The engine's identifiers, and its people's; random by default. */
     ids?: () => string;
     declarations?: DeclarationKind[];
@@ -109,6 +111,13 @@ export async function scenario(
     summaryWorkBudget?: number;
   } = {},
 ) {
+  // A file is received long before its documents' dates unless `filesArrive`, so that what the
+  // engine asks of one received after its month (`HELD_DATE_ASSUMED`) never depends on the day
+  // the tests run.
+  const earlier = Date.parse('2020-01-01T10:00:00Z');
+  const now = options.clock ?? Date.now;
+  let recording = 0;
+  const clock = () => (recording && !options.filesArrive ? earlier : now());
   const directory = await mkdtemp(join(tmpdir(), 'xfactura-scenario-'));
   const db = new Database(`file:${directory}/books.db`);
   await (options.migrate ? options.migrate(db) : db.migrate());
@@ -117,7 +126,7 @@ export async function scenario(
     ...(options.efactura ? { efactura: options.efactura } : {}),
     ...(options.taxpayers ? { taxpayers: options.taxpayers } : {}),
     ...(options.vies ? { vies: options.vies } : {}),
-    ...(options.clock ? { clock: options.clock } : {}),
+    clock,
     ...(options.ids ? { ids: options.ids } : {}),
     ...(options.declarations ? { declarations: options.declarations } : {}),
     ...(options.declarationValidator ? { declarationValidator: options.declarationValidator } : {}),
@@ -175,7 +184,11 @@ export async function scenario(
     input: unknown = {},
     key: string = randomUUID(),
   ) => {
-    const output = await engine.invoke(actor, operation, key, input);
+    const file = operation === 'evidence.record' ? 1 : 0;
+    recording += file;
+    const output = await engine
+      .invoke(actor, operation, key, input)
+      .finally(() => (recording -= file));
     await checkContract(engine, operation, output);
     return output as T;
   };

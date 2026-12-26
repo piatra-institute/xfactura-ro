@@ -8,8 +8,9 @@ import type { RuleContext } from 'xfactura-core/rules';
 import type { LocalDate } from 'xfactura-core/time';
 import { invoiceDocumentSchema } from 'xfactura-core/ubl/invoice-document';
 import type { Transaction } from '../db/database';
-import { artifactEvents, artifacts, documents, spvMessages } from '../db/schema';
+import { artifactEvents, artifacts, documents, spvMessages, taxEntries } from '../db/schema';
 import type { Actor, Commands } from '../kernel/commands';
+import { documentBookingRows } from '../kernel/ledger';
 import { loadState } from '../kernel/state';
 import { periodStart } from './d300';
 
@@ -26,8 +27,9 @@ export const etvaInput = z
  * pre-filled one, row by row, at the significance threshold of OUG nr. 70/2024 art. 5 while it was
  * in force (repealed on 9 March 2026, and never for who applies VAT on collection but for June
  * 2025: the differences alone, without a verdict); and the
- * documents behind the differences: e-Factura invoices of the period not in its VAT ledger, and
- * invoices in the ledger that ANAF's system has not seen through e-Factura.
+ * documents behind the differences: e-Factura invoices of the period not booked, those
+ * booked whose VAT is deducted in a later return (the invoice held after its tax point's period),
+ * and invoices in the ledger that ANAF's system has not seen through e-Factura.
  */
 export class Etva {
   constructor(
@@ -98,10 +100,37 @@ export class Etva {
               };
             })
           : [];
-      const notBooked = (await described([...throughSpv].filter((id) => !booked.has(id)))).filter(
+      const absent = (await described([...throughSpv].filter((id) => !booked.has(id)))).filter(
         (item) =>
           item.taxPointDate !== null && item.taxPointDate >= start && item.taxPointDate <= end,
       );
+      const notBooked: typeof absent = [];
+      const deductedLater: ((typeof absent)[number] & { taxPeriod: string })[] = [];
+      for (const item of absent) {
+        const standing = await tx.all<{ entryId: string }>(
+          documentBookingRows(actor.companyId, item.documentId, { postedOnly: true }),
+        );
+        if (!standing.length) {
+          notBooked.push(item);
+          continue;
+        }
+        const periods = await tx
+          .selectDistinct({ period: taxEntries.taxPeriod })
+          .from(taxEntries)
+          .where(
+            and(
+              eq(taxEntries.companyId, actor.companyId),
+              eq(taxEntries.tax, 'VAT'),
+              isNotNull(taxEntries.taxPeriod),
+              inArray(
+                taxEntries.entryId,
+                standing.map((row) => row.entryId),
+              ),
+            ),
+          );
+        const later = periods.map((row) => row.period!).find((held) => vatPeriodEnd(held) > end);
+        if (later) deductedLater.push({ ...item, taxPeriod: later });
+      }
       const outsideEfactura = await described([...booked].filter((id) => !throughSpv.has(id)));
       return {
         period: input.period,
@@ -116,7 +145,7 @@ export class Etva {
                   ? `Pentru această perioadă legea nu mai prevede un prag al diferențelor semnificative și nici notificarea de conformare RO e-TVA (OUG nr. 13/2026 art. IV, de la 9 martie 2026).${cashVat ? ' Pentru firmele care aplică TVA la încasare, cele două erau suspendate și înainte de abrogare (OUG nr. 89/2025 art. XIII).' : ''} Diferențele sunt arătate ca să le puteți verifica.`
                   : 'Pragul diferențelor semnificative și notificarea de conformare RO e-TVA nu priveau, pentru această perioadă, firmele care aplică TVA la încasare (OUG nr. 87/2024 art. III pct. 13, OG nr. 22/2025 art. V alin. (2), OUG nr. 89/2025 art. XIII). Diferențele sunt arătate ca să le puteți verifica.',
             }),
-        documents: { notBooked, outsideEfactura },
+        documents: { notBooked, deductedLater, outsideEfactura },
       };
     });
   }

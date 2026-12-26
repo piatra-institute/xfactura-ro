@@ -1765,6 +1765,22 @@ describe('D406 reader review fixes', () => {
     expect(checkD406Totals(readD406(unrelatedRates)).some((p) => p.code === 'D406_TAX_PAIR')).toBe(
       true,
     );
+    // The same rate, one half deducted late (309107) and the other in its own period (351105).
+    const lateHalf = (nondeductible: string) =>
+      checkD406Totals(
+        readD406(
+          utf8(
+            new TextDecoder()
+              .decode(pairedDoc('200.00', '22.00', '200.00', '22.00', '244.00'))
+              .replaceAll('301105', '309107')
+              .replaceAll('351105', nondeductible),
+          ),
+        ),
+      )
+        .filter((p) => p.code === 'D406_TAX_PAIR')
+        .map((p) => p.message);
+    expect(lateHalf('351105').join()).toContain('nu formează o pereche');
+    expect(lateHalf('359107').join()).not.toContain('nu formează o pereche');
     const unknownPair = utf8(
       new TextDecoder()
         .decode(pairedDoc('200.00', '22.00', '200.00', '22.00', '222.00'))

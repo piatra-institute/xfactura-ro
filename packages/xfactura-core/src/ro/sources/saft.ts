@@ -223,6 +223,23 @@ export const saftClauses: readonly Clause[] = [
       'Informațiile se transmit în lei; unde valoarea se cere în moneda implicită a antetului, ea se obține prin conversie: Amount (lei) = CurrencyAmount x ExchangeRate, cum le declară declarantul.',
   },
   {
+    id: 'ANAF/SAFT_FAQ_2022:R3.primite-tarziu',
+    source: 'ANAF/SAFT_FAQ_2022',
+    locator:
+      'răspunsul 3 despre data la care se raportează facturile de achiziție și plățile (Source Documents)',
+    status: 'located',
+    summary:
+      'Facturile primite cu întârziere se declară în secțiunea Purchase Invoices în perioada în care sunt primite și postate, cu data facturii emise de furnizor la Invoice Date.',
+  },
+  {
+    id: 'ANAF/SAFT_FAQ_2022:R1.registru-jurnal',
+    source: 'ANAF/SAFT_FAQ_2022',
+    locator: 'răspunsul 1 despre secțiunile 3 (General Ledger Entries) și 4 (Source Documents)',
+    status: 'located',
+    summary:
+      'Între registrul jurnal și secțiunea General Ledger Entries trebuie să existe o corespondență de 1:1; înregistrările se transmit în luna în care au fost făcute, iar documentele sursă sunt cele înregistrate în perioada de raportare.',
+  },
+  {
     id: 'ANAF/SAFT_Ghid_2021:2.12',
     source: 'ANAF/SAFT_Ghid_2021',
     locator: 'secțiunea 2.12 „Subsecțiunea Assets (Active)”, notele',

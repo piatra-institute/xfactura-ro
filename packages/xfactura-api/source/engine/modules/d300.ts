@@ -59,7 +59,7 @@ export const d300Options = z
       .string()
       .regex(/^(100|\d{1,2})(\.\d{1,2})?$/)
       .default('100'),
-    /** Whether a negative balance of at least 5,000 lei is claimed back (art. 303 alin. (7));
+    /** Whether a negative balance above 5,000 lei is claimed back (art. 303 alin. (7));
      * without it, the answer a person gave to `vat.refund` for the period decides. */
     refundRequested: z.boolean().optional(),
     /**
@@ -88,6 +88,10 @@ export const d300Options = z
  * Row 31 holds the VAT actually deducted. That purchases enter rows 24–25 with all their VAT
  * while row 31 holds only the deductible part is an interpretation for the expert's review.
  * `null` marks entries the return derives itself (the deductible side of reverse charge).
+ * Domestic VAT deducted in a later period than its tax point's, because its invoice was held only
+ * then (`heldOn` on its entry), goes on row 33: rows 24–25 take the purchases "pentru care
+ * exigibilitatea intervine în perioada de raportare", and row 33 "orice alte sume rezultate din
+ * regularizările prevăzute de legislaţia în vigoare" (OPANAF nr. 174/2026).
  * Under VAT on collection an invoice's entries have no exigibility and stay out of the rows: the
  * collection or payment that releases them is declared, at the invoice's code, in its period.
  * A change of regime: the VAT of a late registration on the regularization rows 16 (collected)
@@ -742,6 +746,16 @@ export function d300Declaration(
           if (placement === 'R3') add('R3_1', entry.baseBani);
           continue;
         }
+        // Domestic VAT deducted after the period it became chargeable in, once the invoice was held
+        // (art. 301 alin. (2)): rd. 24–25 take only what became chargeable in the period, so the
+        // VAT deducted goes on rd. 33, outside rd. 31; nothing deducted, nothing to regularize.
+        if (entry.direction === 'input' && entry.attributes.heldOn && /^S-/.test(entry.code)) {
+          if (entry.deductibleBani !== 0n) {
+            add('R30_1', entry.baseBani);
+            add('R30_2', entry.deductibleBani);
+          }
+          continue;
+        }
         const rows = rowsByCode[entry.direction][entry.code];
         if (rows === undefined) {
           problems.push({
@@ -827,7 +841,7 @@ export function d300Declaration(
       };
       // A negative balance that may be refunded: the company's choice, a person's answer.
       const negative = calculateD300(model).amounts.R42_2 ?? 0n;
-      if (negative >= 5000n && options.refundRequested === undefined) {
+      if (negative > 5000n && options.refundRequested === undefined) {
         const found = await standing(tx, companyId, {
           kind: 'vat.refund',
           subject: { kind: 'vatPeriod', id: period },

@@ -762,6 +762,19 @@ export const keyAnnotations: Readonly<Record<string, KeyAnnotation>> = {
     },
     obligations: ['D406'],
   },
+  'ro.d406.late_purchases': {
+    reach: {
+      estimate: 3,
+      profiles: ['RO-SRV-01', 'RO-SRV-02', 'RO-SRV-03', 'RO-SRV-05'],
+      basis: 'Invoices of a month-end reach SPV in the next month at nearly every VAT payer.',
+    },
+    risk: {
+      kind: 'presentation',
+      basis:
+        "The validator takes the invoice in either month; ANAF's analyses compare D406 with D300 and with the invoices in SPV.",
+    },
+    obligations: ['D406'],
+  },
   'ro.d406.assets.presentation': {
     reach: {
       estimate: 2,

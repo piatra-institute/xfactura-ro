@@ -425,6 +425,10 @@ export interface DocumentRecord {
   currency: string | null;
   number: string | null;
   evidenceId: string | null;
+  /** The day a received e-Factura could be downloaded from SPV (ANAF's message, Bucharest time). */
+  receivedOn?: LocalDate;
+  /** The day its file reached the engine (the engine's clock, Bucharest time). */
+  recordedOn?: LocalDate;
   /** On request (`documentBookings`), the standing entry carrying this document's balance. */
   booking?: {
     entryId: string;
@@ -677,6 +681,9 @@ export interface Loaded {
   partyStatus: ReadonlyMap<string, PartyStatus>;
   /** By question id: the answers the proposal's basis cites, and only those. */
   answers: ReadonlyMap<string, AnswerRecord>;
+  /** The engine's day (its clock, never the database's), against which a person's date is no
+   * date yet to come. */
+  today?: LocalDate;
   /** By `stockPositionKey`: the positions read, each with its layers. */
   stock: ReadonlyMap<string, StockPosition>;
   /** The catalogue's items and the warehouses read. */

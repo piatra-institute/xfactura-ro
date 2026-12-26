@@ -741,14 +741,14 @@ const obligationFiled = define({
 export type ObligationFiledAnswer = z.infer<ReturnType<typeof obligationFiled.answer>>;
 
 /**
- * A VAT period's negative balance of at least 5,000 lei: refunded, on the D300's request (the
+ * A VAT period's negative balance above 5,000 lei: refunded, on the D300's request (the
  * return is the refund request, Codul fiscal art. 303 alin. (7)), or carried forward to the next
  * period. The company's choice, a person's to make; the D300 is prepared with it.
  */
 const vatRefund = define({
   id: 'vat.refund',
   summary:
-    "Whether a VAT period's negative balance of at least 5,000 lei is claimed back on its D300 (a refund request, which ANAF settles, usually with a later inspection: Codul fiscal art. 303 alin. (7)) or carried forward to the next period.",
+    "Whether a VAT period's negative balance above 5,000 lei is claimed back on its D300 (a refund request, which ANAF settles, usually with a later inspection: Codul fiscal art. 303 alin. (7)) or carried forward to the next period.",
   holds: 'once',
   subjects: ['vatPeriod'],
   params: z
@@ -936,6 +936,25 @@ const farmerRegister = define({
 });
 export type FarmerRegisterAnswer = z.infer<ReturnType<typeof farmerRegister.answer>>;
 
+/**
+ * When the goods or services of a sale's invoice were supplied, when the invoice does not say and
+ * the books show earlier work for the customer (418): the VAT's tax point (Codul fiscal art. 281,
+ * art. 282 alin. (1)), which `invoices.recognize` reads from the cited answer.
+ */
+const supplyDate = define({
+  id: 'supply.date',
+  summary:
+    "When the goods or services of a sale's invoice were supplied, when the invoice does not say: the date its VAT is chargeable on (Codul fiscal art. 281, art. 282 alin. (1)).",
+  holds: 'once',
+  subjects: ['document'],
+  params: z.object({ number: text(100).optional(), issueDate: day.optional() }).strict(),
+  answer: () => z.object({ suppliedOn: day }).strict(),
+  prompt: (_subject, params) =>
+    `La ce dată au fost livrate bunurile sau prestate serviciile din factura${params.number ? ` ${params.number}` : ''}${params.issueDate ? ` din ${params.issueDate}` : ''}? Pentru lucrări și alte servicii cu decontări succesive, indicați data situației de lucrări sau a raportului ori, dacă așa prevede contractul, data acceptării; pentru chirii, utilități și alte livrări sau prestări continue, data de plată din contract sau, în lipsa ei, data facturii (Codul fiscal art. 281 alin. (7) și (8)).`,
+  evidence: () => [],
+});
+export type SupplyDateAnswer = z.infer<ReturnType<typeof supplyDate.answer>>;
+
 /** Every kind of question, by id. */
 export const questionKinds = {
   'vehicle.use': vehicleUse,
@@ -952,6 +971,7 @@ export const questionKinds = {
   'profit.losses': profitLosses,
   'obligation.filed': obligationFiled,
   'vat.refund': vatRefund,
+  'supply.date': supplyDate,
   'capitalGood.use': capitalGoodUse,
   'farmer.register': farmerRegister,
   'nonresident.payee': nonresidentPayee,

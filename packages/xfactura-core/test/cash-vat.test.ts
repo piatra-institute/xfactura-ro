@@ -330,4 +330,39 @@ describe('the release of deferred VAT', () => {
     ]);
     expect(releasedShare(purchase, 0n)[0]!.amounts.tax).toBe(0n);
   });
+
+  test('a purchase paid before its invoice was held deducts when it was held', () => {
+    const books = sale(100000n, 21000n);
+    const purchase: DeferredInvoice = {
+      ...deferral(books),
+      direction: 'input',
+      categories: deferral(books).categories.map((category) => ({
+        ...category,
+        origin: {
+          ...category.origin,
+          direction: 'input',
+          deductibleBani: 21000n,
+          taxPeriod: '2026-11',
+          attributes: { ...category.origin.attributes, heldOn: '2026-11-03' },
+        },
+      })),
+    };
+    const release = (date: string) =>
+      bookRelease(purchase, 60500n, day(date), date.slice(0, 7), []).map((entry) => [
+        entry.exigibility,
+        entry.taxPeriod,
+        entry.attributes.heldOn ?? null,
+      ]);
+    // Paid in October, held on 3 November: with November, as a regularization.
+    expect(release('2026-10-20')).toEqual([
+      ['2026-10-20', '2026-11', '2026-11-03'],
+      [null, '2026-11', '2026-11-03'],
+    ]);
+    // Paid once held: the payment's own period, nothing to regularize.
+    expect(release('2026-11-20')).toEqual([
+      ['2026-11-20', '2026-11', null],
+      [null, '2026-11', null],
+    ]);
+    expect(release('2026-12-04')[0]).toEqual(['2026-12-04', '2026-12', null]);
+  });
 });

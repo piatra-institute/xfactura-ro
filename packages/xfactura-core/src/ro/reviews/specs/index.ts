@@ -28,6 +28,7 @@ import { legalReserveSpec, lossCarryforwardSpec, socialLimitSpec, sponsorshipSpe
 import {
   d406AssetsDeadlineSpec,
   d406ConversionSpec,
+  d406LatePurchasesSpec,
   d406PresentationSpec,
   d406StartSpec,
 } from './saft';
@@ -87,6 +88,7 @@ export const reviewSpecs: readonly ReviewSpec[] = [
   d406StartSpec,
   d406PresentationSpec,
   d406ConversionSpec,
+  d406LatePurchasesSpec,
   specialPayableSpec,
   lateRegistrationSpec,
   registrationAnnualizedSpec,

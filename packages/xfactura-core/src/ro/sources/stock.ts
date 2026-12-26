@@ -61,6 +61,12 @@ export const stockClauses: readonly Clause[] = [
   ),
   clause(
     'OMFP1802/2014',
+    'pct.77',
+    'pct. 77',
+    'Reducerile financiare sunt sconturile de decontare acordate pentru achitarea datoriilor înainte de termenul normal de exigibilitate: cele primite sunt venituri ale perioadei (767), cele acordate sunt cheltuieli ale perioadei (667), indiferent de perioada la care se referă.',
+  ),
+  clause(
+    'OMFP1802/2014',
     'pct.88',
     'pct. 88',
     'Stocurile se evaluează la cost minus ajustările pentru depreciere; valoarea realizabilă netă este prețul de vânzare estimat minus costurile estimate pentru finalizare și cele necesare vânzării.',

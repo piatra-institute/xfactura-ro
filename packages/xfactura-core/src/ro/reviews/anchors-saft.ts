@@ -79,6 +79,18 @@ export const saftAnchors: Readonly<Record<string, readonly Anchor[]>> = {
       to: 'ExchangeRate, declarate de declarant',
     },
   ],
+  'ANAF/SAFT_FAQ_2022:R3.primite-tarziu': [
+    {
+      from: 'In sectiunea Source documents - Purchase invoices se declara Invoice date.',
+      to: 'data facturii emise de furnizor.',
+    },
+  ],
+  'ANAF/SAFT_FAQ_2022:R1.registru-jurnal': [
+    {
+      from: 'Răspuns 1: Secțiunea 3 GeneralLedgerEntries (Înregistrări contabile – Registrul Jurnal) din',
+      to: 'acestea au fost înregistrate (respectând cronologia).',
+    },
+  ],
   'ANAF/D406:Livrari.310325': [
     {
       from: 'Livrari de bunuri/ prestari de servicii care nu sunt raportabile in decontul de TVA din Romania si care se raporteaza in decontul de TVA din alte tari',

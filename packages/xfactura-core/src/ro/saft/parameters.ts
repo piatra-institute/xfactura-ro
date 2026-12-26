@@ -6,7 +6,7 @@ import { parseLocalDate as date } from '../../time';
  * The D406 parameters beyond its deadlines (src/ro/obligations): from when each category of
  * taxpayer files it, how the annual assets file reads the fields ANAF's documents disagree on,
  * how the periodic file reports the sales declared in the Union scheme and writes amounts in a
- * currency. All `extracted`, for the expert contabil to review.
+ * currency, and in which month it lists a purchase deducted late. All `extracted`, for the expert contabil to review.
  */
 
 const isoDate = z.iso.date();
@@ -55,6 +55,10 @@ export const d406ConversionSchema = z
   })
   .strict();
 
+/** In which month the periodic file lists a purchase whose invoice was held after its tax point's
+ * period (core `saft/d406`, `D406LatePurchaseReading`): its entry's, or the one it was held in. */
+export const d406LatePurchaseSchema = z.object({ month: z.enum(['entry', 'held']) }).strict();
+
 export const saftDefinitions: ParameterDefinition[] = [
   {
     key: 'ro.d406.start',
@@ -91,6 +95,15 @@ export const saftDefinitions: ParameterDefinition[] = [
     value: d406ConversionSchema,
     description:
       'Cum scrie D406 lunar sau trimestrial sumele în valută: o linie ale cărei sume în lei nu sunt suma în valută la niciun curs (o creanță sau o datorie fără un singur curs, stinsă proporțional), în valută la cursul la care s-a înregistrat creanța și diferența în lei, sau numai în lei; și baza TVA (TaxBase) a liniilor de factură în valută, la cursul taxei sau la cursul liniei.',
+  },
+  {
+    key: 'ro.d406.late_purchases',
+    axis: 'reporting_period_start',
+    continuity: 'block',
+    scope: [],
+    value: d406LatePurchaseSchema,
+    description:
+      'În D406 al cărei luni se înscrie o factură de achiziție primită după luna exigibilității, cu TVA dedusă în luna primirii: luna notei contabile, datată la emiterea facturii, sau luna primirii.',
   },
 ];
 
@@ -164,5 +177,20 @@ export const saftVersions: ParameterVersion[] = [
     knowledgeDate: null,
     status: 'extracted',
     clauses: ['ANAF/D406:S.AM.1-4', 'ANAF/D406:S.TI.4', 'ANAF/SAFT_FAQ_2022:MF.C.6'],
+  },
+  {
+    // ANAF's answers ask for both the ledger as the journal has it, in the month recorded, and an
+    // invoice received late in the month it is "received and posted". The engine's entry is dated
+    // on the invoice, so the file lists both sections in that month and they agree.
+    id: 'ro.d406.late_purchases/2025-07-01',
+    key: 'ro.d406.late_purchases',
+    scope: {},
+    value: { month: 'entry' },
+    from: date('2025-07-01'),
+    to: null,
+    reviewedThrough: date('2026-12-31'),
+    knowledgeDate: null,
+    status: 'extracted',
+    clauses: ['ANAF/SAFT_FAQ_2022:R3.primite-tarziu', 'ANAF/SAFT_FAQ_2022:R1.registru-jurnal'],
   },
 ];

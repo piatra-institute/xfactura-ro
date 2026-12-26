@@ -4752,6 +4752,62 @@ describe('database invariants', () => {
     ).toBe('party_identity');
   });
 
+  // The chart had 609 and 709 the wrong way round until migration 0033, whose data step turns the
+  // accounts existing companies hold.
+  test('the data step gives 609 a credit nature and 709 a debit one, and the guard returns', async () => {
+    const world = await fresh();
+    const { client } = world.db;
+    const natures = async () => {
+      const { rows } = await client.execute({
+        sql: `SELECT code, nature FROM acc_accounts WHERE company_id = ?
+          AND code IN ('609', '609.1', '628', '709', '709.1', '707') ORDER BY code`,
+        args: [world.company],
+      });
+      return rows.map((row) => `${row.code} ${row.nature}`);
+    };
+    // The books as they were, with an analytic of each.
+    await client.execute('DROP TRIGGER inv_account_update');
+    const { rows, columns } = await client.execute({
+      sql: 'SELECT * FROM acc_accounts WHERE company_id = ? AND parent_code IS NULL LIMIT 1',
+      args: [world.company],
+    });
+    for (const [code, nature] of [
+      ['609', 'debit'],
+      ['609.1', 'debit'],
+      ['628', 'debit'],
+      ['707', 'credit'],
+      ['709', 'credit'],
+      ['709.1', 'credit'],
+    ] as const) {
+      const account: Record<string, string> = { code, name: code, nature };
+      await client.execute({
+        sql: `INSERT OR REPLACE INTO acc_accounts (${columns.join(', ')}) VALUES (${columns.map(() => '?').join(', ')})`,
+        args: columns.map((column) => account[column] ?? rows[0]![column]!),
+      });
+    }
+    const before = await natures();
+    expect(before).toContain('609.1 debit');
+    const step = await Bun.file(
+      new URL('../../source/engine/db/migrations/0033_discount_accounts.sql', import.meta.url),
+    ).text();
+    for (const statement of step.split('--> statement-breakpoint')) await client.execute(statement);
+    await world.db.migrate();
+    expect(await natures()).toEqual([
+      '609 credit',
+      '609.1 credit',
+      '628 debit',
+      '707 credit',
+      '709 debit',
+      '709.1 debit',
+    ]);
+    await expect(
+      client.execute({
+        sql: "UPDATE acc_accounts SET nature = 'debit' WHERE company_id = ? AND code = '609'",
+        args: [world.company],
+      }),
+    ).rejects.toThrow();
+  });
+
   // A payroll line kept each medical certificate in clear (its number, indemnity code and dates),
   // its issues named them, and an answer about a month's absences said who was ill and with which
   // code. Migration 0032's data step seals them, under the installation's secret.

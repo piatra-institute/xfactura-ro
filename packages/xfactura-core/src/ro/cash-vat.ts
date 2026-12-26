@@ -1,6 +1,7 @@
 import type { Issue, LineSpec, Loaded, OpenItemState, PostedEntry, TaxEntrySpec } from '../kernel';
 import { divRound } from '../money';
 import type { LocalDate } from '../time';
+import { correctionPeriod } from './vat-periods';
 
 /**
  * VAT on collection (sistemul TVA la încasare, Codul fiscal art. 282 alin. (3)–(10)): a sale's VAT
@@ -8,7 +9,7 @@ import type { LocalDate } from '../time';
  * applying the system (art. 297 alin. (3)) or from a supplier applying it (art. 297 alin. (2)).
  *
  * The books keep the deferral on the invoice's tax entries: one per VAT category, with no
- * exigibility, on 4428, in the tax period of the invoice. Each collection or payment releases its
+ * exigibility, on 4428, in the tax period of the invoice (a purchase's, of the day it was held). Each collection or payment releases its
  * share (4428 to 4427, or 4426 to 4428) as a pair of tax entries in its own period: the deferred
  * side, still without exigibility, takes the share off the invoice's deferral; the chargeable side
  * declares it. A credit note reduces the deferral first (art. 282 alin. (10)). Every entry of an
@@ -269,7 +270,8 @@ export function releasedShare(invoice: DeferredInvoice, settled: bigint) {
 /**
  * Books the release of a collection (a sale: Dr 4428 / Cr 4427) or a payment (a purchase:
  * Dr 4426 / Cr 4428), appending its lines to `lines`: per category, the deferred side and the
- * chargeable side, linked to the invoice's tax entry, in the tax period of `date`.
+ * chargeable side, linked to the invoice's tax entry, in the tax period of `date`; a purchase paid
+ * before its invoice was held, in the period it was held (Codul fiscal art. 299 alin. (1) lit. a)).
  */
 export function bookRelease(
   invoice: DeferredInvoice,
@@ -285,6 +287,9 @@ export function bookRelease(
     if (isZero(amounts)) continue;
     const { origin } = category;
     const attributes: Record<string, string> = { ...origin.attributes, release };
+    // Only VAT deducted later than its payment allowed is a regularization (`heldOn`).
+    const period = attributes.heldOn ? correctionPeriod(taxPeriod, origin.taxPeriod) : taxPeriod;
+    if (period === taxPeriod) delete attributes.heldOn;
     if (attributes.carried === 'opening') {
       delete attributes.openingGross;
       delete attributes.openingBase;
@@ -297,7 +302,7 @@ export function bookRelease(
       code: origin.code,
       direction: origin.direction,
       taxPoint: origin.taxPoint,
-      taxPeriod,
+      taxPeriod: period,
       ...(origin.partyId ? { partyId: origin.partyId } : {}),
       documentId: invoice.documentId,
       originTaxEntry: `${invoice.origin.id}:${origin.key}`,

@@ -19,16 +19,19 @@ async function company() {
   });
   // The fixture's counterparty, so that its invoices come from this partner.
   const partner = await s.party('Partener SRL', '87654321');
-  const invoice = async (input: XmlInput, account: string) => {
+  const imported = async (input: XmlInput) => {
     const { id } = await s.invoke<{ id: string }>(s.owner, 'evidence.record', {
       filename: `${input.number}.xml`,
       mediaType: 'application/xml',
       base64: Buffer.from(invoiceXml(input)).toString('base64'),
     });
-    const document = await s.invoke<{ id: string; partyId: string }>(s.owner, 'invoices.import', {
+    return s.invoke<{ id: string; partyId: string }>(s.owner, 'invoices.import', {
       evidenceId: id,
     });
-    await s.book('invoices.recognize', { documentId: document.id, account });
+  };
+  const invoice = async (input: XmlInput, account: string, extra: object = {}) => {
+    const document = await imported(input);
+    await s.book('invoices.recognize', { documentId: document.id, account, ...extra });
     return document;
   };
   const accrue = async (account: string, amount: string) =>
@@ -41,7 +44,7 @@ async function company() {
     });
   const accrualOf = async (kind: string) =>
     (await s.list<{ id: string }>(s.owner, 'openItems.list', { kind }))[0]!.id;
-  return { s, partner, invoice, accrue, accrualOf };
+  return { s, partner, imported, invoice, accrue, accrualOf };
 }
 
 const lines = (proposal: ProposalView) =>
@@ -76,21 +79,25 @@ describe('accruals (408, 418)', () => {
   });
 
   test('work rendered in October and invoiced in November, on 418', async () => {
-    const { s, invoice, accrue, accrualOf } = await company();
+    const { s, imported, accrue, accrualOf } = await company();
     const accrued = await accrue('704', '1000.00');
     expect(lines(accrued)).toEqual(['D 418 1000.00', 'C 704 1000.00']);
     await s.post(await s.approve(accrued));
-    const issued = await invoice(
-      {
-        number: 'V-NOV',
-        direction: 'sale',
-        date: '2026-11-03',
-        net: '1000.00',
-        tax: '210.00',
-        gross: '1210.00',
-      },
-      '704',
-    );
+    const issued = await imported({
+      number: 'V-NOV',
+      direction: 'sale',
+      date: '2026-11-03',
+      net: '1000.00',
+      tax: '210.00',
+      gross: '1210.00',
+    });
+    const recognized = await s.propose('invoices.recognize', {
+      documentId: issued.id,
+      account: '704',
+      serviceDate: '2026-10-31',
+    });
+    // Its VAT goes to October, which a person confirms.
+    await s.post(await s.approve(recognized, s.reviewer, ['SUPPLY_PERIOD']));
     const settled = await s.propose('accruals.settle', {
       accrualId: await accrualOf('accrual.receivable'),
       documentId: issued.id,
@@ -100,6 +107,155 @@ describe('accruals (408, 418)', () => {
     await s.post(await s.approve(settled));
     expect(await closing(s, '418')).toEqual({ debit: '0.00', credit: '0.00' });
     expect(await closing(s, '704')).toEqual({ debit: '0.00', credit: '1000.00' });
+  });
+
+  // The invoice gives no supply date (BT-72), but 418 shows the work was finished in October: its
+  // VAT is October's, not the month it was invoiced in.
+  test('an invoice for a customer with work on 418 asks when it was supplied', async () => {
+    const { s, imported, accrue } = await company();
+    const sale = (number: string) =>
+      imported({
+        number,
+        direction: 'sale',
+        date: '2026-11-03',
+        net: '1000.00',
+        tax: '210.00',
+        gross: '1210.00',
+      });
+    // Before anything is accrued the issue date stands for the supply's, without a question.
+    const plain = await s.propose('invoices.recognize', {
+      documentId: (await sale('V-0')).id,
+      account: '704',
+    });
+    expect(plain.issues).toEqual([]);
+    await s.post(await s.approve(await accrue('704', '1000.00')));
+    const { id: documentId } = await sale('V-1');
+    const asking = await s.propose('invoices.recognize', { documentId, account: '704' });
+    expect(asking.issues.map((issue) => [issue.severity, issue.code])).toEqual([
+      ['block', 'SUPPLY_DATE'],
+    ]);
+    // Answered as the date question it is, the answer gives the tax point.
+    const { question } = asking.issues[0]!.details as { question: Record<string, unknown> };
+    expect(question.kind).toBe('supply.date');
+    const asked = await s.invoke<{ id: string }>(s.owner, 'questions.ask', question);
+    await s.invoke(s.owner, 'questions.answer', {
+      questionId: asked.id,
+      value: { suppliedOn: '2026-10-31' },
+    });
+    const answered = await s.invoke<ProposalView>(s.owner, 'proposals.revise', {
+      proposalId: asking.id,
+      version: asking.version,
+      input: { documentId, account: '704' },
+      basis: { answers: [asked.id] },
+    });
+    expect(answered.issues.map((issue) => issue.code)).toEqual(['SUPPLY_PERIOD']);
+    expect(answered.effect?.taxEntries[0]?.taxPeriod).toBe('2026-10');
+    // A person who knows it may state it in the input instead.
+    const stated = await s.revise('invoices.recognize', answered, {
+      documentId,
+      account: '704',
+      serviceDate: '2026-10-31',
+    });
+    expect(stated.issues.map((issue) => issue.code)).toEqual(['SUPPLY_PERIOD']);
+    expect(stated.effect?.taxEntries[0]).toMatchObject({
+      taxPoint: '2026-10-31',
+      taxPeriod: '2026-10',
+    });
+    expect(stated.effect?.date).toBe('2026-11-03');
+  });
+
+  // Supplied over 20 published rates before the invoice, further back than one read reaches.
+  test('an invoice in euro reads the VAT’s rate at the supply date answered', async () => {
+    const { s, accrue } = await company();
+    const file = async (filename: string, xml: string) =>
+      (
+        await s.invoke<{ id: string }>(s.owner, 'evidence.record', {
+          filename,
+          mediaType: 'application/xml',
+          base64: Buffer.from(xml).toString('base64'),
+        })
+      ).id;
+    await s.invoke(s.owner, 'fx.importBnr', {
+      evidenceId: await file(
+        'bnr.xml',
+        `<?xml version="1.0" encoding="utf-8"?>
+<DataSet xmlns="http://www.bnr.ro/xsd"><Header><Publisher>National Bank of Romania</Publisher><PublishingDate>2026-11-02</PublishingDate><MessageType>DR</MessageType></Header>
+<Body><Subject>Reference rates</Subject><OrigCurrency>RON</OrigCurrency>
+<Cube date="2026-09-29"><Rate currency="EUR">5.0000</Rate></Cube>
+<Cube date="2026-09-30"><Rate currency="EUR">5.0000</Rate></Cube>
+${Array.from({ length: 30 }, (_, day) => `<Cube date="2026-10-${String(day + 1).padStart(2, '0')}"><Rate currency="EUR">5.1000</Rate></Cube>`).join('\n')}
+<Cube date="2026-11-02"><Rate currency="EUR">5.1000</Rate></Cube>
+</Body></DataSet>`,
+      ),
+    });
+    await s.post(await s.approve(await accrue('704', '5000.00')));
+    const { id: documentId } = await s.invoke<{ id: string }>(s.owner, 'invoices.import', {
+      evidenceId: await file(
+        'V-EUR.xml',
+        invoiceXml({
+          number: 'V-EUR',
+          direction: 'sale',
+          date: '2026-11-03',
+          net: '1000.00',
+          tax: '210.00',
+          gross: '1210.00',
+          currency: 'EUR',
+        })
+          .replace(
+            '<cbc:DocumentCurrencyCode>EUR</cbc:DocumentCurrencyCode>',
+            '<cbc:DocumentCurrencyCode>EUR</cbc:DocumentCurrencyCode><cbc:TaxCurrencyCode>RON</cbc:TaxCurrencyCode>',
+          )
+          .replace(
+            '<cac:LegalMonetaryTotal>',
+            '<cac:TaxTotal><cbc:TaxAmount currencyID="RON">1050.00</cbc:TaxAmount></cac:TaxTotal><cac:LegalMonetaryTotal>',
+          ),
+      ),
+    });
+    const input = { documentId, account: '704' };
+    const asking = await s.propose('invoices.recognize', input);
+    const { question } = asking.issues.find((issue) => issue.code === 'SUPPLY_DATE')!.details as {
+      question: Record<string, unknown>;
+    };
+    const asked = await s.invoke<{ id: string }>(s.owner, 'questions.ask', question);
+    await s.invoke(s.owner, 'questions.answer', {
+      questionId: asked.id,
+      value: { suppliedOn: '2026-09-30' },
+    });
+    const answered = await s.invoke<ProposalView>(s.owner, 'proposals.revise', {
+      proposalId: asking.id,
+      version: asking.version,
+      input,
+      basis: { answers: [asked.id] },
+    });
+    expect(answered.issues.map((issue) => issue.code)).toEqual(['SUPPLY_PERIOD']);
+    expect(answered.effect?.taxEntries[0]).toMatchObject({
+      taxPoint: '2026-09-30',
+      amount: '1050.00',
+    });
+  });
+
+  test('an accrual is reversed only by a booked invoice, not before its own day', async () => {
+    const { s, imported, invoice, accrue, accrualOf } = await company();
+    await s.post(await s.approve(await accrue('628', '500.00')));
+    const accrualId = await accrualOf('accrual.payable');
+    const settle = async (documentId: string, date: string) => {
+      const proposal = await s.propose('accruals.settle', { accrualId, documentId, date });
+      await s.invoke(s.owner, 'proposals.withdraw', {
+        proposalId: proposal.id,
+        reason: 'Încercare de test',
+      });
+      return proposal.issues.map((issue) => issue.code);
+    };
+    const input = { date: '2026-11-05', net: '500.00', tax: '105.00', gross: '605.00' };
+    expect(await settle((await imported({ ...input, number: 'F-1' })).id, '2026-11-05')).toEqual([
+      'DOCUMENT_UNBOOKED',
+    ]);
+    const booked = await invoice({ ...input, number: 'F-2' }, '628');
+    expect(await settle(booked.id, '2026-10-15')).toEqual(['DATE']);
+    // A credit note of the same supplier is no invoice.
+    const note = await imported({ ...input, number: 'NC-1', credit: true, originalNumber: 'F-2' });
+    expect(await settle(note.id, '2026-11-05')).toEqual(['DOCUMENT_KIND']);
+    expect(await settle(booked.id, '2026-11-05')).toEqual([]);
   });
 
   test('an accrual is reversed by an invoice of the same partner', async () => {

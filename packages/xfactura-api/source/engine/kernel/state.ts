@@ -9,6 +9,7 @@ import {
   isNull,
   like,
   lte,
+  min,
   ne,
   or,
   sql,
@@ -60,7 +61,7 @@ import {
   stockRegisterKey,
   turnoverKey,
 } from 'xfactura-core/kernel';
-import type { LocalDate } from 'xfactura-core/time';
+import { bucharestDate, type LocalDate } from 'xfactura-core/time';
 import type { Transaction } from '../db/database';
 import {
   documentBookingRows,
@@ -95,6 +96,7 @@ import {
   proposals,
   proposalVersions,
   scheduleRows,
+  spvMessages,
   stockItems,
   stockLayers,
   stockMoves,
@@ -699,12 +701,34 @@ export async function loadState(tx: Transaction, companyId: string, plan: ReadPl
     }
 
   const documentMap = new Map<string, DocumentRecord>();
-  if (plan.documents?.length)
-    for (const row of await tx
-      .select()
+  if (plan.documents?.length) {
+    // The first SPV message that brought each: when its invoice was communicated (OUG nr.
+    // 120/2021 art. 4 alin. (7)).
+    const received = new Map(
+      (
+        await tx
+          .select({ id: spvMessages.documentId, at: min(spvMessages.createdAtAnaf) })
+          .from(spvMessages)
+          .where(
+            and(
+              eq(spvMessages.companyId, companyId),
+              eq(spvMessages.kind, 'received'),
+              inArray(spvMessages.documentId, plan.documents),
+            ),
+          )
+          .groupBy(spvMessages.documentId)
+      ).map((row) => [row.id, Number(row.at)]),
+    );
+    for (const { document: row, recordedAt } of await tx
+      .select({ document: documents, recordedAt: evidence.engineAt })
       .from(documents)
+      .leftJoin(
+        evidence,
+        and(eq(evidence.companyId, documents.companyId), eq(evidence.id, documents.evidenceId)),
+      )
       .where(and(eq(documents.companyId, companyId), inArray(documents.id, plan.documents)))
       .orderBy(asc(documents.id))) {
+      const at = received.get(row.id);
       documentMap.set(row.id, {
         id: row.id,
         kind: row.kind,
@@ -716,9 +740,12 @@ export async function loadState(tx: Transaction, companyId: string, plan: ReadPl
         currency: row.currency,
         number: row.number,
         evidenceId: row.evidenceId,
+        ...(at === undefined ? {} : { receivedOn: bucharestDate(at) }),
+        ...(recordedAt ? { recordedOn: bucharestDate(Number(recordedAt)) } : {}),
       });
       readSet.push({ kind: 'document', id: row.id, version: row.bodyHash });
     }
+  }
 
   for (const id of [...new Set(plan.documentBookings ?? [])].sort()) {
     const [booking] = await tx.all<{

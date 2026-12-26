@@ -998,6 +998,7 @@ describe('review queue', () => {
       ['interpretation', ['ro.vat.prorata']],
       ['interpretation', ['ro.deadline.D112.quarterly']],
       ['interpretation', ['ro.profit.legal_reserve']],
+      ['interpretation', ['ro.d406.late_purchases']],
       ['interpretation', ['ro.payroll.quarterly']],
       ['interpretation', ['ro.production.accounts']],
       ['interpretation', ['ro.production.costing']],

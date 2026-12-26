@@ -53,6 +53,8 @@ export type D406VatCodeRow = {
   distance?: true;
   /** VAT a company outside VAT owes through the special return (D301; `regime: special`). */
   special?: true;
+  /** VAT of a domestic purchase deducted after its tax point's period (`heldOn`, D300 rd. 33). */
+  late?: true;
   /** The SAF-T TaxCode. */
   taxCode: string;
   /** Its description in ANAF's nomenclature, as vatTaxCodes has it. */
@@ -639,6 +641,44 @@ export const d406RegimeCodes: readonly D406VatCodeRow[] = [
 ];
 
 /**
+ * Domestic purchases whose VAT is deducted after the period it became chargeable in, once their
+ * invoice was held (art. 301 alin. (2); `heldOn` on the tax entry): "Regularizări taxă dedusă",
+ * by rate, from the sheet of their deduction, as the return declares them (D300 rd. 33). The rows
+ * at 9%, 5% and 11% of sheet Achizitii ded 50% are marked "x - Inactiv", so half a deduction at
+ * those rates has no row. A purchase from a supplier under VAT on collection keeps 3x13xx, which
+ * says so whenever it is paid.
+ */
+export const d406LateCodes: readonly D406VatCodeRow[] = (
+  [
+    ['21', 'full', '309106'],
+    ['11', 'full', '309107'],
+    ['19', 'full', '309101'],
+    ['9', 'full', '309102'],
+    ['5', 'full', '309103'],
+    ['21', 'half', '349106'],
+    ['19', 'half', '349101'],
+    ['21', 'none', '359106'],
+    ['11', 'none', '359107'],
+    ['19', 'none', '359101'],
+    ['9', 'none', '359102'],
+    ['5', 'none', '359103'],
+    ['21', 'prorata', '369106'],
+    ['11', 'prorata', '369107'],
+    ['19', 'prorata', '369101'],
+    ['9', 'prorata', '369102'],
+    ['5', 'prorata', '369103'],
+  ] as const
+).map(([rate, deduction, taxCode]): D406VatCodeRow => ({
+  direction: 'input',
+  code: `S-${rate}`,
+  deduction,
+  late: true,
+  taxCode,
+  description: vatTaxCodes[taxCode]!.description,
+  d300: '33',
+}));
+
+/**
  * A company outside VAT (art. 310, V1: the header's regime 100020, "Persoană impozabilă ce aplică
  * regimul special de scutire pentru întreprinderile mici"). ANAF's sheets have no row of the
  * special scheme, and the VAT information is required on every line (GL.33, S.I.49):
@@ -823,6 +863,8 @@ export function d406VatTaxCode(entry: {
   distance?: boolean;
   /** VAT owed through the special return outside VAT (`regime: special`). */
   special?: boolean;
+  /** VAT of a domestic purchase deducted after its tax point's period (`heldOn`). */
+  late?: boolean;
 }): string | null | undefined {
   if (entry.direction === 'output' && d406CollectedWithAcquisition(entry.code)) return null;
   const row = [
@@ -834,6 +876,7 @@ export function d406VatTaxCode(entry: {
     ...d406TradeCodes,
     ...d406RegimeCodes,
     ...d406SpecialCodes,
+    ...d406LateCodes,
   ].find(
     (item) =>
       item.direction === entry.direction &&
@@ -842,7 +885,8 @@ export function d406VatTaxCode(entry: {
       (item.deduction === undefined || item.deduction === entry.deduction) &&
       (item.cashVat ?? false) === (entry.cashVat ?? false) &&
       (item.distance ?? false) === (entry.distance ?? false) &&
-      (item.special ?? false) === (entry.special ?? false),
+      (item.special ?? false) === (entry.special ?? false) &&
+      (item.late ?? false) === (entry.late ?? false),
   );
   return row && vatTaxCodes[row.taxCode] ? row.taxCode : undefined;
 }

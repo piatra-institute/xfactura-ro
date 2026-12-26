@@ -19,6 +19,7 @@ Generated from the [Romanian register](../packages/xfactura-core/src/ro/register
 | ro.cass.rate | pit | · | COVERED | covering: ro.cass.rate/2026-01-01 | reviewedThrough=2027-06-30 | extracted | ANAF/Cod-fiscal-consolidat:art.156 |
 | ro.d406.assets.presentation | saft | · | BEYOND_HORIZON | covering: ro.d406.assets.presentation/2025-01-01 | reviewedThrough=2026-12-31 | extracted | ANAF/SAFT_FAQ_2022:MF.A.25-SD.AT.18; ANAF/SAFT_Ghid_2021:2.12 |
 | ro.d406.conversion | saft | · | BEYOND_HORIZON | covering: ro.d406.conversion/2025-07-01 | reviewedThrough=2026-12-31 | extracted | ANAF/D406:S.AM.1-4; ANAF/D406:S.TI.4; ANAF/SAFT_FAQ_2022:MF.C.6 |
+| ro.d406.late_purchases | saft | · | BEYOND_HORIZON | covering: ro.d406.late_purchases/2025-07-01 | reviewedThrough=2026-12-31 | extracted | ANAF/SAFT_FAQ_2022:R3.primite-tarziu; ANAF/SAFT_FAQ_2022:R1.registru-jurnal |
 | ro.d406.oss | saft | · | BEYOND_HORIZON | covering: ro.d406.oss/2025-07-01 | reviewedThrough=2026-12-31 | extracted | ANAF/D406:Livrari.310340-310346; ANAF/D406:MF.TT.9-12; ANAF/SAFT_Ghid_2021:2.5; ANAF/SAFT_FAQ_2022:MF.TT.12 |
 | ro.d406.start | saft | · | BEYOND_HORIZON | covering: ro.d406.start/2022-01-01 | reviewedThrough=2026-12-31 | extracted | OPANAF407/2025:anexa5.pct.1-2 |
 | ro.deadline.D100.dividends | obligations | · | BEYOND_HORIZON | covering: ro.deadline.D100.dividends/2016-01-01 | reviewedThrough=2026-12-31 | extracted | ANAF/Cod-fiscal-consolidat:art.43(2); ANAF/Cod-fiscal-consolidat:art.97(7) |

@@ -55,6 +55,7 @@ export const questionLabels: Record<string, string> = {
   'profit.losses': 'Pierderi fiscale',
   'obligation.filed': 'Declarație depusă în afara aplicației',
   'vat.refund': 'Rambursare TVA',
+  'supply.date': 'Data livrării sau a prestării',
   'capitalGood.use': 'Folosirea bunului de capital',
   'farmer.register': 'Registrul agricultorilor',
   'nonresident.payee': 'Plata către nerezident',
@@ -120,6 +121,7 @@ const fieldLabels: Record<string, string> = {
   measured: 'Sumă calculată pe statele de salarii',
   uit: 'Cod UIT',
   declaredOn: 'Data declarării',
+  suppliedOn: 'Data livrării sau a prestării',
   start: 'Data începerii transportului',
   required: 'Cod UIT necesar',
 };
@@ -189,6 +191,7 @@ const dates = new Set([
   'submittedOn',
   'presentedOn',
   'declaredOn',
+  'suppliedOn',
   'start',
 ]);
 const decimals = new Set(['amount', 'contributions', 'rate', 'share', 'recoverable', 'factor']);

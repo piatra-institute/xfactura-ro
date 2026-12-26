@@ -3279,7 +3279,7 @@
     {
       "code": "609",
       "name": "Reduceri comerciale primite",
-      "balance": "debit",
+      "balance": "credit",
       "parentCode": "60",
       "postable": true,
       "book": "general"
@@ -3935,7 +3935,7 @@
     {
       "code": "709",
       "name": "Reduceri comerciale acordate",
-      "balance": "credit",
+      "balance": "debit",
       "parentCode": "70",
       "postable": true,
       "book": "general"

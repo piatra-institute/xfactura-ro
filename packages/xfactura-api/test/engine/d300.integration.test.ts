@@ -9,6 +9,8 @@ import {
   type DeclarationValidator,
 } from '../../source/engine/adapters/declaration-validator';
 import { invoiceXml, type XmlInput } from './fixtures/invoice';
+import { lockTaxPeriod } from './fixtures/locks';
+import { pdfDocument, show } from './fixtures/pdf';
 import { scenario, type Scenario } from './scenario';
 
 const open: Scenario[] = [];
@@ -24,6 +26,14 @@ const options = {
   caen: '6201',
   bank: 'Banca Exemplu',
   account: 'RO49AAAA1B31007593840000',
+};
+/** Supplied in July, invoiced in September: its VAT, chargeable in July, is deducted then. */
+const late: XmlInput = {
+  date: '2026-09-05',
+  deliveryDate: '2026-07-31',
+  net: '1000.00',
+  tax: '210.00',
+  gross: '1210.00',
 };
 type Artifact = {
   id: string;
@@ -83,12 +93,18 @@ const overDeduction: Treatment<{ reference: string }> = {
   },
 };
 
-async function company(validator?: DeclarationValidator, year = 2026, treatments?: Treatment[]) {
+async function company(
+  validator?: DeclarationValidator,
+  year = 2026,
+  treatments?: Treatment[],
+  clock?: () => number,
+) {
   const s = await scenario({
     cui,
     year,
     ...(validator ? { declarationValidator: validator } : {}),
     ...(treatments ? { treatments } : {}),
+    ...(clock ? { clock, filesArrive: true } : {}),
   });
   open.push(s);
   await s.invoke(s.owner, 'profile.record', {
@@ -183,10 +199,49 @@ describe('D300 from the books', () => {
     expect(await written(s, prepared)).toMatchObject({ R27_2: 18, R28_2: 12 });
   });
 
+  test('a purchase of July invoiced in September is booked once July is declared, on rd. 33 of September', async () => {
+    const { s, book, prepare } = await company();
+    await lockTaxPeriod(s.db, s.company.id, s.owner.actorId, 'VAT', '2026-07');
+    await book({ ...late, number: 'F-LATE' }, '628');
+    // The purchase journal lists it in the period it is deducted in, with its tax point.
+    const journal = await s.invoke<{ rows: { taxPeriod: string; exigibility: string }[] }>(
+      s.owner,
+      'vat.journal',
+      { direction: 'input', from: '2026-07', to: '2026-09' },
+    );
+    expect(journal.rows).toMatchObject([{ exigibility: '2026-07-31', taxPeriod: '2026-09' }]);
+    // Beside it a purchase of September (rd. 24) and a late one for a car, half of whose VAT is
+    // deducted; a late one deducting nothing has no deduction to regularize.
+    await book({ number: 'F-SEP', date: '2026-09-10' }, '628');
+    await book({ ...late, number: 'F-CAR' }, '6022', 'limited');
+    await book({ ...late, number: 'F-NONE' }, '623', 'none');
+    const prepared = await prepare('2026-09');
+    expect(rows(prepared)).toEqual({ R22_1: 100, R22_2: 21, R28_2: 21, R30_1: 2000, R30_2: 315 });
+    // The VAT of rd. 33 is deducted beside rd. 31 (rd. 35).
+    expect(await written(s, prepared)).toMatchObject({ R28_2: 21, R30_2: 315, R32_2: 336 });
+  });
+
   test('an entry deducting more than its VAT is still refused (D300_DEDUCTED)', async () => {
     const { s, prepare } = await company(undefined, 2026, [overDeduction]);
     await s.book('test.overDeduction', { reference: 'F-OVER' });
     expect((await s.refused(prepare()))?.code).toBe('D300_DEDUCTED');
+  });
+
+  test('a balance of exactly 5,000 lei is carried forward, one above it is asked about', async () => {
+    for (const [net, tax, gross, asked] of [
+      ['23809.52', '5000.00', '28809.52', false],
+      ['23814.29', '5001.00', '28815.29', true],
+    ] as const) {
+      const { s, book } = await company();
+      await book({ number: 'F-5000', date: '2026-09-10', net, tax, gross }, '628');
+      const prepared = s.invoke<Artifact>(s.owner, 'declarations.prepare', {
+        kind: 'D300',
+        period: '2026-09',
+        options,
+      });
+      if (asked) expect((await s.refused(prepared))?.code).toBe('VAT_REFUND_CHOICE');
+      else expect(await written(s, await prepared)).toMatchObject({ R42_2: 5000 });
+    }
   });
 
   test("carries the previous return's negative balance unless a refund was requested", async () => {
@@ -253,7 +308,9 @@ describe('D300 from the books', () => {
       const { s, book, prepare } = await company(new DukIntegrator(dist));
       await book({ number: 'V-3', direction: 'sale' }, '704');
       await book({ number: 'F-3', net: '50.00', tax: '10.50', gross: '60.50' }, '628');
+      await book({ ...late, date: '2026-10-06', number: 'F-4' }, '628');
       const prepared = await prepare();
+      expect(rows(prepared)).toMatchObject({ R30_1: 1000, R30_2: 210 });
       expect([prepared.state, prepared.steps.at(-1)?.detail ?? null]).toEqual([
         'validated_official',
         null,
@@ -294,4 +351,83 @@ describe('D300 from the books', () => {
     },
     120_000,
   );
+});
+
+// Two paper invoices of 30 October, 1,000.00 + 210.00 and 500.00 + 105.00, uploaded on 3 November:
+// the first confirmed as received in October, the second stated as received on 2 November.
+describe('paper invoices uploaded after the month’s end', () => {
+  test('are deducted in the month confirmed or stated, by the days they really arrive', async () => {
+    let now = Date.parse('2026-11-03T10:00:00Z');
+    const { s, prepare } = await company(undefined, 2026, undefined, () => now);
+    const paper = async (number: string, net: string, tax: string, gross: string) => {
+      const printed = [
+        `Factura ${number} din 30.10.2026`,
+        'Furnizor SRL, CIF: RO87654329',
+        `Client CUI: RO${cui}`,
+        `Total ${net}`,
+        `TVA ${tax}`,
+        `De plata ${gross}`,
+      ];
+      const { id: evidenceId } = await s.invoke<{ id: string }>(s.owner, 'evidence.record', {
+        filename: `${number}.pdf`,
+        mediaType: 'application/pdf',
+        base64: Buffer.from(
+          pdfDocument([
+            { content: printed.map((text, index) => show(72, 780 - 30 * index, text)).join('\n') },
+          ]),
+        ).toString('base64'),
+      });
+      const { id: documentId } = await s.invoke<{ id: string }>(s.owner, 'documents.record', {
+        evidenceId,
+        kind: 'invoice.received',
+        body: {
+          number,
+          issueDate: '2026-10-30',
+          currency: 'RON',
+          supplier: { name: 'Furnizor SRL', taxId: 'RO87654329', country: 'RO' },
+          customer: { name: 'Exemplu Servicii SRL', taxId: `RO${cui}`, country: 'RO' },
+          lines: [{ description: 'Servicii', net, vatCategory: 'S', vatRate: '21' }],
+          taxes: [{ base: net, tax, category: 'S', rate: '21' }],
+          totals: { net, tax, gross },
+        },
+        citations: {
+          number: { page: 1, line: 1, text: number },
+          issueDate: { page: 1, line: 1, text: '30.10.2026' },
+          'supplier.taxId': { page: 1, line: 2, text: 'RO87654329' },
+          'customer.taxId': { page: 1, line: 3, text: `RO${cui}` },
+          'totals.net': { page: 1, line: 4, text: net },
+          'totals.tax': { page: 1, line: 5, text: tax },
+          'totals.gross': { page: 1, line: 6, text: gross },
+        },
+      });
+      return s.propose('invoices.recognize', { documentId, account: '628' });
+    };
+    const codes = (proposal: { issues: { code: string }[] }) =>
+      proposal.issues.map((issue) => issue.code).sort();
+    const confirmed = await paper('H-1', '1000.00', '210.00', '1210.00');
+    expect(codes(confirmed)).toEqual(['HELD_DATE_ASSUMED', 'SOURCE_EXTRACTED']);
+    expect((await s.refused(s.approve(confirmed, s.reviewer, ['SOURCE_EXTRACTED'])))?.code).toBe(
+      'ACKNOWLEDGEMENT_REQUIRED',
+    );
+    await s.post(await s.approve(confirmed, s.reviewer, codes(confirmed)));
+
+    const asking = await paper('H-2', '500.00', '105.00', '605.00');
+    const input = { documentId: asking.subject.slice('document:'.length), account: '628' };
+    const future = await s.revise('invoices.recognize', asking, { ...input, heldOn: '2026-11-04' });
+    expect(codes(future)).toContain('HELD_DATE');
+    const stated = await s.revise('invoices.recognize', future, { ...input, heldOn: '2026-11-02' });
+    expect(codes(stated)).toEqual(['LATE_DEDUCTION', 'SOURCE_EXTRACTED']);
+    await s.post(await s.approve(stated, s.reviewer, codes(stated)));
+
+    const deducted = async (period: string) => {
+      const { rows } = JSON.parse((await prepare(period)).steps[0]!.detail!) as {
+        rows: Record<string, number>;
+      };
+      return [rows.R22_2 ?? 0, rows.R30_2 ?? 0];
+    };
+    now = Date.parse('2026-11-20T10:00:00Z');
+    expect(await deducted('2026-10')).toEqual([210, 0]);
+    now = Date.parse('2026-12-10T10:00:00Z');
+    expect(await deducted('2026-11')).toEqual([0, 105]);
+  });
 });

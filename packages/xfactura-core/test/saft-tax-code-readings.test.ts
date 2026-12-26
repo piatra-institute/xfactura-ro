@@ -61,6 +61,7 @@ for (const [name, rows] of rowTables) {
       row.cashVat,
       row.distance,
       row.special,
+      row.late,
       row.description,
       row.d300,
     ]);
@@ -206,6 +207,9 @@ describe('D406 VAT TaxCode readings', () => {
       '307329',
       '307330',
       '308302',
+      '309101',
+      '309106',
+      '309107',
       '310326',
     ]);
     expect(
@@ -226,6 +230,9 @@ describe('D406 VAT TaxCode readings', () => {
       '307329': ['ADJ-304', 'ADJ-305'],
       '307330': ['ADJ-304', 'ADJ-305'],
       '308302': ['EX-IN', 'O'],
+      '309101': ['REG-310', 'S-19'],
+      '309106': ['REG-310', 'S-21'],
+      '309107': ['REG-310', 'S-11'],
       '310326': ['EX-292', 'O'],
     });
   });
@@ -385,12 +392,12 @@ describe('D406 VAT TaxCode readings', () => {
       byReason[group.reason] = (byReason[group.reason] ?? 0) + group.codes.length;
     expect(byReason).toEqual({
       inactive: 100,
-      regularization: 67,
+      regularization: 53,
       'no-engine-operation': 168,
       informative: 2,
       'union-scheme': 2,
     });
-    expect(Object.keys(vatTaxCodes).length - listed.length).toBe(168);
+    expect(Object.keys(vatTaxCodes).length - listed.length).toBe(182);
     expect(d406UnreadTaxCode('310340')?.reason).toBe('union-scheme');
     expect(d406UnreadTaxCode('301102')).toBeUndefined();
     expect(d406UnreadTaxCode('999999')).toBeUndefined();

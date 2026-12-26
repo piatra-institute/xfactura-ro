@@ -169,6 +169,11 @@ export function prorataYear(
     const corrects = entry.attributes.correctsTaxPeriod;
     if (corrects && !corrects.startsWith(String(year))) continue;
     if (entry.direction === 'output') {
+      // Capital goods used in the business and sold are left out (art. 300 alin. (7) lit. a)).
+      if (entry.attributes.assets !== undefined) {
+        supplies.excluded += entry.baseBani;
+        continue;
+      }
       // Taxable supplies, the domestic reverse charge's supplies (TI-L, art. 331) among them.
       if (
         entry.code.startsWith('S-') ||

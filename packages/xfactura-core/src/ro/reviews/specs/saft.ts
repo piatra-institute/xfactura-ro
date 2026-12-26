@@ -10,9 +10,11 @@ import {
 } from '../../saft/assets';
 import {
   d406InvoiceTaxBase,
+  d406LatePurchaseMonth,
   d406LineParts,
   type D406ConversionReading,
   type D406Currency,
+  type D406LatePurchaseReading,
 } from '../../saft/d406';
 import type { D406Start } from '../../saft/parameters';
 import { divRound, formatScaled, parseScaled } from '../../../money';
@@ -21,7 +23,8 @@ import type { CaseOutcome, ReviewCase, ReviewSpec } from '../types';
 /*
  * Readings of D406 (src/ro/saft) the texts leave open: when the annual assets file is due and in
  * what order, from when a taxpayer category files, how the assets file writes the fields ANAF's
- * documents disagree on, and how the periodic file writes amounts in a currency. Every outcome is
+ * documents disagree on, how the periodic file writes amounts in a currency and
+ * in which month it lists a purchase deducted late. Every outcome is
  * computed by the engine's own functions against the register under review.
  */
 
@@ -463,5 +466,83 @@ export const d406ConversionSpec: ReviewSpec = {
   gaps: [
     'Validatorul ANAF nu verifică conversia (S.AM.1) și primește ambele lecturi; testele de consistență ANAF (cota aplicată bazei dă TVA) citesc baza.',
     'Cursul părții în valută este cel al liniei prin care creanța s-a înregistrat; un ghid ANAF care să descrie stingerea unei creanțe fără un singur curs nu a fost găsit.',
+  ],
+};
+
+/** A purchase of one month held in another: the files its entry and its invoice are listed in,
+ * and the return its VAT is deducted in. */
+function latePurchaseCase(
+  title: string,
+  facts: string,
+  purchase: { number: string; entry: string; held: string; vat: string },
+): ReviewCase {
+  const outcome = (reading: D406LatePurchaseReading): CaseOutcome => {
+    const month = d406LatePurchaseMonth(reading, purchase);
+    const entry = purchase.entry.slice(0, 7);
+    return {
+      summary: `Factura ${purchase.number} se înscrie în D406 al lunii ${month}`,
+      lines: [
+        `Nota contabilă: ${purchase.entry}, în D406 al lunii ${entry}${month === entry ? ', cu factura' : ', fără factură'}`,
+        `TVA dedusă: ${purchase.vat} lei, în D300 al lunii ${purchase.held.slice(0, 7)}, rd. 33`,
+      ],
+    };
+  };
+  return {
+    title,
+    facts,
+    run(register) {
+      try {
+        const reading = rules(register).param<D406LatePurchaseReading>(
+          'ro.d406.late_purchases',
+          'reporting_period_start',
+          `${purchase.entry.slice(0, 7)}-01` as LocalDate,
+        );
+        return {
+          engine: outcome(reading),
+          alternative: outcome({ month: reading.month === 'entry' ? 'held' : 'entry' }),
+        };
+      } catch (error) {
+        const result = blocked(error);
+        return { engine: result, alternative: result };
+      }
+    },
+  };
+}
+
+export const d406LatePurchasesSpec: ReviewSpec = {
+  key: 'ro.d406.late_purchases',
+  kind: 'interpretation',
+  act: 'ANAF/SAFT_FAQ_2022',
+  minutes: 15,
+  readings: {
+    engine:
+      'Factura primită după luna exigibilității se înscrie în D406 al lunii în care este datată nota ei contabilă, adică luna emiterii: registrul jurnal și secțiunea facturilor de achiziție rămân în aceeași lună, iar codul de taxă este cel de regularizare a taxei deduse (3091xx, 3491xx, 3591xx, 3691xx), pentru că TVA se deduce în luna primirii, la rd. 33 din D300.',
+    alternative:
+      'Factura se înscrie în D406 al lunii în care a fost primită (răspunsul 3 al ANAF: „in perioada in care sunt primite si postate”), cu data furnizorului la Invoice Date; corespondența de 1:1 cu registrul jurnal cere atunci ca și nota contabilă să fie datată în luna primirii.',
+  },
+  question:
+    'O factură de achiziție emisă la sfârșitul lunii și primită prin SPV în luna următoare, cu TVA dedusă în luna primirii, se înscrie în D406 al lunii emiterii, unde este nota contabilă, sau în D406 al lunii primirii? Dacă se înscrie în luna primirii, nota contabilă se datează la primire, deși cheltuiala aparține lunii precedente? Codul de taxă este cel de regularizare a taxei deduse (de exemplu 309106 la 21%)?',
+  context: [],
+  cases: [
+    latePurchaseCase(
+      'Factură emisă în octombrie și primită în noiembrie',
+      'F-END din 30.10.2026, 10.000,00 lei și TVA 2.100,00 lei, disponibilă în SPV de la 02.11.2026.',
+      { number: 'F-END', entry: '2026-10-30', held: '2026-11-02', vat: '2.100,00' },
+    ),
+    latePurchaseCase(
+      'Factură de chirie primită la două zile după sfârșitul lunii',
+      'CH-9 din 30.09.2026, 1.000,00 lei și TVA 210,00 lei, disponibilă în SPV de la 02.10.2026.',
+      { number: 'CH-9', entry: '2026-09-30', held: '2026-10-02', vat: '210,00' },
+    ),
+    latePurchaseCase(
+      'Factură pe hârtie primită după trei luni',
+      'F-MAR din 10.03.2026, 500,00 lei și TVA 105,00 lei, de la un furnizor care nu folosește SPV, primită la 15.06.2026 (data indicată de companie).',
+      { number: 'F-MAR', entry: '2026-03-10', held: '2026-06-15', vat: '105,00' },
+    ),
+  ],
+  gaps: [
+    'Cealaltă lectură nu este implementată: ar schimba data notei contabile, nu doar fișierul.',
+    'Ghidul din 2021 dă exemplul unei facturi din 10 martie înregistrate în iunie, raportată în iunie; el privește o factură înregistrată târziu, nu una primită târziu și înregistrată la data ei.',
+    'La jumătate din TVA (art. 298), nomenclatorul are coduri de regularizare active doar la 21% și 19%; la 11%, D406 cere un cod.',
   ],
 };

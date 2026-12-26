@@ -2018,7 +2018,12 @@ async function run(books: ReplayEngine, context: Context): Promise<MonthRun> {
         ? {
             documentId: document.id,
             originalDocumentId,
-            allocations: reading.allocations,
+            // An original taken from the opening has no VAT entry to read its deduction from:
+            // SAGA's lines say it, whole as on any purchase line without a TIP_DED code.
+            allocations:
+              original && invoice.direction === 'purchase' && !monthKeys.has(keyOf(original))
+                ? reading.allocations.map((part) => ({ ...part, deduction: 'full' }))
+                : reading.allocations,
           }
         : reading.treatment === 'receipts.recognize'
           ? {

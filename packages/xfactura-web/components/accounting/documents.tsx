@@ -529,7 +529,9 @@ function DocumentRow({
 
 /**
  * The booking of an invoice or a credit note: the account it goes to (and, for a purchase, the VAT
- * deduction; for a credit note, its original invoice). The proposal it becomes is reviewed here.
+ * deduction; for a credit note, its original invoice, whose deduction the engine takes back unless
+ * one is chosen, as it asks for an original whose VAT is not in the books). The proposal it becomes
+ * is reviewed here.
  */
 function DocumentBooking({
   document,
@@ -546,7 +548,7 @@ function DocumentBooking({
   const sale = document.kind.endsWith('.issued');
   const credit = treatment === 'invoices.credit';
   const [account, setAccount] = useState<string | null>(null);
-  const [deduction, setDeduction] = useState('full');
+  const [deduction, setDeduction] = useState(credit ? 'original' : 'full');
   const [original, setOriginal] = useState<string | null>(null);
   const [problem, setProblem] = useState('');
   const [proposalId, setProposalId] = useState<string | null>(null);
@@ -597,7 +599,7 @@ function DocumentBooking({
         made.proposal = await invoke<ProposalView>(`${treatment}.propose`, {
           documentId: document.id,
           account,
-          ...(sale ? {} : { deduction }),
+          ...(sale || deduction === 'original' ? {} : { deduction }),
           ...(credit ? { originalDocumentId: original } : {}),
         });
       },
@@ -633,6 +635,7 @@ function DocumentBooking({
         <Select
           label="Deducere TVA"
           options={[
+            ...(credit ? [{ id: 'original', label: 'Ca la factura inițială' }] : []),
             { id: 'full', label: 'Integrală' },
             { id: 'none', label: 'Fără deducere' },
           ]}

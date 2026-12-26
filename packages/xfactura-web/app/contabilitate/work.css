@@ -539,6 +539,13 @@
 .acc-checklist input[type='checkbox'] {
   margin-top: 3px;
 }
+.acc-checklist-date {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 12px;
+  margin-top: 8px;
+}
 .acc-review-withdraw {
   display: grid;
   gap: 12px;
