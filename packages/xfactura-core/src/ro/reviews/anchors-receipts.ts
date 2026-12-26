@@ -39,6 +39,12 @@ export const receiptAnchors: Readonly<Record<string, readonly Anchor[]>> = {
       to: 'la data la care ar fi intervenit exigibilitatea taxei pentru operațiunea în cauză dacă nu ar fi fost supusă sistemului TVA la încasare.',
     },
   ],
+  [`${CODE}:norme.art.290.pct.35(1)`]: [
+    {
+      from: '35. (1) În sensul art. 290 alin. (2) din Codul fiscal, prin ultimul curs de schimb',
+      to: 'care se vor desfășura în ziua următoare.',
+    },
+  ],
   [`${CODE}:art.299(1)(a)`]: [
     {
       from: '(1) Pentru exercitarea dreptului de deducere a taxei, persoana impozabilă trebuie să îndeplinească următoarele condiții:',

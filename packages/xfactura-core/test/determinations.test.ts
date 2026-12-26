@@ -227,6 +227,234 @@ describe('micro-enterprise or profit tax', () => {
     expect(replaced.changes).toEqual([]);
   });
 
+  test('a replacement for a fixed term counts from 12 months', () => {
+    const left: Contract = { ...employee, end: '2026-04-15' as LocalDate };
+    const until = (end: string) =>
+      determineIncomeTax(
+        context({
+          contracts: [
+            left,
+            {
+              employeeId: 'e2',
+              start: '2026-05-10' as LocalDate,
+              end: end as LocalDate,
+              dailyHours: 8,
+            },
+          ],
+        }),
+        rules(),
+      ).changes;
+    expect(until('2027-05-09')).toEqual([]);
+    expect(until('2027-05-08')[0]).toMatchObject({ effectiveFrom: '2026-07-01' });
+  });
+
+  test('the only employee left in December: the 30 days into January decide the new year', () => {
+    const at = (end: string, today: string, hired?: string) =>
+      determineIncomeTax(
+        context({
+          year: 2027,
+          facts: [...context().facts, fact('income_tax', 'micro', '2026-01-01')],
+          previous: figures(2026),
+          current: figures(2027),
+          activity: { year: 2027, kept: true, quarterTurnover: [0n, 0n, 0n, 0n], days: [] },
+          today: today as LocalDate,
+          contracts: [
+            { ...employee, end: end as LocalDate },
+            ...(hired
+              ? [{ employeeId: 'e2', start: hired as LocalDate, end: null, dailyHours: 8 }]
+              : []),
+          ],
+        }),
+        rules(),
+      );
+    // Within the 30 days nothing is decided yet; hired in time, the condition holds; not hired,
+    // profit tax from 1 January.
+    expect(at('2026-12-15', '2027-01-10').status).toBe('needs_evidence');
+    const replaced = at('2026-12-15', '2027-02-10', '2027-01-14');
+    expect([replaced.value, replaced.changes]).toEqual(['micro', []]);
+    expect(at('2026-12-15', '2027-02-10', '2027-01-15').value).toBe('profit');
+    // Employed through 31 December, the condition held that day; then nobody came.
+    expect(at('2026-12-31', '2027-02-10').changes[0]).toMatchObject({
+      value: 'profit',
+      effectiveFrom: '2027-01-01',
+    });
+  });
+
+  test('a new company has the days the law gave when it was registered to hire (art. 48 alin. (3))', () => {
+    const founded = (established: string, hired: string | null, today = '2026-10-30') =>
+      determineIncomeTax(
+        context({
+          facts: [
+            fact('entity.form', 'srl', established),
+            fact('income_tax', 'micro', established),
+          ],
+          micro: books(conditions({ established })),
+          today: today as LocalDate,
+          contracts: hired
+            ? [{ employeeId: 'e1', start: hired as LocalDate, end: null, dailyHours: 8 }]
+            : [],
+        }),
+        rules(),
+      );
+    const lapse = (result: ReturnType<typeof founded>) => [
+      result.status,
+      result.value,
+      result.changes.map((change) => String(change.effectiveFrom)),
+    ];
+    // From 25 February 2026: 90 days, profit tax from the quarter after the one they end in.
+    expect(founded('2026-02-25', '2026-05-26').changes).toEqual([]);
+    expect(lapse(founded('2026-02-25', '2026-05-27'))).toEqual([
+      'proposed',
+      'micro',
+      ['2026-07-01'],
+    ]);
+    expect(founded('2026-02-25', null).versions).toContain('ro.micro.employee/2026-02-25');
+    expect(founded('2026-02-25', null, '2026-05-26').status).toBe('needs_evidence');
+    // Until 24 February: 30 days, profit tax from the quarter they end in.
+    expect(lapse(founded('2026-02-24', '2026-03-27'))).toEqual(['proposed', 'profit', []]);
+    expect(founded('2026-02-24', '2026-03-26').value).not.toBe('profit');
+    expect(founded('2026-02-24', null).versions).toContain('ro.micro.employee/2026-01-01');
+  });
+
+  test('registered in December, its days to hire past the year’s end: they decide lit. g), not 31 December', () => {
+    const at = (
+      registered: string,
+      today: string,
+      hired: string | null = null,
+      overrides: Partial<DeterminationContext> = {},
+    ) => {
+      const year = Number(today.slice(0, 4));
+      return determineIncomeTax(
+        context({
+          year,
+          facts: [fact('entity.form', 'srl', registered), fact('income_tax', 'micro', registered)],
+          previous: figures(year - 1),
+          current: figures(year),
+          activity: { year, kept: true, quarterTurnover: [0n, 0n, 0n, 0n], days: [] },
+          micro: books(conditions({ established: registered, statementsOnTime: 'not_required' })),
+          today: today as LocalDate,
+          contracts: hired
+            ? [{ employeeId: 'e1', start: hired as LocalDate, end: null, dailyHours: 8 }]
+            : [],
+          ...overrides,
+        }),
+        rules(),
+      );
+    };
+    // Registered on 1 December 2026: 90 days to 1 March 2027.
+    const running = at('2026-12-01', '2027-01-10');
+    expect([running.status, running.questions]).toEqual(['needs_evidence', []]);
+    expect(running.summary).toContain('termenul de angajare se încheie la 2027-03-01');
+    expect(running.summary).not.toContain('întrebați');
+    const hired = at('2026-12-01', '2027-03-10', '2027-03-01');
+    expect([hired.value, hired.changes]).toEqual(['micro', []]);
+    const lapsed = at('2026-12-01', '2027-03-10', '2027-03-02');
+    expect([lapsed.value, lapsed.changes.map((change) => String(change.effectiveFrom))]).toEqual([
+      'micro',
+      ['2027-04-01'],
+    ]);
+    expect(lapsed.lines.join('\n')).not.toContain('Îndeplinește condițiile');
+    // Its days ended in 2026: 31 December decides, as for any company.
+    expect(at('2026-08-01', '2027-01-10').value).toBe('profit');
+    // Lit. c) stays on the previous year's turnover.
+    const large = at('2026-12-01', '2027-01-10', null, {
+      previous: figures(2026, { turnover: books(lei('600000.00')) }),
+    });
+    expect([large.value, large.summary.includes('lit. c)')]).toEqual(['profit', true]);
+    // Registered in December 2025: 30 days, profit tax from the quarter they end in.
+    expect(at('2025-12-15', '2026-01-10').status).toBe('needs_evidence');
+    expect(at('2025-12-15', '2026-01-20', '2026-01-14').value).toBe('micro');
+    expect(at('2025-12-15', '2026-01-20').value).toBe('profit');
+  });
+
+  test('an answered turnover close to the limit: the net turnover with 7411 is asked first', () => {
+    const answered = (turnover: string, netTurnover?: string) =>
+      determineIncomeTax(
+        context({
+          previous: figures(2025, {
+            turnover: { known: true, value: lei(turnover), source: 'answer', ref: EVIDENCE },
+            netTurnover: netTurnover
+              ? { known: true, value: lei(netTurnover), source: 'answer', ref: EVIDENCE }
+              : { known: false, reason: 'netTurnover', question: null },
+          }),
+        }),
+        rules(),
+      );
+    const near = answered('450000.00');
+    expect([near.status, near.questions]).toEqual([
+      'needs_evidence',
+      [
+        expect.objectContaining({
+          kind: 'year.figures',
+          params: { year: 2025, figures: ['netTurnover'] },
+        }),
+      ],
+    ]);
+    expect(near.lines.join('\n')).toContain('7411');
+    // Asked with the year's other missing figures, in one question.
+    const together = {
+      kind: 'year.figures' as const,
+      subject: { kind: 'year' as const, id: '2025' },
+      params: { year: 2025, figures: ['netTurnover', 'totalAssets'] },
+    };
+    const joined = determineIncomeTax(
+      context({
+        previous: figures(2025, {
+          turnover: { known: true, value: lei('450000.00'), source: 'answer', ref: EVIDENCE },
+          netTurnover: { known: false, reason: 'netTurnover', question: together },
+        }),
+      }),
+      rules(),
+    );
+    expect(joined.questions).toEqual([together]);
+    expect(answered('450000.00', '450000.00').value).toBe('micro');
+    expect(answered('300000.00').value).toBe('micro');
+  });
+
+  test('nobody hired in time and the choice unrecorded: the summary does not say the conditions are met', () => {
+    const result = determineIncomeTax(
+      context({
+        facts: [fact('entity.form', 'srl', '2026-02-25')],
+        micro: books(conditions({ established: '2026-02-25' })),
+        contracts: [],
+      }),
+      rules(),
+    );
+    expect(result.status).toBe('needs_evidence');
+    expect(result.lines.join('\n')).toContain('Lit. g): NEÎNDEPLINITĂ');
+    expect(result.summary).not.toContain('îndeplinește condițiile');
+    expect(result.summary).toContain('impozit pe profit din 2026-07-01');
+  });
+
+  test('the employee not replaced: the quarter the contract ended in until OUG nr. 8/2026, the next one after', () => {
+    const left = (end: string, facts: ProfileFact[] = []) =>
+      determineIncomeTax(
+        context({
+          contracts: [{ ...employee, end: end as LocalDate }],
+          facts: [...context().facts, ...facts],
+        }),
+        rules(),
+      );
+    const from = (result: ReturnType<typeof left>) =>
+      result.changes.map((change) => String(change.effectiveFrom));
+    // The 30 days over by 24 February 2026: art. 52 alin. (2) as it read then.
+    expect(from(left('2026-01-10'))).toEqual(['2026-01-01']);
+    expect(from(left('2026-01-25'))).toEqual(['2026-01-01']);
+    // From 25 February: art. 52 alin. (3) in its new wording.
+    expect(from(left('2026-02-25'))).toEqual(['2026-04-01']);
+    // Ended before, the days over after: both readings, and a person records the one that counts.
+    for (const day of ['2026-01-26', '2026-02-24']) {
+      const open = left(day);
+      expect(open.status).toBe('needs_evidence');
+      expect(open.summary).toContain('din 2026-01-01');
+      expect(open.summary).toContain('din 2026-04-01');
+      expect(open.questions[0]).toMatchObject({ kind: 'profile.fact' });
+      for (const id of open.clauses) expect(clause(id)).toBeDefined();
+    }
+    for (const day of ['2026-01-01', '2026-04-01'])
+      expect(from(left('2026-02-10', [fact('income_tax', 'profit', day)]))).toEqual([day]);
+  });
+
   test('a linked individual enterprise on a norm adds a quarter of its norm per quarter', () => {
     const answer = conditions({
       linked: [

@@ -11,7 +11,13 @@ import {
 } from '../src/kernel';
 import { parseMoney } from '../src/money';
 import { accountClassifications } from '../src/ro/profit/accounts';
-import { assetDeduction, fiscalThrough, type FiscalBasis } from '../src/ro/profit/depreciation';
+import {
+  assetDeduction,
+  basisIssues,
+  fiscalThrough,
+  type FiscalBasis,
+} from '../src/ro/profit/depreciation';
+import type { DepreciationRules, SuperAccelerated } from '../src/ro/profit/parameters';
 import { recoverLosses } from '../src/ro/profit/losses';
 import { fiscalRegister } from '../src/ro/profit/register';
 import {
@@ -33,7 +39,7 @@ import {
   profitTaxInput,
   type ProfitPosition,
 } from '../src/ro/treatments/profit-tax';
-import { RuleContext } from '../src/rules';
+import { ParameterRegister, RuleContext } from '../src/rules';
 import type { LocalDate } from '../src/time';
 
 /*
@@ -101,6 +107,7 @@ interface World {
   /** The previous financial year is kept, with this 70x turnover. */
   previousTurnover?: string;
   input?: Record<string, unknown>;
+  rules?: RuleContext;
 }
 
 const quarterly = [
@@ -186,7 +193,7 @@ function run(world: World) {
     if (microFx)
       turnover.set(turnoverKey(microFx), [row('765', '0', '400.00'), row('665', '100.00')]);
   }
-  const evaluation = profitTax.evaluate(input, { ...loaded, turnover }, rules());
+  const evaluation = profitTax.evaluate(input, { ...loaded, turnover }, world.rules ?? rules());
   const details = (evaluation.effect?.explanation.details ?? {}) as { position?: ProfitPosition };
   return { ...evaluation, position: details.position ?? null };
 }
@@ -388,8 +395,22 @@ describe('the tax bridge', () => {
       postings: [posting(loss.position!)],
       result: [row('704', '0', '20000.00')],
     });
-    // 2027 has no versions yet: the rules stop it, never a fallback.
-    expect(codes(next)).toContain('RULE_GAP');
+    // min(30,000, 70% × 20,000) = 14,000; 6,000 taxable; 16% = 960. The vintage is
+    // reduced only by the year's own computation: the quarters cumulate.
+    expect(next.position!.rows.P39a).toBe('14000');
+    expect(next.position!.tax).toEqual({ cumulative: '960', declared: '0', due: '960' });
+    expect(next.position!.losses.after).toEqual([
+      { year: 2026, amount: '30000', remaining: '30000' },
+    ]);
+    // 2028 is past the review's horizon: the rules stop it, never a fallback.
+    const beyond = run({
+      period: '2028-Q1',
+      date: '2028-03-31',
+      facts: quarterly,
+      answers: [],
+      result: [row('704', '0', '20000.00')],
+    });
+    expect(codes(beyond)).toContain('RULE_GAP');
   });
 
   test('quarters cumulate: the third declares what the first two did not', () => {
@@ -455,6 +476,27 @@ describe('the tax bridge', () => {
       result: [row('704', '0', '10.00')],
     });
     expect(codes(under)).toEqual([]);
+  });
+
+  test('no minimum turnover tax from 2027: nothing to confirm, nothing refused (alin. (17))', () => {
+    // The other families' 2027 reviews are not this test's: their horizon is lifted here.
+    const register = roRegister();
+    const lifted = new ParameterRegister(
+      register.keys().map((key) => register.definition(key)),
+      register.versions.map((version) =>
+        version.to === null && version.reviewedThrough
+          ? { ...version, reviewedThrough: '2027-12-31' as LocalDate }
+          : version,
+      ),
+    );
+    const quarter = run({
+      period: '2027-Q1',
+      date: '2027-03-31',
+      result: [row('704', '0', '1000.00')],
+      rules: new RuleContext(lifted, 'preview'),
+    });
+    expect(codes(quarter)).toEqual([]);
+    expect(quarter.effect).not.toBeNull();
   });
 
   test('the previous year’s turnover a cited answer states settles the minimum tax', () => {
@@ -614,6 +656,47 @@ describe('fiscal depreciation (art. 28)', () => {
     );
     // 3,000 a month, 1,500 deductible: 18,000 of 36,000.
     expect([year.depreciation, year.capped]).toEqual([bani('18000.00'), bani('18000.00')]);
+  });
+});
+
+describe('the superaccelerated method (art. 28 alin. (8^1))', () => {
+  const issues = (commissionedOn: string, percent = '65') => {
+    const context = rules();
+    return basisIssues(
+      { number: 'MF-1', catalogCode: '2.1.16.3', commissionedOn: commissionedOn as LocalDate },
+      {
+        version: 1,
+        evidenceId: EVIDENCE,
+        method: 'superaccelerated',
+        value: bani('10000.00'),
+        lifeMonths: 60,
+        firstYearPercent: percent,
+        m1: false,
+        newAsset: true,
+      },
+      context.param<DepreciationRules>(
+        'ro.profit.depreciation',
+        'fiscal_year_start',
+        '2026-01-01' as LocalDate,
+      ),
+      {
+        superAccelerated: () =>
+          context.param<SuperAccelerated>(
+            'ro.profit.superaccelerated',
+            'asset_commissioning_date',
+            commissionedOn as LocalDate,
+          ),
+        threshold: () => '5000',
+      },
+    );
+  };
+
+  test('for assets put into use in 2026; from 2027 refused by name, not as a missing rule', () => {
+    expect(issues('2026-12-31')).toEqual([]);
+    expect(issues('2026-12-31', '66').map((item) => item.code)).toEqual(['FISCAL_FIRST_YEAR']);
+    const later = issues('2027-01-01');
+    expect(later.map((item) => `${item.severity} ${item.code}`)).toEqual(['block FISCAL_METHOD']);
+    expect(later[0]!.message).toContain('pus în funcțiune la 2027-01-01');
   });
 });
 

@@ -165,7 +165,7 @@ export const microLimitSpec: ReviewSpec = {
   minutes: 25,
   readings: {
     engine:
-      'În fiecare trimestru, cifra de afaceri cumulată de la începutul anului (conturile 70x, net de 709) se compară cu 100.000 euro la cursul BNR de la închiderea exercițiului precedent; i se adaugă veniturile din transferul mijloacelor fixe când în cursul anului s-a transferat mai mult de un mijloc fix din aceeași subgrupă a Catalogului, și cele din transferul terenurilor când s-a transferat mai mult de un teren (art. 54 alin. (1)). Numai depășirea strictă blochează impozitul micro al trimestrului (din acel trimestru se datorează impozit pe profit).',
+      'În fiecare trimestru, cifra de afaceri cumulată de la începutul anului (conturile 70x, net de 709, și subvențiile de exploatare aferente cifrei de afaceri, 7411) se compară cu 100.000 euro la cursul BNR de la închiderea exercițiului precedent; i se adaugă veniturile din transferul mijloacelor fixe când în cursul anului s-a transferat mai mult de un mijloc fix din aceeași subgrupă a Catalogului, și cele din transferul terenurilor când s-a transferat mai mult de un teren (art. 54 alin. (1)). Numai depășirea strictă blochează impozitul micro al trimestrului (din acel trimestru se datorează impozit pe profit).',
     alternative:
       '„Mai mult de un activ din oricare subgrupă” înseamnă oricare două mijloace fixe, indiferent de subgrupă: veniturile din transferul lor se adaugă la cifra de afaceri și când sunt din subgrupe diferite.',
   },

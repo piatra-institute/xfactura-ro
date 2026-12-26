@@ -139,8 +139,12 @@ describe('cash', () => {
       opens: [{ account: '4551', amount: '6000.00' }],
     });
     expect(lines(loan)).toEqual(['D 5311 6000.00', 'C 4551 6000.00']);
-    expect(loan.issues).toEqual([]);
-    await s.post(await s.approve(loan));
+    // Art. 4 alin. (4): a loan of an individual never in cash, at any amount; recorded once the
+    // person confirms it happened.
+    expect(loan.issues.map((issue) => `${issue.code}/${issue.severity}`)).toEqual([
+      'CASH_LOAN/ack',
+    ]);
+    await s.post(await s.approve(loan, undefined, ['CASH_LOAN']));
 
     const register = await s.invoke<{
       opening: string;
@@ -308,7 +312,18 @@ describe('cash', () => {
           opens: [{ account: '4551', amount: '49000.00' }],
         }),
       ),
-    ).toEqual(['CASH_LIMIT', 'CASH_CEILING']);
+    ).toEqual(['CASH_LOAN', 'CASH_CEILING']);
+    // Another creditor may be a lender: the person is asked.
+    expect(
+      codes(
+        await cash({
+          direction: 'receipt',
+          number: 'C-5',
+          partyId: associate.id,
+          opens: [{ account: '462', amount: '100.00' }],
+        }),
+      ),
+    ).toEqual(['CASH_FINANCING']);
     // An advance is paid out, not received.
     expect(
       codes(

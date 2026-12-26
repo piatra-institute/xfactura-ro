@@ -73,7 +73,7 @@ describe('invoices.credit in a currency', () => {
           code: 'EUR',
           baseMinor: -10000n,
           taxMinor: -2100n,
-          rateId: 'BNR/EUR/2026-03-10/1',
+          rateId: 'BNR/EUR/2026-03-09/1',
           rate: '4.9765',
         },
       }),

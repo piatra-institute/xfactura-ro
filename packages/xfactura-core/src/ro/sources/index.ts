@@ -392,6 +392,97 @@ export const legalSources: readonly LegalSource[] = [
     ],
   },
   {
+    id: 'L296/2023',
+    kind: 'act',
+    title:
+      'Legea nr. 296/2023 privind unele măsuri fiscal-bugetare pentru asigurarea sustenabilității financiare a României pe termen lung',
+    issuer: 'Parlamentul României',
+    publication: 'Monitorul Oficial nr. 977 din 27 octombrie 2023',
+    urls: ['https://static.anaf.ro/static/10/Anaf/legislatie/L_296_2023.pdf'],
+    fetch: true,
+    snapshots: [
+      {
+        url: 'https://static.anaf.ro/static/10/Anaf/legislatie/L_296_2023.pdf',
+        sha256: '81ee3a418e3ec8d1ac050e61f52344126928e2143f74fd036b49d3e73db9992e',
+        retrievedOn: '2026-12-26',
+        mediaType: 'application/pdf',
+      },
+    ],
+  },
+  {
+    id: 'OUG98/2023',
+    kind: 'act',
+    title:
+      'Ordonanța de urgență a Guvernului nr. 98/2023 pentru modificarea articolului LXIV din Legea nr. 296/2023',
+    issuer: 'Guvernul României',
+    publication: 'Monitorul Oficial din 9 noiembrie 2023',
+    urls: ['https://static.anaf.ro/static/10/Anaf/legislatie/OUG_98_2023.pdf'],
+    fetch: true,
+    snapshots: [
+      {
+        url: 'https://static.anaf.ro/static/10/Anaf/legislatie/OUG_98_2023.pdf',
+        sha256: 'b84b0053b48a0d9f0adfc0c4b2609e1e8b0234671a80d43f498371c2c11eaf13',
+        retrievedOn: '2026-12-26',
+        mediaType: 'application/pdf',
+      },
+    ],
+  },
+  // The act whose text of art. 3, 4, 4^2 and 12 of Legea nr. 70/2015 is in force.
+  {
+    id: 'OUG115/2023',
+    kind: 'act',
+    title:
+      'Ordonanța de urgență a Guvernului nr. 115/2023 privind unele măsuri fiscal-bugetare în domeniul cheltuielilor publice, pentru consolidare fiscală, combaterea evaziunii fiscale, pentru modificarea și completarea unor acte normative, precum și pentru prorogarea unor termene',
+    issuer: 'Guvernul României',
+    publication: 'Monitorul Oficial nr. 1.139 din 15 decembrie 2023',
+    urls: ['https://static.anaf.ro/static/10/Anaf/legislatie/OUG_115_2023.pdf'],
+    fetch: true,
+    snapshots: [
+      {
+        url: 'https://static.anaf.ro/static/10/Anaf/legislatie/OUG_115_2023.pdf',
+        sha256: 'ee1a4629e6ef0089874cd891a5efa86d89a16341518ed88e0dbabae99ec41184',
+        retrievedOn: '2026-12-26',
+        mediaType: 'application/pdf',
+      },
+    ],
+  },
+  {
+    id: 'OMF4164/2024',
+    kind: 'act',
+    title:
+      'Ordinul ministrului finanțelor nr. 4.164/2024 cu privire la actualizarea criteriilor de mărime ale entităților raportoare',
+    issuer: 'Ministerul Finanțelor',
+    publication: 'Monitorul Oficial nr. 843 din 23 august 2024',
+    urls: ['https://static.anaf.ro/static/10/Anaf/legislatie/OMF_4164_2024.pdf'],
+    fetch: true,
+    snapshots: [
+      {
+        url: 'https://static.anaf.ro/static/10/Anaf/legislatie/OMF_4164_2024.pdf',
+        sha256: 'f5917fafb9408a2bae20086c9fe92a6e9923c9e5ebd93ba34ecd37a33ebb0a38',
+        retrievedOn: '2026-12-26',
+        mediaType: 'application/pdf',
+      },
+    ],
+  },
+  {
+    id: 'L238/2020',
+    kind: 'act',
+    title:
+      'Legea nr. 238/2020 pentru modificarea art. 28 alin. (2) din Legea contabilității nr. 82/1991',
+    issuer: 'Parlamentul României',
+    publication: 'Monitorul Oficial nr. 1041 din 6 noiembrie 2020',
+    urls: ['https://static.anaf.ro/static/10/Anaf/legislatie/L_238_2020.pdf'],
+    fetch: true,
+    snapshots: [
+      {
+        url: 'https://static.anaf.ro/static/10/Anaf/legislatie/L_238_2020.pdf',
+        sha256: '7f6bb53aa23ff62657eadd27370991090cd4e112ddfc53d8818a2046c68f7dd9',
+        retrievedOn: '2026-12-26',
+        mediaType: 'application/pdf',
+      },
+    ],
+  },
+  {
     id: 'ANAF/Ploiesti-ghid-numerar-2026',
     kind: 'official_document',
     title:
@@ -2211,19 +2302,61 @@ export const clauses: readonly Clause[] = [
   {
     id: 'L70/2015:art.4',
     source: 'L70/2015',
-    locator: 'art. 4 alin. (1) și (4) (neschimbat în ghidul ANAF din 2026)',
+    locator:
+      'art. 4 alin. (1)–(2) (neschimbat în ghidul ANAF din 2026; alin. (4) despre împrumuturi este mai nou decât textul stocat)',
     status: 'located',
     summary:
       'Încasări de la și plăți către persoane fizice de cel mult 10.000 lei pe zi de la sau către o persoană; plățile fragmentate peste plafon sunt interzise.',
   },
   {
-    id: 'L70/2015:art.4^2',
-    source: 'L70/2015',
+    id: 'L296/2023:art.LXIV',
+    source: 'L296/2023',
     locator:
-      'art. 4^2 (introdus după 2018; textul legii nu este citit, ci ghidul ANAF care îl redă)',
-    status: 'pending',
+      'art. LXIV pct. 2, 3 și 6 (art. 4 alin. (4), art. 4^2 și art. 12 din Legea nr. 70/2015; art. 4 și 4^2 rescrise apoi de OUG nr. 115/2023)',
+    status: 'located',
     summary:
-      'Numerarul din casierie nu poate depăși la sfârșitul zilei 50.000 lei, cu excepția sumelor pentru salarii și alte plăți către persoane fizice, timp de 3 zile lucrătoare.',
+      'Introduce interdicția împrumuturilor în numerar între operatorii economici și persoanele fizice, plafonul de 50.000 lei al casieriei la sfârșitul zilei, cu excepția sumelor pentru salarii și alte operațiuni cu persoane fizice timp de 3 zile lucrătoare, și amenda de 25% din suma peste plafon, cel puțin 500 lei.',
+  },
+  {
+    id: 'OUG98/2023:art.I',
+    source: 'OUG98/2023',
+    locator: 'art. I pct. 2 și art. II (art. 4 din Legea nr. 70/2015)',
+    status: 'located',
+    summary:
+      'De la 11 noiembrie 2023, operațiunile de împrumut cu persoane fizice (asociați, acționari, administratori, alți creditori), indiferent de natura și destinația lor, se fac numai prin instrumente de plată fără numerar.',
+  },
+  {
+    id: 'OUG115/2023:art.LXIV',
+    source: 'OUG115/2023',
+    locator:
+      'art. LXIV pct. 2–4 și 7 (art. 3 alin. (1) lit. e), art. 4 alin. (1) și (4), art. 4^2 alin. (1) și art. 12 alin. (3) din Legea nr. 70/2015)',
+    status: 'located',
+    summary:
+      'Forma în vigoare: 5.000 lei pe zi din avansuri spre decontare; primirile și restituirile de împrumuturi sau alte finanțări cu persoane fizice numai fără numerar, cu amendă de 25% din sumă, cel puțin 500 lei; 50.000 lei în casierie la sfârșitul zilei.',
+  },
+  {
+    id: 'OUG115/2023:art.LXV',
+    source: 'OUG115/2023',
+    locator: 'art. LXV',
+    status: 'located',
+    summary:
+      'Amenda pentru împrumuturile în numerar cu persoane fizice (art. LXIV pct. 7) intră în vigoare la 10 zile de la publicare, adică la 25 decembrie 2023; interdicția însăși și plafoanele, de la publicare, 15 decembrie 2023.',
+  },
+  {
+    id: 'OMF4164/2024:art.I.2-6',
+    source: 'OMF4164/2024',
+    locator: 'art. I pct. 2–6 și art. III',
+    status: 'located',
+    summary:
+      'Criteriile de mărime de la pct. 9 și 10 din OMFP nr. 1.802/2014: microentități 2.250.000 lei active și 4.500.000 lei cifră de afaceri netă, entități mici 25.000.000 lei și 50.000.000 lei; se aplică de la situațiile financiare ale exercițiului 2024.',
+  },
+  {
+    id: 'L238/2020:art.I',
+    source: 'L238/2020',
+    locator: 'art. I (art. 28 alin. (2) din Legea nr. 82/1991)',
+    status: 'located',
+    summary:
+      'Ministerul Finanțelor poate cere raportări contabile la alte perioade decât anual numai persoanelor cu o cifră de afaceri peste echivalentul în lei a 1.000.000 euro la sfârșitul exercițiului financiar precedent.',
   },
   {
     id: 'ANAF/Ploiesti-ghid-numerar-2026:plafoane',
@@ -2232,6 +2365,15 @@ export const clauses: readonly Clause[] = [
     status: 'located',
     summary:
       'În 2026: 5.000 lei pe zi de la sau către un operator economic (10.000 lei pe zi plăți în total), 10.000 lei pe zi de la sau către o persoană fizică, 5.000 lei pe zi din avansuri spre decontare, 50.000 lei numerar în casierie la sfârșitul zilei.',
+  },
+  {
+    id: 'ANAF/Ploiesti-ghid-numerar-2026:imprumuturi',
+    source: 'ANAF/Ploiesti-ghid-numerar-2026',
+    locator:
+      'secțiunea despre operațiunile cu persoanele fizice, pct. 4, exemplul cu asociatul și „Sinteză” (redau art. 4 alin. (4) și art. 12 alin. (3) din Legea nr. 70/2015)',
+    status: 'located',
+    summary:
+      'Primirile și restituirile de împrumuturi sau de alte finanțări între operatorii economici și persoanele fizice se fac numai prin instrumente de plată fără numerar, indiferent de natura, destinația și suma lor; amenda este de 25% din suma încasată sau plătită, dar cel puțin 500 lei.',
   },
   {
     id: 'OPANAF2328/2016:art.I',
@@ -2281,6 +2423,14 @@ export const clauses: readonly Clause[] = [
     status: 'located',
     summary:
       'Contribuabilul pe normă de venit cu un venit brut anual de peste 25.000 euro în anul fiscal anterior, la cursul mediu anual BNR al anului de realizare, trece la sistemul real din anul următor; se aplică de la veniturile anului 2025.',
+  },
+  {
+    id: 'LJR/Cod-fiscal-2025:art.48(3),52(2)',
+    source: 'LJR/Cod-fiscal-2025',
+    locator: 'art. 48 alin. (3) și art. 52 alin. (2)–(3), în forma dinaintea OUG nr. 8/2026',
+    status: 'located',
+    summary:
+      'Persoana juridică nou-înființată poate fi microîntreprindere din primul an dacă are un salariat în 30 de zile inclusiv de la înregistrare; dacă în cursul anului nu mai îndeplinește condiția salariatului, datorează impozit pe profit din trimestrul în care condiția nu mai este îndeplinită.',
   },
   {
     id: 'LJR/Cod-fiscal-2025:art.69(3)',
@@ -2422,11 +2572,28 @@ export const clauses: readonly Clause[] = [
       'Livrările și prestările efectuate continuu (utilități, telefonie, închirieri, leasing și altele asemenea) se consideră efectuate la fiecare dată prevăzută în contract pentru plată sau, în lipsa ei, la emiterea facturii; un termen de plată înscris doar pe factură nu este fapt generator. Avansul perceput în leasing este o rată de leasing, cu același fapt generator.',
   },
   {
-    id: 'OMFP1802/2014:pct.315-316',
+    id: 'OMFP1802/2014:pct.304(1)',
     source: 'OMFP1802/2014',
-    locator: 'pct. 315–316 (operațiuni în valută)',
-    status: 'pending',
-    summary: 'Cursul de schimb pentru înregistrarea operațiunilor în valută.',
+    locator: 'pct. 304 alin. (1)',
+    status: 'located',
+    summary:
+      'Încasările și plățile în valută se înregistrează la cursul BNR de la data operațiunii, prin care se înțelege cursul din ultima zi bancară anterioară operațiunii, disponibil ca informație în momentul efectuării ei (încasare, plată, emitere de documente).',
+  },
+  {
+    id: 'OMFP1802/2014:pct.304(3)',
+    source: 'OMFP1802/2014',
+    locator: 'pct. 304 alin. (3)',
+    status: 'located',
+    summary:
+      'La finele fiecărei luni, disponibilitățile în valută și alte valori de trezorerie se evaluează la cursul BNR din ultima zi bancară a lunii.',
+  },
+  {
+    id: 'OMFP1802/2014:pct.325(2)(a)',
+    source: 'OMFP1802/2014',
+    locator: 'pct. 325 alin. (2) lit. a)',
+    status: 'located',
+    summary:
+      'Și în ultima zi a lunii, tranzacțiile în valută se înregistrează la cursul BNR din ultima zi bancară anterioară operațiunii.',
   },
   {
     id: 'ANAF/ghid-coduri-facturi-2.9:O',

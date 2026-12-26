@@ -64,7 +64,7 @@ const imports = z
     /** The account of the customs debt: the duties of imported goods (the function of 446) and
      * the import VAT paid at customs, an item of the customs authority until paid. */
     customsAccount: account,
-    /** The rate the supplier's invoice in a currency is booked at: its issue date's BNR rate,
+    /** The rate the supplier's invoice in a currency is booked at: the BNR rate of the banking day before its issue date,
      * as every invoice (`invoice_date`), or the customs rate of the declaration (`customs`). */
     invoiceRate: z.enum(['invoice_date', 'customs']),
     /** The grounds of art. 326 alin. (4) the engine books without payment at customs. */

@@ -468,16 +468,26 @@ describe('D212 controls', () => {
 
   test('a tax or contribution below one leu is declared as one leu (OUG nr. 59/2005 art. 1)', () => {
     // 3 lei: 10% is 30 bani, of CASS and of tax.
-    const small = (cass: number, tax: number) =>
-      errors(
-        declaration({
-          activity: { ...activity, gross: 1003, deductible: 1000 },
-          cas: null,
-          cassException: true,
-          cass: { base: 3, due: cass, minimumDifference: 0 },
-          tax: { deductibleCas: 0, deductibleCass: 0, due: tax },
-        }),
-      );
+    const model = (cass: number, tax: number) =>
+      declaration({
+        activity: { ...activity, gross: 1003, deductible: 1000 },
+        cas: null,
+        cassException: true,
+        cass: { base: 3, due: cass, minimumDifference: 0 },
+        tax: { deductibleCas: 0, deductibleCass: 0, due: tax },
+      });
+    const small = (cass: number, tax: number) => errors(model(cass, tax));
+    // Said each time: ANAF's form shows 0.
+    expect(
+      checkD212(model(1, 1)).map((check) => [
+        check.code,
+        check.path,
+        /afișează 0/.test(check.message),
+      ]),
+    ).toEqual([
+      ['D212_ROUNDING', 'cass.due', true],
+      ['D212_ROUNDING', 'tax.due', true],
+    ]);
     expect(small(1, 1)).toEqual([]);
     expect(small(0, 1)).toEqual(['D212_CASS']);
     expect(small(1, 0)).toEqual(['D212_SECTION4']);

@@ -18,6 +18,7 @@ import {
 } from '../../rules';
 import { isLocalDate, parseLocalDate, type LocalDate } from '../../time';
 import { controlKindOf } from '../chart';
+import { entityFormOf, individualForms } from '../entity';
 import { releaseSettled, settledInvoices } from './settlement';
 
 const money = z.string().regex(/^(0|[1-9]\d{0,15})(\.\d{1,2})?$/);
@@ -31,6 +32,13 @@ export const cashLimits = z
     operatorsTotal: limit,
     /** Cash received from or paid to one individual in a day. */
     individual: limit,
+    /** Cash for expenses (542): given to one person, or paid by one person from it, in a day. */
+    advance: limit,
+    /** Loans and other financing received from or repaid to an individual: none in cash, at any
+     * amount. */
+    individualLoans: z.enum(['forbidden']),
+    /** The fine for a loan in cash: this percentage of the amount, at least this many lei. */
+    loanFine: z.object({ percent: z.string().regex(/^[1-9]\d?$/), minimum: limit }).strict(),
     /** Cash in the cash desk at the end of a day. */
     ceiling: limit,
   })
@@ -45,27 +53,40 @@ export const cashDefinitions: ParameterDefinition[] = [
     scope: [],
     value: cashLimits,
     description:
-      'Plafoanele operațiunilor în numerar (Legea nr. 70/2015): pe zi și persoană, plăți totale pe zi, numerarul din casierie la sfârșitul zilei.',
+      'Plafoanele operațiunilor în numerar (Legea nr. 70/2015): pe zi și persoană, plăți totale pe zi, avansuri spre decontare, numerarul din casierie la sfârșitul zilei; interdicția împrumuturilor în numerar cu persoane fizice și amenda pentru ele.',
   },
 ];
 
-/** As ANAF's guide of July 2026 gives them: the 2026 values only, earlier ones are a gap. */
+/** As ANAF's guide of July 2026 gives them, after OUG nr. 115/2023 art. LXIV: the values from 2026
+ * only, earlier ones are a gap. */
 export const cashVersions: ParameterVersion[] = [
   {
     id: 'ro.cash.limits/2026-01-01',
     key: 'ro.cash.limits',
     scope: {},
-    value: { operator: '5000', operatorsTotal: '10000', individual: '10000', ceiling: '50000' },
+    value: {
+      operator: '5000',
+      operatorsTotal: '10000',
+      individual: '10000',
+      advance: '5000',
+      individualLoans: 'forbidden',
+      loanFine: { percent: '25', minimum: '500' },
+      ceiling: '50000',
+    },
     from: parseLocalDate('2026-01-01'),
     to: null,
-    reviewedThrough: parseLocalDate('2026-12-31'),
+    reviewedThrough: parseLocalDate('2027-06-30'),
     knowledgeDate: null,
     status: 'extracted',
     clauses: [
       'L70/2015:art.3(1)',
       'L70/2015:art.4',
-      'L70/2015:art.4^2',
+      'L296/2023:art.LXIV',
+      'OUG98/2023:art.I',
+      'OUG115/2023:art.LXIV',
+      'OUG115/2023:art.LXV',
       'ANAF/Ploiesti-ghid-numerar-2026:plafoane',
+      'ANAF/Ploiesti-ghid-numerar-2026:imprumuturi',
     ],
   },
 ];
@@ -86,6 +107,21 @@ const opened: Readonly<Record<string, { kind: OpenItemKind; side: 'D' | 'C' }>> 
   '4551': { kind: 'payable', side: 'C' },
   '462': { kind: 'payable', side: 'C' },
 };
+
+/** Accounts that hold only loans and financing: an associate's money (4551), bank and other loans
+ * received (162, 167), loans granted (2675). */
+const loanAccounts = /^(4551|162|167|2675)/;
+/** Accounts that hold a loan among other things: other debtors (461) and creditors (462). */
+const mixedAccounts = /^46[12]/;
+/** The treatments whose 461 and 462 items say what they are, never a loan: rent and intellectual
+ * property owed to a person, the refund of a credit note, a shortage imputed to someone. */
+const namedOrigins: ReadonlySet<string> = new Set([
+  'payees.recognize',
+  'invoices.credit',
+  'invoices.euConsumer',
+  'inventory.differences',
+  'inventory.stock',
+]);
 
 export const cashInput = z
   .object({
@@ -143,9 +179,12 @@ const balanceQuery = (input: CashInput): TurnoverQuery => ({
  * advance or an associate's account, or books to plain accounts, and is numbered in the cash
  * register (registrul de casă). An invoice under VAT on collection releases the VAT the cash
  * settles of it, on the receipt's date. The cash desk never goes negative. Legea nr. 70/2015's limits
- * are acknowledged, not refused: a movement above one person's daily limit, or cash above the
- * end-of-day ceiling. A day's several movements with the same person are not added up yet, and
- * the law's exemptions (taxes, salaries, travel) are for the reviewer.
+ * are acknowledged, not refused, since the books record the cash that moved: a movement above one
+ * person's daily limit, cash above the end-of-day ceiling, and any loan received from or repaid
+ * to an individual, which the law allows only without cash (art. 4 alin. (4)). The owner of a PFA,
+ * II or IF putting in or taking out their own money lends nothing: a person confirms it is them. A day's several movements are
+ * not added up, per person or in total, and the law's exemptions (taxes, salaries, travel) are for
+ * the reviewer.
  */
 export const cashMovement: Treatment<CashInput> = {
   id: 'cash.record',
@@ -169,8 +208,15 @@ export const cashMovement: Treatment<CashInput> = {
   plan: (input) => ({
     evidence: [input.evidenceId],
     parties: [input.partyId],
-    openItems: [{ ids: input.allocations.map((allocation) => allocation.openItem), history: true }],
+    openItems: [
+      {
+        ids: input.allocations.map((allocation) => allocation.openItem),
+        history: true,
+        origins: true,
+      },
+    ],
     turnover: [balanceQuery(input)],
+    profile: true,
   }),
   followUp: (input, loaded) =>
     settledInvoices(
@@ -188,6 +234,8 @@ export const cashMovement: Treatment<CashInput> = {
     const lines: LineSpec[] = [];
     const settled: { openItem: string; bani: bigint; path: string }[] = [];
     let total = 0n;
+    // What each account holds of the movement, for the limits that depend on what the cash is for.
+    const moved: { account: string; bani: bigint; opens: boolean; named?: boolean }[] = [];
     input.allocations.forEach((allocation, index) => {
       const item = loaded.openItems.get(allocation.openItem);
       const bani = parseMoney(allocation.amount, LEDGER_CURRENCY);
@@ -223,6 +271,13 @@ export const cashMovement: Treatment<CashInput> = {
             `allocations.${index}`,
           ),
         );
+      moved.push({
+        account: item.controlAccount,
+        bani,
+        opens: false,
+        // Only while it is settled: money the other way is not what the item is for.
+        named: side !== item.normalSide && namedOrigins.has(item.origin?.treatmentId ?? ''),
+      });
       lines.push({
         account: item.controlAccount,
         side,
@@ -255,6 +310,7 @@ export const cashMovement: Treatment<CashInput> = {
         normalSide: spec.side,
         mayReverse: false,
       });
+      moved.push({ account: open.account, bani, opens: true });
       lines.push({ account: open.account, side, bani, openItem: ref, partyId: input.partyId });
     });
     input.lines.forEach((line, index) => {
@@ -268,6 +324,7 @@ export const cashMovement: Treatment<CashInput> = {
             `lines.${index}`,
           ),
         );
+      moved.push({ account: line.account, bani, opens: false });
       lines.push({ account: line.account, side, bani, ...(line.memo ? { memo: line.memo } : {}) });
     });
     if (total <= 0n) issues.push(block('AMOUNT', 'Suma este zero.'));
@@ -293,11 +350,65 @@ export const cashMovement: Treatment<CashInput> = {
       const operator =
         party?.kind === 'ro_legal_entity' || party?.kind === 'ro_individual_enterprise';
       const cap = individual ? limits.individual : operator ? limits.operator : null;
-      if (cap !== null && total > parseMoney(cap, LEDGER_CURRENCY))
+      const sumOf = (pick: (item: (typeof moved)[number]) => boolean) =>
+        moved.filter(pick).reduce((sum, item) => sum + item.bani, 0n);
+      const lei = (bani: bigint) => formatMoney(bani, LEDGER_CURRENCY);
+      // The owner's own money on 4551 in the books of a PFA, II or IF is no loan.
+      const owned = individualForms.includes(entityFormOf(loaded.profile, input.date as LocalDate));
+      const loans = individual
+        ? sumOf(
+            (item) =>
+              loanAccounts.test(item.account) && !(owned && item.account.startsWith('4551')),
+          )
+        : 0n;
+      const fine = limits.loanFine;
+      const penalty = `amenda este de ${fine.percent}% din sumă, dar cel puțin ${fine.minimum} lei`;
+      if (loans > 0n)
+        issues.push(
+          ack(
+            'CASH_LOAN',
+            `${receipt ? 'Încasarea' : 'Plata'} în numerar de ${lei(loans)} lei este un împrumut sau o altă finanțare între firmă și o persoană fizică: legea o permite numai prin bancă, indiferent de sumă (Legea nr. 70/2015 art. 4 alin. (4)); ${penalty}. Dacă banii nu s-au mișcat încă, folosiți un transfer bancar; dacă s-au mișcat, confirmați ca operațiunea să fie înregistrată așa cum a avut loc.`,
+          ),
+        );
+      // Neither the profile nor the party says who the owner of a PFA, II or IF is.
+      const own = individual && owned ? sumOf((item) => item.account.startsWith('4551')) : 0n;
+      if (own > 0n)
+        issues.push(
+          ack(
+            'CASH_OWNER',
+            `${lei(own)} lei în numerar ${receipt ? 'de la' : 'către'} ${party!.name}, pe contul 4551: confirmați că este titularul, care își aduce sau își retrage banii proprii. De la altă persoană ar fi un împrumut, permis numai prin bancă, indiferent de sumă (Legea nr. 70/2015 art. 4 alin. (4)); ${penalty}.`,
+          ),
+        );
+      const unnamed = moved.filter((item) => mixedAccounts.test(item.account) && !item.named);
+      const mixed = individual ? unnamed.reduce((sum, item) => sum + item.bani, 0n) : 0n;
+      const [debtors, creditors] = ['461', '462'].map((account) =>
+        unnamed.some((item) => item.account.startsWith(account)),
+      );
+      const mixedNames = [
+        ...(debtors ? ['debitori diverși (461)'] : []),
+        ...(creditors ? ['creditori diverși (462)'] : []),
+      ].join(' și ');
+      if (mixed > 0n)
+        issues.push(
+          ack(
+            'CASH_FINANCING',
+            `${lei(mixed)} lei în numerar ${receipt ? 'de la' : 'către'} o persoană fizică, pe ${mixedNames}: confirmați că nu este un împrumut sau o altă finanțare, care se face numai prin bancă, indiferent de sumă (Legea nr. 70/2015 art. 4 alin. (4)); ${penalty}.`,
+          ),
+        );
+      const advances = sumOf((item) => item.opens && item.account === '542');
+      if (advances > parseMoney(limits.advance, LEDGER_CURRENCY))
         issues.push(
           ack(
             'CASH_LIMIT',
-            `${receipt ? 'Încasarea' : 'Plata'} în numerar de ${formatMoney(total, LEDGER_CURRENCY)} lei depășește plafonul zilnic de ${cap} lei pentru o ${individual ? 'persoană fizică' : 'persoană juridică sau PFA'} (Legea nr. 70/2015): confirmați excepția.`,
+            `Avansul spre decontare în numerar de ${lei(advances)} lei depășește plafonul zilnic de ${limits.advance} lei de persoană (Legea nr. 70/2015 art. 3 alin. (1) și (4)): confirmați excepția (de exemplu, cheltuieli de deplasare în interes de serviciu, art. 5).`,
+          ),
+        );
+      const capped = total - loans - advances;
+      if (cap !== null && capped > parseMoney(cap, LEDGER_CURRENCY))
+        issues.push(
+          ack(
+            'CASH_LIMIT',
+            `${receipt ? 'Încasarea' : 'Plata'} în numerar de ${formatMoney(capped, LEDGER_CURRENCY)} lei depășește plafonul zilnic de ${cap} lei pentru o ${individual ? 'persoană fizică' : 'persoană juridică sau PFA'} (Legea nr. 70/2015): confirmați excepția.`,
           ),
         );
       if (after > parseMoney(limits.ceiling, LEDGER_CURRENCY))

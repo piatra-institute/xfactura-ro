@@ -101,7 +101,7 @@ const sum = (amounts: string[]) =>
   money(amounts.reduce((total, amount) => total + cents(amount), 0n));
 
 /** BNR's reference rates, one cube per calendar day (a synthetic series: the rate of each month
- * on every day of it, so no date reads a rate older than the 7 days the register allows). */
+ * on every day of it, so no banking day lacks its rate). */
 function bnrRates(eur: (date: string) => string, from: string, to: string) {
   const cubes: string[] = [];
   for (

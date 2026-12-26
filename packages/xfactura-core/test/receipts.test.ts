@@ -115,6 +115,38 @@ describe('receipts.recognize', () => {
     expect(codes(run(receiptLoaded(body, { fx: [] }), { account: '6022' }))).toContain('FX_RATE');
   });
 
+  test('the day’s euro rate missing: the last known one serves the limit only for a receipt clearly under it', () => {
+    // 5,0000 of 1 October, the 16th's not imported: 100 euro = 500,00 lei, 80% of it 400,00.
+    const old = [{ date: '2026-10-01', rate: '5.0000' }];
+    const at = (gross: string, tax: string, fx = old) =>
+      run(
+        receiptLoaded(fuelReceipt({ gross, tax, buyerTaxId: 'RO18547290' }), {
+          fx: fx.map((item) => ({
+            id: `BNR/EUR/${item.date}/1`,
+            source: 'BNR' as const,
+            currency: 'EUR',
+            date: item.date as LocalDate,
+            rate: item.rate,
+            multiplier: 1,
+          })),
+        }),
+        { account: '6028' },
+      );
+    const small = at('50.00', '8.68');
+    expect(codes(small)).toEqual([]);
+    expect(small.effect!.taxEntries[0]!.deductibleBani).toBe(868n);
+    expect((small.effect!.explanation.details as Record<string, unknown>).limit).toMatchObject({
+      rateDate: '2026-10-01',
+    });
+    expect(codes(at('399.99', '69.42'))).toEqual([]);
+    for (const [gross, tax] of [
+      ['400.00', '69.42'],
+      ['520.00', '90.25'],
+    ] as const)
+      expect(codes(at(gross, tax))).toContain('FX_RATE');
+    expect(codes(at('50.00', '8.68', []))).toContain('FX_RATE');
+  });
+
   test('a CUI printed without RO deducts behind a confirmation; a non-payer deducts nothing', () => {
     const body = fuelReceipt({ gross: '100.00', tax: '17.36', buyerTaxId: '18547290' });
     const booked = run(receiptLoaded(body), { account: '6028' });

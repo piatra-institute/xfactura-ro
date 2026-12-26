@@ -1312,6 +1312,7 @@ describe('returns, the closure and the months on the worklist', () => {
 <DataSet xmlns="http://www.bnr.ro/xsd" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
 <Header><Publisher>National Bank of Romania</Publisher><PublishingDate>2026-10-31</PublishingDate><MessageType>DR</MessageType></Header>
 <Body><Subject>Reference rates</Subject><OrigCurrency>RON</OrigCurrency>
+<Cube date="2026-10-09"><Rate currency="EUR">4.9765</Rate></Cube>
 <Cube date="2026-10-10"><Rate currency="EUR">4.9765</Rate></Cube>
 <Cube date="2026-10-31"><Rate currency="EUR">4.9900</Rate></Cube>
 </Body></DataSet>`;

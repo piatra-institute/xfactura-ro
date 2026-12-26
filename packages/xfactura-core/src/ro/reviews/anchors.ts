@@ -23,6 +23,39 @@ import type { Anchor } from './types';
  * A located clause without anchors shows no excerpt; the packet says so.
  */
 export const clauseAnchors: Readonly<Record<string, readonly Anchor[]>> = {
+  // These PDFs' text layers write ş and ţ with a cedilla.
+  'OUG115/2023:art.LXIV': [
+    {
+      from: 'e) plăţi din avansuri spre decontare, în limita unui plafon zilnic de 5.000 lei, stabilit',
+      to: 'acestor persoane în termen de două zile lucrătoare.',
+    },
+    {
+      from: '(3) Nerespectarea prevederilor art. 4 alin. (4) constituie contravenţie, dacă nu a fost',
+      to: 'dar nu mai puţin de 500 lei.',
+    },
+  ],
+  'OUG115/2023:art.LXV': [
+    {
+      from: 'Prevederile art. LXIV, pct. 7 intră în vigoare la 10 zile de la data publicării',
+      to: 'în Monitorul Oficial al României, Partea I.',
+    },
+  ],
+  'OMF4164/2024:art.I.2-6': [
+    {
+      from: '2. La punctul 9 alineatul (2), literele a) şi b) se modifică',
+      to: 'b)cifra de afaceri netă: 250.000.000 lei;',
+    },
+    {
+      from: '(1) Prezentul ordin se aplică începând cu situaţiile financiare anuale aferente',
+      to: 'exerciţiului financiar al anului 2024.',
+    },
+  ],
+  'L238/2020:art.I': [
+    {
+      from: '(2) Ministerul Finanţelor Publice poate stabili întocmirea şi depunerea la unităţile teritoriale',
+      to: 'la sfârşitul exerciţiului financiar precedent.',
+    },
+  ],
   'ANAF/Cod-fiscal-consolidat:art.298': [
     {
       from: '(1) Prin excepție de la prevederile art. 297 se limitează la 50% dreptul de deducere',

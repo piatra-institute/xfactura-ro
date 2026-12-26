@@ -323,6 +323,7 @@ describe('several sources in a year (OMFP nr. 3.254/2017 art. 3–5)', () => {
       prepare({ attribution: attribution({ kind: 'gross' }), declaredIncome: [rent] }),
     );
     expect(JSON.stringify(refused)).toContain('D212_DECLARED_TAX');
+    expect(JSON.stringify(refused)).toContain('(cedarea folosinței bunurilor)');
   });
 });
 
@@ -515,9 +516,9 @@ describe('a change of method within the year, and 2026', () => {
       cassOther: { band: 1, base: '24300.00', due: '2430.00' },
     });
     expect(result.tax).toMatchObject({ real: '3942.00' });
-    expect(JSON.stringify(await s.refused(prepare({ declaredIncome, otherStatus })))).toContain(
-      'D212_INTELLECTUAL_PROPERTY',
-    );
+    const refused = JSON.stringify(await s.refused(prepare({ declaredIncome, otherStatus })));
+    expect(refused).toContain('D212_INTELLECTUAL_PROPERTY');
+    expect(refused).toContain('reținut integral la sursă');
   });
 
   test('intellectual property owes no CAS with salaries, no CASS with salaries or a pension (art. 150, 154)', async () => {
@@ -537,6 +538,13 @@ describe('a change of method within the year, and 2026', () => {
         axis,
         value,
         effectiveFrom: '2025-01-01',
+        evidenceId: certificate,
+      });
+    const recordLate = (value: string) =>
+      s.invoke(s.owner, 'profile.record', {
+        axis: 'cass.exception',
+        value,
+        effectiveFrom: '2025-09-01',
         evidenceId: certificate,
       });
     const due = (result: Register) => [
@@ -569,11 +577,29 @@ describe('a change of method within the year, and 2026', () => {
       due(await register({ declaredIncome, otherStatus: { salaries: false, pension: true } })),
     ).toEqual([true, '24300.00', '0.00']);
     expect((await register({ declaredIncome })).final).toBe(false);
+    const pension = await register({
+      declaredIncome,
+      otherStatus: { salaries: false, pension: true },
+    });
+    expect(pension.issues).toContainEqual(
+      expect.objectContaining({
+        code: 'PIT_IP_EXCLUDED',
+        message: expect.stringContaining('în cursul anului, confirmați cu expertul contabil'),
+      }),
+    );
+    // No exception at the year's end, a pension before it: `none` no longer says there was none.
+    await recordLate('none');
+    const ended = await register({
+      declaredIncome,
+      otherStatus: { salaries: false, pension: true },
+    });
+    expect(due(ended)).toEqual([true, '24300.00', '0.00']);
+    await recordLate('salary');
     // Salaries of at least 6 wages: the profile settles it.
     await record('cass.exception', 'salary');
     expect(due(await register({ declaredIncome }))).toEqual([true, '12150.00', '0.00']);
     // A pensioner: exempt from CAS, and from CASS on this income.
-    await record('cass.exception', 'none');
+    await recordLate('none');
     await record('cas.status', 'pensioner');
     expect(due(await register({ declaredIncome }))).toEqual([true, '0.00', '0.00']);
   });
@@ -640,6 +666,9 @@ describe('a change of method within the year, and 2026', () => {
         message: expect.stringContaining('500.00 lei'),
       }),
     );
+    // Given back: nothing late is left to deduct.
+    await bank('2027-09-10', '6588.CEID', '500.00');
+    expect(codes(await register({}))).not.toContain('PIT_CEID_PENSIONER');
   });
 
   test('a status changed in the year blocks only when its earlier months could owe CAS (art. 151 alin. (3))', async () => {

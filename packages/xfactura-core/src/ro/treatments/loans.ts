@@ -551,7 +551,7 @@ export const loanAccrual: Treatment<LoanAccrualInput> = {
       if (due === 0n) continue;
       let rate: FxRate | undefined;
       if (item.currency !== LEDGER_CURRENCY) {
-        const selected = selectRate(loaded, rules, item.currency, end, 'accounting');
+        const selected = selectRate(loaded, rules, item.currency, end, 'closing');
         if ('code' in selected) {
           if (!issues.some((issue) => issue.message === selected.message)) issues.push(selected);
           continue;

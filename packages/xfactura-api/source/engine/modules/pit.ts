@@ -1400,14 +1400,23 @@ export async function fiscalRegister(
   const late = [...year.registers.values()]
     .flatMap((own) => own.parts)
     .filter((part) => part.nature === 'expense.ceid' && pensionerAt(part.date ?? end));
-  if (late.length)
+  const lateBani = -late.reduce((sum, part) => sum + part.flow, 0n);
+  // Nothing is left to deduct when what was paid came back.
+  if (lateBani > 0n)
     issues.push(
       block(
         'PIT_CEID_PENSIONER',
-        `Contribuții CEID de ${lei(-late.reduce((sum, part) => sum + part.flow, 0n))} lei sunt plătite când titularul era deja pensionar: contribuțiile se fac numai până la deschiderea drepturilor de pensie (Legea nr. 202/2026 art. 5 alin. (2)), deci nu sunt deductibile. Treceți-le pe un cont cu analiticul PERSONAL sau, dacă plata este anterioară pensionării, corectați data de la care se aplică situația titularului.`,
+        `Contribuții CEID de ${lei(lateBani)} lei sunt plătite când titularul era deja pensionar: contribuțiile se fac numai până la deschiderea drepturilor de pensie (Legea nr. 202/2026 art. 5 alin. (2)), deci nu sunt deductibile. Treceți-le pe un cont cu analiticul PERSONAL sau, dacă plata este anterioară pensionării, corectați data de la care se aplică situația titularului.`,
       ),
     );
-  const property = intellectualProperty(input, status, exception);
+  // A pension fact in effect on any day of the year, even one replaced before its end.
+  const pensionInYear = [
+    start,
+    ...loaded.profile
+      .map((fact) => fact.effectiveFrom)
+      .filter((date) => date > start && date <= end),
+  ].some(pensionerAt);
+  const property = intellectualProperty(input, status, exception, pensionInYear);
   issues.push(...property.issues);
   // Art. 151 alin. (3): who becomes exempt in the year owes CAS for the months before, on a
   // threshold and a base recalculated for them; the status at the year's end does not say it.
@@ -1510,13 +1519,14 @@ export async function fiscalRegister(
  * The intellectual property declared that owes contributions: none of its CAS with salaries (art.
  * 150 alin. (2)), none of its CASS with salaries or a pension (art. 154 alin. (1) lit. h^1)),
  * whatever their amount. The profile says so only in part (`cass.exception` `salary` means at least
- * 6 minimum wages; `none` says there is no pension but not that there is no smaller salary): what
- * it leaves open is asked, and until then the income counts and nothing is final.
+ * 6 minimum wages; `none` says there is no pension, unless a pension fact applied earlier in the
+ * year, but not that there is no smaller salary): what it leaves open is asked, and until then the income counts and nothing is final.
  */
 function intellectualProperty(
   input: FiscalRegisterInput,
   status: CasStatus | null,
   exception: string | null,
+  pensionInYear: boolean,
 ) {
   const amount = input.declaredIncome
     .filter((item) => item.kind === 'intellectual_property')
@@ -1529,7 +1539,7 @@ function intellectualProperty(
     pension:
       status === 'pensioner' || exception === 'pension'
         ? true
-        : exception === 'none'
+        : exception === 'none' && !pensionInYear
           ? false
           : null,
   };
@@ -1563,7 +1573,7 @@ function intellectualProperty(
         'PIT_IP_EXCLUDED',
         salaries
           ? 'Titularul are venituri din salarii: pentru drepturile de proprietate intelectuală nu datorează CAS (art. 150 alin. (2)) și nici CASS (art. 154 alin. (1) lit. h^1)). Legea nu spune dacă salariul trebuie să fi existat tot anul: dacă l-a avut numai o parte din an, confirmați cu expertul contabil.'
-          : 'Titularul are venituri din pensii: pentru drepturile de proprietate intelectuală nu datorează CASS (art. 154 alin. (1) lit. h^1)).',
+          : 'Titularul are venituri din pensii: pentru drepturile de proprietate intelectuală nu datorează CASS (art. 154 alin. (1) lit. h^1)). Legea nu spune dacă pensia trebuie să fi existat tot anul: dacă a început în cursul anului, confirmați cu expertul contabil.',
       ),
     );
   return { cas: salaries ? 0n : amount, cass: salaries || pension ? 0n : amount, issues };

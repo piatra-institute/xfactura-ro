@@ -225,20 +225,26 @@ async function year() {
   const movements = await s.list<{ id: string; amount: string }>(s.owner, 'bank.movements', {});
   const movement = (amount: string) =>
     movements.find((item) => item.amount.replace('-', '') === amount)!.id;
-  const cash = async (input: Record<string, unknown>) =>
-    s.book('cash.record', {
+  const cash = async (input: Record<string, unknown>, acknowledge: string[] = []) => {
+    const proposal = await s.propose('cash.record', {
       account: '5311',
       evidenceId: (await s.evidence(`${String(input.number)}.pdf`)).id,
       ...input,
     });
+    return s.post(await s.approve(proposal, s.reviewer, acknowledge));
+  };
 
-  await cash({
-    date: '2026-03-02',
-    direction: 'receipt',
-    number: 'C-1',
-    partyId: owner.id,
-    opens: [{ account: '4551', amount: '1000.00' }],
-  });
+  // The owner's own money: the reviewer confirms whose it is.
+  await cash(
+    {
+      date: '2026-03-02',
+      direction: 'receipt',
+      number: 'C-1',
+      partyId: owner.id,
+      opens: [{ account: '4551', amount: '1000.00' }],
+    },
+    ['CASH_OWNER'],
+  );
   await s.book('bank.settle', {
     movementId: movement('20000.00'),
     opens: [{ account: '4551', partyId: owner.id, amount: '20000.00' }],
@@ -971,9 +977,9 @@ describe('PFA on a norm', () => {
 describe('PFA foreign currency', () => {
   // Synthetic BNR rates. A PFA books at the rate of the last banking day before the operation
   // (OMFP nr. 170/2015 cap. III pct. 18): the sale of 10 March at 4.9700 (9 March), 1,000.00 EUR
-  // = 4,970.00 lei, VAT as the invoice states it, 1,045.07 lei (210.00 × 4.9765 on the tax
-  // point); the receipt of 15 April at 4.9900 (14 April): 1,210.00 EUR = 6,037.90 lei against
-  // 6,015.07 carried, 22.83 lei realized. Income on a cash basis: 6,037.90 − 1,045.07 = 4,992.83.
+  // = 4,970.00 lei, VAT as the invoice states it, 1,043.70 lei (210.00 × 4.9700, the rate
+  // communicated the day before the tax point); the receipt of 15 April at 4.9900 (14 April): 1,210.00 EUR = 6,037.90 lei against
+  // 6,013.70 carried, 24.20 lei realized. Income on a cash basis: 6,037.90 − 1,043.70 = 4,994.20.
   const bnr = `<?xml version="1.0" encoding="utf-8"?>
 <DataSet xmlns="http://www.bnr.ro/xsd" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
 <Header><Publisher>National Bank of Romania</Publisher><PublishingDate>2026-04-15</PublishingDate><MessageType>DR</MessageType></Header>
@@ -1009,7 +1015,7 @@ describe('PFA foreign currency', () => {
       )
       .replace(
         '<cac:LegalMonetaryTotal>',
-        '<cac:TaxTotal><cbc:TaxAmount currencyID="RON">1045.07</cbc:TaxAmount></cac:TaxTotal><cac:LegalMonetaryTotal>',
+        '<cac:TaxTotal><cbc:TaxAmount currencyID="RON">1043.70</cbc:TaxAmount></cac:TaxTotal><cac:LegalMonetaryTotal>',
       );
     const document = await s.invoke<{ id: string }>(s.owner, 'invoices.import', {
       evidenceId: (await file('EXP-1.xml', xml)).id,
@@ -1020,7 +1026,7 @@ describe('PFA foreign currency', () => {
     });
     expect(
       recognized.effect?.lines.map((line) => `${line.side} ${line.account} ${line.amount}`),
-    ).toEqual(['D 4111 6015.07', 'C 704 4970.00', 'C 4427 1045.07']);
+    ).toEqual(['D 4111 6013.70', 'C 704 4970.00', 'C 4427 1043.70']);
     expect(recognized.rules.used.map((rule) => rule.id)).toContain(
       'ro.fx.rate_date.accounting/single/2024-01-01',
     );
@@ -1052,7 +1058,7 @@ describe('PFA foreign currency', () => {
     });
     expect(
       settled.effect?.lines.map((line) => `${line.side} ${line.account} ${line.amount}`),
-    ).toEqual(['D 5124 6037.90', 'C 4111 6015.07', 'C 7651 22.83']);
+    ).toEqual(['D 5124 6037.90', 'C 4111 6013.70', 'C 7651 24.20']);
     const register = await s.invoke<Journal>(s.owner, 'pfa.journal', { year: 2026 });
     expect(register.rows).toHaveLength(1);
     expect(register.rows[0]).toMatchObject({
@@ -1060,8 +1066,8 @@ describe('PFA foreign currency', () => {
       currency: { code: 'EUR', amount: '1210.00', rate: '4.9900' },
     });
     expect(register.rows[0]!.natures.map((nature) => `${nature.nature} ${nature.amount}`)).toEqual([
-      'income.activity 4992.83',
-      'vat 1045.07',
+      'income.activity 4994.20',
+      'vat 1043.70',
     ]);
     expect(register.rows[0]!.explanation).toContain('1210.00 EUR la cursul 4.9900');
   });

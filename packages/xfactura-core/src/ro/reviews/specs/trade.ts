@@ -277,7 +277,8 @@ function imported(
   };
   const loaded = withDeclaration(
     tradeLoaded(invoice, 'purchase', {
-      rates: [{ currency: 'USD', date: '2026-10-01', rate: invoiceRate }],
+      // The banking day before the invoice's, 1 October.
+      rates: [{ currency: 'USD', date: '2026-09-30', rate: invoiceRate }],
     }),
     declaration,
   );
@@ -328,30 +329,35 @@ export const importSpec: ReviewSpec = {
   minutes: 15,
   readings: {
     engine:
-      'Factura furnizorului în valută se înregistrează la cursul BNR din data ei, ca orice factură; declarația vamală dă taxele vamale și TVA de import în lei, la cursul vamal (art. 290 alin. (1)), înregistrate pe 446 și 4426.',
+      'Factura furnizorului în valută se înregistrează la cursul BNR din ultima zi bancară dinaintea datei ei, ca orice factură (OMFP nr. 1.802/2014 pct. 304 alin. (1)); declarația vamală dă taxele vamale și TVA de import în lei, la cursul vamal (art. 290 alin. (1)), înregistrate pe 446 și 4426.',
     alternative:
       'Bunurile importate și datoria față de furnizor se înregistrează la cursul vamal din declarația de import, aceeași dată cu taxele vamale și TVA.',
   },
   question:
-    'La ce curs se înregistrează bunurile importate și datoria față de furnizorul din afara Uniunii: cursul BNR din data facturii sau cursul vamal al declarației de import?',
+    'La ce curs se înregistrează bunurile importate și datoria față de furnizorul din afara Uniunii: cursul BNR din ultima zi bancară dinaintea datei facturii sau cursul vamal al declarației de import?',
   context: [`${CODE}:art.290(1)`, 'OMFP1802/2014:pct.8(6)'],
   cases: [
     importCase(
       'Cursuri apropiate',
-      'Factură de 1.000,00 USD din 01.10.2026 (BNR 4,5000), DVI din 06.10.2026 la cursul vamal 4,5500, taxe vamale 120,00 lei, TVA plătită în vamă.',
+      'Factură de 1.000,00 USD din 01.10.2026 (cursul BNR din 30.09.2026: 4,5000), DVI din 06.10.2026 la cursul vamal 4,5500, taxe vamale 120,00 lei, TVA plătită în vamă.',
       '4.5000',
       '4.5500',
     ),
     importCase(
       'Cursuri depărtate',
-      'Aceeași factură, BNR 4,4000 la data facturii, cursul vamal 4,6000.',
+      'Aceeași factură, cursul BNR din 30.09.2026 de 4,4000, cursul vamal 4,6000.',
       '4.4000',
       '4.6000',
     ),
-    importCase('Același curs', 'Aceeași factură, BNR și cursul vamal 4,5000.', '4.5000', '4.5000'),
+    importCase(
+      'Același curs',
+      'Aceeași factură, cursul BNR din 30.09.2026 și cursul vamal, ambele 4,5000.',
+      '4.5000',
+      '4.5000',
+    ),
   ],
   gaps: [
-    'OMFP nr. 1.802/2014 cere cursul de la data tranzacției, fără să spună dacă la import aceasta este data facturii sau a declarației vamale.',
+    'OMFP nr. 1.802/2014 cere cursul din ultima zi bancară dinaintea operațiunii (pct. 304 alin. (1)), fără să spună dacă la import data operațiunii este cea a facturii sau a declarației vamale.',
     'Contul pe care se înregistrează TVA plătită în vamă până la plată (446, ca datoria vamală) este al aplicației: funcțiunea contului 4426 numește plata directă (512).',
   ],
 };

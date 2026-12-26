@@ -1157,7 +1157,7 @@ export async function yearEndReview(
     const off: JsonValue[] = [];
     const rateOf = (currency: string) => {
       try {
-        const rate = selectRate(rates.loaded as Loaded, rules, currency, end, 'accounting');
+        const rate = selectRate(rates.loaded as Loaded, rules, currency, end, 'closing');
         return 'code' in rate ? null : rate;
       } catch (error) {
         if (error instanceof RuleGapError) return null;

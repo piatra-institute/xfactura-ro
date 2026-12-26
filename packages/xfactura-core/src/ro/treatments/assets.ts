@@ -16,6 +16,7 @@ import {
   assetDeduction,
   basisIssues,
   depreciationRulesOf,
+  firstYearCapOf,
   isFiscalBasis,
 } from '../profit/depreciation';
 import type { SuperAccelerated } from '../profit/parameters';
@@ -124,10 +125,7 @@ function fiscalTakeoverReview(
       issues.push(...problems);
       continue;
     }
-    const cap =
-      basis.method === 'superaccelerated'
-        ? superAccelerated().firstYear
-        : depreciation.acceleratedFirstYear;
+    const cap = firstYearCapOf(basis, depreciation, superAccelerated);
     const deduction = assetDeduction(
       asset,
       basis,

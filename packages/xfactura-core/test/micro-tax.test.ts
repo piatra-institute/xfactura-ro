@@ -54,6 +54,18 @@ describe('micro tax rounding', () => {
   });
 });
 
+describe('the turnover the limit is checked on (art. 54 alin. (1))', () => {
+  test('is the net turnover of F20 rd. 01: 70x with the operating subsidies of the turnover (7411)', () => {
+    const at = (subsidy: string, account = '7411') =>
+      codes(evaluate(quarter({ yearRevenue: { '704': '450000.00', [account]: subsidy } })));
+    // 450,000.00 + 58,000.00 = 508,000.00 lei, exactly 100,000 euro; one ban more is over.
+    expect(at('58000.00')).not.toContain('MICRO_LIMIT');
+    expect(at('58000.01')).toContain('MICRO_LIMIT');
+    // A subsidy for salaries (7414) is no turnover.
+    expect(at('58000.01', '7414')).not.toContain('MICRO_LIMIT');
+  });
+});
+
 describe('fixed-asset sales and the revenue limit (art. 54 alin. (1))', () => {
   const withSales = (extra: Partial<MicroQuarter>) =>
     quarter({

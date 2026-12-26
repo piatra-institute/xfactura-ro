@@ -714,7 +714,7 @@ Built 30 October 2026. Every value is still `extracted`; nothing is reviewed.
 - **2024 structure:** the flat `cap12` (norm, rd. 8, rd. 9, rd. 9.1, tax); `bifa111` 0 and `bifa112` 1.
 - **Web form:** `cap12` with one `norma_loc` and a `corectie` per coefficient. It writes `real_ajustare` 0 when there is no coefficient, as the form does. It does **not** write the place's county, locality and street codes: they come from ANAF's nomenclators, which are not public (`D212_NORMA_PLACE` warning).
 - **Both:** CAS and CASS count rd. 9. Section 4 is empty, and the norm's tax goes into Section 7.
-- **Checks:** rd. 8 from the coefficients, rd. 9 from the days, and the tax at 10%. One leu off is a `D212_ROUNDING` warning; more is `D212_NORMA`.
+- **Checks:** rd. 8 from the coefficients, rd. 9 from the days, and the tax at 10%. One leu off is a `D212_ROUNDING` warning; more is `D212_NORMA`. A sum owed raised to one leu has the same warning: ANAF's form shows 0.
 
 **Family enterprise members** (table `acc_enterprise_members`, migration `0013_enterprise_members`):
 
@@ -842,7 +842,7 @@ Also downloaded and read, not registered (no parameter cites them): OPANAF 1783/
   - It never counts for CAS. Intellectual property owes the same CASS (art. 170 alin. (2)) and does count for CAS (art. 148 alin. (1), (3)), unless the person has salaries or, for the CASS, a pension (art. 150 alin. (2), art. 154 alin. (1) lit. h^1)), whatever their amount.
 - *Built:*
   - Input `declaredIncome[]` (kind rent, investment, dividends or intellectual property; amount; CASS withheld; whether the tax is final at source; evidence).
-  - Input `otherStatus {salaries, pension}`: whether the person had salaries or a pension in the year. `cass.exception` `salary` or `pension` and `cas.status` `pensioner` settle it from the profile; `none` leaves a salary below 6 minimum wages open. With intellectual property and an open fact, or an answer against the profile, the register is not final (`PIT_IP_STATUS`); an exclusion applied is noted (`PIT_IP_EXCLUDED`).
+  - Input `otherStatus {salaries, pension}`: whether the person had salaries or a pension in the year. `cass.exception` `salary` or `pension` and `cas.status` `pensioner` settle it from the profile; `none` leaves a salary below 6 minimum wages open, and a pension too when a pension fact applied earlier in the year. With intellectual property and an open fact, or an answer against the profile, the register is not final (`PIT_IP_STATUS`); an exclusion applied is noted (`PIT_IP_EXCLUDED`).
   - A family enterprise refuses `declaredIncome`, `otherIncome` and `casIncome` (`PIT_IF_PERSONAL_INCOME`): they are a member's.
   - The new parameter `ro.cass.other` (bands 6/12/24) and core `cassOtherDue`.
   - The register returns `declared` (`declared: true`) and `contributions.cassOther`, and derives the art. 174 alin. (7) lit. b) exception (`CASS_EXCEPTION_DECLARED`).

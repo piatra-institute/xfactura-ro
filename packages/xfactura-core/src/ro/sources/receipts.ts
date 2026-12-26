@@ -121,6 +121,11 @@ export const receiptClauses: readonly Clause[] = [
     'Elementele în valută se convertesc la ultimul curs comunicat de BNR (sau publicat de BCE, ori al băncii prin care se fac decontările, dacă contractul o prevede), valabil la data exigibilității taxei.',
   ),
   cf(
+    'norme.art.290.pct.35(1)',
+    'normele metodologice, titlul VII pct. 35 alin. (1)',
+    'Ultimul curs comunicat de BNR este cel comunicat în ziua anterioară, valabil pentru operațiunile din ziua următoare.',
+  ),
+  cf(
     'art.299(1)(a)',
     'art. 299 alin. (1) lit. a)',
     'Pentru deducerea taxei aferente achizițiilor de la o persoană impozabilă, beneficiarul deține o factură emisă potrivit art. 319 (și dovada plății, sub TVA la încasare).',

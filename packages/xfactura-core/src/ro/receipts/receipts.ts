@@ -34,7 +34,7 @@ import {
   receiptDocumentSchema,
   type ReceiptDocument,
 } from '../../documents/schemas';
-import { selectRate } from '../fx';
+import { lastKnownRate, selectRate } from '../fx';
 import type { CashLimits } from '../treatments/cash';
 import { registration } from '../treatments/invoices';
 import {
@@ -190,6 +190,8 @@ function receiptOf(loaded: Loaded, id: string) {
  * code on it (its CUI, the recording having checked it is the company's), and its value, VAT
  * included, at most the limit at the BNR rate of the receipt's date (art. 290 alin. (2): the
  * rate valid at the tax's exigibility, a retail supply's date). Only a payer reads the limit.
+ * While that rate is not imported, the last known one answers for a receipt under 80% of the
+ * limit; nearer to it, or above, the missing rate stops the receipt.
  */
 export function receiptQualification(
   body: ReceiptDocument,
@@ -211,12 +213,14 @@ export function receiptQualification(
     if (!(error instanceof RuleGapError)) throw error;
     return block('RULE_GAP', error.message);
   }
-  const selected = selectRate(loaded, rules, 'EUR', date, 'vat');
-  if ('code' in selected) return selected;
+  const due = selectRate(loaded, rules, 'EUR', date, 'vat');
+  const selected = 'code' in due ? lastKnownRate(loaded, 'EUR', date) : due;
+  if (!selected) return due as Issue;
   // gross ≤ limit × rate ÷ multiplier, in bani: gross × multiplier × 10^8 ≤ limit × 100 × rate × 10^8.
   const rateUnits = parseScaled(selected.rate, 8);
   const ceiling = BigInt(eur) * 100n * rateUnits;
   const gross = ron(body.totals.gross) * BigInt(selected.multiplier) * 100_000_000n;
+  if ('code' in due && gross * 5n >= ceiling * 4n) return due;
   const limit = {
     eur,
     rate: selected,

@@ -509,7 +509,7 @@ export const taxPayment: Treatment<TaxPaymentInput> = {
           info(
             'TAX_UNDISTRIBUTED',
             distribution.heldFor
-              ? `Rămân nedistribuiți ${lei(distribution.undistributed)} lei: nu acoperă toate obligațiile scadente la ${roDate(distribution.heldFor)}, iar împărțirea lor pe bugete se face după ponderi care nu se cunosc din registre. După scadență, luați din fișa pe plătitor sumele stinse și indicați-le la distribuire (tax.distribute, statement); fără ele, împărțirea proporțională se confirmă.`
+              ? `Rămân nedistribuiți ${lei(distribution.undistributed)} lei: nu acoperă toate obligațiile scadente la ${roDate(distribution.heldFor)}, iar împărțirea lor pe bugete se face după ponderi care nu se cunosc din registre. După scadență, luați din fișa pe plătitor sumele stinse și indicați-le la distribuire (tax.distribute, statement), numai pe cele care nu sunt încă înregistrate; fără ele, împărțirea proporțională se confirmă.`
               : `Rămân nedistribuiți ${lei(distribution.undistributed)} lei: nicio obligație din registre nu îi preia. Se distribuie (tax.distribute) când obligațiile devin scadente; pentru suma plătită înaintea declarării nu se datorează accesorii (art. 173 alin. (3)).`,
           ),
         );
@@ -565,7 +565,8 @@ export const taxDistributionInput = z
     date: localDate,
     round: z.number().int().min(1).max(99).default(1),
     /** What ANAF settled, as the statement of the account („fișa pe plătitor”) shows it: each
-     * obligation with the sum these payments extinguished. The rest stays undistributed. */
+     * obligation with the sum these payments extinguished. Only the sums the books do not hold yet:
+     * one already booked as settled is left out. The rest stays undistributed. */
     statement: z
       .object({
         evidenceId: z.uuid(),
@@ -745,7 +746,7 @@ function settledByStatement(
       issues.push(
         block(
           'TAX_STATEMENT_SETTLED',
-          'Obligația indicată nu este datorată autorității sau nu se plătește în contul unic.',
+          'Obligația indicată nu este datorată autorității, nu se plătește în contul unic sau este deja stinsă.',
           path,
         ),
       );

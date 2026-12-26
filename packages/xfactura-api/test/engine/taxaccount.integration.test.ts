@@ -510,7 +510,9 @@ describe('payments to the single account', () => {
     expect(paid.issues).toContainEqual(
       expect.objectContaining({
         code: 'TAX_UNDISTRIBUTED',
-        message: expect.stringContaining('scadente la 28.12.2026'),
+        message: expect.stringMatching(
+          /scadente la 28\.12\.2026.*numai pe cele care nu sunt încă înregistrate/,
+        ),
       }),
     );
     await s.post(await s.approve(paid));
@@ -546,13 +548,21 @@ describe('payments to the single account', () => {
     const stated = await s.propose(
       'tax.distribute',
       settled([
-        [salary, '700.00'],
-        [cas, '1200.00'],
+        [salary, '1000.00'],
+        [cas, '900.00'],
       ]),
     );
     expect(stated.issues).toEqual([]);
-    expect(lines(stated)).toEqual(['D 444 700.00', 'D 4315 1200.00', 'C 4482 1900.00']);
+    expect(lines(stated)).toEqual(['D 444 1000.00', 'D 4315 900.00', 'C 4482 1900.00']);
     await s.post(await s.approve(stated));
+    // Entered again, an obligation the books already hold as settled is refused as such.
+    const again = await s.propose('tax.distribute', settled([[salary, '100.00']]));
+    expect(again.issues).toEqual([
+      expect.objectContaining({
+        code: 'TAX_STATEMENT_SETTLED',
+        message: expect.stringContaining('sau este deja stinsă'),
+      }),
+    ]);
   });
 });
 

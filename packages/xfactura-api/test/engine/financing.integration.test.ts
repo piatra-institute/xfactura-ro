@@ -32,7 +32,9 @@ const bnr = `<?xml version="1.0" encoding="utf-8"?>
 <DataSet xmlns="http://www.bnr.ro/xsd" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
 <Header><Publisher>National Bank of Romania</Publisher><PublishingDate>2026-04-30</PublishingDate><MessageType>DR</MessageType></Header>
 <Body><Subject>Reference rates</Subject><OrigCurrency>RON</OrigCurrency>
+<Cube date="2026-02-27"><Rate currency="EUR">5.0000</Rate></Cube>
 <Cube date="2026-03-02"><Rate currency="EUR">5.0000</Rate></Cube>
+<Cube date="2026-03-13"><Rate currency="EUR">5.0000</Rate></Cube>
 <Cube date="2026-03-16"><Rate currency="EUR">5.0000</Rate></Cube>
 <Cube date="2026-03-31"><Rate currency="EUR">5.0500</Rate></Cube>
 <Cube date="2026-04-01"><Rate currency="EUR">5.0400</Rate></Cube>
@@ -700,8 +702,9 @@ describe('a finance lease invoiced in euro', () => {
       'C 167 500.00 [EUR 0.00]',
       'D 6651 500.00',
     ]);
-    // 1,050.00 EUR at 5.0400 = 5,292.00 lei: 5,040.00 principal and 252.00 interest; VAT 220.50
-    // EUR stated as 1,111.32 lei. The principal releases a tenth of 50,500.00 = 5,050.00.
+    // At the previous banking day's 5.0500, 1,050.00 EUR = 5,302.50 lei: 5,050.00 principal and
+    // 252.50 interest; VAT 220.50 EUR stated as 1,113.53 lei, at the same rate. The
+    // principal releases a tenth of 50,500.00 = 5,050.00, at the same rate: no difference.
     const xml = invoiceXml({
       company: '18547290',
       currency: 'EUR',
@@ -721,7 +724,7 @@ describe('a finance lease invoiced in euro', () => {
       )
       .replace(
         '<cac:LegalMonetaryTotal>',
-        '<cac:TaxTotal><cbc:TaxAmount currencyID="RON">1111.32</cbc:TaxAmount></cac:TaxTotal><cac:LegalMonetaryTotal>',
+        '<cac:TaxTotal><cbc:TaxAmount currencyID="RON">1113.53</cbc:TaxAmount></cac:TaxTotal><cac:LegalMonetaryTotal>',
       );
     const document = await s.invoke<{ id: string }>(s.owner, 'invoices.import', {
       evidenceId: (await file('LS-EUR-1.xml', xml)).id,
@@ -736,10 +739,9 @@ describe('a finance lease invoiced in euro', () => {
     expect(codes(split)).toEqual([]);
     expect(lines(split)).toEqual([
       'D 167 5050.00 [EUR 1000.00]',
-      'C 7651 10.00',
-      'D 666 252.00 [EUR 50.00]',
-      'D 4426 1111.32 [EUR 220.50]',
-      'C 404 6403.32 [EUR 1270.50]',
+      'D 666 252.50 [EUR 50.00]',
+      'D 4426 1113.53 [EUR 220.50]',
+      'C 404 6416.03 [EUR 1270.50]',
     ]);
     await s.post(await s.approve(split));
     expect(await closing(s, '167')).toEqual({ debit: '0.00', credit: '45450.00' });

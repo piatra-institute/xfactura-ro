@@ -38,14 +38,20 @@ export const depreciationRules = z
   .strict();
 export type DepreciationRules = z.infer<typeof depreciationRules>;
 
-export const superAccelerated = z
-  .object({
-    /** Art. 28 alin. (8^1): at most this share in the first year. */
-    firstYear: percent,
-    /** The catalogue's subgroups it is allowed for (2.1 equipment, 2.4 animals and plantations). */
-    subgroups: z.array(z.string().regex(/^\d\.\d{1,2}$/)).min(1),
-  })
-  .strict();
+export const superAccelerated = z.discriminatedUnion('kind', [
+  z
+    .object({
+      kind: z.literal('allowed'),
+      /** Art. 28 alin. (8^1): at most this share in the first year. */
+      firstYear: percent,
+      /** The catalogue's subgroups it is allowed for (2.1 equipment, 2.4 animals and
+       * plantations). */
+      subgroups: z.array(z.string().regex(/^\d\.\d{1,2}$/)).min(1),
+    })
+    .strict(),
+  /** Assets commissioned on the version's dates may not use the method. */
+  z.object({ kind: z.literal('none') }).strict(),
+]);
 export type SuperAccelerated = z.infer<typeof superAccelerated>;
 
 export const sponsorshipLimits = z
@@ -74,6 +80,9 @@ export const receivableImpairment = z
     share: percent,
     /** Unpaid for more than this many days after the due date. */
     overdueDays: z.number().int().min(1),
+    /** Art. 26 alin. (12): the share is that of the customers' receivables recorded from this day;
+     * earlier ones keep the rule of their time. */
+    recordedFrom: z.iso.date(),
   })
   .strict();
 export type ReceivableImpairment = z.infer<typeof receivableImpairment>;
@@ -88,13 +97,18 @@ export const lossCarryforward = z
   .strict();
 export type LossCarryforward = z.infer<typeof lossCarryforward>;
 
-export const minimumTax = z
-  .object({
-    /** Art. 18^1 alin. (1): the previous year's turnover above which the minimum turnover tax
-     * applies, in euro at the rate of that year's close. */
-    turnoverEur: lei,
-  })
-  .strict();
+export const minimumTax = z.discriminatedUnion('kind', [
+  z
+    .object({
+      kind: z.literal('turnover_above'),
+      /** Art. 18^1 alin. (1): the previous year's turnover above which the minimum turnover tax
+       * applies, in euro at the rate of that year's close. */
+      turnoverEur: lei,
+    })
+    .strict(),
+  /** Nobody owes the tax for the years the version covers. */
+  z.object({ kind: z.literal('none') }).strict(),
+]);
 export type MinimumTax = z.infer<typeof minimumTax>;
 
 export const interestCeiling = z
@@ -195,7 +209,7 @@ export const profitDefinitions: ParameterDefinition[] = [
     scope: [],
     value: superAccelerated,
     description:
-      'Amortizarea superaccelerată a activelor noi din subgrupele 2.1 și 2.4 puse în funcțiune în 2026 (art. 28 alin. (8^1)).',
+      'Amortizarea superaccelerată, după data punerii în funcțiune: activele noi pentru care e permisă și limita primului an, sau că nu se aplică (art. 28 alin. (8^1)).',
   },
   {
     key: 'ro.profit.asset_threshold',
@@ -204,7 +218,7 @@ export const profitDefinitions: ParameterDefinition[] = [
     scope: [],
     value: lei,
     description:
-      'Valoarea fiscală de la care o imobilizare corporală este mijloc fix amortizabil, la data intrării în patrimoniu (art. 28 alin. (2) lit. b)).',
+      'Valoarea fiscală de la care o imobilizare corporală este mijloc fix amortizabil (art. 28 alin. (2) lit. b)). Legea o cere la data intrării în patrimoniu; fișa mijlocului fix nu reține data intrării, așa că registrul o citește la data punerii în funcțiune.',
   },
   {
     key: 'ro.profit.minimum_tax',
@@ -213,7 +227,7 @@ export const profitDefinitions: ParameterDefinition[] = [
     scope: [],
     value: minimumTax,
     description:
-      'Pragul cifrei de afaceri a anului precedent de la care se aplică impozitul minim pe cifra de afaceri (art. 18^1).',
+      'Impozitul minim pe cifra de afaceri (art. 18^1), după începutul anului fiscal: pragul cifrei de afaceri a anului precedent de la care se aplică, sau că nu se mai aplică.',
   },
   {
     key: 'ro.profit.interest_ceiling',
@@ -245,7 +259,11 @@ const version = (
   clauses,
 });
 
-export const profitVersions: ParameterVersion[] = [
+/** Unchanged by any act published until 26 December 2026, OUG nr. 54/2026 included. */
+const reviewed = (item: ParameterVersion): ParameterVersion =>
+  item.to === null ? { ...item, reviewedThrough: date('2027-06-30') } : item;
+
+const profitValues: ParameterVersion[] = [
   version('ro.profit.rate', '16', [code('art.17')]),
   version('ro.profit.protocol_limit', '2', [code('art.25(3)(a)')]),
   version('ro.profit.social_limit', '5', [code('art.25(3)(b)')]),
@@ -255,7 +273,7 @@ export const profitVersions: ParameterVersion[] = [
     code('art.26(1)(a)'),
     code('norme.art.26.pct.19(1)'),
   ]),
-  version('ro.profit.receivables', { share: '30', overdueDays: 270 }, [
+  version('ro.profit.receivables', { share: '30', overdueDays: 270, recordedFrom: '2024-01-01' }, [
     code('art.26(1)(c)'),
     code('art.26(12)'),
   ]),
@@ -292,27 +310,36 @@ export const profitVersions: ParameterVersion[] = [
   ),
   version(
     'ro.profit.superaccelerated',
-    { firstYear: '65', subgroups: ['2.1', '2.4'] },
+    { kind: 'allowed', firstYear: '65', subgroups: ['2.1', '2.4'] },
     [code('art.28(8^1)-(8^2)'), 'OUG8/2026:art.6.pct.8'],
     '2026-01-01',
     '2026-12-31',
   ),
+  // The text allows it for assets commissioned in 2026 only; those keep it for their whole life.
+  version(
+    'ro.profit.superaccelerated',
+    { kind: 'none' },
+    [code('art.28(8^1)-(8^2)'), 'OUG8/2026:art.6.pct.8'],
+    '2027-01-01',
+  ),
   // 5,000 lei from 2026 (OUG nr. 8/2026); assets of 2,500–5,000 lei held at 31.12.2025 keep
   // their depreciation (art. 45 alin. (21^3)). The limit before 2026 is not read: a gap.
   version('ro.profit.asset_threshold', '5000', [code('art.28(2)(b)'), 'OUG8/2026:art.6.pct.7']),
-  // The minimum turnover tax applies until 31.12.2026 (alin. (17)); 2027 is a gap until the
-  // rollover reads its repeal.
+  // The minimum turnover tax applies until 31.12.2026, or the end of the modified fiscal year that
+  // ends in 2027 (alin. (17)): a fiscal year starting from 1 January 2027 owes none.
   version(
     'ro.profit.minimum_tax',
-    { turnoverEur: '50000000' },
+    { kind: 'turnover_above', turnoverEur: '50000000' },
     [code('art.18^1(1),(17)')],
     '2024-01-01',
     '2026-12-31',
   ),
+  version('ro.profit.minimum_tax', { kind: 'none' }, [code('art.18^1(1),(17)')], '2027-01-01'),
   version('ro.profit.interest_ceiling', { totalEur: '1000000', affiliatedEur: '500000' }, [
     code('art.40^2(4)'),
   ]),
 ];
+export const profitVersions: ParameterVersion[] = profitValues.map(reviewed);
 
 /**
  * The deadlines of the profit tax and of the regime's changes, as `ro.deadline.*` versions (their

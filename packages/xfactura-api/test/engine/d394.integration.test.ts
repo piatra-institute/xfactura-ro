@@ -542,6 +542,7 @@ describe('D394 with intra-community acquisitions', () => {
         `<?xml version="1.0" encoding="utf-8"?>
   <DataSet xmlns="http://www.bnr.ro/xsd"><Header><Publisher>National Bank of Romania</Publisher><PublishingDate>2026-10-15</PublishingDate><MessageType>DR</MessageType></Header>
   <Body><Subject>Reference rates</Subject><OrigCurrency>RON</OrigCurrency>
+  <Cube date="2026-10-06"><Rate currency="EUR">5.0800</Rate></Cube>
   <Cube date="2026-10-07"><Rate currency="EUR">5.0800</Rate></Cube>
   </Body></DataSet>`,
       ),

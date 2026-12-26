@@ -287,6 +287,22 @@ export const profitClauses: readonly Clause[] = [
       'Valoarea mijlocului fix amortizabil devine 5.000 lei; mijloacele fixe de 2.500–5.000 lei existente la 31.12.2025 se amortizează în continuare pe durata rămasă.',
   },
   {
+    id: 'OUG8/2026:art.6.pct.18',
+    source: 'OUG8/2026',
+    locator: 'art. 6 pct. 18 (art. 48 alin. (3)) și art. 10 alin. (1), (3)',
+    status: 'located',
+    summary:
+      'Termenul de angajare al unei persoane juridice nou-înființate devine 90 de zile inclusiv de la înregistrare, cu impozit pe profit din trimestrul următor celui în care expiră; pct. 18 nu este printre cele aplicate pentru tot anul 2026, deci se aplică de la publicare, 25 februarie 2026.',
+  },
+  {
+    id: 'OUG8/2026:art.6.pct.21',
+    source: 'OUG8/2026',
+    locator: 'art. 6 pct. 21 (art. 52 alin. (2) și (3)) și art. 10 alin. (1)-(3), (5)',
+    status: 'located',
+    summary:
+      'Microîntreprinderea care nu își înlocuiește salariatul în 30 de zile datorează impozit pe profit din trimestrul următor celui în care a încetat raportul de muncă; pct. 21 nu este printre cele aplicate pentru tot anul 2026, deci se aplică de la publicare, 25 februarie 2026.',
+  },
+  {
     id: 'OUG8/2026:art.6.pct.8',
     source: 'OUG8/2026',
     locator: 'art. 6 pct. 8 (art. 28 alin. (8^1)–(8^3))',

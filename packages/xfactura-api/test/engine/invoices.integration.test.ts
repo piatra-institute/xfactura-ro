@@ -51,8 +51,11 @@ const balance = async (s: Scenario, account: string) =>
 const bnr = `<?xml version="1.0" encoding="utf-8"?>
 <DataSet xmlns="http://www.bnr.ro/xsd"><Header><Publisher>National Bank of Romania</Publisher><PublishingDate>2026-04-17</PublishingDate><MessageType>DR</MessageType></Header>
 <Body><Subject>Reference rates</Subject><OrigCurrency>RON</OrigCurrency>
+<Cube date="2026-03-26"><Rate currency="EUR">4.9800</Rate></Cube>
 <Cube date="2026-03-27"><Rate currency="EUR">4.9800</Rate></Cube>
+<Cube date="2026-03-31"><Rate currency="EUR">4.9900</Rate></Cube>
 <Cube date="2026-04-01"><Rate currency="EUR">4.9900</Rate></Cube>
+<Cube date="2026-04-16"><Rate currency="EUR">5.0050</Rate></Cube>
 <Cube date="2026-04-17"><Rate currency="EUR">5.0050</Rate></Cube>
 </Body></DataSet>`;
 async function importRates(s: Scenario) {
@@ -2398,8 +2401,10 @@ describe('a consumer’s credit note at the place of origin, in D406', () => {
   const rates = `<?xml version="1.0" encoding="utf-8"?>
 <DataSet xmlns="http://www.bnr.ro/xsd"><Header><Publisher>National Bank of Romania</Publisher><PublishingDate>2026-04-08</PublishingDate><MessageType>DR</MessageType></Header>
 <Body><Subject>Reference rates</Subject><OrigCurrency>RON</OrigCurrency>
+<Cube date="2026-03-09"><Rate currency="EUR">4.9765</Rate></Cube>
 <Cube date="2026-03-10"><Rate currency="EUR">4.9765</Rate></Cube>
 <Cube date="2026-03-31"><Rate currency="EUR">4.9900</Rate></Cube>
+<Cube date="2026-04-07"><Rate currency="EUR">5.0100</Rate></Cube>
 <Cube date="2026-04-08"><Rate currency="EUR">5.0100</Rate></Cube>
 </Body></DataSet>`;
   const saftKit = path.join(

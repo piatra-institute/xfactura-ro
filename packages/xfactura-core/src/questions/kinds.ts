@@ -413,7 +413,7 @@ const determinationConfirm = define({
 
 /** The figures of a year the books do not hold, as the filed returns and statements give them. */
 export const yearFigureNames = [
-  /** Turnover (70x net of 709): the micro-enterprise limit (art. 54 alin. (1)). */
+  /** Turnover (70x net of 709, with 7411): the micro-enterprise limit (art. 54 alin. (1)). */
   'turnover',
   /** Net turnover (F20 rd. 01): the size criteria. */
   'netTurnover',
@@ -452,6 +452,12 @@ const figureValue: Record<YearFigureName, z.ZodType<string>> = {
   intrastatDispatches: amount,
 };
 
+/** What a figure takes in, where a person could leave a part out. */
+const figureNotes: Partial<Record<YearFigureName, string>> = {
+  turnover: ' (cifra de afaceri netă, cu subvențiile de exploatare din 7411)',
+  netTurnover: ' (cifra de afaceri netă din F20 rd. 01, cu subvențiile de exploatare din 7411)',
+};
+
 const yearFigures = define({
   id: 'year.figures',
   summary:
@@ -481,7 +487,7 @@ const yearFigures = define({
       })
       .strict(),
   prompt: (_subject, params) =>
-    `Registrele nu cuprind anul ${params.year}. Indicați din situațiile financiare și declarațiile depuse pentru ${params.year}: ${params.figures.join(', ')}, și atașați documentele.`,
+    `Registrele nu cuprind anul ${params.year}. Indicați din situațiile financiare și declarațiile depuse pentru ${params.year}: ${params.figures.map((name) => `${name}${figureNotes[name] ?? ''}`).join(', ')}, și atașați documentele.`,
   evidence: (answer) => answer.evidenceIds,
 });
 

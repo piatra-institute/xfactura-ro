@@ -55,7 +55,7 @@ export const halfYearVersions: ParameterVersion[] = [
     reviewedThrough: date('2025-12-31'),
     knowledgeDate: null,
     status: 'extracted',
-    clauses: ['OMF1194/2025:art.2,anexa.pct.16-17'],
+    clauses: ['L238/2020:art.I', 'OMF1194/2025:art.2,anexa.pct.16-17'],
   },
   {
     id: 'ro.halfyear.report/2026-01-01',
@@ -67,7 +67,7 @@ export const halfYearVersions: ParameterVersion[] = [
     reviewedThrough: date('2026-12-31'),
     knowledgeDate: null,
     status: 'extracted',
-    clauses: ['ANAF/raportari-semestriale:2026'],
+    clauses: ['L238/2020:art.I', 'ANAF/raportari-semestriale:2026'],
   },
 ];
 

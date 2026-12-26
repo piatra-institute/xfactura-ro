@@ -281,6 +281,53 @@ function statedTurnover(loaded: Loaded, year: number): bigint | null {
   return stated.at(-1) ?? null;
 }
 
+/** Art. 18^1: above 50 million euro of turnover the year before, the minimum turnover tax, which the
+ * engine does not compute. A fiscal year the tax no longer covers is not checked. */
+function minimumTaxIssues(
+  loaded: Loaded,
+  rules: RuleContext,
+  period: Period,
+  previous: TurnoverQuery,
+  rates: ReturnType<Loaded['fxRates']['get']>,
+): Issue[] {
+  const minimum = rules.param<MinimumTax>(
+    'ro.profit.minimum_tax',
+    'fiscal_year_start',
+    period.yearStart,
+  );
+  if (minimum.kind === 'none') return [];
+  const kept = loaded.years.some((year) => year.kind === 'financial' && year.to === period.before);
+  // The previous year's turnover: the books' gross 70x credits when they keep the year, else what
+  // a cited answer about it states (`year.figures`).
+  const gross = kept
+    ? (loaded.turnover.get(turnoverKey(previous)) ?? [])
+        .filter((row) => !row.account.startsWith('709'))
+        .reduce((sum, row) => sum + row.credit, 0n)
+    : statedTurnover(loaded, period.year - 1);
+  if (gross === null)
+    return [
+      {
+        code: 'PROFIT_MINIMUM_TAX',
+        severity: 'ack',
+        message: `Impozitul minim pe cifra de afaceri (art. 18^1) se aplică celor cu o cifră de afaceri în anul precedent de peste ${minimum.turnoverEur} euro; registrele nu cuprind anul ${period.year - 1}: confirmați că cifra lui de afaceri nu a depășit pragul, sau citați răspunsul despre cifrele anului (year.figures, turnover).`,
+        details: { clause: `${CODE}:art.18^1(1),(17)` },
+      },
+    ];
+  const rate = eurOn(rates, period.before);
+  if (!rate)
+    return gross > 0n
+      ? [block('FX_RATE', `Lipsește cursul EUR de la ${period.before} (art. 18^1 alin. (1)).`)]
+      : [];
+  return gross > euroInLei(minimum.turnoverEur, rate)
+    ? [
+        block(
+          'PROFIT_MINIMUM_TAX',
+          `Cifra de afaceri a anului ${period.year - 1} depășește ${minimum.turnoverEur} euro: impozitul minim pe cifra de afaceri (art. 18^1) nu este acoperit.`,
+        ),
+      ]
+    : [];
+}
+
 /** The scope checks the bridge does not make: the minimum turnover tax and the interest limit. */
 function scopeIssues(
   loaded: Loaded,
@@ -292,41 +339,7 @@ function scopeIssues(
   const issues: Issue[] = [];
   const queries = booksQueries(period, start);
   const rates = loaded.fxRates.get('EUR');
-  // Art. 18^1: above 50 million euro of turnover the year before, the minimum turnover tax.
-  const minimum = rules.param<MinimumTax>(
-    'ro.profit.minimum_tax',
-    'fiscal_year_start',
-    period.yearStart,
-  );
-  const kept = loaded.years.some((year) => year.kind === 'financial' && year.to === period.before);
-  // The previous year's turnover: the books' gross 70x credits when they keep the year, else what
-  // a cited answer about it states (`year.figures`).
-  const gross = kept
-    ? (loaded.turnover.get(turnoverKey(queries.previous)) ?? [])
-        .filter((row) => !row.account.startsWith('709'))
-        .reduce((sum, row) => sum + row.credit, 0n)
-    : statedTurnover(loaded, period.year - 1);
-  if (gross === null)
-    issues.push({
-      code: 'PROFIT_MINIMUM_TAX',
-      severity: 'ack',
-      message: `Impozitul minim pe cifra de afaceri (art. 18^1) se aplică celor cu o cifră de afaceri în anul precedent de peste ${minimum.turnoverEur} euro; registrele nu cuprind anul ${period.year - 1}: confirmați că cifra lui de afaceri nu a depășit pragul, sau citați răspunsul despre cifrele anului (year.figures, turnover).`,
-      details: { clause: `${CODE}:art.18^1(1),(17)` },
-    });
-  else {
-    const rate = eurOn(rates, period.before);
-    if (gross > 0n && !rate)
-      issues.push(
-        block('FX_RATE', `Lipsește cursul EUR de la ${period.before} (art. 18^1 alin. (1)).`),
-      );
-    else if (rate && gross > euroInLei(minimum.turnoverEur, rate))
-      issues.push(
-        block(
-          'PROFIT_MINIMUM_TAX',
-          `Cifra de afaceri a anului ${period.year - 1} depășește ${minimum.turnoverEur} euro: impozitul minim pe cifra de afaceri (art. 18^1) nu este acoperit.`,
-        ),
-      );
-  }
+  issues.push(...minimumTaxIssues(loaded, rules, period, queries.previous, rates));
   // Art. 40^2: exceeding borrowing costs are deductible up to 500,000 euro (from affiliated
   // persons) and 1,000,000 euro in all; beyond, 30% of a base this module does not compute.
   const ceiling = rules.param<InterestCeiling>(

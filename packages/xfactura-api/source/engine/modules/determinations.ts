@@ -569,14 +569,8 @@ async function figuresOf(
     figures = {
       year,
       kept,
-      turnover: known(
-        netCredit(turnover, (account) => account.startsWith('70')),
-        'books',
-      ),
-      netTurnover: known(
-        netCredit(turnover, (account) => account.startsWith('70') || account.startsWith('7411')),
-        'books',
-      ),
+      turnover: known(netCredit(turnover, inTurnover), 'books'),
+      netTurnover: known(netCredit(turnover, inTurnover), 'books'),
       totalRevenue: known(
         netCredit(turnover, () => true),
         'books',
@@ -624,7 +618,11 @@ async function figuresOf(
     figures = {
       year,
       kept,
-      turnover: fromAnswer('turnover', bani),
+      // One figure, the net turnover of F20 rd. 01; a `turnover` answered apart from it may leave
+      // the subsidies of 7411 out, so it counts only when the other is not answered.
+      turnover: answered.has('netTurnover')
+        ? fromAnswer('netTurnover', bani)
+        : fromAnswer('turnover', bani),
       netTurnover: fromAnswer('netTurnover', bani),
       totalRevenue: fromAnswer('totalRevenue', bani),
       vatTurnover: fromAnswer('vatTurnover', bani),
@@ -642,6 +640,10 @@ async function figuresOf(
   return figures;
 }
 
+/** The accounts of the net turnover (F20 rd. 01): 70x with 709 against it, and the operating
+ * subsidies of the turnover, 7411 (OMFP nr. 1.802/2014 pct. 402 alin. (3)). */
+const inTurnover = (account: string) => account.startsWith('70') || account.startsWith('7411');
+
 /** The current year's movements: turnover by quarter and the VAT bases by day. */
 async function activityOf(tx: Transaction, companyId: string, year: number): Promise<YearActivity> {
   const quarters: bigint[] = [];
@@ -652,7 +654,7 @@ async function activityOf(tx: Transaction, companyId: string, year: number): Pro
       `${year}-${pad(quarter * 3 - 2)}-01`,
       lastDay(`${year}-${pad(quarter * 3)}`),
     );
-    quarters.push(netCredit(rows, (account) => account.startsWith('70')));
+    quarters.push(netCredit(rows, inTurnover));
   }
   const first = await firstBooksDay(tx, companyId);
   return {

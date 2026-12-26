@@ -162,11 +162,19 @@ export function basisIssues(
         ),
       );
   }
-  if (basis.method === 'accelerated' || basis.method === 'superaccelerated') {
+  const superAccelerated = basis.method === 'superaccelerated' ? read.superAccelerated() : null;
+  if (superAccelerated?.kind === 'none')
+    issues.push(
+      block(
+        'FISCAL_METHOD',
+        `${at}pus în funcțiune la ${asset.commissionedOn}, nu poate fi amortizat superaccelerat: regimul privește doar activele noi puse în funcțiune în 2026 (art. 28 alin. (8^1)). Alegeți alt regim de amortizare fiscală.`,
+      ),
+    );
+  if (basis.method === 'accelerated' || superAccelerated?.kind === 'allowed') {
     const cap =
-      basis.method === 'accelerated'
-        ? rules.acceleratedFirstYear
-        : read.superAccelerated().firstYear;
+      superAccelerated?.kind === 'allowed'
+        ? superAccelerated.firstYear
+        : rules.acceleratedFirstYear;
     if (
       basis.firstYearPercent !== null &&
       parseScaled(basis.firstYearPercent, 4) > parseScaled(cap, 4)
@@ -174,20 +182,20 @@ export function basisIssues(
       issues.push(
         block(
           'FISCAL_FIRST_YEAR',
-          `${at}în primul an se deduce cel mult ${cap}% din valoarea fiscală (art. 28 alin. (8)${basis.method === 'superaccelerated' ? ', (8^1)' : ''}).`,
+          `${at}în primul an se deduce cel mult ${cap}% din valoarea fiscală (art. 28 alin. (8)${superAccelerated ? ', (8^1)' : ''}).`,
         ),
       );
   }
-  if (basis.method === 'superaccelerated') {
-    const allowed = read.superAccelerated();
-    if (!basis.newAsset || !allowed.subgroups.includes(subgroupOf(asset.catalogCode)))
-      issues.push(
-        block(
-          'FISCAL_METHOD',
-          `${at}amortizarea superaccelerată se aplică doar activelor noi din subgrupele ${allowed.subgroups.join(', ')} puse în funcțiune în 2026 (art. 28 alin. (8^1)).`,
-        ),
-      );
-  }
+  if (
+    superAccelerated?.kind === 'allowed' &&
+    (!basis.newAsset || !superAccelerated.subgroups.includes(subgroupOf(asset.catalogCode)))
+  )
+    issues.push(
+      block(
+        'FISCAL_METHOD',
+        `${at}amortizarea superaccelerată se aplică doar activelor noi din subgrupele ${superAccelerated.subgroups.join(', ')} puse în funcțiune în 2026 (art. 28 alin. (8^1)).`,
+      ),
+    );
   if (basis.method === 'full_low_value' && basis.value >= parseMoney(read.threshold(), 'RON'))
     issues.push(
       block(
@@ -250,6 +258,19 @@ export function assetDeduction(
   }
   return result;
 }
+
+/** The share of the value an accelerated method deducts at most in the first year, once
+ * `basisIssues` has found the method allowed. */
+export const firstYearCapOf = (
+  basis: FiscalBasis,
+  rules: DepreciationRules,
+  superAccelerated: () => SuperAccelerated,
+) => {
+  if (basis.method !== 'superaccelerated') return rules.acceleratedFirstYear;
+  const rule = superAccelerated();
+  if (rule.kind === 'none') throw new Error('The superaccelerated method is not allowed.');
+  return rule.firstYear;
+};
 
 /** The parameters fiscal depreciation reads for the year a deduction is computed in. */
 export function depreciationRulesOf(rules: RuleContext, yearStart: LocalDate) {

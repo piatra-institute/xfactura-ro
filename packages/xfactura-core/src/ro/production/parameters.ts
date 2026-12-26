@@ -105,7 +105,7 @@ const version = (key: string, value: ParameterVersion['value'], clauses: string[
     value,
     from: date('2026-01-01'),
     to: null,
-    reviewedThrough: date('2026-12-31'),
+    reviewedThrough: date('2027-06-30'),
     knowledgeDate: null,
     status: 'extracted',
     clauses,

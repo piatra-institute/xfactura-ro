@@ -194,6 +194,7 @@ describe('goods.euAcquisition', () => {
       lines: ['1500.00', '500.00'],
     });
   const rates = [
+    { currency: 'EUR', date: '2026-10-06', rate: '5.0700' },
     { currency: 'EUR', date: '2026-10-07', rate: '5.0800' },
     { currency: 'EUR', date: '2026-11-13', rate: '5.0900' },
   ];
@@ -209,26 +210,31 @@ describe('goods.euAcquisition', () => {
     const loaded = tradeLoaded(invoice('2026-10-07'), 'purchase', { rates });
     const evaluation = euAcquisitionRecognition.evaluate(input, loaded, rules());
     expect(codes(evaluation)).toEqual([]);
-    // 2.000,00 EUR at 5,0800 = 10.160,00 lei; VAT on the same base, the tax point the invoice.
+    // 2.000,00 EUR at 5,0700, the rate of the banking day before: 10.140,00 lei in the books (OMFP
+    // 1.802/2014 pct. 304 alin. (1)) and as the VAT base (norme art. 290 pct. 35 alin. (1)), × 21%.
     expect(lines(evaluation.effect)).toEqual([
-      'D 6028 1016000',
-      'C 401 1016000',
-      'C 4427 213360',
-      'D 4426 213360',
+      'D 6028 1014000',
+      'C 401 1014000',
+      'C 4427 212940',
+      'D 4426 212940',
     ]);
     expect(taxes(evaluation.effect)).toEqual([
-      'output AIC-21 1016000 213360 0 2026-10-07 2026-10',
-      'input AIC-21 1016000 213360 213360 2026-10-07 2026-10',
+      'output AIC-21 1014000 212940 0 2026-10-07 2026-10',
+      'input AIC-21 1014000 212940 212940 2026-10-07 2026-10',
     ]);
   });
 
   test('an invoice issued after the 15th of the next month: the 15th, at its BNR rate', () => {
     const loaded = tradeLoaded(invoice('2026-11-20'), 'purchase', {
-      rates: [...rates, { currency: 'EUR', date: '2026-11-20', rate: '5.1000' }],
+      rates: [
+        ...rates,
+        { currency: 'EUR', date: '2026-11-19', rate: '5.1000' },
+        { currency: 'EUR', date: '2026-11-20', rate: '5.1100' },
+      ],
     });
     const evaluation = euAcquisitionRecognition.evaluate(input, loaded, rules());
     expect(codes(evaluation)).toEqual(['ack INVOICE_LATE']);
-    // Goods at 5,1000 (the issue date): 10.200,00; VAT base at 5,0900 (15.11): 10.180,00 × 21%.
+    // Goods at 5,1000 (the banking day before the issue date): 10.200,00; VAT base at 5,0900 (15.11): 10.180,00 × 21%.
     expect(lines(evaluation.effect)).toEqual([
       'D 6028 1020000',
       'C 401 1020000',
@@ -324,7 +330,7 @@ describe('goods.import', () => {
   const world = (vatPayment: CustomsDeclaration['vatPayment']) =>
     withDeclaration(
       tradeLoaded(invoice, 'purchase', {
-        rates: [{ currency: 'USD', date: '2026-10-01', rate: '4.5000' }],
+        rates: [{ currency: 'USD', date: '2026-09-30', rate: '4.5000' }],
       }),
       declaration(vatPayment),
     );

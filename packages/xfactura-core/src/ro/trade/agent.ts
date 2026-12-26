@@ -57,7 +57,7 @@ export const documentTypes: readonly AgentDocumentType[] = [
     id: 'import.invoice',
     title: 'Factura furnizorului din afara Uniunii (de regulă în valută)',
     summary:
-      'The goods’ price, at the BNR rate of its date: booked with its DVI by `goods.import`.',
+      'The goods’ price, at the BNR rate of the banking day before its date: booked with its DVI by `goods.import`.',
     evidenceFor: ['goods.import'],
   },
   {

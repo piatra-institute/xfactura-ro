@@ -44,12 +44,10 @@ describe('source register', () => {
   });
 
   test('reports the parameters still cited only to texts nobody has read', () => {
-    // The accounting rate date of double-entry books cites a text not yet snapshotted; the VAT
-    // rate date is read in art. 290 alin. (2) of ANAF's consolidated Code. The rounding of
-    // declarations and payroll amounts is read in OUG nr. 59/2005 art. 1 alin. (1).
-    expect(unsourced(versions).map((version) => version.id)).toEqual([
-      'ro.fx.rate_date.accounting/2024-01-01',
-    ]);
+    // Every version cites a text read: the accounting rate date OMFP nr. 1.802/2014 pct. 304
+    // alin. (1), the VAT rate date art. 290 alin. (2) of ANAF's consolidated Code, the rounding of
+    // declarations and payroll amounts OUG nr. 59/2005 art. 1 alin. (1).
+    expect(unsourced(versions).map((version) => version.id)).toEqual([]);
   });
 
   test('refuses an uncited version or an unknown clause', () => {

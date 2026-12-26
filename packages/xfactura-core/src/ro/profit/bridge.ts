@@ -21,6 +21,7 @@ import {
   assetDeduction,
   basisIssues,
   depreciationRulesOf,
+  firstYearCapOf,
   isFiscalBasis,
   type AssetDeduction,
 } from './depreciation';
@@ -517,7 +518,7 @@ export function computeBridge(
         bani: -share(bani, reservation.share, 'floor'),
         accounts: [item.account],
         clause,
-        text: `${reservation.share}% din ajustările pentru creanțe neîncasate de peste ${reservation.overdueDays} de zile, negarantate, de la persoane neafiliate (baza ${ron(bani)} lei).`,
+        text: `${reservation.share}% din ajustările pentru creanțe înregistrate din ${reservation.recordedFrom}, neîncasate de peste ${reservation.overdueDays} de zile, negarantate, de la persoane neafiliate (baza ${ron(bani)} lei).`,
         basis: [item.evidenceId],
       });
     } else if (item.rule === 'nontaxable')
@@ -595,7 +596,6 @@ export function computeBridge(
   // Fiscal depreciation, for every asset with an effect in the period.
   const deductions: AssetDeduction[] = [];
   let depreciation: ReturnType<typeof depreciationRulesOf> | null = null;
-  const firstYearCap = () => depreciation!.acceleratedFirstYear;
   for (const asset of books.assets) {
     if (asset.commissionedOn > period.end) continue;
     if (asset.disposedOn && asset.disposedOn < period.start) continue;
@@ -611,13 +611,14 @@ export function computeBridge(
     }
     const basis = asset.fiscal;
     depreciation ??= depreciationRulesOf(rules, yearStart);
+    const superAccelerated = () =>
+      rules.param<SuperAccelerated>(
+        'ro.profit.superaccelerated',
+        'asset_commissioning_date',
+        asset.commissionedOn,
+      );
     const problems = basisIssues(asset, basis, depreciation, {
-      superAccelerated: () =>
-        rules.param<SuperAccelerated>(
-          'ro.profit.superaccelerated',
-          'asset_commissioning_date',
-          asset.commissionedOn,
-        ),
+      superAccelerated,
       threshold: () =>
         rules.param<string>(
           'ro.profit.asset_threshold',
@@ -629,14 +630,7 @@ export function computeBridge(
       issues.push(...problems);
       continue;
     }
-    const cap =
-      basis.method === 'superaccelerated'
-        ? rules.param<SuperAccelerated>(
-            'ro.profit.superaccelerated',
-            'asset_commissioning_date',
-            asset.commissionedOn,
-          ).firstYear
-        : firstYearCap();
+    const cap = firstYearCapOf(basis, depreciation, superAccelerated);
     deductions.push(
       assetDeduction(asset, basis, { from: period.start, to: period.end }, depreciation, cap),
     );

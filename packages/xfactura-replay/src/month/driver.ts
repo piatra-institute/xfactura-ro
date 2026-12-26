@@ -2948,7 +2948,14 @@ async function run(books: ReplayEngine, context: Context): Promise<MonthRun> {
   const statementRefused: Counts = {};
   for (const record of statements)
     if (record.balanceRefusal) count(statementRefused, record.balanceRefusal.code);
-  const legalChoices = new Set(['VEHICLE_UNNAMED', 'CASH_LIMIT', 'CASH_CEILING']);
+  const legalChoices = new Set([
+    'VEHICLE_UNNAMED',
+    'CASH_LIMIT',
+    'CASH_CEILING',
+    'CASH_LOAN',
+    'CASH_FINANCING',
+    'CASH_OWNER',
+  ]);
   const legal: MonthSummary['acknowledgedLegal'] = { records: 0, byCode: {} };
   for (const record of [...invoices, ...settlements]) {
     if (record.state !== 'posted') continue;

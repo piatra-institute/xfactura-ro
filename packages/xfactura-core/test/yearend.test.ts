@@ -389,9 +389,9 @@ describe('impairments', () => {
     evidenceId: DECISION,
     answeredAt: '2027-01-10T08:00:00.000Z',
   });
-  const run = (options: Parameters<typeof world>[0]) =>
+  const run = (options: Parameters<typeof world>[0], recordedEarlier: string[] = []) =>
     receivableImpairment.evaluate(
-      receivableImpairmentInput.parse({ yearEnd: END, evidenceId: DECISION }),
+      receivableImpairmentInput.parse({ yearEnd: END, evidenceId: DECISION, recordedEarlier }),
       world({
         itemLinePrefixes: ['491'],
         facts: [{ axis: 'policy.impairment.receivables', value: 'overdue_90' }],
@@ -410,6 +410,44 @@ describe('impairments', () => {
         amount: '12100.00',
       }),
     ]);
+  });
+
+  test('30% is for receivables recorded from 1 January 2024 (art. 26 alin. (12))', () => {
+    const world = (overrides: Partial<OpenItemState>) => ({
+      items: [receivable({ dueDate: '2025-10-01' as LocalDate, ...overrides })],
+      answers: [answer('litigation', '50')],
+    });
+    const at = (overrides: Partial<OpenItemState>, earlier: string[] = []) => {
+      const evaluation = run(world(overrides), earlier);
+      expect(lines(evaluation)).toEqual(['C 491 605000', 'D 6814 605000']);
+      const { profit } = evaluation.effect!.explanation.details as { profit: { rule: string }[] };
+      return [codes(evaluation), profit.map((item) => item.rule)];
+    };
+    const origin = (date: string, subject = 'document:x') => ({
+      treatmentId: 'invoices.recognize',
+      subject,
+      date: date as LocalDate,
+      tag: null,
+    });
+    expect(at({ origin: origin('2024-01-01') })).toEqual([[], ['receivables']]);
+    expect(at({ origin: origin('2023-12-31') })).toEqual([['RECEIVABLE_BEFORE_2024'], []]);
+    // Taken over at the books' opening: its due date may tell, else the person does.
+    const opening = origin('2026-01-01', 'opening:2026-01-01');
+    expect(at({ origin: opening, dueDate: '2023-11-30' as LocalDate })).toEqual([
+      ['RECEIVABLE_BEFORE_2024'],
+      [],
+    ]);
+    expect(at({ origin: opening })).toEqual([['RECEIVABLE_VINTAGE'], ['receivables']]);
+    // The person says it is older: the same path as a receivable the books date before 2024.
+    expect(at({ origin: opening }, [ID(30)])).toEqual([['RECEIVABLE_BEFORE_2024'], []]);
+    // An invoice in the books has its own date; an item not tested is none to speak of.
+    for (const [origins, id] of [
+      [origin('2024-01-01'), ID(30)],
+      [opening, ID(99)],
+    ] as const) {
+      const refused = run(world({ origin: origins }), [id]);
+      expect([codes(refused), refused.effect]).toEqual([['RECEIVABLE_EARLIER'], null]);
+    }
   });
 
   test('a recovered customer reverses its impairment; one guaranteed is not deductible', () => {

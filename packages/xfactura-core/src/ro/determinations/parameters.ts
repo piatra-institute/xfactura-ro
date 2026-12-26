@@ -55,8 +55,14 @@ const microEmployee = z
     /** Days within which a micro-enterprise with one employee replaces a contract that ended
      * (art. 52 alin. (3)). */
     replacementDays: z.number().int().min(1).max(366),
-    /** Days a newly registered company has to hire (art. 48 alin. (3)). */
+    /** Days a company registered on the version's dates has to hire (art. 48 alin. (3)). */
     newCompanyDays: z.number().int().min(1).max(366),
+    /** The quarter a company that did not hire in time owes profit tax from: the one its days end
+     * in (`expiry`), or the one after (`next`). */
+    newCompanyExit: z.enum(['expiry', 'next']),
+    /** The quarter a company that did not replace its only employee owes profit tax from: the one
+     * the contract ended in (`current`), or the one after (`next`) (art. 52 alin. (2)-(3)). */
+    replacementExit: z.enum(['current', 'next']),
   })
   .strict();
 export type MicroEmployee = z.infer<typeof microEmployee>;
@@ -116,7 +122,7 @@ export const determinationDefinitions: ParameterDefinition[] = [
     scope: [],
     value: microEmployee,
     description:
-      'Condiția salariatului pentru microîntreprinderi: norma întreagă cerută, termenul de înlocuire a salariatului și termenul unei persoane juridice nou-înființate.',
+      'Condiția salariatului pentru microîntreprinderi: norma întreagă cerută, termenul de înlocuire a salariatului, termenul de angajare al unei persoane juridice nou-înființate (după data înregistrării ei) și trimestrul din care datorează impozit pe profit dacă nu îl respectă, ca și cea care nu își înlocuiește salariatul.',
   },
   {
     key: 'ro.micro.linked',
@@ -134,14 +140,16 @@ const version = (
   value: ParameterVersion['value'],
   clauses: string[],
   from: string,
+  through = '2027-06-30',
+  to: string | null = null,
 ): ParameterVersion => ({
   id: `${key}/${from}`,
   key,
   scope: {},
   value,
   from: date(from),
-  to: null,
-  reviewedThrough: date('2026-12-31'),
+  to: to === null ? null : date(to),
+  reviewedThrough: date(through),
   knowledgeDate: null,
   status: 'extracted',
   clauses,
@@ -165,6 +173,7 @@ export const determinationVersions: ParameterVersion[] = [
       consecutiveYears: 2,
     },
     [
+      'OMF4164/2024:art.I.2-6',
       'OMF2036/2025:anexa1.pct.2.1-2.3',
       'OMF2036/2025:anexa1.pct.2.6',
       'OMFP1802/2014:pct.12-13',
@@ -185,11 +194,60 @@ export const determinationVersions: ParameterVersion[] = [
     [code('art.80(2)-(3)'), code('art.147(4)-(10)')],
     '2026-01-01',
   ),
+  // The days a new company has to hire follow the day it was registered. Until 24 February 2026
+  // art. 48 alin. (3) gave 30 days (OG nr. 16/2022 art. I pct. 11, in force from 2023), and a
+  // company without the employee owed profit tax from the quarter the condition stopped being met
+  // (art. 52 alin. (2) as it read then). OUG nr. 8/2026 art. 6 pct. 18 gives 90 days, with profit
+  // tax from the quarter after the one they end in; its art. 10 does not make pct. 18 apply to the
+  // whole of 2026, so it starts on the day of publication. A company whose 30 days were still
+  // running then is held to them, the earlier of the two readings. Pct. 21 moves the exit of a
+  // company that did not replace its employee from the quarter the condition stopped being met to
+  // the one after the contract ended; it is not among the points art. 10 applies to all of 2026.
   version(
     'ro.micro.employee',
-    { fte: '1', replacementDays: 30, newCompanyDays: 90 },
-    [code('art.47(1)(g)'), code('art.48(3)-(3^3)'), code('art.52(2)-(3)')],
+    {
+      fte: '1',
+      replacementDays: 30,
+      newCompanyDays: 30,
+      newCompanyExit: 'expiry',
+      replacementExit: 'current',
+    },
+    ['LJR/Cod-fiscal-2025:art.48(3),52(2)', code('art.47(1)(g)'), code('art.52(2)-(3)')],
+    '2025-01-01',
+    '2025-12-31',
+    '2025-12-31',
+  ),
+  version(
+    'ro.micro.employee',
+    {
+      fte: '1',
+      replacementDays: 30,
+      newCompanyDays: 30,
+      newCompanyExit: 'expiry',
+      replacementExit: 'current',
+    },
+    ['LJR/Cod-fiscal-2025:art.48(3),52(2)', code('art.47(1)(g)'), code('art.52(2)-(3)')],
     '2026-01-01',
+    '2026-02-24',
+    '2026-02-24',
+  ),
+  version(
+    'ro.micro.employee',
+    {
+      fte: '1',
+      replacementDays: 30,
+      newCompanyDays: 90,
+      newCompanyExit: 'next',
+      replacementExit: 'next',
+    },
+    [
+      'OUG8/2026:art.6.pct.18',
+      'OUG8/2026:art.6.pct.21',
+      code('art.47(1)(g)'),
+      code('art.48(3)-(3^3)'),
+      code('art.52(2)-(3)'),
+    ],
+    '2026-02-25',
   ),
   version(
     'ro.micro.linked',

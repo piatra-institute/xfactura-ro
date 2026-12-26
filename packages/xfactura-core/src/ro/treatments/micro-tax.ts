@@ -279,10 +279,11 @@ export const microTax: Treatment<MicroTaxInput> = {
     const quarter = loaded.turnover.get(turnoverKey(inQuarter)) ?? [];
     const year = loaded.turnover.get(turnoverKey(yearToDate)) ?? [];
 
-    // The year's turnover (70x, net of 709) against the limit, at the previous year-end rate,
-    // with the revenue from transferring fixed assets or land when art. 54 alin. (1) adds it.
+    // The year's turnover (70x, net of 709, and the operating subsidies of the turnover, 7411: OMFP
+    // nr. 1.802/2014 pct. 402 alin. (3), F20 rd. 01) against the limit, at the previous year-end
+    // rate, with the revenue from transferring fixed assets or land when art. 54 alin. (1) adds it.
     const euro = loaded.fxRates.get('EUR')?.[0];
-    const turnover = net(year, '70');
+    const turnover = net(year, '70') + net(year, '7411');
     const transfers = assetTransfersOf(input, net(year, ASSET_SALES));
     issues.push(...transfers.issues);
     if (!euro) issues.push(block('FX_RATE', `Lipsește cursul EUR de la ${range.before}.`));

@@ -299,10 +299,11 @@ function percentOf(amount: number, percent: number) {
 }
 
 /** A tax or contribution owed: the same, one below a leu being a leu (OUG nr. 59/2005 art. 1 alin.
- * (1)). */
+ * (1)); `raised` when the form's own rounding gives 0. */
 const owedOf = (amount: number, percent: number) => {
   const { value, half } = percentOf(amount, percent);
-  return { value: amount > 0 ? Math.max(value, 1) : value, half };
+  const raised = amount > 0 && value === 0;
+  return { value: raised ? 1 : value, half, raised };
 };
 
 /** A weight rd.1/rd.2 in hundred-thousandths: to 5 decimals (2025), or to 4 printed with 5
@@ -1173,9 +1174,17 @@ export function checkD212(model: D212): D212Check[] {
     code: string,
     path: string,
     given: number,
-    expected: { value: number },
+    expected: { value: number; raised: boolean },
     label: string,
-  ) => rounded(code, path, given, { value: expected.value, half: false }, label);
+  ) => {
+    rounded(code, path, given, { value: expected.value, half: false }, label);
+    if (expected.raised && given === expected.value)
+      warning(
+        'D212_ROUNDING',
+        path,
+        `${label}: suma datorată este sub un leu și se întregește la un leu (OUG nr. 59/2005 art. 1 alin. (1)), iar formularul ANAF afișează 0. De confirmat cu expertul contabil.`,
+      );
+  };
 
   // Losses: rd.6 is the smaller of the carried losses and 70% of the source's net income.
   activitiesOf(model).forEach(({ item: activity, path }, index) => {

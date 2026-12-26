@@ -128,7 +128,7 @@ export const leaseCommencement: Treatment<CommencementInput> = {
     const currency = input.currency;
     let rate: FxRate | undefined;
     if (currency !== LEDGER_CURRENCY) {
-      const selected = selectRate(loaded, rules, currency, input.date, 'accounting');
+      const selected = selectRate(loaded, rules, currency, input.date, 'lease');
       if ('code' in selected) issues.push(selected);
       else rate = selected;
     }

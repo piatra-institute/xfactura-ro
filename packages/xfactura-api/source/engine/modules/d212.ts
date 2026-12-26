@@ -112,6 +112,14 @@ async function inputsOf(tx: Transaction, companyId: string, year: string) {
   return inputs;
 }
 
+/** The income declared from outside the books, as the messages name it. */
+const declaredIncomeNames = {
+  rent: 'cedarea folosinței bunurilor',
+  investment: 'investiții',
+  dividends: 'dividende',
+  intellectual_property: 'drepturi de proprietate intelectuală',
+};
+
 /** The register's issues that a return cannot leave open: the owner's status for CAS and CASS
  * decides what is due, and the register assumes it when unstated. */
 const statusIssues = new Set(['CAS_STATUS_UNSTATED', 'CASS_EXCEPTION_UNSTATED']);
@@ -287,12 +295,12 @@ export function d212Declaration(
         problems.push({
           code: 'D212_INTELLECTUAL_PROPERTY',
           message:
-            'Veniturile din drepturi de proprietate intelectuală au subsecțiunea lor în declarație, pe care aplicația nu o scrie; declarația se depune din formularul ANAF.',
+            'Veniturile din drepturi de proprietate intelectuală au subsecțiunea lor în declarație, pe care aplicația nu o scrie; declarația se depune din formularul ANAF. Dacă impozitul lor a fost reținut integral la sursă și nu datorați CAS sau CASS pentru ele, este posibil să nu trebuiască înscrise în declarație: verificați cu expertul contabil și, în acest caz, scoateți-le din veniturile declarate.',
         });
       for (const item of declaredIncome.filter((entry) => !entry.taxSettled))
         problems.push({
           code: 'D212_DECLARED_TAX',
-          message: `${item.description}: impozitul acestui venit (${item.kind}) se stabilește în propria subsecțiune a declarației, pe care aplicația nu o scrie; declarația se depune pentru el din formularul ANAF.`,
+          message: `${item.description}: impozitul acestui venit (${declaredIncomeNames[item.kind]}) se stabilește în propria subsecțiune a declarației, pe care aplicația nu o scrie; declarația se depune pentru el din formularul ANAF.`,
         });
       const contributions = share ? share.contributions : register.contributions;
       const tax = share ? share.tax : register.tax;

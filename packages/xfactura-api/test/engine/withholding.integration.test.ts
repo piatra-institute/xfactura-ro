@@ -228,6 +228,58 @@ describe('rent paid to an individual', () => {
     expect(lines(odd)).toEqual(['D 462 99.00', 'C 446 99.00']);
   });
 
+  test('paid in cash, the rent owed is known to be rent; money the person lends on 462 is asked about', async () => {
+    const books = await company();
+    const { s, person, book } = books;
+    await book(
+      'ledger.general',
+      journal(
+        (await s.evidence('cec-numerar.pdf')).id,
+        [
+          { account: '5311', side: 'D', amount: '5000.00' },
+          { account: '5121', side: 'C', amount: '5000.00' },
+        ],
+        { date: '2026-04-01' },
+      ),
+    );
+    const { owed } = await rent(books, '2026-03', '2500.00', '2026-04-05');
+    const cash = async (input: Record<string, unknown>) =>
+      s.propose('cash.record', {
+        account: '5311',
+        date: '2026-04-05',
+        partyId: person.id,
+        evidenceId: (await s.evidence(`${String(input.number)}.pdf`)).id,
+        ...input,
+      });
+    // The net after the 200 lei of tax withheld.
+    const item = owed.effect!.openItems[0]!.id;
+    const paid = await cash({
+      direction: 'payment',
+      number: 'DP-1',
+      allocations: [{ openItem: item, amount: '2300.00' }],
+    });
+    expect(codes(paid)).toEqual([]);
+    expect(lines(paid)).toEqual(['C 5311 2300.00', 'D 462 2300.00']);
+    const lent = await cash({
+      direction: 'receipt',
+      number: 'C-1',
+      opens: [{ account: '462', amount: '100.00' }],
+    });
+    expect(codes(lent)).toEqual(['CASH_FINANCING']);
+    const borrowed = await s.post(await s.approve(lent, s.reviewer, ['CASH_FINANCING']));
+    // Paid back together with the rent: only what was lent is asked about.
+    const both = await cash({
+      direction: 'payment',
+      number: 'DP-2',
+      allocations: [
+        { openItem: item, amount: '2300.00' },
+        { openItem: borrowed.effect!.openItems[0]!.id, amount: '100.00' },
+      ],
+    });
+    expect(codes(both)).toEqual(['CASH_FINANCING']);
+    expect(both.issues[0]!.message).toContain('100.00 lei în numerar');
+  });
+
   official(
     "the month's D100 (628) and the year's D205 (tip 29) pass ANAF's validator; the calendar lists both",
     async () => {

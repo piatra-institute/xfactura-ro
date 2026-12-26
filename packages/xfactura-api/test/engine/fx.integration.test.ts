@@ -13,9 +13,12 @@ import { service, type Issued } from './fixtures/sales';
 import { scenario, type Scenario } from './scenario';
 
 // Synthetic BNR file and documents. Every expected amount below is computed by hand:
-//   1,000.00 EUR × 4.9765 = 4,976.50; VAT 210.00 EUR × 4.9765 = 1,045.065 → 1,045.07.
-//   Receivable 4,976.50 + 1,045.07 = 6,021.57. At 4.9900: 1,210.00 × 4.99 = 6,037.90 (+16.33).
-//   Received at 5.0000: 1,210.00 × 5 = 6,050.00 against 6,037.90 carried (+12.10).
+//   The books take the rate of the last banking day before the operation (OMFP 1802/2014 pct. 304
+//   alin. (1)), and so does the VAT base (Codul fiscal norme art. 290 pct. 35 alin. (1)): 9
+//   March's. 1,000.00 EUR × 4.9700 = 4,970.00; VAT 210.00 EUR × 4.9700 = 1,043.70. Receivable
+//   4,970.00 + 1,043.70 = 6,013.70.
+//   At the month's own last rate, 4.9900 (pct. 325): 1,210.00 × 4.99 = 6,037.90 (+24.20).
+//   Received on 15 April at the 14th's 5.0000: 1,210.00 × 5 = 6,050.00 against 6,037.90 (+12.10).
 const bnr = `<?xml version="1.0" encoding="utf-8"?>
 <DataSet xmlns="http://www.bnr.ro/xsd" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
 <Header><Publisher>National Bank of Romania</Publisher><PublishingDate>2026-04-15</PublishingDate><MessageType>DR</MessageType></Header>
@@ -23,7 +26,8 @@ const bnr = `<?xml version="1.0" encoding="utf-8"?>
 <Cube date="2026-03-09"><Rate currency="EUR">4.9700</Rate><Rate currency="HUF" multiplier="100">1.2500</Rate><Rate currency="XAU">500.1234</Rate></Cube>
 <Cube date="2026-03-10"><Rate currency="EUR">4.9765</Rate></Cube>
 <Cube date="2026-03-31"><Rate currency="EUR">4.9900</Rate></Cube>
-<Cube date="2026-04-15"><Rate currency="EUR">5.0000</Rate></Cube>
+<Cube date="2026-04-14"><Rate currency="EUR">5.0000</Rate></Cube>
+<Cube date="2026-04-15"><Rate currency="EUR">5.0100</Rate></Cube>
 </Body></DataSet>`;
 
 /** A valid Romanian IBAN for a synthetic bank code (ISO 7064 mod 97-10 check digits). */
@@ -104,11 +108,11 @@ const lines = (proposal: ProposalView) =>
 describe('BNR rates', () => {
   test('are imported once, without units that are not currencies', async () => {
     const { s, rates, file } = await company();
-    expect(rates).toEqual({ rates: 5, added: 5, revised: 0 });
+    expect(rates).toEqual({ rates: 6, added: 6, revised: 0 });
     const again = await s.invoke(s.owner, 'fx.importBnr', {
       evidenceId: (await file('again.xml', bnr)).id,
     });
-    expect(again).toEqual({ rates: 5, added: 0, revised: 0 });
+    expect(again).toEqual({ rates: 6, added: 0, revised: 0 });
     expect(
       await s.list(s.owner, 'fx.rates', {
         currency: 'HUF',
@@ -124,18 +128,18 @@ describe('BNR rates', () => {
 describe('foreign-currency invoices', () => {
   test('book at the accounting rate, with VAT in lei as the invoice states', async () => {
     const { sale } = await company();
-    const proposal = await sale('1045.07');
+    const proposal = await sale('1043.70');
     expect(proposal.issues).toEqual([]);
     expect(lines(proposal)).toEqual([
-      'D 4111 6021.57 [EUR 1210.00]',
-      'C 704 4976.50 [EUR 1000.00]',
-      'C 4427 1045.07 [EUR 210.00]',
+      'D 4111 6013.70 [EUR 1210.00]',
+      'C 704 4970.00 [EUR 1000.00]',
+      'C 4427 1043.70 [EUR 210.00]',
     ]);
     expect(proposal.effect?.openItems[0]?.currency).toBe('EUR');
-    expect(proposal.effect?.taxEntries[0]).toMatchObject({ base: '4976.50', amount: '1045.07' });
+    expect(proposal.effect?.taxEntries[0]).toMatchObject({ base: '4970.00', amount: '1043.70' });
     expect(proposal.rules.used.map((rule) => rule.id)).toEqual([
-      'ro.fx.rate_date.accounting/2024-01-01',
-      'ro.fx.rate_date.vat/2024-01-01',
+      'ro.fx.rate_date.accounting/double/2024-01-01',
+      'ro.fx.rate_date.vat/before/2024-01-01',
       'ro.vat.rate/S/2025-08-01',
     ]);
   });
@@ -152,7 +156,7 @@ describe('foreign-currency invoices', () => {
 
   test('a missing rate is a visible gap', async () => {
     const { sale } = await company();
-    const proposal = await sale('1045.07', '2026-05-20', 'EXP-5');
+    const proposal = await sale('1043.70', '2026-05-20', 'EXP-5');
     expect(proposal.issues.map((issue) => issue.code)).toEqual(['FX_RATE']);
   });
 });
@@ -161,7 +165,7 @@ describe('revaluation and settlement', () => {
   async function booked() {
     const context = await company();
     const { s, sale } = context;
-    const invoice = await s.post(await s.approve(await sale('1045.07')));
+    const invoice = await s.post(await s.approve(await sale('1043.70')));
     const receivable = invoice.effect!.openItems[0]!.id;
     await s.invoke(s.owner, 'treasury.createAccount', {
       kind: 'bank',
@@ -192,7 +196,7 @@ describe('revaluation and settlement', () => {
         .findings,
     ).toContainEqual(expect.objectContaining({ code: 'FX_NOT_REVALUED', severity: 'warn' }));
     const revalued = await s.book('fx.revalue', { date: '2026-03-31' });
-    expect(lines(revalued)).toEqual(['D 4111 16.33 [EUR 0.00]', 'C 7651 16.33']);
+    expect(lines(revalued)).toEqual(['D 4111 24.20 [EUR 0.00]', 'C 7651 24.20']);
     const early = await s.propose('fx.revalue', { date: '2026-03-30' });
     expect(early.issues.map((issue) => issue.code)).toContain('REVALUATION_DATE');
     const closing = await s.close('2026-03');
@@ -229,7 +233,7 @@ describe('revaluation and settlement', () => {
     });
     expect(balance.rows.find((row) => row.account === '7651')?.closing).toEqual({
       debit: '0.00',
-      credit: '28.43',
+      credit: '36.30',
     });
   });
 
@@ -268,7 +272,7 @@ describe('revaluation and settlement', () => {
 //     200.00 + 42.00 EUR. VAT 42.00 × 4.9765 = 209.013 → 209.01, its base 995.30, in April's VAT
 //     period; revenue 1,002.00; the receivable 242.00 × 4.9900 = 1,207.58; 1,002.00 + 209.01 −
 //     1,207.58 = 3.43 gained.
-//   CN-3 (20 April, 5.0000 of 15 April), EXP-1 collected in full on 15 April: 100.00 + 21.00 EUR.
+//   CN-3 (20 April, 5.0000 of 17 April), EXP-1 collected in full on 15 April: 100.00 + 21.00 EUR.
 //     VAT 104.51, revenue 500.00; nothing left on the receivable, so 121.00 EUR are owed to the
 //     customer on 462 at 5.0000 = 605.00; 605.00 − (500.00 + 104.51) = 0.49 lost (6651). April's
 //     revaluation at 5.0200: 121.00 × 5.02 = 607.42 (2.42 more owed, lost), the EUR account's
@@ -285,12 +289,20 @@ const creditBnr = `<?xml version="1.0" encoding="utf-8"?>
 <DataSet xmlns="http://www.bnr.ro/xsd" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
 <Header><Publisher>National Bank of Romania</Publisher><PublishingDate>2026-05-12</PublishingDate><MessageType>DR</MessageType></Header>
 <Body><Subject>Reference rates</Subject><OrigCurrency>RON</OrigCurrency>
+<Cube date="2026-03-09"><Rate currency="EUR">4.9765</Rate></Cube>
 <Cube date="2026-03-10"><Rate currency="EUR">4.9765</Rate></Cube>
+<Cube date="2026-03-19"><Rate currency="EUR">4.9850</Rate></Cube>
 <Cube date="2026-03-20"><Rate currency="EUR">4.9850</Rate></Cube>
+<Cube date="2026-03-24"><Rate currency="EUR">4.9850</Rate></Cube>
+<Cube date="2026-03-30"><Rate currency="EUR">4.9900</Rate></Cube>
 <Cube date="2026-03-31"><Rate currency="EUR">4.9900</Rate></Cube>
+<Cube date="2026-04-07"><Rate currency="EUR">5.0100</Rate></Cube>
 <Cube date="2026-04-08"><Rate currency="EUR">5.0100</Rate></Cube>
+<Cube date="2026-04-14"><Rate currency="EUR">5.0000</Rate></Cube>
 <Cube date="2026-04-15"><Rate currency="EUR">5.0000</Rate></Cube>
+<Cube date="2026-04-17"><Rate currency="EUR">5.0000</Rate></Cube>
 <Cube date="2026-04-30"><Rate currency="EUR">5.0200</Rate></Cube>
+<Cube date="2026-05-11"><Rate currency="EUR">5.0300</Rate></Cube>
 <Cube date="2026-05-12"><Rate currency="EUR">5.0300</Rate></Cube>
 </Body></DataSet>`;
 
@@ -397,7 +409,7 @@ describe('credit notes in a currency', () => {
       expect.arrayContaining([
         'ro.fx.adjustment.vat/2016-01-01',
         'ro.fx.adjustment.books/2016-01-01',
-        'ro.fx.rate_date.accounting/2024-01-01',
+        'ro.fx.rate_date.accounting/double/2024-01-01',
       ]),
     );
     await s.post(await s.approve(proposal));

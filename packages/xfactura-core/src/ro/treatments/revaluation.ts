@@ -97,7 +97,7 @@ export const revaluation: Treatment<RevaluationInput> = {
       indexed = false,
     ) => {
       if (currency === LEDGER_CURRENCY) return;
-      const rate = selectRate(loaded, rules, currency, input.date, 'accounting');
+      const rate = selectRate(loaded, rules, currency, input.date, 'closing');
       if ('code' in rate) {
         if (!issues.some((issue) => issue.code === rate.code && issue.message === rate.message))
           issues.push(rate);

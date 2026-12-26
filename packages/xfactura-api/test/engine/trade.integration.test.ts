@@ -58,8 +58,10 @@ const d300Options = {
 const bnr = `<?xml version="1.0" encoding="utf-8"?>
 <DataSet xmlns="http://www.bnr.ro/xsd"><Header><Publisher>National Bank of Romania</Publisher><PublishingDate>2026-10-15</PublishingDate><MessageType>DR</MessageType></Header>
 <Body><Subject>Reference rates</Subject><OrigCurrency>RON</OrigCurrency>
+<Cube date="2026-09-30"><Rate currency="EUR">5.0700</Rate><Rate currency="USD">4.5000</Rate></Cube>
 <Cube date="2026-10-01"><Rate currency="EUR">5.0700</Rate><Rate currency="USD">4.5000</Rate></Cube>
 <Cube date="2026-10-02"><Rate currency="EUR">5.0700</Rate><Rate currency="USD">4.5100</Rate></Cube>
+<Cube date="2026-10-06"><Rate currency="EUR">5.0800</Rate><Rate currency="USD">4.5200</Rate></Cube>
 <Cube date="2026-10-07"><Rate currency="EUR">5.0800</Rate><Rate currency="USD">4.5200</Rate></Cube>
 <Cube date="2026-10-08"><Rate currency="EUR">5.0850</Rate><Rate currency="USD">4.5200</Rate></Cube>
 <Cube date="2026-10-09"><Rate currency="EUR">5.0900</Rate><Rate currency="USD">4.5300</Rate></Cube>

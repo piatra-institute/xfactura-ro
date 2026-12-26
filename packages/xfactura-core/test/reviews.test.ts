@@ -1100,3 +1100,21 @@ describe('review records', () => {
     ).toBe(false);
   });
 });
+
+describe('the cases of the review specs', () => {
+  test('none has its engine side stopped by a missing exchange rate', () => {
+    const register = roRegister();
+    const cases = reviewSpecs.flatMap((spec) =>
+      spec.cases.map((item) => ({
+        name: `${spec.key}: ${item.title}`,
+        engine: JSON.stringify(item.run(register).engine),
+      })),
+    );
+    expect(cases.length).toBeGreaterThan(200);
+    expect(
+      cases
+        .filter((item) => /FX_RATE|Lipsește cursul BNR/.test(item.engine))
+        .map((item) => item.name),
+    ).toEqual([]);
+  });
+});

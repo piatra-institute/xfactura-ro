@@ -197,7 +197,7 @@ test('every return writer and outside-treatment operation is covered under obser
       'ro.vat.cash.ceiling',
       'ro.pit.natures',
       'ro.taxaccount.accounts',
-      'ro.fx.rate_date.accounting',
+      'ro.fx.rate_date.closing',
     ])
       expect(all['periods.close.request']?.keys, `Unexercised close check: ${key}`).toContain(key);
     // Intrastat's data reads no rule on the corpus's companies; it is still called.

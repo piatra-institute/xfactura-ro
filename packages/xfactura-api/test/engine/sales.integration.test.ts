@@ -1289,9 +1289,12 @@ describe('a credit note issued in a currency', () => {
   const rates = `<?xml version="1.0" encoding="utf-8"?>
 <DataSet xmlns="http://www.bnr.ro/xsd"><Header><Publisher>National Bank of Romania</Publisher><PublishingDate>2026-04-08</PublishingDate><MessageType>DR</MessageType></Header>
 <Body><Subject>Reference rates</Subject><OrigCurrency>RON</OrigCurrency>
+<Cube date="2026-03-09"><Rate currency="EUR">4.9765</Rate></Cube>
 <Cube date="2026-03-10"><Rate currency="EUR">4.9765</Rate></Cube>
+<Cube date="2026-03-19"><Rate currency="EUR">4.9850</Rate></Cube>
 <Cube date="2026-03-20"><Rate currency="EUR">4.9850</Rate></Cube>
 <Cube date="2026-03-31"><Rate currency="EUR">4.9900</Rate></Cube>
+<Cube date="2026-04-07"><Rate currency="EUR">5.0100</Rate></Cube>
 <Cube date="2026-04-08"><Rate currency="EUR">5.0100</Rate></Cube>
 </Body></DataSet>`;
   const root = path.join(import.meta.dir, '../../../..');

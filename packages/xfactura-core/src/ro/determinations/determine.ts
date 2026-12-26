@@ -75,7 +75,9 @@ export interface YearFigures {
   year: number;
   /** Whether the engine keeps the year's books from 1 January. */
   kept: boolean;
-  /** 70x net of 709: the turnover the micro-enterprise limit is checked on (art. 54 alin. (1)). */
+  /** 70x net of 709, with the operating subsidies of the turnover (7411), as F20 rd. 01 shows
+   * them: the turnover the micro-enterprise limit is checked on (art. 54 alin. (1); OMFP nr.
+   * 1.802/2014 pct. 402 alin. (3)). */
   turnover: Known<bigint>;
   /** F20 rd. 01 (70x − 709 + 7411): the net turnover of the size criteria. */
   netTurnover: Known<bigint>;
@@ -110,7 +112,7 @@ export interface YearActivity {
   year: number;
   /** Whether the engine keeps the year from 1 January. */
   kept: boolean;
-  /** Turnover (70x net of 709) of each quarter, not cumulative. */
+  /** Turnover (70x net of 709, with 7411) of each quarter, not cumulative. */
   quarterTurnover: readonly [bigint, bigint, bigint, bigint];
   /** Each day's supplies in the bases of art. 310 alin. (2) and art. 282 alin. (3^1), not
    * cumulative, in date order. */
@@ -445,11 +447,31 @@ const formOf = (context: DeterminationContext) =>
 // ---------------------------------------------------------------------------------------------
 // Micro-enterprise or profit tax (Codul fiscal art. 47–48, 51–52, 54)
 
+/** Whether an employee on a full norm was hired within `days` of the day the only employment
+ * contract ended, for an open-ended term or at least 12 months (art. 52 alin. (3)). */
+const replacedInTime = (
+  contracts: DeterminationContext['contracts'],
+  ended: LocalDate,
+  employee: MicroEmployee,
+) => {
+  const deadline = addDays(ended, employee.replacementDays);
+  return contracts.some(
+    (contract) =>
+      contract.start > ended &&
+      contract.start <= deadline &&
+      (contract.end === null || addDays(contract.end, 1) >= addMonthsToDate(contract.start, 12)) &&
+      fteOn(contracts, contract.start) >= Number(employee.fte),
+  );
+};
+
 type Condition = {
   id: string;
   clause: string;
-  state: 'met' | 'failed' | 'unknown' | 'not_applicable';
+  /** `lapsed`: met at first, no longer from a quarter of the year on. */
+  state: 'met' | 'failed' | 'lapsed' | 'unknown' | 'not_applicable';
   text: string;
+  /** The last day of the term still running that decides an unknown condition: no answer does. */
+  decidedOn?: string;
 };
 
 /** The linked enterprises' revenue counted through a quarter of the year (art. 52 alin. (5^1)–
@@ -554,7 +576,23 @@ export function determineIncomeTax(
           ? answer.linked.reduce((sum, item) => sum + parseScaled(item.previousYear, 2), 0n)
           : null;
         const total = turnover + (linked ?? 0n);
-        const state = total > limitLei ? 'failed' : linked === null ? 'unknown' : ('met' as const);
+        // A turnover answered without the net turnover of F20 rd. 01 may leave the subsidies of
+        // 7411 out: close to the limit, that figure is asked before the condition is met.
+        const net = context.previous.netTurnover;
+        const unproven =
+          context.previous.turnover.known &&
+          context.previous.turnover.source === 'answer' &&
+          !net.known &&
+          total <= limitLei &&
+          total * 5n >= limitLei * 4n;
+        if (unproven) {
+          draft.line(
+            `Cifra de afaceri ${year - 1} comunicată este aproape de plafon, iar cifra de afaceri netă din F20 rd. 01, care cuprinde și subvențiile de exploatare (7411), nu a fost indicată.`,
+          );
+          draft.ask(net.question ?? figuresQuestion(year - 1, ['netTurnover']));
+        }
+        const state =
+          total > limitLei ? 'failed' : linked === null || unproven ? 'unknown' : ('met' as const);
         add({
           id: 'c',
           clause: code('art.47(1)(c)'),
@@ -564,25 +602,83 @@ export function determineIncomeTax(
       }
     }
 
-    // g): at least one employee at the previous year's end, a mandate, or a new company's 90 days.
+    // g): at least one employee at the previous year's end or, for the only one who left, another
+    // hired in time; a mandate; or, for a new company, one hired within the days the law in force
+    // when it was registered gives it (its first period starts on that day). A new company that did
+    // not hire pays profit tax from the quarter that law names, and micro tax until then.
     const fteBefore = fteOn(context.contracts, before);
-    if (established) {
-      const deadline = addDays(established as LocalDate, employee.newCompanyDays);
-      const hired = context.contracts.some(
+    const lastEnded = context.contracts
+      .flatMap((contract) =>
+        contract.end !== null &&
+        contract.end < before &&
+        addDays(contract.end, employee.replacementDays) >= before
+          ? [contract.end]
+          : [],
+      )
+      .sort()
+      .at(-1);
+    let lapse: { from: string; reason: string } | null = null;
+    // Registered this year, or late in the previous one with its days to hire running past 31
+    // December and nobody employed by then: the days decide, not that day's staff. The turnover of
+    // the previous year is judged as any other company's.
+    const registered = answer?.established ?? null;
+    const founding =
+      registered && registered >= `${year - 1}-01-01` && registered <= `${year}-12-31`
+        ? draft.param<MicroEmployee>('ro.micro.employee', 'reporting_period_start', registered)
+        : null;
+    const hiredBy = (day: string) =>
+      context.contracts.some(
         (contract) =>
-          contract.start >= established &&
-          contract.start <= deadline &&
-          fteOn(context.contracts, contract.start) >= Number(employee.fte),
+          contract.start >= registered! &&
+          contract.start <= day &&
+          fteOn(context.contracts, contract.start) >= Number(founding!.fte),
       );
+    const deadline = founding ? addDays(registered as LocalDate, founding.newCompanyDays) : null;
+    if (founding && deadline && (established || (deadline > before && !hiredBy(before)))) {
+      const rule = founding;
+      const hired = hiredBy(deadline);
+      if (!hired && !answer?.mandate && context.today > deadline) {
+        const ends = Number(deadline.slice(0, 4)) * 4 + quarterOf(deadline) - 1;
+        const exit = ends + (rule.newCompanyExit === 'next' ? 1 : 0);
+        const from = quarterStart(Math.floor(exit / 4), (exit % 4) + 1);
+        if (from > start && from > registered!)
+          lapse = {
+            from,
+            reason: `niciun salariat cu normă întreagă nu a fost angajat în ${rule.newCompanyDays} de zile de la înregistrare, până la ${deadline} (art. 48 alin. (3))`,
+          };
+      }
       add({
         id: 'g',
         clause: code('art.48(3)-(3^3)'),
-        state: hired || answer?.mandate ? 'met' : context.today > deadline ? 'failed' : 'unknown',
+        state:
+          hired || answer?.mandate
+            ? 'met'
+            : lapse
+              ? 'lapsed'
+              : context.today > deadline
+                ? 'failed'
+                : 'unknown',
         text: hired
-          ? `Salariat angajat în ${employee.newCompanyDays} de zile de la înregistrare.`
+          ? `Salariat angajat în ${rule.newCompanyDays} de zile de la înregistrare.`
           : `Niciun salariat cu normă întreagă până la ${deadline}.`,
+        ...(context.today > deadline ? {} : { decidedOn: deadline }),
       });
-    } else if (fteBefore >= Number(employee.fte))
+    } else if (
+      fteBefore < Number(employee.fte) &&
+      lastEnded &&
+      !answer?.mandate &&
+      (context.today <= addDays(lastEnded, employee.replacementDays) ||
+        replacedInTime(context.contracts, lastEnded, employee))
+    )
+      // The only employee left shortly before the year's end: the days to replace them decide.
+      add({
+        id: 'g',
+        clause: code('art.52(2)-(3)'),
+        state: replacedInTime(context.contracts, lastEnded, employee) ? 'met' : 'unknown',
+        text: `Raportul de muncă al salariatului a încetat la ${lastEnded}: condiția este îndeplinită dacă altul este angajat în ${employee.replacementDays} de zile (art. 52 alin. (3)).`,
+        decidedOn: addDays(lastEnded, employee.replacementDays),
+      });
+    else if (fteBefore >= Number(employee.fte))
       add({
         id: 'g',
         clause: code('art.47(1)(g)'),
@@ -662,7 +758,7 @@ export function determineIncomeTax(
 
     for (const condition of conditions)
       draft.line(
-        `${condition.id === '3' ? 'Alin. (3)' : `Lit. ${condition.id})`}: ${condition.state === 'met' ? 'îndeplinită' : condition.state === 'failed' ? 'NEÎNDEPLINITĂ' : condition.state === 'unknown' ? 'necunoscută' : 'nu se aplică'}. ${condition.text}`,
+        `${condition.id === '3' ? 'Alin. (3)' : `Lit. ${condition.id})`}: ${condition.state === 'met' ? 'îndeplinită' : condition.state === 'failed' || condition.state === 'lapsed' ? 'NEÎNDEPLINITĂ' : condition.state === 'unknown' ? 'necunoscută' : 'nu se aplică'}. ${condition.text}`,
       );
     draft.inputs.conditions = conditions.map((condition) => ({
       id: condition.id,
@@ -679,32 +775,71 @@ export function determineIncomeTax(
         `Pentru ${year} compania nu îndeplinește condițiile microîntreprinderii (${failed.map((condition) => (condition.id === '3' ? 'alin. (3)' : `lit. ${condition.id})`)).join(', ')}): datorează impozit pe profit.`,
       );
     }
-    if (conditions.some((condition) => condition.state === 'unknown')) {
+    const open = conditions.filter((condition) => condition.state === 'unknown');
+    const term = open[0]?.decidedOn;
+    if (term && open.length === 1)
+      return draft.needs(
+        `Pentru ${year}, din condițiile microîntreprinderii a rămas nedecisă doar cea a salariatului (lit. g)): termenul de angajare se încheie la ${term}. Până atunci nu este nevoie de niciun răspuns; dacă nu se angajează nimeni cu normă întreagă, compania va datora impozit pe profit.`,
+      );
+    if (open.length) {
       if (!answer) draft.ask(microQuestion(year));
       return draft.needs(
         `Condițiile microîntreprinderii pentru ${year} nu sunt toate cunoscute: întrebați proprietarul.`,
       );
     }
 
+    // A new company that chose micro tax and hired nobody in time.
+    if (established && lapse && recordedAt(context.facts, 'income_tax', established) === 'micro') {
+      draft.cite(code('art.48(3)-(3^3)'));
+      draft.changes.push({
+        value: 'profit',
+        effectiveFrom: lapse.from as LocalDate,
+        reason: lapse.reason,
+      });
+      draft.line(`Iese din sistemul micro de la ${lapse.from}: ${lapse.reason}.`);
+      return draft.finish(
+        'proposed',
+        'micro',
+        established,
+        `Pentru ${year}: impozit pe veniturile microîntreprinderilor, apoi impozit pe profit din ${lapse.from}.`,
+      );
+    }
     // Eligible: the option is the company's (art. 48 alin. (1)–(2^1)); it carries the previous
     // year's regime unless it opted otherwise by 31 March (art. 55 alin. (2)).
     const previous = established ? null : recordedAt(context.facts, 'income_tax', before);
     draft.inputs.previousRegime = previous;
     if (!previous)
       return draft.needs(
-        `Compania îndeplinește condițiile microîntreprinderii pentru ${year}; opțiunea pentru impozitul pe veniturile microîntreprinderilor sau pe profit nu este înregistrată.`,
+        lapse
+          ? `Pentru ${year}, condiția salariatului (lit. g)) nu a fost îndeplinită la timp: ${lapse.reason}. Dacă a ales impozitul pe veniturile microîntreprinderilor, compania datorează impozit pe profit din ${lapse.from}; alegerea ei nu este înregistrată.`
+          : `Compania îndeplinește condițiile microîntreprinderii pentru ${year}; opțiunea pentru impozitul pe veniturile microîntreprinderilor sau pe profit nu este înregistrată.`,
         factQuestion('income_tax', year),
       );
-    draft.line(
-      previous === 'micro'
-        ? `Îndeplinește condițiile și a fost microîntreprindere în ${year - 1}: rămâne microîntreprindere (art. 48 alin. (2^1): nu poate opta pentru profit în cursul anului).`
-        : `Îndeplinește condițiile, dar a plătit impozit pe profit în ${year - 1}: poate opta pentru impozitul micro din ${year}, comunicând opțiunea până la 31 martie (art. 48 alin. (2), art. 55 alin. (2)); fără opțiune rămâne la profit.`,
-    );
+    if (lapse) {
+      draft.cite(code('art.48(3)-(3^3)'));
+      if (previous !== 'micro')
+        return draft.finish(
+          'proposed',
+          'profit',
+          start,
+          `Pentru ${year}: impozit pe profit, ca în ${year - 1}. Condiția salariatului (lit. g)) nu a fost îndeplinită la timp: ${lapse.reason}.`,
+        );
+      draft.line(`A fost microîntreprindere în ${year - 1} și rămâne până la ${lapse.from}.`);
+    } else
+      draft.line(
+        previous === 'micro'
+          ? `Îndeplinește condițiile și a fost microîntreprindere în ${year - 1}: rămâne microîntreprindere (art. 48 alin. (2^1): nu poate opta pentru profit în cursul anului).`
+          : `Îndeplinește condițiile, dar a plătit impozit pe profit în ${year - 1}: poate opta pentru impozitul micro din ${year}, comunicând opțiunea până la 31 martie (art. 48 alin. (2), art. 55 alin. (2)); fără opțiune rămâne la profit.`,
+      );
 
     // Exits during the year (art. 52): the limit crossed in a quarter, the only employee not
     // replaced in 30 days, the statements not filed in time.
     if (previous === 'micro') {
       const exits: { quarter: number; reason: string }[] = [];
+      if (lapse) exits.push({ quarter: quarterOf(lapse.from), reason: lapse.reason });
+      // A contract that ended under the old exit rule, its replacement days running out under the
+      // new one: the act has no transition for it, so a person says which quarter counts.
+      let unclear: { ended: string; deadline: string; quarter: number } | null = null;
       const rate = context.previous.eurRate.known ? context.previous.eurRate.value : null;
       if (rate) {
         const limitLei = euroInLei(limit, rate);
@@ -742,21 +877,38 @@ export function determineIncomeTax(
       if (!answer?.mandate)
         for (const ended of context.contracts.filter(
           (contract) =>
-            contract.end !== null && contract.end >= start && contract.end < `${year}-12-31`,
+            contract.end !== null && contract.end >= before && contract.end < `${year}-12-31`,
         )) {
           const after = addDays(ended.end!, 1);
           if (fteOn(context.contracts, after) >= Number(employee.fte)) continue;
           const deadline = addDays(ended.end!, employee.replacementDays);
-          const replaced = context.contracts.some(
-            (contract) =>
-              contract.start > ended.end! &&
-              contract.start <= deadline &&
-              (contract.end === null || daysBetween(contract.start, contract.end) >= 364) &&
-              fteOn(context.contracts, contract.start) >= Number(employee.fte),
-          );
-          if (replaced || context.today <= deadline) continue;
-          const quarter = quarterOf(ended.end!) + 1;
+          if (replacedInTime(context.contracts, ended.end!, employee) || context.today <= deadline)
+            continue;
+          const exitAt = (day: string) =>
+            draft.param<MicroEmployee>('ro.micro.employee', 'reporting_period_start', day)
+              .replacementExit;
+          const rule = exitAt(ended.end!);
+          const ending = quarterOf(ended.end!);
           draft.cite(code('art.52(2)-(3)'));
+          if (rule === 'current' && ended.end! !== before && exitAt(deadline) !== rule) {
+            const chosen = context.facts.find(
+              (fact) =>
+                fact.axis === 'income_tax' &&
+                fact.value === 'profit' &&
+                [quarterStart(year, ending), quarterStart(year, ending + 1)].includes(
+                  fact.effectiveFrom,
+                ),
+            );
+            if (chosen)
+              exits.push({
+                quarter: quarterOf(chosen.effectiveFrom),
+                reason: `raportul de muncă a încetat la ${ended.end} și niciun salariat nu a fost angajat în ${employee.replacementDays} de zile; trimestrul este cel înregistrat de companie`,
+              });
+            else unclear = { ended: ended.end!, deadline, quarter: ending };
+            continue;
+          }
+          // A contract ended on the previous 31 December: profit tax from the first quarter.
+          const quarter = ended.end! === before ? 1 : rule === 'next' ? ending + 1 : ending;
           if (quarter <= 4)
             exits.push({
               quarter,
@@ -784,6 +936,13 @@ export function determineIncomeTax(
           exits.push({ quarter: quarterOf(from), reason: `${text} la ${from}` });
         }
       const first = exits.sort((a, b) => a.quarter - b.quarter)[0];
+      if (unclear && !(first && first.quarter <= unclear.quarter)) {
+        draft.cite('OUG8/2026:art.6.pct.21', 'LJR/Cod-fiscal-2025:art.48(3),52(2)');
+        return draft.needs(
+          `Raportul de muncă al singurului salariat a încetat la ${unclear.ended}, iar cele ${employee.replacementDays} de zile pentru înlocuirea lui s-au încheiat la ${unclear.deadline}, după intrarea în vigoare a OUG nr. 8/2026 (25 februarie 2026), care nu are o dispoziție tranzitorie. După textul vechi al art. 52 alin. (2), compania datorează impozit pe profit din ${quarterStart(year, unclear.quarter)} (trimestrul în care condiția nu mai este îndeplinită); după cel nou, art. 52 alin. (3), din ${quarterStart(year, unclear.quarter + 1)} (trimestrul următor celui în care a încetat raportul de muncă). Prudentă este prima dată: stabiliți-o cu contabilul și înregistrați impozitul pe profit de la data aleasă.`,
+          factQuestion('income_tax', year),
+        );
+      }
       if (first) {
         draft.cite(code('art.52(1),(5)'));
         draft.changes.push({

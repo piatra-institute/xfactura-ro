@@ -1020,6 +1020,7 @@ describe('D406 from the books', () => {
 const leaseRates = `<?xml version="1.0" encoding="utf-8"?>
 <DataSet xmlns="http://www.bnr.ro/xsd"><Header><Publisher>National Bank of Romania</Publisher><PublishingDate>2026-04-30</PublishingDate><MessageType>DR</MessageType></Header>
 <Body><Subject>Reference rates</Subject><OrigCurrency>RON</OrigCurrency>
+<Cube date="2026-02-27"><Rate currency="EUR">5.0000</Rate></Cube>
 <Cube date="2026-03-02"><Rate currency="EUR">5.0000</Rate></Cube>
 <Cube date="2026-03-31"><Rate currency="EUR">5.0500</Rate></Cube>
 <Cube date="2026-04-01"><Rate currency="EUR">5.0400</Rate></Cube>
@@ -2115,6 +2116,7 @@ describe('D406 and the Union scheme (OSS)', () => {
 <Cube date="2026-08-07"><Rate currency="EUR">5.0700</Rate></Cube>
 <Cube date="2026-08-19"><Rate currency="EUR">5.0750</Rate></Cube>
 <Cube date="2026-09-11"><Rate currency="EUR">5.0900</Rate></Cube>
+<Cube date="2026-09-14"><Rate currency="EUR">5.0900</Rate></Cube>
 </Body></DataSet>`;
   const cities: Record<string, string> = { DE: 'Berlin', FR: 'Lyon', IT: 'Roma' };
 

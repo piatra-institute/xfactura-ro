@@ -40,12 +40,16 @@ export const creditIds = {
   settlement: '00000000-0000-4000-8000-0000000000f7',
 };
 
-/** BNR's euro rates of the world, newest first, as the kernel loads them. */
+/** BNR's euro rates of the world, newest first, as the kernel loads them: each operation's day and
+ * the banking day before it, whose rate the books and the VAT take, hold the same rate. */
 export const creditRatesOfWorld: readonly FxRate[] = [
   ['2026-04-08', '5.0100'],
+  ['2026-04-07', '5.0100'],
   ['2026-03-31', '4.9900'],
   ['2026-03-20', '4.9850'],
+  ['2026-03-19', '4.9850'],
   ['2026-03-10', '4.9765'],
+  ['2026-03-09', '4.9765'],
 ].map(([day, rate]) => ({
   id: `BNR/EUR/${day}/1`,
   source: 'BNR',

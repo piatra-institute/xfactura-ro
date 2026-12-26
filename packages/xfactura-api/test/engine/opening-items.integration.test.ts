@@ -646,9 +646,11 @@ describe('opening items and their documents', () => {
         `<?xml version="1.0"?>
 <DataSet xmlns="http://www.bnr.ro/xsd"><Header><Publisher>National Bank of Romania</Publisher><PublishingDate>2026-02-12</PublishingDate><MessageType>DR</MessageType></Header>
 <Body><Subject>Reference rates</Subject><OrigCurrency>RON</OrigCurrency>
+<Cube date="2025-12-12"><Rate currency="EUR">5.0000</Rate></Cube>
 <Cube date="2025-12-15"><Rate currency="EUR">5.0000</Rate></Cube>
 <Cube date="2025-12-31"><Rate currency="EUR">5.1000</Rate></Cube>
-<Cube date="2026-02-12"><Rate currency="EUR">5.2000</Rate></Cube>
+<Cube date="2026-02-11"><Rate currency="EUR">5.2000</Rate></Cube>
+<Cube date="2026-02-12"><Rate currency="EUR">5.2500</Rate></Cube>
 </Body></DataSet>`,
       ).toString('base64'),
     });

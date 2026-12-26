@@ -21,6 +21,7 @@ import {
 import { divRound, formatMoney, LEDGER_CURRENCY, parseMoney } from '../../money';
 import { questionIssue } from '../../questions/kinds';
 import { daysBetween, isLocalDate, type LocalDate } from '../../time';
+import type { ReceivableImpairment } from '../profit/parameters';
 import { depreciationAt } from '../treatments/assets';
 import { inventoryDocumentKind, inventoryListSchema, type InventoryList } from './documents';
 import { compareInventory, type BookCash } from './inventory';
@@ -595,6 +596,9 @@ export const receivableImpairmentInput = z
     evidenceId: z.uuid(),
     /** A later round, after new facts changed what an earlier posting of the date computed. */
     round: z.number().int().min(1).max(99).default(1),
+    /** Receivables of the opening balances (open item ids) that were recorded before the date art.
+     * 26 alin. (12) sets: the opening carries no invoice date, so a person says which are. */
+    recordedEarlier: z.array(z.uuid()).max(500).default([]),
   })
   .strict();
 export type ReceivableImpairmentInput = z.infer<typeof receivableImpairmentInput>;
@@ -712,6 +716,11 @@ export const receivableImpairment: Treatment<ReceivableImpairmentInput> = {
     if (!yearEnding(loaded, input.yearEnd)) return { effect: null, issues: [yearEndIssue()] };
     if (!loaded.evidence.has(input.evidenceId))
       issues.push(block('EVIDENCE', 'Documentul justificativ nu este disponibil.', 'evidenceId'));
+    const deductible = rules.param<ReceivableImpairment>(
+      'ro.profit.receivables',
+      'reporting_period_start',
+      `${input.yearEnd.slice(0, 4)}-01-01` as LocalDate,
+    );
     const policy = profileAt(loaded, 'policy.impairment.receivables', input.yearEnd) as
       (typeof impairmentPolicies)[number] | null;
     if (!policy || !(impairmentPolicies as readonly string[]).includes(policy))
@@ -738,6 +747,9 @@ export const receivableImpairment: Treatment<ReceivableImpairmentInput> = {
       party: string;
       balance: bigint;
       overdue: number;
+      /** When it was recorded, against the day the 30% share starts from (art. 26 alin. (12)):
+       * `before` it, `from` it, or `unknown` for a balance taken over at the books' opening. */
+      vintage: 'before' | 'from' | 'unknown';
       target: bigint;
       existing: bigint;
       answer: CollectibilityAnswer | null;
@@ -788,6 +800,14 @@ export const receivableImpairment: Treatment<ReceivableImpairmentInput> = {
         party: loaded.parties.get(item.partyId)?.name ?? item.partyId,
         balance,
         overdue,
+        vintage:
+          input.recordedEarlier.includes(item.id) ||
+          due < deductible.recordedFrom ||
+          (item.origin !== undefined && item.origin.date < deductible.recordedFrom)
+            ? 'before'
+            : item.origin?.subject.startsWith('opening:')
+              ? 'unknown'
+              : 'from',
         target,
         existing,
         answer: answer?.value ?? null,
@@ -795,6 +815,15 @@ export const receivableImpairment: Treatment<ReceivableImpairmentInput> = {
     }
     // Impairments of receivables no longer open, or no longer tested: reversed.
     const open = new Set(rows.map((row) => row.item));
+    for (const [index, id] of input.recordedEarlier.entries())
+      if (!open.has(id) || !loaded.openItems.get(id)?.origin?.subject.startsWith('opening:'))
+        issues.push(
+          block(
+            'RECEIVABLE_EARLIER',
+            `Numai o creanță testată, venită din soldurile de deschidere, se trece la cele înregistrate înainte de ${deductible.recordedFrom}: data celorlalte se ia din factură.`,
+            `recordedEarlier.${index}`,
+          ),
+        );
     const others = (loaded.itemLines.get(itemLinesKey({ prefixes: [allowance] })) ?? []).filter(
       (row) => row.account === allowance && row.item.startsWith('impairment:'),
     );
@@ -844,7 +873,21 @@ export const receivableImpairment: Treatment<ReceivableImpairmentInput> = {
             clause: 'art.26(1)(j)',
             item: row.item,
           });
-        else if (eligible && row.overdue > 270)
+        else if (eligible && row.overdue > deductible.overdueDays && row.vintage === 'before')
+          issues.push(
+            ack(
+              'RECEIVABLE_BEFORE_2024',
+              `${row.party}: creanța de ${lei(row.balance)} lei este înregistrată înainte de ${deductible.recordedFrom}, iar cota de ${deductible.share}% din art. 26 alin. (1) lit. c) privește creanțele înregistrate de la acea dată (alin. (12)). Ajustarea de ${lei(delta)} lei rămâne nedeductibilă în calculul propus: dacă regula veche îi permite o parte, expertul contabil o stabilește la impozitul pe profit.`,
+            ),
+          );
+        else if (eligible && row.overdue > deductible.overdueDays) {
+          if (row.vintage === 'unknown')
+            issues.push(
+              ack(
+                'RECEIVABLE_VINTAGE',
+                `${row.party}: creanța de ${lei(row.balance)} lei vine din soldurile de deschidere. Confirmați că a fost înregistrată din ${deductible.recordedFrom}: numai atunci ajustarea ei se deduce în limita de ${deductible.share}% (Codul fiscal art. 26 alin. (12)). Dacă este mai veche, nu confirmați: refaceți propunerea cu creanța trecută la cele înregistrate înainte de această dată (recordedEarlier: ${row.item}), iar ajustarea ei rămâne nedeductibilă.`,
+              ),
+            );
           profit.push({
             account: accounts.expense,
             rule: 'receivables',
@@ -852,6 +895,7 @@ export const receivableImpairment: Treatment<ReceivableImpairmentInput> = {
             clause: 'art.26(1)(c)',
             item: row.item,
           });
+        }
       } else decrease += -delta;
     }
     for (const [item, existing] of [...leftover].sort(([a], [b]) => a.localeCompare(b))) {

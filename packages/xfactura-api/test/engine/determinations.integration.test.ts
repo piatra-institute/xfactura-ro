@@ -251,7 +251,8 @@ describe('determinations', () => {
     const statements = (await s.evidence('situatii-financiare-2025.pdf')).id;
     await answer(s.reviewer, asked('year.figures'), {
       values: {
-        turnover: '300000.00',
+        // Given without the operating subsidies of 7411: the net turnover of F20 rd. 01 counts.
+        turnover: '290000.00',
         netTurnover: '300000.00',
         totalRevenue: '305000.00',
         vatTurnover: '300000.00',
@@ -282,6 +283,9 @@ describe('determinations', () => {
     });
     const computed = (await evaluate(2026)).determinations;
     expect(find(computed, 'income_tax')).toMatchObject({ status: 'proposed', value: 'micro' });
+    expect(find(computed, 'income_tax').lines.join('\n')).toContain(
+      'Cifra de afaceri 2025: 300.000,00 lei',
+    );
     expect(find(computed, 'vat.period')).toMatchObject({ status: 'proposed', value: 'quarterly' });
     expect(find(computed, 'vat.period').lines[0]).toContain(
       '300.000,00 lei, față de 100000 € × 5.0800',
