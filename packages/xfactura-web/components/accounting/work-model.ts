@@ -1,6 +1,6 @@
 import { returnName } from 'xfactura-core/ro/return-names';
 import type { WorkItem } from '../../../xfactura-api/source/engine/kernel/work';
-import { formatPeriod, formatPeriods } from './format';
+import { formatCount, formatPeriod, formatPeriods } from './format';
 import type { Section } from './navigation';
 import type { Tone } from './ui';
 
@@ -84,6 +84,13 @@ export function obligationGap(gap: string | null): {
     format: gap.slice(at + marker.length).trim(),
   };
 }
+
+/** What stands for a count the engine did not reach. */
+export const unknownCount = '?';
+/** A count as a badge shows it: nothing for none, `12+` for at least 12 when the engine stopped
+ * counting early, and `unknownCount` when it stopped before it found any, which is not none. */
+export const shownCount = ({ count, more }: { count: number | null; more: boolean }) =>
+  count ? `${formatCount(count)}${more ? '+' : ''}` : count === null || more ? unknownCount : '';
 
 /** Who acts on an item, as the engine counts it (`company.summary`'s `work.by`): a step a person
  * may take, else one an agent may; `access` when every step is refused to the caller and

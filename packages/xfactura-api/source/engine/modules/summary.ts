@@ -95,14 +95,23 @@ export const summaryView = z.object({
   taxReason: z
     .object({ code: z.literal('RULE_GAP'), message: z.string(), details: z.unknown() })
     .nullable(),
-  /** The worklist now, as `work.list` lists it to the caller, whatever the date. */
+  /** The worklist now, as `work.list` lists it to the caller, whatever the date. A count is null
+   * when the page-time limit came before any such item was found: not known, never zero. */
   work: z.object({
-    total: z.number(),
+    total: z.number().nullable(),
     /** Who acts, as the interface groups the items: a step a person may take (the caller), else
      * one an agent may, else neither. */
-    by: z.object({ person: z.number(), agent: z.number(), neither: z.number() }),
-    severity: z.object({ block: z.number(), warn: z.number(), info: z.number() }),
-    /** False when the count stopped at the page-time limit: the counts are those of the items
+    by: z.object({
+      person: z.number().nullable(),
+      agent: z.number().nullable(),
+      neither: z.number().nullable(),
+    }),
+    severity: z.object({
+      block: z.number().nullable(),
+      warn: z.number().nullable(),
+      info: z.number().nullable(),
+    }),
+    /** False when the count stopped at the page-time limit: each count is "at least", of the items
      * before `next`, the `work.list` cursor the rest is listed from. */
     complete: z.boolean(),
     next: z.string().nullable(),

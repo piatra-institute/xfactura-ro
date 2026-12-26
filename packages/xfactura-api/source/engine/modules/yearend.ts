@@ -1,5 +1,5 @@
 import { keepsRegister, stockAccounts, stockPositions } from './stock';
-import { and, asc, desc, eq, gte, inArray, isNotNull, like, lte, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, inArray, isNotNull, lte, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { requireCondition } from 'xfactura-core/errors';
 import type { JsonValue, Loaded } from 'xfactura-core/kernel';
@@ -1877,7 +1877,7 @@ export function yearEndChecks(
                     .from(lines)
                     .where(linesUnder(companyId, ['121', '129'])),
                 ),
-                or(like(lines.account, '121%'), like(lines.account, '129%'), own),
+                or(linesUnder(companyId, ['121', '129']), own),
                 lte(entries.date, to),
               ),
             )

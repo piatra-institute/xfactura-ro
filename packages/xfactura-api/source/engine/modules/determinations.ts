@@ -66,7 +66,7 @@ import {
 } from '../db/schema';
 import { holderOf } from '../kernel/pit-marks';
 import type { Actor, Commands } from '../kernel/commands';
-import { entryStands } from '../kernel/ledger';
+import { entryStands, linesUnder } from '../kernel/ledger';
 import { beforeClosing, mixedClosings, profileRows } from '../kernel/state';
 import { recordFact, type WorkStep } from '../kernel/work';
 import {
@@ -381,10 +381,9 @@ async function yearTurnover(tx: Transaction, companyId: string, from: string, to
     .innerJoin(entries, lineEntry)
     .where(
       and(
-        eq(lines.companyId, companyId),
+        linesUnder(companyId, ['7']),
         gte(entries.date, from),
         lte(entries.date, to),
-        sql`substr(${lines.account}, 1, 1) = '7'`,
         beforeClosing(companyId),
       ),
     )
@@ -429,10 +428,9 @@ async function outputBases(tx: Transaction, companyId: string, from: string, to:
     .innerJoin(entries, lineEntry)
     .where(
       and(
-        eq(lines.companyId, companyId),
+        linesUnder(companyId, ['70']),
         gte(entries.date, from),
         lte(entries.date, to),
-        sql`substr(${lines.account}, 1, 2) = '70'`,
         beforeClosing(companyId),
       ),
     )
@@ -1137,17 +1135,7 @@ async function booksOf(
       .select({ month: sql<string>`substr(${entries.date}, 1, 7)` })
       .from(lines)
       .innerJoin(entries, lineEntry)
-      .where(
-        and(
-          eq(lines.companyId, companyId),
-          gte(entries.date, from),
-          lte(entries.date, to),
-          sql`(${sql.join(
-            accounts.map((account) => sql`${lines.account} LIKE ${`${account}%`}`),
-            sql` OR `,
-          )})`,
-        ),
-      )
+      .where(and(linesUnder(companyId, accounts), gte(entries.date, from), lte(entries.date, to)))
       .groupBy(sql`substr(${entries.date}, 1, 7)`);
     return rows.map((row) => row.month).sort();
   };
@@ -1307,9 +1295,7 @@ async function booksOf(
     .select({ account: lines.account, date: entries.date, side: lines.side, bani: lines.bani })
     .from(lines)
     .innerJoin(entries, lineEntry)
-    .where(
-      and(eq(lines.companyId, companyId), lte(entries.date, to), sql`${lines.account} LIKE '21%'`),
-    );
+    .where(and(linesUnder(companyId, ['21']), lte(entries.date, to)));
   const assetYears = years.filter((year) => {
     if (
       cards.some(
@@ -1416,10 +1402,9 @@ async function booksOf(
         )
         .where(
           and(
-            eq(lines.companyId, companyId),
+            linesUnder(companyId, ['3']),
             gte(entries.date, from),
             lte(entries.date, to),
-            sql`${lines.account} LIKE '3%'`,
             sql`not (${lines.account} LIKE '371%' and coalesce(${lines.item}, '') LIKE 'margin:%')`,
             sql`not (${lines.account} LIKE '39%' and coalesce(${lines.item}, '') LIKE 'impairment:stock:%')`,
             // The products' price differences production books (348, G4), by order and account.

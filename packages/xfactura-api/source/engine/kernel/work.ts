@@ -3547,8 +3547,9 @@ export class Work {
    * by who acts, as the interface groups them (`person`: a step by a person the caller may take;
    * `agent`: else a step by an agent the caller may take; `neither`), and by severity. The
    * detectors run in the worklist's order until `deadline` (`performance.now()`), the first call
-   * always: `complete` is false when it ran out first, the counts are those of the items before
-   * `next`, the `work.list` cursor the rest is listed from.
+   * always: `complete` is false when it ran out first, and `next` is the `work.list` cursor the
+   * rest is listed from. Each count is then the least there is, and null where nothing was found
+   * yet: a zero is said only by a complete count.
    */
   async tally(tx: Transaction, actor: Actor, role: Role, deadline: number) {
     const context = this.context(tx, actor.companyId);
@@ -3556,14 +3557,21 @@ export class Work {
     const asOfSeq = await auditHead(tx, actor.companyId);
     const by = { person: 0, agent: 0, neither: 0 };
     const severity: Record<WorkSeverity, number> = { block: 0, warn: 0, info: 0 };
-    const counted = (next: string | null) => ({
-      total: by.person + by.agent + by.neither,
-      by: { ...by },
-      severity: { ...severity },
-      complete: next === null,
-      next,
-      asOfSeq,
-    });
+    const counted = (next: string | null) => {
+      const known = (count: number) => (count === 0 && next !== null ? null : count);
+      return {
+        total: known(by.person + by.agent + by.neither),
+        by: { person: known(by.person), agent: known(by.agent), neither: known(by.neither) },
+        severity: {
+          block: known(severity.block),
+          warn: known(severity.warn),
+          info: known(severity.info),
+        },
+        complete: next === null,
+        next,
+        asOfSeq,
+      };
+    };
     let calls = 0;
     for (const detector of this.detectors) {
       let after: string | null = null;

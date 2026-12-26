@@ -44,6 +44,7 @@ import {
   submissions,
   warehouses,
 } from '../db/schema';
+import { linesUnder } from '../kernel/ledger';
 import { appendAudit, type Actor, type Commands } from '../kernel/commands';
 import type { CloseCheck, Finding } from '../kernel/periods';
 import { joinIdentityGroup } from '../kernel/sources';
@@ -643,8 +644,7 @@ export const retailChecks: CloseCheck[] = [
         )
         .where(
           and(
-            eq(lines.companyId, companyId),
-            like(lines.account, '5125%'),
+            linesUnder(companyId, ['5125']),
             like(lines.item, 'zreport:%'),
             lte(entries.date, end),
           ),

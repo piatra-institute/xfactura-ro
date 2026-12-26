@@ -4566,7 +4566,7 @@ export class Engine {
         description:
           'Situația companiei la o dată, calculată de motor: soldurile conturilor bancare și de casă, creanțele și datoriile deschise față de clienți și furnizori, poziția față de stat, lucrul care așteaptă și următoarele declarații.',
         summary:
-          'Summarizes the company on a day in minor units per currency: bank and cash balances, open receivables and payables with what is past due, the tax position, the work waiting by who acts and severity, the next five returns.',
+          'Summarizes the company on a day in minor units per currency: bank and cash, open receivables and payables with what is past due, the tax position, the work waiting (a null count is not computed, never zero), the next five returns.',
         toolset: 'books',
         dataClasses: ['books', 'evidence', 'tax'],
         reversible: true,

@@ -12,6 +12,8 @@ import {
   returnStatuses,
   returnTitle,
   returnTones,
+  shownCount,
+  unknownCount,
   type FactLink,
   type WorkItem,
 } from './work-model';
@@ -174,7 +176,9 @@ function Now({ summary }: { summary: Summary | null }) {
   const rows = arrangeWork(work.items ?? [], needs.facts)
     .flatMap((group) => group.rows)
     .slice(0, shownRows);
-  const waiting = summary?.work.by.person ?? 0;
+  const waiting = summary
+    ? shownCount({ count: summary.work.by.person, more: !summary.work.complete })
+    : '';
   const settled = !work.loading && !needs.loading && !!work.items;
   return (
     <HomeSection
@@ -201,14 +205,14 @@ function Now({ summary }: { summary: Summary | null }) {
           action={{ label: 'Adaugă documente', href: href('documents') }}
         />
       ) : null}
-      {waiting > 0 ? (
+      {waiting === unknownCount ? (
+        <p className="acc-hint">Numărul elementelor de verificat nu a fost calculat.</p>
+      ) : null}
+      {waiting ? (
         <p className="acc-home-all">
           <LinkButton href={href('review')} size="small" variant="quiet">
             De verificat
-            <span className="acc-badge">
-              {formatCount(waiting)}
-              {summary?.work.complete ? '' : '+'}
-            </span>
+            {waiting === unknownCount ? null : <span className="acc-badge">{waiting}</span>}
           </LinkButton>
         </p>
       ) : null}

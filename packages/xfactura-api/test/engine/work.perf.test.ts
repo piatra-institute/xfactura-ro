@@ -140,18 +140,20 @@ test('lists the work of a 100,000-line year in pages under 300 ms', async () => 
   const summaryStarted = performance.now();
   const summary = await s.invoke<{
     cash: { accounts: { balance: { minor: string } }[] };
-    work: { total: number; complete: boolean; next: string | null };
+    work: { total: number | null; complete: boolean; next: string | null };
     deadlines: unknown[];
   }>(s.owner, 'company.summary');
   const summaryTime = performance.now() - summaryStarted;
   expect(summary.cash.accounts).toHaveLength(1);
   expect(summary.deadlines).toHaveLength(5);
-  expect(summary.work.total).toBeGreaterThan(0);
+  // There is work: a count the budget cut short says at least some of it, or that it is not
+  // known, never none.
+  expect(summary.work.total).not.toBe(0);
   expect(summary.work.complete).toBe(summary.work.next === null);
   if (summary.work.complete) expect(summary.work.total).toBe(seen.length);
-  else expect(summary.work.total).toBeLessThanOrEqual(seen.length);
+  else if (summary.work.total !== null) expect(summary.work.total).toBeLessThanOrEqual(seen.length);
   console.log(
-    `company.summary ${summaryTime.toFixed(0)} ms, work ${summary.work.total} of ${seen.length} items${summary.work.complete ? '' : ' (stopped at its budget)'}`,
+    `company.summary ${summaryTime.toFixed(0)} ms, work ${summary.work.total ?? 'not counted'} of ${seen.length} items${summary.work.complete ? '' : ' (stopped at its budget)'}`,
   );
   expect(summaryTime).toBeLessThan(300);
   console.log(

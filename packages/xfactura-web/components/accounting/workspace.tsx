@@ -71,10 +71,11 @@ export type Summary = {
   payables: OpenSide;
   tax: { owed: Money; overdue: Money; claims: Money; net: Money; obligations: number } | null;
   taxReason: { code: 'RULE_GAP'; message: string; details: unknown } | null;
+  /** When `complete` is false each count is the least there is, null where none was found yet. */
   work: {
-    total: number;
-    by: { person: number; agent: number; neither: number };
-    severity: { block: number; warn: number; info: number };
+    total: number | null;
+    by: { person: number | null; agent: number | null; neither: number | null };
+    severity: { block: number | null; warn: number | null; info: number | null };
     complete: boolean;
     next: string | null;
     asOfSeq: number;
@@ -89,8 +90,9 @@ export type Summary = {
   }[];
 };
 
-/** A count beside a section in the sidebar; `more` when the engine stopped counting early. */
-export type SectionCount = { count: number; more: boolean };
+/** A count beside a section in the sidebar; `more` when the engine stopped counting early, and no
+ * count when it stopped before it found any. */
+export type SectionCount = { count: number | null; more: boolean };
 export type SectionCounts = Partial<Record<'review' | 'questions', SectionCount>>;
 
 /** What every section needs: the company, its capabilities and a way to act and report. */

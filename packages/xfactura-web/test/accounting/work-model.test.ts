@@ -13,6 +13,7 @@ import {
   returnPhrase,
   returnTitle,
   rowAction,
+  shownCount,
   type WorkItem,
 } from '../../components/accounting/work-model';
 
@@ -421,4 +422,13 @@ describe('facts and questions', () => {
     expect(open('questions.answer', 'questions.withdraw')).toMatchObject({ label: 'Răspunde' });
     expect(open('questions.withdraw')).toMatchObject({ label: 'Retrage', section: 'questions' });
   });
+});
+
+test('a badge says none only of a complete count', () => {
+  expect(shownCount({ count: 0, more: false })).toBe('');
+  expect(shownCount({ count: 12, more: false })).toBe('12');
+  expect(shownCount({ count: 12, more: true })).toBe('12+');
+  // The engine stopped before it found any: not known.
+  expect(shownCount({ count: null, more: true })).toBe('?');
+  expect(shownCount({ count: 0, more: true })).toBe('?');
 });

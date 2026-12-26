@@ -520,9 +520,9 @@ type Summary = {
   tax: { owed: Money; overdue: Money; claims: Money; net: Money; obligations: number } | null;
   taxReason: { code: string; message: string } | null;
   work: {
-    total: number;
-    by: { person: number; agent: number; neither: number };
-    severity: { block: number; warn: number; info: number };
+    total: number | null;
+    by: { person: number | null; agent: number | null; neither: number | null };
+    severity: { block: number | null; warn: number | null; info: number | null };
     complete: boolean;
     next: string | null;
   };
@@ -711,7 +711,7 @@ describe('company.summary', () => {
     expect(seen.work.total).toBe(owned.work.total);
     expect(viewed.work.total).toBe(owned.work.total);
     expect(seen.work.by.person).toBe(0);
-    expect(viewed.work.by.person + viewed.work.by.agent).toBe(0);
+    expect([viewed.work.by.person, viewed.work.by.agent]).toEqual([0, 0]);
     expect(owned.work.by.person).toBeGreaterThan(0);
     expect(seen.work.by.agent).toBeGreaterThan(0);
   });
@@ -719,8 +719,22 @@ describe('company.summary', () => {
   test('stops counting work and marks the tally incomplete when its budget is zero', async () => {
     const { s } = await trading({ summaryWorkBudget: 0 });
     const summary = await s.invoke<Summary>(s.owner, 'company.summary');
-    expect(summary.work.complete).toBe(false);
+    // Work waits, but the budget ended before any was found: not known, never zero.
+    expect((await s.list(s.owner, 'work.list')).length).toBeGreaterThan(0);
+    expect(summary.work).toMatchObject({
+      total: null,
+      by: { person: null, agent: null, neither: null },
+      severity: { block: null, warn: null, info: null },
+      complete: false,
+    });
     expect(summary.work.next).not.toBeNull();
+
+    // What the first detector finds is counted: at least one, the rest still not known.
+    await s.invoke(s.owner, 'periods.close.request', { month: '2026-01' });
+    const some = await s.invoke<Summary>(s.owner, 'company.summary');
+    expect(some.work).toMatchObject({ total: 1, complete: false });
+    expect(Object.values(some.work.by).sort()).toEqual([1, null, null]);
+    expect(Object.values(some.work.severity).sort()).toEqual([1, null, null]);
   });
 });
 

@@ -16,6 +16,7 @@ import {
   useTheme,
   type Theme,
 } from './ui';
+import { shownCount, unknownCount } from './work-model';
 
 export type Person = { id: string; name: string; email: string };
 export type Company = { id: string; name: string; cui: string };
@@ -53,7 +54,7 @@ export type ShellProps = {
   /** The view shown, when it belongs to the company; none on the new company page. */
   current: ViewId | null;
   /** What waits on the person in a section, beside its link. */
-  counts?: Partial<Record<ViewId, { count: number; more: boolean }>>;
+  counts?: Partial<Record<ViewId, { count: number | null; more: boolean }>>;
   /** The address the sidebar's section links are built from. */
   search: string;
   onSignOut: () => void;
@@ -133,7 +134,7 @@ function Sidebar({
   const link = (view: (typeof accountingViews)[number]) => {
     const href = sectionUrl(view.sections[0].id, {}, search);
     const waiting = counts?.[view.id];
-    const shown = waiting && waiting.count > 0 ? `${waiting.count}${waiting.more ? '+' : ''}` : '';
+    const shown = waiting ? shownCount(waiting) : '';
     // The count is read as the link's description, so the link keeps the section's name.
     const described = shown ? `${countId}-${view.id}` : undefined;
     return (
@@ -158,7 +159,11 @@ function Sidebar({
         </a>
         {shown ? (
           <span id={described} hidden>
-            {view.id === 'questions' ? `${shown} deschise` : `${shown} de făcut de tine`}
+            {shown === unknownCount
+              ? 'număr necalculat'
+              : view.id === 'questions'
+                ? `${shown} deschise`
+                : `${shown} de făcut de tine`}
           </span>
         ) : null}
       </li>
