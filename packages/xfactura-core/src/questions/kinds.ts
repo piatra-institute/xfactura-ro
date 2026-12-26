@@ -436,6 +436,9 @@ export const yearFigureNames = [
    * (INS) of the next year. */
   'intrastatArrivals',
   'intrastatDispatches',
+  /** The day the year's cumulated VAT turnover passed the ceiling of VAT on collection: asked only
+   * of a company in the system that passed it (art. 282 alin. (5)). */
+  'cashVatCeilingDay',
 ] as const;
 export type YearFigureName = (typeof yearFigureNames)[number];
 const figureValue: Record<YearFigureName, z.ZodType<string>> = {
@@ -450,12 +453,14 @@ const figureValue: Record<YearFigureName, z.ZodType<string>> = {
   distanceTurnover: amount,
   intrastatArrivals: amount,
   intrastatDispatches: amount,
+  cashVatCeilingDay: day,
 };
 
 /** What a figure takes in, where a person could leave a part out. */
 const figureNotes: Partial<Record<YearFigureName, string>> = {
   turnover: ' (cifra de afaceri netă, cu subvențiile de exploatare din 7411)',
   netTurnover: ' (cifra de afaceri netă din F20 rd. 01, cu subvențiile de exploatare din 7411)',
+  cashVatCeilingDay: ' (ziua în care cifra de afaceri cumulată a depășit plafonul TVA la încasare)',
 };
 
 const yearFigures = define({
@@ -481,7 +486,13 @@ const yearFigures = define({
       .object({
         values: z
           .object(Object.fromEntries(params.figures.map((name) => [name, figureValue[name]])))
-          .strict(),
+          .strict()
+          .refine(
+            (values) =>
+              values.cashVatCeilingDay === undefined ||
+              values.cashVatCeilingDay.startsWith(`${params.year}-`),
+            { message: `Ziua depășirii plafonului trebuie să fie din ${params.year}.` },
+          ),
         /** The filed statements, returns or registers the figures come from. */
         evidenceIds: z.array(z.uuid()).min(1).max(20),
       })

@@ -27,6 +27,46 @@ export const receiptAnchors: Readonly<Record<string, readonly Anchor[]>> = {
       to: 'conform procedurii stabilite prin normele metodologice:',
     },
   ],
+  'OUG52/2026:art.I.1': [
+    {
+      from: '"(6) Prevederile alin. (2) lit. c) - f) şi i) - l) se aplică',
+      to: '31 decembrie 2030 inclusiv."',
+    },
+  ],
+  'L199/2026:art.unic': [
+    { from: '"o) livrarea de turte proteice', to: 'destinate consumului albinelor."' },
+  ],
+  'OUG87/2024:art.III.2': [
+    {
+      from: 'Prin diferenţe semnificative se înţeleg valorile',
+      to: 'corespunzătoare rândurilor din decontul precompletat RO e-TVA.',
+    },
+    {
+      from: '(5)După identificarea diferenţelor semnificative, se transmite',
+      to: 'termenului legal de depunere a decontului',
+    },
+  ],
+  'OUG87/2024:art.III.13': [
+    {
+      from: '(2)Prevederile art. 5-8 se aplică în cazul persoanelor impozabile care aplică sistemul TVA la încasare',
+      to: 'începând cu data de 1 august 2025.',
+    },
+  ],
+  [`${CODE}:norme.art.282.pct.26(5)`]: [
+    {
+      from: '(5) Persoana impozabilă care aplică sistemul TVA la încasare și care depășește în cursul anului calendaristic curent plafonul',
+      to: 'celei în care plafonul a fost depășit.',
+    },
+  ],
+  'OUG13/2026:art.IV': [
+    { from: '1. Articolele 5, 8 şi 16 se abrogă.', to: 'litera h) se abrogă.' },
+  ],
+  [`${CODE}:art.319(16)`]: [
+    {
+      from: '(16) Pentru alte operațiuni decât cele prevăzute la alin. (15), persoana impozabilă are obligația de a emite o factură',
+      to: 'celei în care a încasat avansurile, cu excepția cazului în care factura a fost deja emisă.',
+    },
+  ],
   [`${CODE}:art.319(21)`]: [
     {
       from: '(21) Facturile emise în sistem simplificat în condițiile prevăzute la alin. (12) și (13)',

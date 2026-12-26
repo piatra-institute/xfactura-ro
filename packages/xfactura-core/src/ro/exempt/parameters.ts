@@ -80,7 +80,7 @@ const version = (
   value,
   from: date(from),
   to: null,
-  reviewedThrough: date('2026-12-31'),
+  reviewedThrough: date('2027-06-30'),
   knowledgeDate: null,
   status: 'extracted',
   clauses,

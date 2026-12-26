@@ -204,7 +204,7 @@ export const transportSpec: ReviewSpec = {
   },
   question:
     'Dacă prezumția transportului din art. 45a al Regulamentului (UE) nr. 282/2011 nu este îndeplinită, poate fi dovedit transportul în alt stat membru cu documentele OMFP nr. 103/2016 art. 10?',
-  context: ['OMFP103/2016:art.1(4)', `${CODE}:art.294(2)`],
+  context: ['OMFP2148/2020:art.I.2', `${CODE}:art.294(2)`],
   cases: [
     transportCase(
       'CMR și asigurare de la emitenți independenți',

@@ -81,9 +81,14 @@ export const retailDefinitions: ParameterDefinition[] = [
     axis: 'invoice_issue_date',
     continuity: 'block',
     scope: [],
-    value: z.object({ workingDays: z.number().int().min(1).max(30) }).strict(),
+    value: z
+      .object({
+        workingDays: z.number().int().min(1).max(30),
+        latestIssueDay: z.number().int().min(1).max(28).optional(),
+      })
+      .strict(),
     description:
-      'Termenul de transmitere a facturii în RO e-Factura: zile lucrătoare de la emitere (OUG nr. 120/2021 art. 10 alin. (7) și art. 10^1 alin. (2^1)).',
+      'Termenul de transmitere a facturii în RO e-Factura: zile lucrătoare de la emitere (`workingDays`), dar cel mult tot atâtea de la data-limită de emitere, ziua `latestIssueDay` a lunii următoare faptului generator sau încasării avansului (OUG nr. 120/2021 art. 10 alin. (7) și art. 10^1 alin. (2^1); Codul fiscal art. 319 alin. (16)).',
   },
 ];
 
@@ -106,7 +111,7 @@ export const retailVersions: ParameterVersion[] = [
     },
     from: date('2026-01-01'),
     to: null,
-    reviewedThrough: date('2026-12-31'),
+    reviewedThrough: date('2027-06-30'),
     knowledgeDate: null,
     status: 'extracted',
     clauses: [
@@ -124,7 +129,7 @@ export const retailVersions: ParameterVersion[] = [
     value: { basis: 'year' },
     from: date('2026-01-01'),
     to: null,
-    reviewedThrough: date('2026-12-31'),
+    reviewedThrough: date('2027-06-30'),
     knowledgeDate: null,
     status: 'extracted',
     clauses: [
@@ -151,7 +156,9 @@ export const retailVersions: ParameterVersion[] = [
       'ANAF/ghid-coduri-facturi-2.9:BT-47',
     ],
   },
-  // Art. 10 alin. (7) and art. 10^1 alin. (2^1) as OUG nr. 89/2025 set them from 1 January 2026.
+  // Art. 10 alin. (7) and art. 10^1 alin. (2^1) as OUG nr. 89/2025 set them from 1 January 2026:
+  // five working days from the issue, but no later than five from the last day art. 319 alin. (16)
+  // of the Code leaves to issue the invoice. The first version left that cap out.
   {
     id: 'ro.deadline.efactura/2026-01-01',
     key: 'ro.deadline.efactura',
@@ -162,6 +169,23 @@ export const retailVersions: ParameterVersion[] = [
     reviewedThrough: date('2026-12-31'),
     knowledgeDate: date('2025-12-24'),
     status: 'extracted',
+    withdrawn: true,
     clauses: [`${EFACTURA}:art.10(7)`, `${EFACTURA}:art.10^1(2)`],
+  },
+  {
+    id: 'ro.deadline.efactura/cap/2026-01-01',
+    key: 'ro.deadline.efactura',
+    scope: {},
+    value: { workingDays: 5, latestIssueDay: 15 },
+    from: date('2026-01-01'),
+    to: null,
+    reviewedThrough: date('2027-06-30'),
+    knowledgeDate: date('2025-12-24'),
+    status: 'extracted',
+    clauses: [
+      `${EFACTURA}:art.10(7)`,
+      `${EFACTURA}:art.10^1(2)`,
+      'ANAF/Cod-fiscal-consolidat:art.319(16)',
+    ],
   },
 ];

@@ -19,8 +19,10 @@ const accept: DeclarationValidator = {
 const cui = '18547290';
 
 type Check = {
-  rows: { element: string; declared: number; prefilled: number; significant: boolean }[];
-  significant: number;
+  rows: { element: string; declared: number; prefilled: number; significant: boolean | null }[];
+  threshold: { percent: string; lei: string } | null;
+  significant: number | null;
+  notice?: string;
   documents: { notBooked: { number: string }[]; outsideEfactura: { number: string }[] };
 };
 
@@ -89,10 +91,45 @@ describe('RO e-TVA', () => {
     expect(result.rows.find((row) => row.element === 'R22_2')).toMatchObject({
       declared: 21,
       prefilled: 2100,
-      significant: true,
+      significant: null,
     });
-    expect(result.significant).toBe(1);
+    // October 2026 has no threshold (OUG nr. 13/2026 art. IV): the differences, no count of zero.
+    expect(result).toMatchObject({ threshold: null, significant: null });
+    expect(result.notice).toContain('OUG nr. 13/2026');
     expect(result.documents.notBooked.map((item) => item.number)).toEqual(['F-SPV']);
     expect(result.documents.outsideEfactura.map((item) => item.number)).toEqual(['F-MAN']);
+
+    // January 2026 still had it, but not for a company on VAT on collection.
+    await s.invoke(s.owner, 'declarations.prepare', {
+      kind: 'D300',
+      period: '2026-01',
+      options: {
+        declarant: { lastName: 'Popescu', firstName: 'Ana', role: 'Administrator' },
+        caen: '6201',
+        bank: 'Banca Exemplu',
+        account: 'RO49AAAA1B31007593840000',
+      },
+    });
+    const january = () =>
+      s.invoke<Check>(s.owner, 'vat.etva.check', {
+        period: '2026-01',
+        prefilled: { R22_1: 50000, R22_2: 10500 },
+      });
+    expect(await january()).toMatchObject({
+      threshold: { percent: '20', lei: '5000' },
+      significant: 1,
+    });
+    await s.invoke(s.owner, 'profile.record', {
+      axis: 'vat.cash',
+      value: 'yes',
+      effectiveFrom: '2026-01-01',
+      evidenceId: (await s.evidence('registru-tva-incasare.pdf')).id,
+    });
+    const onCollection = await january();
+    expect(onCollection).toMatchObject({ threshold: null, significant: null });
+    expect(onCollection.notice).toContain('firmele care aplică TVA la încasare');
+    expect((await check({ R22_1: 10000, R22_2: 2100 })).notice).toContain(
+      'suspendate și înainte de abrogare',
+    );
   });
 });

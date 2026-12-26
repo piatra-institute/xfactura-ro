@@ -52,6 +52,44 @@ export const tradeAnchors: Readonly<Record<string, readonly Anchor[]>> = {
       to: 'obligă persoana impozabilă la colectarea TVA de la data faptului generator de taxă.',
     },
   ],
+  'OMFP2148/2020:art.I.2': [
+    {
+      from: '"(4) Prezentarea documentelor pentru justificarea scutirii de taxă se va face',
+      to: 'generator de taxă pentru operaţiunea în cauză."',
+    },
+  ],
+  'OMFP2148/2020:art.I.3-4': [
+    {
+      from: '"(2) Scutirea de taxă prevăzută la art. 294 alin. (1) lit. a) din Codul fiscal se justifică de către exportator',
+      to: 'Cauza C-275/18 «Milan Vinš»."',
+    },
+  ],
+  'OMFP2148/2020:art.I.15': [
+    {
+      from: '(1) Scutirea de taxă pentru livrările intracomunitare de bunuri prevăzute la art. 294 alin. (2) lit. a) din Codul fiscal, cu excepţiile',
+      to: 'membru.',
+    },
+    {
+      from: '(9) În situaţia în care cumpărătorul nu furnizează vânzătorului declaraţia scrisă',
+      to: 'contracte de acest tip.',
+    },
+  ],
+  'OUG132/2022:art.I.11': [
+    {
+      from: '"(2) Termenul de valabilitate a codului UIT este de 5 zile calendaristice, respectiv de 15',
+      to: 'peste termenul de valabilitate a acestuia este interzisă.',
+    },
+  ],
+  'OUG115/2023:art.LXXIV': [
+    {
+      from: '(2) Prin Sistemul RO e-Transport sunt monitorizate transporturile rutiere pe teritoriul naţional ale',
+      to: 'transporturile rutiere internaţionale de bunuri."',
+    },
+    {
+      from: 'Obligaţia declarării în Sistemul RO e-Transport a datelor prevăzute la art. 4 alin. (1) lit. a) referitoare la transportul internaţional de bunuri',
+      to: 'c) furnizorului din România, în cazul livrărilor intracomunitare de bunuri;',
+    },
+  ],
   'OMFP103/2016:art.2(2)': [
     {
       from: '(2) Scutirea de taxă prevăzută la art. 294 alin. (1) lit. a) din Codul fiscal se justifică de către exportator',

@@ -90,7 +90,7 @@ export function statementDeadline(supplied: LocalDate, day: number): LocalDate {
  * Art. 45a alin. (1): at least two non-contradictory items of lit. (a), or one of lit. (a) with
  * one of lit. (b), issued by two different parties independent of the seller, of the buyer and of
  * each other; for a transport by the buyer, its written statement too, by the 10th of the next
- * month. Items that disagree on the destination contradict each other.
+ * month or, received later, within the days of the instructions (art. 10 alin. (9)). Items that disagree on the destination contradict each other.
  */
 export function transportPresumption(
   proof: TransportProof,
@@ -132,10 +132,13 @@ export function transportPresumption(
       reasons.push(
         'Cumpărătorul a transportat bunurile: este necesară declarația lui scrisă privind statul de destinație (art. 45a alin. (1) lit. (b) pct. (i)).',
       );
-    else if (proof.buyerStatement.receivedOn > due)
-      reasons.push(
-        `Declarația cumpărătorului a fost primită la ${proof.buyerStatement.receivedOn}, după ${due} (a ${rule.buyerStatementDay}-a zi a lunii următoare livrării).`,
-      );
+    else {
+      const last = rule.buyerStatementDays ? addDays(supplied, rule.buyerStatementDays) : due;
+      if (proof.buyerStatement.receivedOn > due && proof.buyerStatement.receivedOn > last)
+        reasons.push(
+          `Declarația cumpărătorului a fost primită la ${proof.buyerStatement.receivedOn}, după ${last} (${rule.buyerStatementDays ? `${rule.buyerStatementDays} de zile de la livrare, OMFP nr. 103/2016 art. 10 alin. (9)` : `a ${rule.buyerStatementDay}-a zi a lunii următoare livrării`}).`,
+        );
+    }
   }
   return {
     presumed: reasons.length === 0,

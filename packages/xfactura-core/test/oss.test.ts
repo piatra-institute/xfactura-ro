@@ -271,6 +271,13 @@ describe('the Member States’ rates (TEDB)', () => {
       type: 'reduced',
     });
     expect(at('DE', '2026-08-01', '21')).toMatchObject({ found: false });
+    // Restaurants at 7% from 2026 (UStG § 12 Abs. 2 Nr. 15), missing from TEDB's response.
+    expect(at('DE', '2026-08-01', '7', 'RESTAURANT')).toMatchObject({
+      found: true,
+      version: 'ro.vat.oss.rates/DE/restaurant/2026-01-01',
+    });
+    // No 2027 rate before TEDB is asked for it.
+    expect(at('DE', '2027-01-01', '19')).toMatchObject({ found: false, gap: expect.any(String) });
     // Austria's 4,9% for foodstuffs from 1 July 2026; Ireland's 9% restaurants too.
     expect(at('AT', '2026-06-30', '4.9', 'FOODSTUFFS')).toMatchObject({ found: false });
     expect(at('AT', '2026-07-01', '4.9', 'FOODSTUFFS')).toMatchObject({ found: true });

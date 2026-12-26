@@ -5,9 +5,9 @@ import { requireCondition } from 'xfactura-core/errors';
 import { canonical, hashOf } from 'xfactura-core/hash';
 import type { JsonValue, TaxLedgerEntry } from 'xfactura-core/kernel';
 import { formatMoney } from 'xfactura-core/money';
-import { addWorkingDays } from 'xfactura-core/ro/calendar';
 import { documentIdentity } from 'xfactura-core/documents/schemas';
 import {
+  efacturaDeadline,
   includedVat,
   parseA4203,
   retailCodePattern,
@@ -15,6 +15,7 @@ import {
   zReportKind,
   zReportProblems,
   type B2cRule,
+  type EfacturaDeadlineRule,
   type ZReportDocument,
 } from 'xfactura-core/ro/retail';
 import { invoiceKinds } from 'xfactura-core/ro/treatments/invoices';
@@ -22,6 +23,7 @@ import type { D394CashRegisters, D394Rate } from 'xfactura-core/ro/declarations/
 import { d394Rates } from 'xfactura-core/ro/declarations/d394';
 import { RuleGapError, type RuleContext } from 'xfactura-core/rules';
 import type { LocalDate } from 'xfactura-core/time';
+import type { InvoiceDocument } from 'xfactura-core/ubl/invoice-document';
 import type { ObjectStore } from '../adapters/object-store';
 import type { Transaction } from '../db/database';
 import {
@@ -701,8 +703,8 @@ export type RetailWorkItem = {
 
 /**
  * What waits on retail: each issued invoice to a buyer in Romania not transmitted to RO e-Factura
- * (none sent, or the last one rejected or absent), due `ro.deadline.efactura` working days after
- * its issue (OUG nr. 120/2021 art. 10 alin. (7), art. 10^1 alin. (2^1)); each register whose ANAF
+ * (none sent, or the last one rejected or absent), due by `ro.deadline.efactura` (OUG nr. 120/2021
+ * art. 10 alin. (7), art. 10^1 alin. (2^1); `efacturaDeadline`); each register whose ANAF
  * registration or service contract is not recorded, or that is out of order.
  */
 export async function retailWork(
@@ -790,14 +792,14 @@ export async function retailWork(
   );
   for (const row of domestic) {
     if (live.has(row.id)) continue;
-    let workingDays: number;
+    let deadline: EfacturaDeadlineRule;
     let b2c: B2cRule | null = null;
     try {
-      workingDays = rules.param<{ workingDays: number }>(
+      deadline = rules.param<EfacturaDeadlineRule>(
         'ro.deadline.efactura',
         'invoice_issue_date',
         row.date as LocalDate,
-      ).workingDays;
+      );
       if (row.kind === 'ro_individual')
         b2c = rules.param<B2cRule>('ro.efactura.b2c', 'invoice_issue_date', row.date as LocalDate);
     } catch (error) {
@@ -805,19 +807,23 @@ export async function retailWork(
       continue;
     }
     if (b2c && receiptInvoices.has(row.id) && b2c.receiptInvoices === 'exempt') continue;
-    const due = addWorkingDays(row.date as LocalDate, workingDays);
+    const { due, latestIssue } = efacturaDeadline(
+      deadline,
+      JSON.parse(row.body) as InvoiceDocument,
+    );
     items.push({
       kind: 'efactura.due',
       subject: { kind: 'document', id: row.id },
       severity: today > due ? 'block' : 'warn',
       due,
       period: row.date.slice(0, 7),
-      message: `Factura ${row.number ?? row.id} din ${row.date} se transmite în RO e-Factura până la ${due} (${workingDays} zile lucrătoare de la emitere, OUG nr. 120/2021 art. 10 alin. (7)${row.kind === 'ro_individual' ? ', art. 10^1 alin. (2^1): factură B2C' : ''})${today > due ? ': termenul a trecut' : ''}.`,
+      message: `Factura ${row.number ?? row.id} din ${row.date} se transmite în RO e-Factura până la ${due} (${deadline.workingDays} zile lucrătoare de la ${latestIssue ? `${latestIssue}, ultima zi în care putea fi emisă, art. 319 alin. (16) din Codul fiscal` : 'emitere'}; OUG nr. 120/2021 art. 10 alin. (7)${row.kind === 'ro_individual' ? ', art. 10^1 alin. (2^1): factură B2C' : ''})${today > due ? ': termenul a trecut' : ''}.`,
       details: {
         documentId: row.id,
         number: row.number,
         issueDate: row.date,
         due,
+        latestIssue,
         b2c: row.kind === 'ro_individual',
       },
       labels: {
@@ -825,6 +831,7 @@ export async function retailWork(
         number: textLabel('Număr'),
         issueDate: dateLabel('Data emiterii'),
         due: dateLabel('Termen'),
+        latestIssue: dateLabel('Data-limită de emitere'),
         b2c: textLabel('Client persoană fizică'),
       },
       next: [{ operation: 'spv.submit', by: 'human', inputHint: { documentId: row.id } }],

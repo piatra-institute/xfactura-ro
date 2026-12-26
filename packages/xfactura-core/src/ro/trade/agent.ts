@@ -28,7 +28,7 @@ export const documentTypes: readonly AgentDocumentType[] = [
     title:
       'Documentele transportului în alt stat membru: CMR semnat, conosament, factura transportatorului, asigurarea, plata transportului, chitanța antrepozitarului, declarația cumpărătorului',
     summary:
-      'Two non-contradictory items from independent issuers, one of them the transport’s own, presume the dispatch (Regulation (EU) No 282/2011 art. 45a); the buyer’s statement too when it transported. Given in `goods.euSupply.transport` or later in the answer to `goods.proof`, within 90 days (OMFP 103/2016 art. 1 alin. (4)).',
+      'Two non-contradictory items from independent issuers, one of them the transport’s own, presume the dispatch (Regulation (EU) No 282/2011 art. 45a); the buyer’s statement too when it transported. Given in `goods.euSupply.transport` or later in the answer to `goods.proof`, within 150 days (OMFP 103/2016 art. 1 alin. (4)).',
     evidenceFor: ['goods.euSupply', 'goods.proof'],
   },
   {
@@ -86,7 +86,7 @@ export const documentTypes: readonly AgentDocumentType[] = [
     id: 'etransport.confirmation',
     title: 'Confirmarea RO e-Transport cu codul UIT, sau documentul de transport care îl poartă',
     summary:
-      'The UIT code of a transport of goods of high fiscal risk (OUG 41/2022 art. 8, 11), for the answer to `etransport.uit`.',
+      'The UIT code of an international road transport of goods (OUG 41/2022 art. 8^1, 11), for the answer to `etransport.uit`.',
     evidenceFor: ['etransport.uit'],
   },
 ];
@@ -97,14 +97,14 @@ export const questions: readonly AgentQuestion[] = [
     answeredBy: 'owner',
     evidence: ['transport.document', 'customs.export'],
     summary:
-      'The proof an exempt supply booked without it gets within 90 days: the transport’s documents (art. 45a) or the customs export declaration with its exit certified.',
+      'The proof an exempt supply booked without it gets within 150 days: the transport’s documents (art. 45a) or the customs export declaration with its exit certified.',
   },
   {
     kind: 'etransport.uit',
     answeredBy: 'owner',
     evidence: ['etransport.confirmation'],
     summary:
-      'The UIT code RO e-Transport gave a transport of the books, with the date declared and the start; or why none was needed (goods not of high fiscal risk).',
+      'The UIT code RO e-Transport gave a transport of the books, with the date declared and the start; or why none was needed (not by road, a vehicle under 2.5 t, at most 500 kg and 10,000 lei of goods, a postal parcel, excise goods under EMCS; the kind of goods does not matter otherwise).',
   },
   {
     kind: 'determination.confirm',
@@ -152,7 +152,7 @@ export const detectors: readonly AgentDetector[] = [
   {
     kind: 'goods.proof',
     summary:
-      'A posted intra-community supply or export whose proof is pending: warning while its 90 days run, blocking once they passed (the VAT is collected from the chargeable event, OMFP 103/2016 art. 1 alin. (7)).',
+      'A posted intra-community supply or export whose proof is pending: warning while its 150 days run, blocking once they passed (the VAT is collected from the chargeable event until the proof arrives, OMFP 103/2016 art. 1 alin. (7)-(9)).',
     rules: ['ro.vat.intra_eu.supply', 'ro.vat.export.proof', 'ro.vat.intra_eu.transport'],
     next: [
       { operation: 'questions.ask', by: 'agent' },

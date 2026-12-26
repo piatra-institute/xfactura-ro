@@ -36,6 +36,77 @@ export const tradeSources: readonly LegalSource[] = [
     ],
   },
   {
+    id: 'OMFP2148/2020',
+    kind: 'act',
+    title:
+      'Ordinul ministrului finanțelor publice nr. 2.148/2020 privind modificarea și completarea Instrucțiunilor de aplicare a scutirii de taxă pe valoarea adăugată pentru operațiunile prevăzute la art. 294 alin. (1) lit. a)–i), art. 294 alin. (2) și art. 296 din Legea nr. 227/2015 privind Codul fiscal, aprobate prin Ordinul ministrului finanțelor publice nr. 103/2016',
+    issuer: 'Ministerul Finanțelor Publice',
+    publication: 'Monitorul Oficial nr. 628 din 17 iulie 2020',
+    urls: ['https://static.anaf.ro/static/10/Anaf/legislatie/OMFP_2148_2020.pdf'],
+    fetch: true,
+    snapshots: [
+      {
+        url: 'https://static.anaf.ro/static/10/Anaf/legislatie/OMFP_2148_2020.pdf',
+        sha256: 'd1945cd2658223bc145fa9aeeef94b0d5215d4b745a9edd8c2c9d12c7aecdf9b',
+        retrievedOn: '2026-12-26',
+        mediaType: 'application/pdf',
+      },
+    ],
+  },
+  // Read on 26 December 2026, the copies not registered yet: their clauses stay `pending`.
+  {
+    // Read in a reproduction of the gazette's text (lege5.ro), INS's own page not answering.
+    id: 'OPINS832/2026',
+    kind: 'act',
+    title:
+      'Ordinul președintelui Institutului Național de Statistică nr. 832/2026 privind pragurile valorice Intrastat pentru colectarea informațiilor statistice de comerț intra-UE cu bunuri în anul 2027',
+    issuer: 'Institutul Național de Statistică',
+    publication: 'Monitorul Oficial nr. 906 din 30 octombrie 2026',
+    urls: [`${intrastat}/di_cddi.php`],
+    fetch: false,
+    snapshots: [],
+  },
+  {
+    id: 'OPANAF1337/2024',
+    kind: 'act',
+    title:
+      'Ordinul președintelui Agenției Naționale de Administrare Fiscală și al președintelui Autorității Vamale Române nr. 1.337/1.268/2024 pentru aprobarea Procedurii de utilizare și funcționare a sistemului național privind monitorizarea transporturilor de bunuri RO e-Transport',
+    issuer: 'Agenția Națională de Administrare Fiscală și Autoritatea Vamală Română',
+    publication: 'Monitorul Oficial nr. 597 din 27 iunie 2024',
+    urls: ['https://static.anaf.ro/static/10/Anaf/legislatie/OPANAF_1337_2024.pdf'],
+    fetch: false,
+    snapshots: [],
+  },
+  {
+    id: 'OUG43/2024',
+    kind: 'act',
+    title:
+      'Ordonanța de urgență a Guvernului nr. 43/2024 pentru modificarea și completarea unor acte normative',
+    issuer: 'Guvernul României',
+    publication: 'Monitorul Oficial nr. 409 din 30 aprilie 2024',
+    urls: ['https://static.anaf.ro/static/10/Anaf/legislatie/OUG_43_2024.pdf'],
+    fetch: false,
+    snapshots: [],
+  },
+  {
+    id: 'OUG132/2022',
+    kind: 'act',
+    title:
+      'Ordonanța de urgență a Guvernului nr. 132/2022 privind modificarea și completarea unor acte normative',
+    issuer: 'Guvernul României',
+    publication: 'Monitorul Oficial nr. 957 din 30 septembrie 2022',
+    urls: ['https://static.anaf.ro/static/10/Anaf/legislatie/OUG_132_2022.pdf'],
+    fetch: true,
+    snapshots: [
+      {
+        url: 'https://static.anaf.ro/static/10/Anaf/legislatie/OUG_132_2022.pdf',
+        sha256: '27d6713d4f56fc62be79f4b3177afd6fdc3d7c134a5d98a974a343aa25cb2959',
+        retrievedOn: '2026-12-26',
+        mediaType: 'application/pdf',
+      },
+    ],
+  },
+  {
     // INS's Intrastat site: the yearly thresholds' orders, the norms of the declaration, the
     // deadline and the XML guide. The law (Legea nr. 422/2006) and OG nr. 5/2022 it publishes are
     // scans without a text layer, so they are not registered.
@@ -95,7 +166,7 @@ export const tradeSources: readonly LegalSource[] = [
     title:
       'Ordonanța de urgență a Guvernului nr. 41/2022 pentru instituirea Sistemului național privind monitorizarea transporturilor rutiere de bunuri cu risc fiscal ridicat RO e-Transport (textul publicat de ANAF, aprilie 2022, neconsolidat)',
     issuer: 'Guvernul României',
-    publication: null,
+    publication: 'Monitorul Oficial nr. 356 din 11 aprilie 2022',
     urls: ['https://static.anaf.ro/static/10/Anaf/legislatie/OUG_41_2022.pdf'],
     fetch: true,
     snapshots: [
@@ -224,7 +295,25 @@ export const tradeClauses: readonly Clause[] = [
     'OMFP103/2016',
     'art.1(4)',
     'anexa, art. 1 alin. (4)–(7)',
-    'Documentele de justificare a scutirii care nu pot exista la faptul generator se prezintă în cel mult 90 de zile calendaristice de la acesta; după termen, la inspecție, taxa se colectează de la faptul generator.',
+    'Textul din 2016: documentele de justificare a scutirii care nu pot exista la faptul generator se prezintă în cel mult 90 de zile calendaristice de la acesta (150 din 17 iulie 2020, OMFP nr. 2.148/2020); după termen, la inspecție, taxa se colectează de la faptul generator.',
+  ),
+  located(
+    'OMFP2148/2020',
+    'art.I.2',
+    'art. I pct. 2 (art. 1 alin. (4) din Instrucțiuni)',
+    'Documentele pentru justificarea scutirii se prezintă în cel mult 150 de zile calendaristice de la data la care a intervenit faptul generator de taxă.',
+  ),
+  located(
+    'OMFP2148/2020',
+    'art.I.3-4',
+    'art. I pct. 3 și 4 (art. 2 alin. (2)–(5) din Instrucțiuni)',
+    'Exportul se justifică cu factura și cu certificarea încheierii operațiunii de export de către biroul vamal de export (notificarea de export certificată, pentru declarația electronică), cu exemplarul 3 al DAU certificat de biroul vamal de ieșire ori, pentru accize, cu raportul de export; când ieșirea nu poate fi dovedită așa, se admit alte mijloace de probă (C-275/18, Milan Vinš).',
+  ),
+  located(
+    'OMFP2148/2020',
+    'art.I.15',
+    'art. I pct. 15 (art. 10 din Instrucțiuni)',
+    'Livrarea intracomunitară se justifică cu factura care menționează codul de TVA al cumpărătorului din alt stat membru și cu documentele care atestă transportul din România în alt stat membru; prezumția este cea din art. 45a al Regulamentului (UE) nr. 282/2011, iar declarația cumpărătorului primită după a zecea zi a lunii următoare o păstrează dacă sosește în termenul de la art. 1 alin. (4) (alin. (9)); în afara prezumției se cer documentul de transport și încă o dovadă (alin. (10) și (11)).',
   ),
   located(
     'OMFP103/2016',
@@ -319,6 +408,12 @@ export const tradeClauses: readonly Clause[] = [
     'Ghidul de implementare pentru fișierul XML de transmitere a declarației Intrastat (2026), schema intrastat4.xsd',
     'Formatul XML predefinit al INS (spațiul de nume http://www.intrastat.ro/xml/InsSchema): declarații noi, revizuite și nule pentru introduceri și expedieri, cu antetul (cod fiscal, perioada, persoana de contact, versiunile nomenclatoarelor) și liniile (NC8, valori, masă netă, natura tranzacției, termeni de livrare, mod de transport, unități suplimentare, țări).',
   ),
+  pending(
+    'OPINS832/2026',
+    'art.1-3',
+    'art. 1–3, citite într-o reproducere a textului',
+    'Pragurile Intrastat pentru anul de referință 2027 sunt 2.000.000 lei pentru expedieri și 2.000.000 lei pentru introduceri; operatorii care au depășit în 2026 pragurile pentru 2026 (1.000.000 lei) declară din luna de referință ianuarie 2027; ceilalți, din luna în care valoarea cumulată de la începutul anului 2027 depășește pragul, separat pe fluxuri. Ordinul intră în vigoare la 1 februarie 2027.',
+  ),
   // OUG nr. 41/2022 (RO e-Transport), its 2022 text.
   located(
     'OUG41/2022',
@@ -338,11 +433,35 @@ export const tradeClauses: readonly Clause[] = [
     'art. 11 alin. (1)–(3)',
     'Datele se declară cu cel mult 3 zile calendaristice înainte de data declarată pentru începerea transportului, dar până la intrarea în țară, la locul importului sau la punerea în mișcare a vehiculului; codul UIT este valabil 5 zile calendaristice de la data declarată; datele nu se modifică după începerea transportului.',
   ),
+  located(
+    'OUG132/2022',
+    'art.I.11',
+    'art. I pct. 11 (art. 11 alin. (2) din OUG nr. 41/2022)',
+    'Codul UIT este valabil 5 zile calendaristice de la data declarată pentru începerea transportului, respectiv 15 zile pentru achizițiile intracomunitare și pentru operațiunile de la art. 2 pct. 9 lit. g) și j) (bunuri în tranzit descărcate pentru depozitare, nontransferuri, stocuri la dispoziția clientului); OUG nr. 129/2024 nu schimbă alineatul.',
+  ),
+  located(
+    'OUG115/2023',
+    'art.LXXIV',
+    'art. LXXIV pct. 2 și 17 (art. 1 alin. (2) și art. 8^1 din OUG nr. 41/2022)',
+    'RO e-Transport urmărește transporturile rutiere pe teritoriul național ale bunurilor cu risc fiscal ridicat și toate transporturile rutiere internaționale de bunuri. Transportul internațional îl declară destinatarul din declarația vamală de import, expeditorul din cea de export, beneficiarul din România al achiziției intracomunitare și furnizorul din România al livrării intracomunitare.',
+  ),
+  pending(
+    'OPANAF1337/2024',
+    'art.1(4)',
+    'art. 1 alin. (4)',
+    'RO e-Transport urmărește vehiculele rutiere cu masa maximă tehnic admisibilă de minimum 2,5 tone, încărcate cu bunuri cu o masă brută totală de peste 500 kg sau cu o valoare totală de peste 10.000 de lei, aferente cel puțin unei partide de bunuri din transport.',
+  ),
+  pending(
+    'OUG43/2024',
+    'art.II.4',
+    'art. II pct. 4 (art. 16 din OUG nr. 41/2022)',
+    'Nu intră în RO e-Transport transporturile pentru misiuni diplomatice, forțe armate și contracte cu măsuri speciale de securitate, produsele accizabile care circulă prin EMCS (e-DA sau e-DAS) și bunurile transportate de prestatorii de servicii poștale în colete poștale.',
+  ),
   pending(
     'OUG41/2022',
     'consolidat',
     'forma consolidată a ordonanței (portalul legislativ) și ordinele președintelui ANAF privind bunurile cu risc fiscal ridicat (art. 15)',
-    'Modificările ulterioare ale ordonanței (transporturile internaționale, valabilitatea codului UIT, sancțiunile) și lista bunurilor cu risc fiscal ridicat nu au fost citite: forma consolidată se descarcă de proprietar.',
+    'Modificările ulterioare ale ordonanței (în afara transporturilor internaționale și a valabilității codului UIT) și lista bunurilor cu risc fiscal ridicat nu au fost citite: forma consolidată se descarcă de proprietar.',
   ),
   // VIES.
   located(

@@ -4,6 +4,7 @@ import { zReportRecognition } from './zreport';
 
 export * from './accounts';
 export * from './b2c';
+export * from './deadline';
 export * from './documents';
 export * from './invoiced';
 export * from './parameters';

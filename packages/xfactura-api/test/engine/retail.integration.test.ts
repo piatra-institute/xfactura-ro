@@ -591,6 +591,24 @@ describe('a shop at cost (G1) with its cash register', () => {
       /<op2 tip_op2="I1" luna="10" nrAMEF="1" nrBF="44" total="1259"[^>]*baza21="875"[^>]*TVA21="184"/,
     );
     expect(written).toContain('nr_BF_i1="44" incasari_i1="1259"');
+
+    // An August service invoiced on 29 October: its five days count from 15 September, the last day
+    // art. 319 alin. (16) left to issue it.
+    await s.invoke<Issued>(s.owner, 'sales.issue', {
+      ...service,
+      issueDate: '2026-10-29',
+      deliveryDate: '2026-08-20',
+    });
+    const [late] = (
+      await s.work<{ due: string; message: string; details: { number: string } }>(s.owner, {
+        kinds: ['efactura.due'],
+      })
+    ).filter((item) => item.details.number === 'XF0003');
+    expect(late).toMatchObject({
+      due: '2026-09-22',
+      details: { latestIssue: '2026-09-15' },
+    });
+    expect(late!.message).toContain('ultima zi în care putea fi emisă');
   });
 });
 

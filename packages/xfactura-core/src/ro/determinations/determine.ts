@@ -4,6 +4,7 @@ import { divRound, parseScaled } from '../../money';
 import type { MicroConditionsAnswer, QuestionRequest } from '../../questions/kinds';
 import { RuleGapError, type DateAxis, type RuleContext } from '../../rules';
 import { addDays, addMonthsToDate, daysBetween, type LocalDate } from '../../time';
+import { cashVatExitCeilingDay, cashVatTransitionClause } from '../cash-vat';
 import { individualForms, type EntityForm } from '../entity';
 import {
   determineVatDistance,
@@ -85,6 +86,9 @@ export interface YearFigures {
   totalRevenue: Known<bigint>;
   /** Taxable, exempt with deduction and abroad with deduction (art. 322 alin. (2), art. 282). */
   vatTurnover: Known<bigint>;
+  /** The same turnover by day, not cumulative, in date order: which day passed the ceiling of VAT
+   * on collection. Left out where neither the books nor an answer give it. */
+  vatDays?: readonly { date: LocalDate; vat: bigint }[];
   /** Supplies with the place in Romania (art. 310 alin. (2)): revenue on 70x, net of 709, less
    * the supplies abroad; fixed and intangible assets (7583) are not in it. */
   exemptionTurnover: Known<bigint>;
@@ -1509,11 +1513,43 @@ function nextPeriodEnd(date: LocalDate, quarterly: boolean): LocalDate {
   return addDays(addMonthsToDate(first, months * 2), -1);
 }
 
+/** The first day without the system for a company that passed its ceiling on `date`: it applies the
+ * system until the end of the next tax period (art. 282 alin. (5)). After the last quarter the next
+ * period is January: a taxable turnover past the ceiling is past the 100.000 euro of quarterly
+ * returns too (art. 322 alin. (2)). Supplies exempt under art. 292 count for the ceiling and not
+ * for the returns; the books' turnover leaves them out, so such a company is not seen here. */
+function cashVatExit(date: LocalDate, quarterly: boolean): LocalDate {
+  if (quarterly && quarterOf(date) === 4)
+    return `${Number(date.slice(0, 4)) + 1}-02-01` as LocalDate;
+  return addDays(nextPeriodEnd(date, quarterly), 1);
+}
+
+/** The day the cumulated turnover passes the ceiling, and that ceiling in lei. */
+function cashVatCrossing(draft: Draft, days: readonly { date: LocalDate; vat: bigint }[]) {
+  let total = 0n;
+  for (const day of days) {
+    total += day.vat;
+    let ceiling: string;
+    const ceilingDay = cashVatExitCeilingDay(day.date);
+    if (ceilingDay !== day.date) draft.cite(cashVatTransitionClause);
+    try {
+      ceiling = draft.param<string>('ro.vat.cash.ceiling', 'reporting_period_start', ceilingDay);
+    } catch (error) {
+      if (!(error instanceof RuleGapError)) throw error;
+      draft.line(
+        `Plafonul nu are versiune la ${day.date}: depășirea nu se verifică pentru ziua aceasta.`,
+      );
+      continue;
+    }
+    if (total > BigInt(ceiling) * 100n) return { date: day.date, ceiling };
+  }
+  return null;
+}
+
 export function determineCashVat(context: DeterminationContext, rules: RuleContext): Determination {
   const year = context.year;
   const draft = new Draft('vat.cash', year, rules);
   const start = `${year}-01-01`;
-  const end = `${year}-12-31`;
   return guarded(draft, () => {
     const status = recordedAt(context.facts, 'vat.status', start);
     if (status !== 'normal_vat')
@@ -1531,57 +1567,88 @@ export function determineCashVat(context: DeterminationContext, rules: RuleConte
       );
     draft.inputs.recorded = recorded;
     draft.cite(code('art.282(3^1)-(5)'));
-    // The ceiling "for the year" (alin. (3^1) lit. a)): the version in force at the year's end.
-    const ceiling = draft.param<string>('ro.vat.cash.ceiling', 'reporting_period_start', end);
+    // The turnover of the year before is tested against the ceiling "prevăzut pentru anul respectiv"
+    // (alin. (3^1) lit. a), alin. (4) lit. c)): that year's own, the version in force at its end.
+    const ceiling = draft.param<string>(
+      'ro.vat.cash.ceiling',
+      'reporting_period_start',
+      `${year - 1}-12-31`,
+    );
+    // The system is an option: a company outside it owes nobody the proof that it could apply it.
+    if (recorded === 'no' && !context.previous.vatTurnover.known)
+      return draft.finish('proposed', 'no', start, `TVA la încasare în ${year}: nu.`);
     const turnover = draft.known('previousVatTurnover', context.previous.vatTurnover, money);
     if (turnover === undefined)
       return draft.needs(`Cifra de afaceri a anului ${year - 1} nu este cunoscută.`);
     const limit = BigInt(ceiling) * 100n;
     const eligible = turnover <= limit;
     draft.line(
-      `Cifra de afaceri ${year - 1}: ${lei(turnover)} lei, față de plafonul de ${lei(limit)} lei: ${eligible ? 'eligibilă' : 'NEELIGIBILĂ'} pentru TVA la încasare (art. 282 alin. (3^1) lit. a), alin. (4) lit. c)).`,
+      `Cifra de afaceri ${year - 1}: ${lei(turnover)} lei, față de plafonul de ${lei(limit)} lei al anului ${year - 1}: ${eligible ? 'eligibilă' : 'NEELIGIBILĂ'} pentru TVA la încasare (art. 282 alin. (3^1) lit. a), alin. (4) lit. c)).`,
     );
-    if (!eligible)
-      return draft.finish(
-        'proposed',
-        'no',
-        start,
-        `În ${year} firma nu poate aplica TVA la încasare: cifra de afaceri din ${year - 1} depășește plafonul.`,
-      );
-    if (recorded === 'yes') {
-      const period = recordedInYear(context.facts, 'vat.period', year, start);
-      let total = 0n;
-      for (const day of context.activity.days) {
-        total += day.vat;
-        let dayCeiling: string;
-        try {
-          dayCeiling = draft.param<string>(
-            'ro.vat.cash.ceiling',
-            'reporting_period_start',
-            day.date,
-          );
-        } catch (error) {
-          if (!(error instanceof RuleGapError)) throw error;
-          draft.line(
-            `Plafonul nu are versiune la ${day.date}: depășirea nu se verifică pentru ziua aceasta.`,
-          );
-          continue;
-        }
-        if (total <= BigInt(dayCeiling) * 100n) continue;
+    if (!eligible) {
+      const out = () =>
+        draft.finish(
+          'proposed',
+          'no',
+          start,
+          `În ${year} firma nu poate aplica TVA la încasare: cifra de afaceri din ${year - 1} depășește plafonul.`,
+        );
+      if (recorded === 'no') return out();
+      // In the system on 1 January: passed in the last period of the year before, the ceiling
+      // leaves it the first period of this one (alin. (5); norme pct. 26 alin. (5)).
+      const last = year - 1;
+      if (!context.previous.vatDays) {
+        draft.ask(figuresQuestion(last, ['cashVatCeilingDay']));
+        return draft.needs(
+          `Nu se știe în ce zi din ${last} a fost depășit plafonul TVA la încasare; dacă a fost în ultima perioadă fiscală, sistemul se aplică și în prima perioadă din ${year}.`,
+        );
+      }
+      const crossing = cashVatCrossing(draft, context.previous.vatDays);
+      if (!crossing) return out();
+      draft.inputs.crossed = crossing.date;
+      const month = crossing.date.slice(5, 7);
+      const period =
+        recordedInYear(context.facts, 'vat.period', last, crossing.date) ??
+        recordedInYear(context.facts, 'vat.period', last);
+      // Before October and in December the last period is the same for a month and for a quarter.
+      if (!period && (month === '10' || month === '11'))
+        return draft.needs(
+          `Plafonul TVA la încasare a fost depășit la ${crossing.date}; ieșirea depinde de perioada fiscală a anului ${last}, neînregistrată.`,
+          factQuestion('vat.period', last),
+        );
+      const exit = cashVatExit(crossing.date, period === 'quarterly');
+      draft.cite(code('norme.art.282.pct.26(5)'));
+      if (exit <= start) {
+        draft.line(
+          `Plafonul a fost depășit la ${crossing.date}: sistemul s-a aplicat până la ${addDays(exit, -1)} (art. 282 alin. (5)).`,
+        );
+        return out();
+      }
+      draft.changes.push({
+        value: 'no',
+        effectiveFrom: exit,
+        reason: `cifra de afaceri din ${last} a depășit plafonul de ${crossing.ceiling} lei la ${crossing.date}, în ultima perioadă fiscală a anului: sistemul se aplică până la sfârșitul perioadei fiscale următoare (art. 282 alin. (5))`,
+      });
+      draft.line(`Iese din sistemul TVA la încasare la ${exit}.`);
+    } else if (recorded === 'yes') {
+      const crossing = cashVatCrossing(draft, context.activity.days);
+      if (crossing) {
+        // The period in force the day it is passed: it may have become monthly during the year.
+        const period = recordedInYear(context.facts, 'vat.period', year, crossing.date);
         if (!period) {
           draft.dependsOn.push('vat.period');
           return draft.needs(
-            `Plafonul TVA la încasare este depășit la ${day.date}; ieșirea depinde de perioada fiscală a anului ${year}, neînregistrată.`,
+            `Plafonul TVA la încasare este depășit la ${crossing.date}; ieșirea depinde de perioada fiscală a anului ${year}, neînregistrată.`,
           );
         }
-        const exit = addDays(nextPeriodEnd(day.date, period === 'quarterly'), 1);
+        const exit = cashVatExit(crossing.date, period === 'quarterly');
+        draft.cite(code('norme.art.282.pct.26(5)'));
         draft.changes.push({
           value: 'no',
           effectiveFrom: exit,
-          reason: `cifra de afaceri cumulată depășește plafonul de ${dayCeiling} lei la ${day.date}: sistemul se aplică până la sfârșitul perioadei fiscale următoare (art. 282 alin. (5))`,
+          reason: `cifra de afaceri cumulată depășește plafonul de ${crossing.ceiling} lei la ${crossing.date}: sistemul se aplică până la sfârșitul perioadei fiscale următoare (art. 282 alin. (5))`,
         });
         draft.line(`Iese din sistemul TVA la încasare la ${exit}.`);
-        break;
       }
     }
     return draft.finish(
@@ -1908,7 +1975,11 @@ export function thresholdWatches(
   }
   if (status === 'normal_vat' && recordedAt(context.facts, 'vat.cash', at) === 'yes') {
     const ceiling = safe(() =>
-      rules.param<string>('ro.vat.cash.ceiling', 'reporting_period_start', at as LocalDate),
+      rules.param<string>(
+        'ro.vat.cash.ceiling',
+        'reporting_period_start',
+        cashVatExitCeilingDay(at as LocalDate),
+      ),
     );
     if (ceiling) {
       const value = context.activity.days.reduce((sum, day) => sum + day.vat, 0n);

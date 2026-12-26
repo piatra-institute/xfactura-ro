@@ -579,6 +579,7 @@ async function figuresOf(
         days.reduce((sum, day) => sum + day.vat, 0n),
         'books',
       ),
+      vatDays: days,
       exemptionTurnover: known(
         days.reduce((sum, day) => sum + day.exemption, 0n),
         'books',
@@ -626,6 +627,17 @@ async function figuresOf(
       netTurnover: fromAnswer('netTurnover', bani),
       totalRevenue: fromAnswer('totalRevenue', bani),
       vatTurnover: fromAnswer('vatTurnover', bani),
+      // An answered year: its whole turnover on the day it passed the ceiling, once told.
+      ...(answered.has('cashVatCeilingDay') && answered.has('vatTurnover')
+        ? {
+            vatDays: [
+              {
+                date: answered.get('cashVatCeilingDay')!.value as LocalDate,
+                vat: bani(answered.get('vatTurnover')!.value),
+              },
+            ],
+          }
+        : {}),
       exemptionTurnover: fromAnswer('exemptionTurnover', bani),
       totalAssets: fromAnswer('totalAssets', bani),
       averageEmployees: fromAnswer('averageEmployees', (value) => value),

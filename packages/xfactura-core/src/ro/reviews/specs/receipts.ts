@@ -258,7 +258,7 @@ export const simplifiedInvoiceSpec: ReviewSpec = {
   gaps: [
     'Textul republicat al OUG nr. 28/1999 (aparatele de marcat, bonul cu codul cumpărătorului) nu este în .sources/: portalul legislativ refuză descărcarea automată, iar ANAF nu îl publică.',
     'Facturile simplificate între 100 și 400 euro (art. 319 alin. (13)) cer un ordin al ministrului pentru furnizor: motorul nu are cum să știe de un asemenea ordin și tratează bonul peste 100 euro ca nefiind factură simplificată.',
-    'Cursul de referință este cel al BNR la data bonului (ro.fx.rate_date.vat); cursul BCE sau al băncii, pe care art. 290 alin. (2) le admite prin contract, nu este folosit.',
+    'Cursul de referință este cel al BNR valabil la data bonului, ultimul publicat înaintea ei (ro.fx.rate_date.vat); cursul BCE sau al băncii, pe care art. 290 alin. (2) le admite prin contract, nu este folosit.',
     'Bonul peste limită cu codul companiei: furnizorul emite factura (e-Factura); dacă ea sosește, înregistrarea bonului se stornează (RECEIPT_INVOICE_EXPECTED). Bonul și factura sunt documente de tipuri diferite și nu se pot lega în același grup de copii.',
     'Un bon fără codul companiei sau peste limită nu are intrare în jurnalul de TVA (nu este document pentru decont): dacă rândurile 24–25 ale D300 cuprind și achizițiile fără drept de deducere este întrebarea deschisă pentru facturi (ro.declaration D300).',
     'Pentru impozitul pe profit, TVA nededusă rămâne în cheltuială și urmează deductibilitatea ei (art. 25; pct. 16 alin. (3) din norme pentru vehicule): dacă un bon fără codul companiei justifică cheltuiala (cu decontul salariatului) nu este citit separat.',

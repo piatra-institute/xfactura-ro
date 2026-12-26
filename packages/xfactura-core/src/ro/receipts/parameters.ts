@@ -75,7 +75,7 @@ export const receiptVersions: ParameterVersion[] = [
     value: '100',
     from: date('2016-01-01'),
     to: null,
-    reviewedThrough: date('2026-12-31'),
+    reviewedThrough: date('2027-06-30'),
     knowledgeDate: null,
     status: 'extracted',
     clauses: [
@@ -85,8 +85,8 @@ export const receiptVersions: ParameterVersion[] = [
       'LJR/Cod-fiscal-2025:art.319(12)',
     ],
   },
-  // Letters c)–f) and i)–l) end on 31 December 2026 (alin. (6), as OUG nr. 85/2022 set it): what
-  // applies from 2027 waits for the December acts (docs/ROLLOVER.md), so the version ends then.
+  // Letters c)–f) and i)–l) ended on 31 December 2026 (alin. (6), as OUG nr. 85/2022 set it); OUG
+  // nr. 52/2026 moved that day to 31 December 2030 before it came, the rest of art. 331 unchanged.
   {
     id: 'ro.vat.reverse_charge.domestic/2025-01-01',
     key: 'ro.vat.reverse_charge.domestic',
@@ -108,6 +108,28 @@ export const receiptVersions: ParameterVersion[] = [
       'ANAF/Cod-fiscal-consolidat:art.331(4)-(7)',
       'ANAF/Cod-fiscal-consolidat:norme.art.331.pct.109(19)',
       'LJR/Cod-fiscal-2025:art.331(6)',
+    ],
+  },
+  {
+    id: 'ro.vat.reverse_charge.domestic/2027-01-01',
+    key: 'ro.vat.reverse_charge.domestic',
+    scope: {},
+    value: {
+      categories: [...reverseChargeCategoryIds],
+      threshold: {
+        categories: ['mobile_phones', 'integrated_circuits', 'consoles_tablets_laptops'],
+        lei: '22500',
+      },
+    },
+    from: date('2027-01-01'),
+    to: date('2030-12-31'),
+    reviewedThrough: date('2027-06-30'),
+    knowledgeDate: date('2026-12-11'),
+    status: 'extracted',
+    clauses: [
+      'ANAF/Cod-fiscal-consolidat:art.331(1)-(3)',
+      'OUG52/2026:art.I.1',
+      'ANAF/Cod-fiscal-consolidat:norme.art.331.pct.109(19)',
     ],
   },
 ];

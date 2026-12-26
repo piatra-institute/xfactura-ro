@@ -3,15 +3,17 @@ import type { QuestionKind } from '../../questions/kinds';
 import { isLocalDate } from '../../time';
 import { transportProofInput } from './proof';
 
+import { etransportScope } from './etransport';
+
 /*
  * The questions of goods across the border (G3), answered by a person with the documents:
  * - `goods.proof`: the proof an exempt supply booked before it had it, which OMFP nr. 103/2016
- *   art. 1 alin. (4) lets follow within 90 days of the chargeable event: the transport to another
+ *   art. 1 alin. (4) lets follow within 150 days of the chargeable event: the transport to another
  *   Member State (Regulation (EU) No 282/2011 art. 45a), or the customs declaration of export with
  *   its exit certified (art. 2 alin. (2));
  * - `etransport.uit`: the UIT code RO e-Transport generated for a transport of goods (OUG nr.
- *   41/2022 art. 8, 11), or why the transport needed none (goods not of high fiscal risk, a
- *   transport outside the ordinance), with the document.
+ *   41/2022 art. 8^1, 11), or why the transport needed none (not by road, under the vehicle's and
+ *   the load's limits, excepted), with the document.
  */
 
 const day = z.string().refine((value): boolean => isLocalDate(value), 'Dată invalidă.');
@@ -26,13 +28,13 @@ export type GoodsProofAnswer = z.infer<typeof goodsProofAnswer>;
 export const goodsProof = define({
   id: 'goods.proof',
   summary:
-    'The proof of an exempt supply of goods booked before it had it (OMFP 103/2016 art. 1(4), within 90 days): the transport to another Member State (Reg. 282/2011 art. 45a) or the customs export declaration with the exit certified.',
+    'The proof of an exempt supply of goods booked before it had it (OMFP 103/2016 art. 1(4), within 150 days): the transport to another Member State (Reg. 282/2011 art. 45a) or the customs export declaration with the exit certified.',
   holds: 'untilChanged',
   subjects: ['document'],
   params: z
     .object({
       basis: z.enum(['intra_eu', 'export']),
-      /** The chargeable event, from which the 90 days run. */
+      /** The chargeable event, from which the 150 days run. */
       supplied: day,
       due: day,
     })
@@ -66,8 +68,7 @@ export const etransportAnswer = z.union([
   z
     .object({
       required: z.literal(false),
-      /** Why no code: goods outside the order of art. 15 alin. (2), a transport the ordinance
-       * does not cover. */
+      /** Why no code: a transport not by road, under the limits, or one the ordinance excepts. */
       reason: z.string().trim().min(10).max(500),
       evidenceId: z.uuid().optional(),
     })
@@ -78,7 +79,7 @@ export type ETransportAnswer = z.infer<typeof etransportAnswer>;
 export const etransportUit = define({
   id: 'etransport.uit',
   summary:
-    "The RO e-Transport UIT code of a transport of goods (OUG 41/2022 art. 8, 11): declared at most 3 days before the transport's start and valid 5 days, or why the transport needed none.",
+    "The RO e-Transport UIT code of a transport of goods (OUG 41/2022 art. 8^1, 11), which an international road transport needs whatever the goods, in a vehicle of at least 2.5 t with over 500 kg or over 10,000 lei of goods, postal parcels and EMCS movements excepted: declared at most 3 days before the transport's start and valid 5 days (15 for an intra-Community acquisition), or why the transport needed none.",
   holds: 'untilChanged',
   subjects: ['document'],
   params: z
@@ -90,7 +91,7 @@ export const etransportUit = define({
     .strict(),
   answer: () => etransportAnswer,
   prompt: (subject, params) =>
-    `Transportul bunurilor documentului ${subject.id} (${params.flow === 'acquisition' ? 'achiziție intracomunitară' : params.flow === 'supply' ? 'livrare intracomunitară' : params.flow === 'import' ? 'import' : 'export'}, ${params.date}) se declară în RO e-Transport dacă privește bunuri cu risc fiscal ridicat (OUG nr. 41/2022 art. 8): indicați codul UIT, data declarării și data începerii transportului, cu confirmarea; sau motivul pentru care nu s-a cerut cod.`,
+    `Transportul bunurilor documentului ${subject.id} (${params.flow === 'acquisition' ? 'achiziție intracomunitară' : params.flow === 'supply' ? 'livrare intracomunitară' : params.flow === 'import' ? 'import' : 'export'}, ${params.date}): are nevoie de un cod UIT RO e-Transport? ${etransportScope} Dacă se declară, indicați codul UIT, data declarării și data începerii transportului, cu confirmarea; dacă nu, indicați motivul.`,
   evidence: (answer) =>
     'uit' in answer ? [answer.evidenceId] : answer.evidenceId ? [answer.evidenceId] : [],
 });

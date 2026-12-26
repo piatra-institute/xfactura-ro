@@ -20,8 +20,13 @@ import {
   intrastatWatches,
   statementDeadline,
   transportPresumption,
+  etransportClauses,
+  etransportUit,
+  goodsProof,
+  type ETransportRule,
   type CustomsDeclaration,
 } from '../src/ro/trade';
+import { clause } from '../src/ro/sources';
 import {
   goodsInvoice,
   presumedTransport,
@@ -52,7 +57,12 @@ const codes = (evaluation: Evaluation) =>
 const partner = { name: 'Partner GmbH', taxId: 'DE123456788', country: 'DE' };
 
 describe('the proof of an intra-community supply', () => {
-  const rule = { presumption: 'safe_harbour' as const, documents: 2, buyerStatementDay: 10 };
+  const rule = {
+    presumption: 'safe_harbour' as const,
+    documents: 2,
+    buyerStatementDay: 10,
+    buyerStatementDays: 150,
+  };
   test('two independent, non-contradictory documents presume the transport (art. 45a)', () => {
     const verdict = transportPresumption(
       presumedTransport('DE', '2026-10-08'),
@@ -89,13 +99,21 @@ describe('the proof of an intra-community supply', () => {
       'declarația lui scrisă',
     );
     expect(statementDeadline('2026-10-08' as LocalDate, 10)).toBe('2026-11-10' as LocalDate);
-    const late = {
-      ...buyer,
-      buyerStatement: { evidenceId: TRADE_IDS.cmr, receivedOn: '2026-11-11', destination: 'DE' },
-    };
-    expect(transportPresumption(late, 'DE', '2026-10-08' as LocalDate, rule).reasons[0]).toContain(
-      'după 2026-11-10',
-    );
+    // Received after the 10th, within 150 days of the supply: presumed (OMFP nr. 103/2016 art. 10
+    // alin. (9)); after them, not.
+    const received = (receivedOn: string) =>
+      transportPresumption(
+        {
+          ...buyer,
+          buyerStatement: { evidenceId: TRADE_IDS.cmr, receivedOn, destination: 'DE' },
+        },
+        'DE',
+        '2026-10-08' as LocalDate,
+        rule,
+      );
+    expect(received('2026-11-11').presumed).toBe(true);
+    expect(received('2027-03-07').presumed).toBe(true);
+    expect(received('2027-03-08').reasons[0]).toContain('după 2027-03-07');
   });
 });
 
@@ -132,7 +150,7 @@ describe('goods.euSupply', () => {
       supplied: '2026-10-08',
       vies: '2026-10-08',
       proof: 'presumed',
-      proofDue: '2027-01-06',
+      proofDue: '2027-03-07',
     });
   });
 
@@ -458,10 +476,10 @@ describe('goods.export', () => {
     });
   });
 
-  test('the exit not yet certified: pending, within 90 days', () => {
+  test('the exit not yet certified: pending, within 150 days', () => {
     const evaluation = exportRecognition.evaluate(input, declaration(), rules());
     expect(codes(evaluation)).toEqual(['ack EXPORT_EXIT_PENDING']);
-    expect(evaluation.effect!.taxEntries[0]!.attributes.proofDue).toBe('2027-01-10');
+    expect(evaluation.effect!.taxEntries[0]!.attributes.proofDue).toBe('2027-03-11');
   });
 });
 
@@ -469,21 +487,22 @@ describe('Intrastat', () => {
   const context = (
     months: { month: string; arrivals: bigint; dispatches: bigint }[],
     previous = 0n,
+    year = 2026,
   ) =>
     ({
-      year: 2026,
+      year,
       facts: [
         { axis: 'vat.status', value: 'normal_vat', effectiveFrom: '2020-01-01' } as ProfileFact,
       ],
       previous: {
-        year: 2025,
+        year: year - 1,
         kept: true,
         intrastatArrivals: { known: true, value: previous, source: 'books', ref: null },
         intrastatDispatches: { known: true, value: 0n, source: 'books', ref: null },
       },
       current: {},
       activity: {
-        year: 2026,
+        year,
         kept: true,
         quarterTurnover: [0n, 0n, 0n, 0n],
         days: [],
@@ -526,6 +545,21 @@ describe('Intrastat', () => {
     ).toEqual([]);
   });
 
+  test('2027: over 1.000.000 lei in 2026 declares from January; the others from 2.000.000 lei', () => {
+    const january = [{ month: '2027-01', arrivals: 10_000_000n, dispatches: 0n }];
+    const over = determineIntrastat(context(january, 120_000_000n, 2027), rules(), 'arrivals');
+    expect([over.value, over.effectiveFrom]).toEqual(['provider', '2027-01-01']);
+    const months = [
+      { month: '2027-03', arrivals: 150_000_000n, dispatches: 0n },
+      { month: '2027-05', arrivals: 60_000_000n, dispatches: 0n },
+    ];
+    const crossing = determineIntrastat(context(months, 90_000_000n, 2027), rules(), 'arrivals');
+    expect<unknown[]>([
+      crossing.value,
+      crossing.changes.map((change) => change.effectiveFrom),
+    ]).toEqual(['none', ['2027-05-01']]);
+  });
+
   test('the declaration is due on the 15th, even on a non-working day', () => {
     const due = obligationDue(
       'Intrastat',
@@ -538,17 +572,46 @@ describe('Intrastat', () => {
 });
 
 describe('RO e-Transport and the SAF-T codes', () => {
-  test('declared at most 3 days before the start, the UIT valid 5 days', () => {
-    expect(
-      etransportObligation('acquisition', '2026-10-05' as LocalDate, {
-        declareDaysBefore: 3,
-        validityDays: 5,
-      }),
-    ).toMatchObject({
+  test('what agents read about the proof says 150 days, as the parameter does, never 90', () => {
+    const term = goodsProof.summary.match(/within (\d+) days/)?.[1];
+    const supply = rules().param<{ proofDays: number }>(
+      'ro.vat.intra_eu.supply',
+      'vat_chargeability_date',
+      '2026-10-08' as LocalDate,
+    );
+    expect(Number(term)).toBe(supply.proofDays);
+    expect(JSON.stringify(agent)).not.toContain('90 days');
+  });
+
+  test('declared at most 3 days before the start, the UIT valid 5 days, 15 for an acquisition', () => {
+    const start = '2026-10-05' as LocalDate;
+    const rule = rules().param<ETransportRule>('ro.etransport', 'reporting_period_start', start);
+    expect(etransportObligation('supply', start, rule)).toMatchObject({
       declareFrom: '2026-10-02',
       declareBy: '2026-10-05',
       validUntil: '2026-10-09',
     });
+    // Whatever the goods: high fiscal risk decides only transports inside Romania (art. 1 alin. (2)).
+    const asked = etransportUit.prompt(
+      { kind: 'document', id: 'F1' },
+      { flow: 'supply', date: start },
+    );
+    expect(asked).toContain('indiferent de felul bunurilor');
+    expect(asked).not.toContain('risc fiscal ridicat');
+    // A small parcel sent by post is told apart: the limits and the exceptions are in the text.
+    for (const part of [
+      '2,5 tone',
+      'peste 500 kg',
+      'peste 10.000 de lei',
+      'coletele poștale',
+      'EMCS',
+    ])
+      expect(asked).toContain(part);
+    for (const id of etransportClauses) expect(clause(id)).toBeDefined();
+    expect(etransportObligation('import', start, rule).validUntil).toBe('2026-10-09' as LocalDate);
+    expect(etransportObligation('acquisition', start, rule).validUntil).toBe(
+      '2026-10-19' as LocalDate,
+    );
   });
   test('acquisitions and deferred imports are reported with their deduction; paid imports too', () => {
     expect(d406VatTaxCode({ direction: 'output', code: 'AIC-21' })).toBeNull();

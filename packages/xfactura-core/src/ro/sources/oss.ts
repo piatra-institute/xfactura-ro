@@ -21,6 +21,18 @@ const tedb = 'https://ec.europa.eu/taxation_customs/tedb/ws/';
 
 export const ossSources: readonly LegalSource[] = [
   {
+    // Read on 26 December 2026 on the ministry's page; the copy is not registered yet.
+    id: 'DE/UStG',
+    kind: 'act',
+    title:
+      'Umsatzsteuergesetz (Germania), § 12, forma în vigoare publicată de Ministerul Federal al Justiției',
+    issuer: 'Bundesministerium der Justiz',
+    publication: null,
+    urls: ['https://www.gesetze-im-internet.de/ustg_1980/__12.html'],
+    fetch: false,
+    snapshots: [],
+  },
+  {
     id: 'ANAF/D398',
     kind: 'official_document',
     title:
@@ -362,6 +374,14 @@ export const ossClauses: readonly Clause[] = [
     'răspunsurile retrieveVatRates pentru cele 27 de state membre, situația la 01.01.2026 și la 05.11.2026, și pentru AT, BE, FR, IE, SE la 28.02, 01.03, 01.04 și 01.07.2026',
     'Cota standard și cotele reduse, super-reduse și de parcare ale fiecărui stat membru, pe categoriile TEDB. Cotele standard nu se schimbă în 2026; se schimbă categoriile unor cote reduse: Belgia (cazarea la 12%) și Franța de la 01.03.2026, Suedia (alimentele la 6%) de la 01.04.2026, Austria (4,9% pentru alimente) și Irlanda (9% pentru restaurante, alimente, coafură) de la 01.07.2026.',
   ),
+  {
+    id: 'DE/UStG:par.12(2)',
+    source: 'DE/UStG',
+    locator: '§ 12 alin. (2) nr. 15',
+    status: 'pending',
+    summary:
+      'Germania aplică cota redusă de 7% serviciilor de restaurant și de catering, cu excepția băuturilor, de la 1 ianuarie 2026, fără termen de încetare.',
+  },
   located(
     'ECB/eurofxref',
     'reference-rates',

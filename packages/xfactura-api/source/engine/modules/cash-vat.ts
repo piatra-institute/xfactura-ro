@@ -14,7 +14,7 @@ import {
 } from 'drizzle-orm';
 import { profileAt } from 'xfactura-core/kernel';
 import { formatMoney, parseMoney } from 'xfactura-core/money';
-import { cashVatClauses } from 'xfactura-core/ro/cash-vat';
+import { cashVatClauses, cashVatExitCeilingDay } from 'xfactura-core/ro/cash-vat';
 import { vatCarryEvidenceName } from 'xfactura-core/ro/treatments/vat-carry';
 import { RuleGapError, type RuleContext } from 'xfactura-core/rules';
 import { monthEnd, type LocalDate, type Month } from 'xfactura-core/time';
@@ -165,7 +165,7 @@ export function cashVatChecks(
           ceiling = (await rules(tx, companyId)).param<string>(
             'ro.vat.cash.ceiling',
             'reporting_period_start',
-            start,
+            cashVatExitCeilingDay(start),
           );
         } catch (error) {
           if (!(error instanceof RuleGapError)) throw error;

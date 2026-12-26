@@ -108,7 +108,7 @@ export const vatVersions: ParameterVersion[] = [
     value: '0',
     from: date('2024-01-01'),
     to: null,
-    reviewedThrough: date('2026-12-31'),
+    reviewedThrough: date('2027-06-30'),
     knowledgeDate: null,
     status: 'extracted',
     clauses: ['ANAF/ghid-coduri-facturi-2.9:O'],
@@ -120,11 +120,12 @@ export const vatVersions: ParameterVersion[] = [
     value: '11',
     from: date('2025-08-01'),
     to: null,
-    reviewedThrough: date('2026-12-31'),
+    reviewedThrough: date('2027-06-30'),
     knowledgeDate: null,
     status: 'extracted',
     clauses: [
       'ANAF/Cod-fiscal-consolidat:art.291(2)',
+      'L199/2026:art.unic',
       'L141/2025:rates',
       'ANAF/D300-12.0.0:rd.10',
       'ANAF/Ploiesti-modificari-tva:cote',
@@ -137,12 +138,26 @@ export const vatVersions: ParameterVersion[] = [
     value: '50',
     from: date('2016-01-01'),
     to: null,
-    reviewedThrough: date('2026-12-31'),
+    reviewedThrough: date('2027-06-30'),
     knowledgeDate: null,
     status: 'extracted',
-    clauses: ['ANAF/Cod-fiscal-consolidat:art.298'],
+    clauses: ['ANAF/Cod-fiscal-consolidat:art.298', 'EU/2026-2495:art.1-2'],
   },
-  // No version before 1 March 2026: the earlier ceilings are not read from a snapshot.
+  // Art. 282 alin. (3) lit. a) before OUG nr. 8/2026: 4.500.000 lei from 1 January 2021 (Legea nr.
+  // 296/2020 art. I pct. 158), as the portal's consolidated form notes. The ceiling of January and
+  // February 2026, and of the year 2025, against which a taxpayer's turnover of 2025 is tested.
+  {
+    id: 'ro.vat.cash.ceiling/2021-01-01',
+    key: 'ro.vat.cash.ceiling',
+    scope: {},
+    value: '4500000',
+    from: date('2021-01-01'),
+    to: date('2026-02-28'),
+    reviewedThrough: null,
+    knowledgeDate: date('2020-12-21'),
+    status: 'extracted',
+    clauses: ['LJR/Cod-fiscal-2025:art.282(3)(a)'],
+  },
   {
     id: 'ro.vat.cash.ceiling/2026-03-01',
     key: 'ro.vat.cash.ceiling',

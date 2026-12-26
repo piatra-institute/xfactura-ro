@@ -6,7 +6,9 @@ import { euVatPrefixes } from 'xfactura-core/ro/geo';
 import { exemptCodes } from 'xfactura-core/ro/exempt';
 import {
   customsDeclarationSchema,
+  etransportClauses,
   etransportObligation,
+  etransportScope,
   goodsProofAnswer,
   intrastatFlows,
   isAcquisitionCode,
@@ -420,7 +422,7 @@ export class Trade {
         await this.transports(tx, actor.companyId, `${input.from}-01`, monthEnd(input.to as Month))
       ).map(({ period: _period, ...row }) => row),
       next: null,
-      clauses: ['OUG41/2022:art.8', 'OUG41/2022:art.11', 'OUG41/2022:consolidat'],
+      clauses: [...etransportClauses],
     }));
   }
 
@@ -454,7 +456,7 @@ export class Trade {
         subject: { kind: 'document', id: row.documentId },
         params: { flow: row.flow, date: row.start },
       };
-      const message = `Transportul documentului ${row.number ?? row.documentId} (${flowName(row.flow)}, ${row.start}) nu are cod UIT RO e-Transport înregistrat: dacă bunurile sunt cu risc fiscal ridicat, ${row.declarant} declară datele între ${row.declareFrom} și ${row.declareBy} (OUG nr. 41/2022 art. 8, 11); altfel indicați motivul.`;
+      const message = `Transportul documentului ${row.number ?? row.documentId} (${flowName(row.flow)}, ${row.start}) nu are cod UIT RO e-Transport înregistrat: dacă transportul se declară, ${row.declarant} transmite datele între ${row.declareFrom} și ${row.declareBy} (OUG nr. 41/2022 art. 8^1 și 11); altfel indicați motivul. ${etransportScope}`;
       items.push({
         kind: 'etransport.uit',
         subject: { kind: 'document', id: row.documentId },
@@ -500,23 +502,21 @@ export class Trade {
   ): Promise<TradeWorkItem | null> {
     const basis = row.code === exemptCodes.intraCommunity ? 'intra_eu' : 'export';
     const supplied = (row.attributes.supplied ?? row.taxPoint) as LocalDate;
+    // By the rule as read now: an entry posted under the withdrawn 90 days keeps them in its
+    // attributes, which only a gap falls back on.
     let due = row.attributes.proofDue as LocalDate | undefined;
     try {
-      if (!due)
-        due = addDays(
-          supplied,
-          basis === 'intra_eu'
-            ? rules.param<SupplyRule>('ro.vat.intra_eu.supply', 'vat_chargeability_date', supplied)
-                .proofDays
-            : rules.param<ExportProofRule>(
-                'ro.vat.export.proof',
-                'vat_chargeability_date',
-                supplied,
-              ).proofDays,
-        );
+      due = addDays(
+        supplied,
+        basis === 'intra_eu'
+          ? rules.param<SupplyRule>('ro.vat.intra_eu.supply', 'vat_chargeability_date', supplied)
+              .proofDays
+          : rules.param<ExportProofRule>('ro.vat.export.proof', 'vat_chargeability_date', supplied)
+              .proofDays,
+      );
     } catch (error) {
       if (!(error instanceof RuleGapError)) throw error;
-      return null;
+      if (!due) return null;
     }
     const request = {
       kind: 'goods.proof',
@@ -559,7 +559,7 @@ export class Trade {
     }
     const late = today > due;
     const message = late
-      ? `Termenul de ${basis === 'intra_eu' ? 'dovadă a transportului' : 'certificare a ieșirii'} pentru ${row.number ?? row.documentId} a trecut (${due}): fără documente, livrarea nu este scutită și TVA se colectează de la faptul generator (OMFP nr. 103/2016 art. 1 alin. (7)); ${reason}.`
+      ? `Termenul de ${basis === 'intra_eu' ? 'dovadă a transportului' : 'certificare a ieșirii'} pentru ${row.number ?? row.documentId} a trecut (${due}): fără documente, livrarea nu este scutită și TVA se colectează de la faptul generator (OMFP nr. 103/2016 art. 1 alin. (7)). O dovadă primită mai târziu, în termenul de prescripție, redă scutirea de la aceeași dată (alin. (8) și (9)). Situația acum: ${reason}.`
       : `${basis === 'intra_eu' ? 'Livrarea intracomunitară' : 'Exportul'} ${row.number ?? row.documentId} din ${supplied} așteaptă ${basis === 'intra_eu' ? 'documentele transportului' : 'certificarea ieșirii'} până la ${due} (OMFP nr. 103/2016 art. 1 alin. (4)); ${reason}.`;
     return {
       kind: 'goods.proof',

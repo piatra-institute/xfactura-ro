@@ -208,7 +208,7 @@ describe('renewal draft and binding', () => {
     expect(draft.unavailable).toEqual([]);
     expect(draft.refused).toEqual([]);
     expect(draft.body.horizons).toEqual([
-      { version: OTHER, from: '2026-12-31' as LocalDate, to: THROUGH },
+      { version: OTHER, from: '2027-06-30' as LocalDate, to: THROUGH },
       { version: STANDARD, from: '2027-06-30' as LocalDate, to: THROUGH },
     ]);
     expect(new Set(draft.compared.map((entry) => entry.result))).toEqual(new Set(['unchanged']));

@@ -16,6 +16,103 @@ const declarations = 'https://static.anaf.ro/static/10/Anaf/Declaratii_R/Aplicat
 
 export const receiptSources: readonly LegalSource[] = [
   {
+    id: 'OUG52/2026',
+    kind: 'act',
+    title:
+      'Ordonanța de urgență a Guvernului nr. 52/2026 privind modificarea și completarea unor acte normative, precum și instituirea unor măsuri pentru consolidarea capacității financiare a unităților administrativ-teritoriale și unele măsuri fiscal-bugetare',
+    issuer: 'Guvernul României',
+    publication: 'Monitorul Oficial nr. 1019 din 11 decembrie 2026',
+    urls: ['https://static.anaf.ro/static/10/Anaf/legislatie/OUG_52_2026.pdf'],
+    fetch: true,
+    snapshots: [
+      {
+        url: 'https://static.anaf.ro/static/10/Anaf/legislatie/OUG_52_2026.pdf',
+        sha256: '1aa3b9976af2ab69780b0b6e9c88ce8b1ba7c5c67fbb56a8f85dfba866727ba0',
+        retrievedOn: '2026-12-26',
+        mediaType: 'application/pdf',
+      },
+    ],
+  },
+  {
+    id: 'L199/2026',
+    kind: 'act',
+    title:
+      'Legea nr. 199/2026 pentru completarea art. 291 alin. (2) din Legea nr. 227/2015 privind Codul fiscal',
+    issuer: 'Parlamentul României',
+    publication: 'Monitorul Oficial nr. 865 din 15 octombrie 2026',
+    urls: ['https://static.anaf.ro/static/10/Anaf/legislatie/L_199_2026.pdf'],
+    fetch: true,
+    snapshots: [
+      {
+        url: 'https://static.anaf.ro/static/10/Anaf/legislatie/L_199_2026.pdf',
+        sha256: 'c3916f17b61524a0086ceac2ab5ee6d5d54324ac7ea44d675db215e0eba7a8c7',
+        retrievedOn: '2026-12-26',
+        mediaType: 'application/pdf',
+      },
+    ],
+  },
+  {
+    id: 'OUG87/2024',
+    kind: 'act',
+    title:
+      'Ordonanța de urgență a Guvernului nr. 87/2024 privind modificarea unor acte normative în domeniul e-Transport, e-TVA și e-Factura, precum și pentru reglementarea unor măsuri fiscal-bugetare',
+    issuer: 'Guvernul României',
+    publication: 'Monitorul Oficial nr. 608 din 28 iunie 2024',
+    urls: ['https://static.anaf.ro/static/10/Anaf/legislatie/OUG_87_2024.pdf'],
+    fetch: true,
+    snapshots: [
+      {
+        url: 'https://static.anaf.ro/static/10/Anaf/legislatie/OUG_87_2024.pdf',
+        sha256: 'e31d8155be139e0ed22e6af29ef4b0238fc3bd820c58c317057baef5334ca3c6',
+        retrievedOn: '2026-12-26',
+        mediaType: 'application/pdf',
+      },
+    ],
+  },
+  {
+    id: 'OUG13/2026',
+    kind: 'act',
+    title:
+      'Ordonanța de urgență a Guvernului nr. 13/2026 privind modificarea și completarea unor acte normative în materie fiscal-bugetară',
+    issuer: 'Guvernul României',
+    publication: 'Monitorul Oficial nr. 181 din 9 martie 2026',
+    urls: ['https://static.anaf.ro/static/10/Anaf/legislatie/OUG_13_2026.pdf'],
+    fetch: true,
+    snapshots: [
+      {
+        url: 'https://static.anaf.ro/static/10/Anaf/legislatie/OUG_13_2026.pdf',
+        sha256: '8f7dd1b82db9a2291fb4b7932142c8395fdadd781d476024098017558f50edde',
+        retrievedOn: '2026-12-26',
+        mediaType: 'application/pdf',
+      },
+    ],
+  },
+  // Read on 26 December 2026 on its official page, the copy not registered: its clause stays
+  // `pending` until it is.
+  {
+    id: 'OG22/2025',
+    kind: 'act',
+    title:
+      'Ordonanța Guvernului nr. 22/2025 pentru modificarea și completarea Legii nr. 227/2015 privind Codul fiscal',
+    issuer: 'Guvernul României',
+    publication: 'Monitorul Oficial nr. 806 din 29 august 2025',
+    urls: ['https://static.anaf.ro/static/10/Anaf/legislatie/OG_22_2025.pdf'],
+    fetch: false,
+    snapshots: [],
+  },
+  // Its text was not read: EUR-Lex gave none, so the clause follows secondary sources.
+  {
+    id: 'EU/2026-2495',
+    kind: 'act',
+    title:
+      'Decizia de punere în aplicare (UE) 2026/2495 a Consiliului, care autorizează România să mențină limitarea la 50% a dreptului de deducere pentru anumite vehicule',
+    issuer: 'Consiliul Uniunii Europene',
+    publication: 'Jurnalul Oficial al Uniunii Europene, seria L, 5 noiembrie 2026',
+    urls: ['https://eur-lex.europa.eu/eli/dec_impl/2026/2495/oj'],
+    fetch: false,
+    snapshots: [],
+  },
+  {
     // An ANAF county office's reminder for the Q3 2026 return: it confirms the 30th that art. 8
     // and the instructions set, against the 25th left in the management procedure (anexa nr. 3).
     id: 'ANAF/AJFP-Ialomita-394-2026',
@@ -88,6 +185,62 @@ const cf = (id: string, locator: string, summary: string): Clause => ({
 
 export const receiptClauses: readonly Clause[] = [
   {
+    id: 'OUG52/2026:art.I.1',
+    source: 'OUG52/2026',
+    locator: 'art. I pct. 1 și art. XV alin. (1)',
+    status: 'located',
+    summary:
+      'Art. 331 alin. (6) din Codul fiscal: taxarea inversă de la alin. (2) lit. c)–f) și i)–l) se aplică până la 31 decembrie 2030 inclusiv; în vigoare de la publicare (11 decembrie 2026).',
+  },
+  {
+    id: 'L199/2026:art.unic',
+    source: 'L199/2026',
+    locator: 'articol unic (art. 291 alin. (2) lit. o) din Codul fiscal)',
+    status: 'located',
+    summary:
+      'Cota redusă cuprinde și livrarea de turte proteice, siropuri pe bază de zahăr sau amestecuri cu un conținut total de zahăr mai mare de 10 g/100 g, destinate consumului albinelor. Legea nu își fixează data intrării în vigoare: 18 octombrie 2026 după Constituție (art. 78) sau 15 aprilie 2027 după art. 4 alin. (1) din Codul fiscal.',
+  },
+  {
+    id: 'OUG87/2024:art.III.2',
+    source: 'OUG87/2024',
+    locator: 'art. III pct. 2 (art. 5 alin. (1) și (5) din OUG nr. 70/2024)',
+    status: 'located',
+    summary:
+      'Diferențele dintre decont și decontul precompletat sunt semnificative de la 20% și de la 5.000 lei, cumulativ; notificarea se transmite până la data de 5 a lunii următoare termenului legal de depunere a decontului.',
+  },
+  {
+    id: 'OUG87/2024:art.III.13',
+    source: 'OUG87/2024',
+    locator: 'art. III pct. 13 (art. 16 alin. (2) din OUG nr. 70/2024)',
+    status: 'located',
+    summary:
+      'Pentru persoanele care aplică sistemul TVA la încasare, art. 5–8 din OUG nr. 70/2024 (pragul diferențelor semnificative și notificarea de conformare) se aplică abia de la 1 august 2025.',
+  },
+  {
+    id: 'OG22/2025:art.V(2)',
+    source: 'OG22/2025',
+    locator: 'art. V alin. (2)',
+    status: 'pending',
+    summary:
+      'Pentru persoanele care aplică sistemul TVA la încasare, aplicarea art. 5–8 din OUG nr. 70/2024 se suspendă până la 31 decembrie 2025; OUG nr. 89/2025 art. XIII o suspendă apoi până la 30 septembrie 2026.',
+  },
+  {
+    id: 'OUG13/2026:art.IV',
+    source: 'OUG13/2026',
+    locator: 'art. IV',
+    status: 'located',
+    summary:
+      'Se abrogă art. 5, 8 și 16 din OUG nr. 70/2024: pragul diferențelor semnificative și notificarea de conformare RO e-TVA nu mai există de la 9 martie 2026; decontul precompletat (art. 3) rămâne.',
+  },
+  {
+    id: 'EU/2026-2495:art.1-2',
+    source: 'EU/2026-2495',
+    locator: 'art. 1 și 2, după surse secundare',
+    status: 'pending',
+    summary:
+      'România poate limita la 50% deducerea TVA pentru vehiculele folosite și în alte scopuri decât activitatea economică până la 31 decembrie 2029.',
+  },
+  {
     id: 'ANAF/AJFP-Ialomita-394-2026:termen',
     source: 'ANAF/AJFP-Ialomita-394-2026',
     locator: 'comunicat, primul paragraf',
@@ -109,6 +262,11 @@ export const receiptClauses: readonly Clause[] = [
     'art.319(13)',
     'art. 319 alin. (13)',
     'Pentru facturi între 100 și 400 euro, inclusiv TVA, conținutul simplificat se aprobă doar prin ordin al ministrului finanțelor, după consultarea Comitetului TVA, la cererea persoanei impozabile.',
+  ),
+  cf(
+    'art.319(16)',
+    'art. 319 alin. (16)',
+    'Factura se emite cel târziu până în a 15-a zi a lunii următoare celei în care ia naștere faptul generator al taxei sau celei în care s-a încasat avansul, dacă nu a fost deja emisă (alte operațiuni decât livrările intracomunitare scutite de la alin. (15)).',
   ),
   cf(
     'art.319(21)',

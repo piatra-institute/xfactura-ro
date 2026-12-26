@@ -214,6 +214,45 @@ describe('determinations', () => {
     expect(find((await evaluate(2025)).determinations, 'income_tax').status).toBe('rule_gap');
   });
 
+  test('VAT on collection: the day the ceiling was passed is asked, and December keeps the system until 1 February', async () => {
+    const { s, evaluate, answer } = await company({
+      year: 2026,
+      today: '2026-10-30',
+      facts: {
+        ...scope,
+        'vat.status': ['normal_vat', '2020-01-01'],
+        'vat.cash': ['yes', '2020-01-01'],
+        income_tax: ['profit', '2026-01-01'],
+        'size.category': ['small', '2025-01-01'],
+      },
+    });
+    const bot = await tax(s);
+    const statements = (await s.evidence('situatii-financiare-2025.pdf')).id;
+    const figures = async (values: Record<string, string>) => {
+      const { asked } = await s.invoke<Proposed>(bot, 'determinations.propose', { year: 2026 });
+      const question = asked.filter((item) => item.kind === 'year.figures').at(-1)!;
+      await answer(s.reviewer, question.questionId, { values, evidenceIds: [statements] });
+    };
+    await figures({
+      turnover: '4600000.00',
+      netTurnover: '4600000.00',
+      totalRevenue: '4600000.00',
+      vatTurnover: '4600000.00',
+      exemptionTurnover: '4600000.00',
+      totalAssets: '900000.00',
+      averageEmployees: '3',
+      euGoodsAcquisitions: 'no',
+    });
+    const cash = async () => find((await evaluate(2026)).determinations, 'vat.cash');
+    expect(await cash()).toMatchObject({ status: 'needs_evidence' });
+    await figures({ cashVatCeilingDay: '2025-12-15' });
+    expect(await cash()).toMatchObject({
+      status: 'proposed',
+      value: 'yes',
+      changes: [{ value: 'no', effectiveFrom: '2026-02-01' }],
+    });
+  });
+
   test('a quarterly VAT payer: the figures of a year the books lack, the owner conditions, a conflict', async () => {
     const { s, record, evaluate, closure, calendar, answer } = await company({
       year: 2026,

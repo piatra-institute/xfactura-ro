@@ -135,7 +135,7 @@ export const detectors: readonly AgentDetector[] = [
   {
     kind: 'efactura.due',
     summary:
-      'An issued invoice to a buyer in Romania, B2B or B2C, not yet transmitted to RO e-Factura: due within the working days of `ro.deadline.efactura` from its issue (OUG nr. 120/2021 art. 10 alin. (7), art. 10^1 alin. (2^1)); overdue it blocks.',
+      'An issued invoice to a buyer in Romania, B2B or B2C, not yet transmitted to RO e-Factura: due within the working days of `ro.deadline.efactura` from its issue, or from the last day it could be issued when it was issued later (OUG nr. 120/2021 art. 10 alin. (7), art. 10^1 alin. (2^1)); overdue it blocks.',
     rules: ['ro.deadline.efactura', 'ro.efactura.b2c'],
     next: [{ operation: 'spv.submit', by: 'human' }],
   },

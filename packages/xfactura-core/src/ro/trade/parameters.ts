@@ -55,6 +55,9 @@ const transport = z
     /** The buyer's written statement reaches the seller by this day of the month after the
      * supply (art. 45a alin. (1) lit. (b), last paragraph). */
     buyerStatementDay: day,
+    /** A statement received later keeps the presumption within this many days of the supply (OMFP
+     * nr. 103/2016 art. 10 alin. (9)). */
+    buyerStatementDays: z.number().int().min(1).max(366).optional(),
   })
   .strict();
 export type TransportRule = z.infer<typeof transport>;
@@ -99,6 +102,10 @@ const etransport = z
     declareDaysBefore: z.number().int().min(0).max(30),
     /** The UIT code is valid this many calendar days from the declared start (alin. (2)). */
     validityDays: z.number().int().min(1).max(60),
+    /** The same for an intra-community acquisition. Alin. (2) gives them also to goods in transit
+     * stored in Romania, to a non-transfer and to call-off stock (art. 2 pct. 9 lit. g) and j)),
+     * which the engine does not book. */
+    acquisitionValidityDays: z.number().int().min(1).max(60).optional(),
   })
   .strict();
 export type ETransportRule = z.infer<typeof etransport>;
@@ -184,24 +191,29 @@ const version = (
   clauses: string[],
   from: string,
   to: string | null = null,
+  { reading, ...rest }: Partial<ParameterVersion> & { reading?: string } = {},
 ): ParameterVersion => ({
-  id: `${key}/${from}`,
+  id: `${key}/${reading ? `${reading}/` : ''}${from}`,
   key,
   scope: {},
   value,
   from: date(from),
   to: to === null ? null : date(to),
-  reviewedThrough: date('2026-12-31'),
+  reviewedThrough: date('2027-06-30'),
   knowledgeDate: null,
   status: 'extracted',
   clauses,
+  ...rest,
 });
+/** A value corrected under a new id: entries posted under the old one keep naming it. */
+const withdrawn = { withdrawn: true, reviewedThrough: date('2026-12-31') };
 const code = (clause: string) => `ANAF/Cod-fiscal-consolidat:${clause}`;
 
 /**
  * As the texts read on 5 November 2026 give them. The Fiscal Code is read in ANAF's consolidated
  * text (in force), so its values start on 1 January 2026; INS's thresholds are its orders for
- * 2025 and 2026; RO e-Transport's days are the ordinance's 2022 text, its consolidation not read.
+ * 2025, 2026 and 2027; RO e-Transport's days are the ordinance's text as OUG nr. 132/2022 left it.
+ * Read again on 26 December 2026 against the acts published since.
  */
 export const tradeVersions: ParameterVersion[] = [
   version(
@@ -221,16 +233,22 @@ export const tradeVersions: ParameterVersion[] = [
     { exigibilityDay: 15, proofDays: 90 },
     [code('art.283(1)'), code('art.294(2)'), 'OMFP103/2016:art.1(4)', 'OPANAF174/2026:rd.1'],
     '2026-01-01',
+    null,
+    withdrawn,
+  ),
+  // The 90 days of the 2016 text are 150 since 17 July 2020 (OMFP nr. 2.148/2020 art. I pct. 2).
+  version(
+    'ro.vat.intra_eu.supply',
+    { exigibilityDay: 15, proofDays: 150 },
+    [code('art.283(1)'), code('art.294(2)'), 'OMFP2148/2020:art.I.2', 'OPANAF174/2026:rd.1'],
+    '2026-01-01',
+    null,
+    { reading: '150' },
   ),
   version(
     'ro.vat.intra_eu.vies',
     { checkBy: 'exigibility' },
-    [
-      code('art.294(2)'),
-      code('art.283(1)'),
-      'OMFP103/2016:art.10(1),(7)',
-      'EC/VIES:checkVatNumber',
-    ],
+    [code('art.294(2)'), code('art.283(1)'), 'OMFP2148/2020:art.I.15', 'EC/VIES:checkVatNumber'],
     '2026-01-01',
   ),
   version(
@@ -238,6 +256,18 @@ export const tradeVersions: ParameterVersion[] = [
     { presumption: 'safe_harbour', documents: 2, buyerStatementDay: 10 },
     ['REG282/2011-A:art.45a', 'OMFP103/2016:art.10(1),(7)'],
     '2026-01-01',
+    null,
+    withdrawn,
+  ),
+  // A buyer's statement received after the 10th keeps the presumption within the 150 days (art. 10
+  // alin. (9), OMFP nr. 2.148/2020 art. I pct. 15).
+  version(
+    'ro.vat.intra_eu.transport',
+    { presumption: 'safe_harbour', documents: 2, buyerStatementDay: 10, buyerStatementDays: 150 },
+    ['REG282/2011-A:art.45a', 'OMFP2148/2020:art.I.2', 'OMFP2148/2020:art.I.15'],
+    '2026-01-01',
+    null,
+    { reading: '150' },
   ),
   version(
     'ro.vat.import',
@@ -260,6 +290,16 @@ export const tradeVersions: ParameterVersion[] = [
     { proofDays: 90 },
     [code('art.294(1)'), 'OMFP103/2016:art.1(4)', 'OMFP103/2016:art.2(2)'],
     '2026-01-01',
+    null,
+    withdrawn,
+  ),
+  version(
+    'ro.vat.export.proof',
+    { proofDays: 150 },
+    [code('art.294(1)'), 'OMFP2148/2020:art.I.2', 'OMFP2148/2020:art.I.3-4'],
+    '2026-01-01',
+    null,
+    { reading: '150' },
   ),
   version(
     'ro.intrastat.thresholds',
@@ -267,17 +307,48 @@ export const tradeVersions: ParameterVersion[] = [
     ['INS/Intrastat:praguri.2025', 'INS/Intrastat:norme.obligati'],
     '2025-01-01',
     '2025-12-31',
+    { reviewedThrough: null },
   ),
   version(
     'ro.intrastat.thresholds',
     { arrivals: '1000000', dispatches: '1000000' },
     ['INS/Intrastat:praguri.2026', 'INS/Intrastat:norme.obligati'],
     '2026-01-01',
+    '2026-12-31',
+    { reviewedThrough: null },
+  ),
+  // The reference year 2027, from its January, though the order takes effect on 1 February: art. 2
+  // has those over the 2026 threshold in 2026 declare from January 2027, art. 3 the others from the
+  // month 2027's cumulated flow exceeds the new one.
+  version(
+    'ro.intrastat.thresholds',
+    { arrivals: '2000000', dispatches: '2000000' },
+    ['OPINS832/2026:art.1-3', 'INS/Intrastat:norme.obligati'],
+    '2027-01-01',
+    '2027-12-31',
+    { reviewedThrough: null },
   ),
   version(
     'ro.etransport',
     { declareDaysBefore: 3, validityDays: 5 },
     ['OUG41/2022:art.8', 'OUG41/2022:art.11', 'OUG41/2022:consolidat'],
     '2026-01-01',
+    null,
+    withdrawn,
+  ),
+  // The 2022 text gave every code 5 days; OUG nr. 132/2022 gave 15 to intra-community acquisitions.
+  version(
+    'ro.etransport',
+    { declareDaysBefore: 3, validityDays: 5, acquisitionValidityDays: 15 },
+    [
+      'OUG41/2022:art.8',
+      'OUG41/2022:art.11',
+      'OUG132/2022:art.I.11',
+      'OUG115/2023:art.LXXIV',
+      'OUG41/2022:consolidat',
+    ],
+    '2026-01-01',
+    null,
+    { reading: '15' },
   ),
 ];

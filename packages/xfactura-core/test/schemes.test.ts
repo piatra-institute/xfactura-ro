@@ -109,12 +109,16 @@ describe('margin.travel', () => {
     expect(entry!.attributes.documents!.split(',')).toHaveLength(2);
   });
 
-  test('two trips, one at a loss: the period nets them (an info), the per-trip reading would not', () => {
+  test('two trips, one at a loss: the period nets them, and the approver confirms it against the VAT per trip', () => {
     const { evaluation } = travelEvaluation(register, [
       { reference: 'CT-1', sales: ['10000.00'], costs: [{ gross: '7580.00' }] },
       { reference: 'CT-2', sales: ['3000.00'], costs: [{ gross: '3605.00' }] },
     ]);
     expect(codes(evaluation)).toEqual(['TRAVEL_TRIP_NEGATIVE', 'TRAVEL_COSTS']);
+    expect(evaluation.issues[0]).toMatchObject({
+      severity: 'ack',
+      message: expect.stringContaining('420.00 lei TVA'),
+    });
     expect(evaluation.effect!.taxEntries[0]).toMatchObject({ baseBani: 150000n, taxBani: 31500n });
   });
 

@@ -706,7 +706,10 @@ describe('VAT thresholds', () => {
       determineCashVat(
         context({
           facts: cash,
-          previous: figures(2025, { vatTurnover: books(lei('5000000.01')) }),
+          previous: figures(2025, {
+            vatTurnover: books(lei('5000000.01')),
+            vatDays: [{ date: '2025-06-20' as LocalDate, vat: lei('5000000.01') }],
+          }),
         }),
         rules(),
       ),
@@ -726,6 +729,171 @@ describe('VAT thresholds', () => {
     expect(crossing.value).toBe('yes');
     expect(crossing.changes).toEqual([
       expect.objectContaining({ value: 'no', effectiveFrom: '2026-08-01' }),
+    ]);
+  });
+
+  test('VAT on collection: the year before is tested against its own ceiling (art. 282 alin. (3^1) lit. a))', () => {
+    const at = (year: number, turnover: string) =>
+      determineCashVat(
+        context({
+          year,
+          facts: [...context().facts, fact('vat.cash', 'yes', '2025-01-01')],
+          previous: figures(year - 1, {
+            vatTurnover: books(lei(turnover)),
+            vatDays: [{ date: `${year - 1}-06-20` as LocalDate, vat: lei(turnover) }],
+          }),
+          activity: { year, kept: true, quarterTurnover: [0n, 0n, 0n, 0n], days: [] },
+        }),
+        rules(),
+      );
+    // 2025's turnover against 4.500.000 lei, not the 5.000.000 lei of March 2026.
+    expect(at(2026, '4500000')).toMatchObject({ value: 'yes' });
+    expect(at(2026, '4500000.01')).toMatchObject({ value: 'no', effectiveFrom: '2026-01-01' });
+    // 2026's against 5.000.000 lei, not 2027's 5.500.000.
+    expect(at(2027, '5000000')).toMatchObject({ value: 'yes' });
+    expect(at(2027, '5000000.01')).toMatchObject({ value: 'no', effectiveFrom: '2027-01-01' });
+    // 2027's against 5.500.000 lei: a determination of 2028 reads no version past 2027's.
+    expect(at(2028, '5500000.01')).toMatchObject({ value: 'no', effectiveFrom: '2028-01-01' });
+  });
+
+  test('VAT on collection: past the ceiling in the last period of the year, yes until the end of the next one (art. 282 alin. (5))', () => {
+    const at = (date: string | null, period: string | null, recorded = 'yes') =>
+      determineCashVat(
+        context({
+          year: 2027,
+          facts: [
+            ...context().facts,
+            fact('vat.cash', recorded, '2025-01-01'),
+            ...(period ? [fact('vat.period', period, '2026-01-01')] : []),
+          ],
+          previous: figures(2026, {
+            vatTurnover: books(lei('5000000.01')),
+            ...(date
+              ? {
+                  vatDays: [
+                    { date: '2026-03-10' as LocalDate, vat: lei('1000000') },
+                    { date: date as LocalDate, vat: lei('4000000.01') },
+                  ],
+                }
+              : {}),
+          }),
+          activity: { year: 2027, kept: true, quarterTurnover: [0n, 0n, 0n, 0n], days: [] },
+        }),
+        rules(),
+      );
+    const until = {
+      status: 'proposed',
+      value: 'yes',
+      effectiveFrom: '2027-01-01',
+      changes: [{ value: 'no', effectiveFrom: '2027-02-01' }],
+    };
+    expect(at('2026-12-15', 'monthly')).toMatchObject(until);
+    expect(at('2026-12-15', 'monthly').clauses).toContain(
+      'ANAF/Cod-fiscal-consolidat:norme.art.282.pct.26(5)',
+    );
+    // December is in the last period whatever its length; October only of a quarter. The next
+    // period is January: past the ceiling the year's returns are monthly.
+    expect(at('2026-12-15', null)).toMatchObject(until);
+    expect(at('2026-10-15', 'quarterly')).toMatchObject(until);
+    // An earlier period: the system ended within 2026.
+    const no = { status: 'proposed', value: 'no', effectiveFrom: '2027-01-01', changes: [] };
+    expect(at('2026-11-15', 'monthly')).toMatchObject(no);
+    expect(at('2026-09-15', 'quarterly')).toMatchObject(no);
+    expect(at('2026-12-15', 'monthly', 'no')).toMatchObject(no);
+    // What decides and is not known is asked, never presumed.
+    expect(at('2026-10-15', null)).toMatchObject({
+      status: 'needs_evidence',
+      questions: [{ subject: { id: 'vat.period/2026' } }],
+    });
+    expect(at(null, 'monthly')).toMatchObject({
+      status: 'needs_evidence',
+      questions: [{ kind: 'year.figures', params: { year: 2026, figures: ['cashVatCeilingDay'] } }],
+    });
+  });
+
+  test('VAT on collection: past the ceiling in the last quarter, out from 1 February', () => {
+    const passed = determineCashVat(
+      context({
+        facts: [
+          ...context().facts,
+          fact('vat.cash', 'yes', '2025-01-01'),
+          fact('vat.period', 'quarterly', '2026-01-01'),
+        ],
+        activity: {
+          year: 2026,
+          kept: true,
+          quarterTurnover: [0n, 0n, 0n, 0n],
+          days: [{ date: '2026-11-20' as LocalDate, exemption: 0n, vat: lei('5000000.01') }],
+        },
+      }),
+      rules(),
+    );
+    expect(passed.changes).toEqual([
+      expect.objectContaining({ value: 'no', effectiveFrom: '2027-02-01' }),
+    ]);
+  });
+
+  test('VAT on collection: the period in force the day the ceiling is passed decides, in both years', () => {
+    // Quarterly from January, monthly from July: past the ceiling on 20 November, the system ends
+    // with December.
+    const facts = [
+      ...context().facts,
+      fact('vat.cash', 'yes', '2025-01-01'),
+      fact('vat.period', 'quarterly', '2026-01-01'),
+      fact('vat.period', 'monthly', '2026-07-01'),
+    ];
+    const day = { date: '2026-11-20' as LocalDate, vat: lei('5000000.01') };
+    const during = determineCashVat(
+      context({
+        facts,
+        activity: {
+          year: 2026,
+          kept: true,
+          quarterTurnover: [0n, 0n, 0n, 0n],
+          days: [{ ...day, exemption: 0n }],
+        },
+      }),
+      rules(),
+    );
+    expect(during.changes).toEqual([
+      expect.objectContaining({ value: 'no', effectiveFrom: '2027-01-01' }),
+    ]);
+    const after = determineCashVat(
+      context({
+        year: 2027,
+        facts,
+        previous: figures(2026, { vatTurnover: books(day.vat), vatDays: [day] }),
+        activity: { year: 2027, kept: true, quarterTurnover: [0n, 0n, 0n, 0n], days: [] },
+      }),
+      rules(),
+    );
+    expect(after).toMatchObject({ value: 'no', effectiveFrom: '2027-01-01', changes: [] });
+  });
+
+  test('VAT on collection: past 4.500.000 lei in January or February 2026 the company stays in (OUG 8/2026 art. 9)', () => {
+    const crossing = (date: string, vat: string) =>
+      determineCashVat(
+        context({
+          facts: [
+            ...context().facts,
+            fact('vat.cash', 'yes', '2025-01-01'),
+            fact('vat.period', 'monthly', '2026-01-01'),
+          ],
+          activity: {
+            year: 2026,
+            kept: true,
+            quarterTurnover: [0n, 0n, 0n, 0n],
+            days: [{ date: date as LocalDate, exemption: 0n, vat: lei(vat) }],
+          },
+        }),
+        rules(),
+      );
+    const stays = crossing('2026-02-10', '5000000');
+    expect(stays.changes).toEqual([]);
+    expect(stays.clauses).toContain('OUG8/2026:art.9');
+    for (const id of stays.clauses) expect(clause(id)).toBeDefined();
+    expect(crossing('2026-01-20', '5000000.01').changes).toEqual([
+      expect.objectContaining({ value: 'no', effectiveFrom: '2026-03-01' }),
     ]);
   });
 });

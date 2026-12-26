@@ -173,14 +173,13 @@ describe('register consistency', () => {
   });
 
   test('lists open-ended versions reaching their review horizon', () => {
-    expect(register.horizon(date('2026-12-31')).map((version) => version.id)).toEqual([
+    expect(register.horizon(date('2027-06-29'))).toEqual([]);
+    // The rates and the limited deduction are reviewed through 30 June 2027.
+    expect(register.horizon(date('2027-06-30')).map((version) => version.id)).toEqual([
+      'ro.vat.rate/S/2025-08-01',
       'ro.vat.rate/O/2024-01-01',
       'ro.vat.rate.reduced/2025-08-01',
       'ro.vat.deduction.limited/2016-01-01',
     ]);
-    // The standard rate is reviewed through 30 June 2027.
-    expect(register.horizon(date('2027-06-30')).map((version) => version.id)).toContain(
-      'ro.vat.rate/S/2025-08-01',
-    );
   });
 });

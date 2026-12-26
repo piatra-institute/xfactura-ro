@@ -26,6 +26,18 @@ export const cashVatClauses = {
   mention: 'ANAF/Cod-fiscal-consolidat:art.319(20)(p)',
 } as const;
 
+/** Until 28 February 2026 the ceiling was 4.500.000 lei; who applied the system and passed it in
+ * January or February without passing 5.000.000 lei, the ceiling from 1 March, stays in it (OUG nr.
+ * 8/2026 art. 9). */
+const transition = { from: '2026-01-01', to: '2026-02-28', ceilingOf: '2026-03-01' } as const;
+export const cashVatTransitionClause = 'OUG8/2026:art.9';
+
+/** The day whose ceiling decides whether a company in the system leaves it by the turnover it has
+ * reached on `at` (art. 282 alin. (5)): the day itself, or the first of March 2026 for the days
+ * under the transition above. */
+export const cashVatExitCeilingDay = (at: LocalDate): LocalDate =>
+  at >= transition.from && at <= transition.to ? (transition.ceilingOf as LocalDate) : at;
+
 /** The mention an invoice under the system carries (art. 319 alin. (20) lit. p)), in BT-22. */
 export const cashVatMention = 'TVA la încasare';
 

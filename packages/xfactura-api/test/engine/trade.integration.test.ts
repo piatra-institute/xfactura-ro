@@ -130,10 +130,10 @@ const exemptXml = (input: XmlInput & { reason?: string }) => {
   );
 };
 
-async function company(vies?: ViesPort) {
+async function company(vies?: ViesPort, today = () => '2026-11-05') {
   const s = await scenario({
     cui,
-    clock: () => Date.parse('2026-11-05T09:00:00Z'),
+    clock: () => Date.parse(`${today()}T09:00:00Z`),
     declarationValidator: validator,
     ...(vies ? { vies } : {}),
   });
@@ -425,7 +425,16 @@ describe('EU goods: an intra-community acquisition into stock and a supply out o
     // 5. RO e-Transport: each transport listed with its declarant and window, a UIT recorded.
     const transports = await s.invoke<{
       items: { documentId: string; status: string; declareFrom: string }[];
+      clauses: string[];
     }>(s.owner, 'etransport.list', { from: '2026-10', to: '2026-10' });
+    expect(transports.clauses).toEqual(
+      expect.arrayContaining([
+        'OUG115/2023:art.LXXIV',
+        'OUG132/2022:art.I.11',
+        'OPANAF1337/2024:art.1(4)',
+        'OUG43/2024:art.II.4',
+      ]),
+    );
     expect(
       transports.items.map((item) => [item.documentId, item.status, item.declareFrom]),
     ).toEqual([
@@ -434,6 +443,14 @@ describe('EU goods: an intra-community acquisition into stock and a supply out o
     ]);
     const uit = await s.work(s.owner, { kinds: ['etransport.uit'] });
     expect(uit.map((item) => item.subject.id).sort()).toEqual([bought.id, sold.id].sort());
+    // Who sent a small parcel by post is not told to declare it.
+    for (const part of [
+      'dacă transportul se declară',
+      '2,5 tone',
+      'peste 500 kg',
+      'coletele poștale',
+    ])
+      expect(uit[0]!.message).toContain(part);
     const question = await s.invoke<{ id: string }>(s.owner, 'questions.ask', {
       kind: 'etransport.uit',
       subject: { kind: 'document', id: sold.id },
@@ -506,7 +523,11 @@ describe('EU goods: an intra-community acquisition into stock and a supply out o
   });
 
   test('a supply without its transport yet: pending, then the proof answered', async () => {
-    const c = await company(fakeVies(() => true));
+    let today = '2026-11-05';
+    const c = await company(
+      fakeVies(() => true),
+      () => today,
+    );
     const { s } = c;
     const coffee = await c.item('CAF-2', 'Cafea', 'KGM', '09011100');
     await s.book('stock.receive', {
@@ -546,8 +567,14 @@ describe('EU goods: an intra-community acquisition into stock and a supply out o
     await c.post(supply);
     const pending = await s.work(s.owner, { kinds: ['goods.proof'] });
     expect(pending.map((item) => [item.subject.id, item.severity, item.due])).toEqual([
-      [sold.id, 'warn', '2027-01-06'],
+      [sold.id, 'warn', '2027-03-07'],
     ]);
+    // Day 151: the VAT is due, and the text says a proof obtained later gives the exemption back.
+    today = '2027-03-08';
+    const [late] = await s.work<{ message: string }>(s.owner, { kinds: ['goods.proof'] });
+    expect(late).toMatchObject({ severity: 'block', due: '2027-03-07' });
+    expect(late!.message).toContain('redă scutirea de la aceeași dată (alin. (8) și (9))');
+    today = '2026-11-05';
     const question = await s.invoke<{ id: string }>(
       s.owner,
       'questions.ask',

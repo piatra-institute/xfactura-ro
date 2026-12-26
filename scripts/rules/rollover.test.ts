@@ -178,17 +178,20 @@ test('--keys filters to listed keys (JSON or plain text), --require-covered chec
   expect(ok.stdout.toString()).toContain('ro.vat.cash.ceiling\t');
   expect(ok.stdout.toString()).not.toContain('ro.vat.rate\t');
 
+  // The Member States' rates wait for TEDB's responses for 2027.
   const mixedJson = join(scratch, 'mixed-keys.json');
   writeFileSync(
     mixedJson,
     JSON.stringify({
-      keys: [{ key: 'ro.vat.cash.ceiling' }, { key: 'ro.vat.rate' }],
+      keys: [{ key: 'ro.vat.cash.ceiling' }, { key: 'ro.vat.oss.rates' }],
     }),
   );
   const gap = run('--date', '2027-01-01', '--keys', mixedJson, '--require-covered');
   expect(gap.exitCode).toBe(1);
-  expect(gap.stderr.toString()).toContain('ro.vat.rate');
-  expect(gap.stderr.toString()).toContain('Uncovered keys at 2027-01-01 (preview): ro.vat.rate');
+  expect(gap.stderr.toString()).toContain('ro.vat.oss.rates');
+  expect(gap.stderr.toString()).toContain(
+    'Uncovered keys at 2027-01-01 (preview): ro.vat.oss.rates',
+  );
   expect(gap.stderr.toString()).not.toContain('ro.vat.cash.ceiling (');
 
   const unknownList = join(scratch, 'unknown-keys.txt');

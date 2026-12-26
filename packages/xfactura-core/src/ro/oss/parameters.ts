@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import type { ParameterDefinition, ParameterVersion } from '../../rules';
 import { parseLocalDate as date } from '../../time';
-import { memberStateRates } from './rates';
+import { memberStateRates, type MemberStateRates } from './rates';
 import { tedbRates } from './rates-data';
 
 /*
@@ -141,6 +141,7 @@ const version = (
   from: string,
   scope: Record<string, string> = {},
   to: string | null = null,
+  options: Partial<ParameterVersion> = {},
 ): ParameterVersion => ({
   id: `${key}/${Object.values(scope)
     .map((item) => `${item}/`)
@@ -150,11 +151,27 @@ const version = (
   value,
   from: date(from),
   to: to === null ? null : date(to),
-  reviewedThrough: date('2026-12-31'),
+  reviewedThrough: date('2027-06-30'),
   knowledgeDate: null,
   status: 'extracted',
   clauses,
+  ...options,
 });
+/** TEDB was asked for days of 2026 only: no rate is carried into 2027 without its response. */
+const TEDB_HORIZON = date('2026-12-31');
+/** A national rate TEDB's response leaves out, read in the state's own law: the version from the
+ * response alone is withdrawn (`withdrawn`), its id kept for what was posted under it. */
+const nationalLaw = (country: string, value: MemberStateRates): MemberStateRates =>
+  country === 'DE'
+    ? {
+        ...value,
+        reduced: value.reduced.map((item) =>
+          item.rate === '7'
+            ? { ...item, categories: [...item.categories, 'RESTAURANT'].sort() }
+            : item,
+        ),
+      }
+    : value;
 const code = (clause: string) => `ANAF/Cod-fiscal-consolidat:${clause}`;
 const dayBefore = (day: string) =>
   new Date(Date.parse(`${day}T00:00:00Z`) - 86_400_000).toISOString().slice(0, 10);
@@ -192,7 +209,21 @@ export const ossVersions: ParameterVersion[] = [
         item.from,
         { country },
         index + 1 < versions.length ? dayBefore(versions[index + 1]!.from) : null,
+        { reviewedThrough: TEDB_HORIZON, ...(country === 'DE' ? { withdrawn: true } : {}) },
       ),
+    ),
+  ),
+  // Restaurant and catering services, drinks aside, at 7% from 1 January 2026 (UStG § 12 Abs. 2
+  // Nr. 15), which TEDB's response for Germany does not list.
+  ...(tedbRates.DE ?? []).map((item) =>
+    version(
+      'ro.vat.oss.rates',
+      memberStateRates.parse(nationalLaw('DE', item.value)),
+      ['EC/TEDB:rates-2026', 'DE/UStG:par.12(2)', code('art.315(7)-(10)')],
+      item.from,
+      { country: 'DE' },
+      null,
+      { id: `ro.vat.oss.rates/DE/restaurant/${item.from}`, reviewedThrough: TEDB_HORIZON },
     ),
   ),
   version(

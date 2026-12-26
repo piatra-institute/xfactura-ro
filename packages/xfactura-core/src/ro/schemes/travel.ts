@@ -354,12 +354,21 @@ export const travelMargin: Treatment<TravelMarginInput> = {
         block('NOTHING', `Marja perioadei ${input.period} este zero: nu se colectează TVA.`),
       );
     const negative = trips.filter((trip) => trip.sales < trip.costs);
-    if (negative.length)
-      issues.push({
-        code: 'TRAVEL_TRIP_NEGATIVE',
-        severity: 'info',
-        message: `Călătoriile ${negative.map((trip) => trip.reference).join(', ')} au marjă negativă: marja se calculează pe serviciile unice ale perioadei, împreună (norme pct. 85 alin. (4) lit. c)).`,
-      });
+    if (negative.length && rates) {
+      // The norms compute the period together; the Court of Justice, each single service.
+      const each = trips.reduce(
+        (sum, trip) =>
+          trip.sales > trip.costs ? sum + marginVat(trip.sales - trip.costs, rates.rate).vat : sum,
+        0n,
+      );
+      issues.push(
+        warn(
+          'TRAVEL_TRIP_NEGATIVE',
+          `Călătoriile ${negative.map((trip) => trip.reference).join(', ')} au marjă negativă. Taxa este calculată pe serviciile unice ale perioadei, împreună (norme pct. 85 alin. (4) lit. c)); Curtea de Justiție cere marja fiecărui serviciu unic (C-380/16, C-422/17), fără compensare, ceea ce ar da ${lei(each)} lei TVA. Confirmați metoda cu expertul contabil.`,
+          { clauses: TRAVEL_CLAUSES },
+        ),
+      );
+    }
     issues.push(
       warn(
         'TRAVEL_COSTS',

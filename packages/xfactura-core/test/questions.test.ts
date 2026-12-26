@@ -116,4 +116,21 @@ describe('question kinds', () => {
     expect(questionOf({ details: { question: { kind: 'unknown' } } })).toBeNull();
     expect(questionOf({})).toBeNull();
   });
+
+  test('the day the ceiling of VAT on collection was passed is one of the year asked about', () => {
+    const answer = questionKinds['year.figures'].answer({
+      year: 2026,
+      figures: ['cashVatCeilingDay'],
+    });
+    const given = (value: string) =>
+      answer.safeParse({
+        values: { cashVatCeilingDay: value },
+        evidenceIds: ['0f1d6a53-6f0c-4b5a-9d5e-0a4c3f1b2d11'],
+      }).success;
+    expect([given('2026-12-15'), given('2025-12-15'), given('4500000.00')]).toEqual([
+      true,
+      false,
+      false,
+    ]);
+  });
 });

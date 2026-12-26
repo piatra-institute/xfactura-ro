@@ -391,6 +391,25 @@ export const legalSources: readonly LegalSource[] = [
       },
     ],
   },
+  // The act whose text of art. 3, 4, 4^2 and 12 of Legea nr. 70/2015 is in force.
+  {
+    id: 'OUG115/2023',
+    kind: 'act',
+    title:
+      'Ordonanța de urgență a Guvernului nr. 115/2023 privind unele măsuri fiscal-bugetare în domeniul cheltuielilor publice, pentru consolidare fiscală, combaterea evaziunii fiscale, pentru modificarea și completarea unor acte normative, precum și pentru prorogarea unor termene',
+    issuer: 'Guvernul României',
+    publication: 'Monitorul Oficial nr. 1.139 din 15 decembrie 2023',
+    urls: ['https://static.anaf.ro/static/10/Anaf/legislatie/OUG_115_2023.pdf'],
+    fetch: true,
+    snapshots: [
+      {
+        url: 'https://static.anaf.ro/static/10/Anaf/legislatie/OUG_115_2023.pdf',
+        sha256: 'ee1a4629e6ef0089874cd891a5efa86d89a16341518ed88e0dbabae99ec41184',
+        retrievedOn: '2026-12-26',
+        mediaType: 'application/pdf',
+      },
+    ],
+  },
   {
     id: 'L296/2023',
     kind: 'act',
@@ -422,25 +441,6 @@ export const legalSources: readonly LegalSource[] = [
       {
         url: 'https://static.anaf.ro/static/10/Anaf/legislatie/OUG_98_2023.pdf',
         sha256: 'b84b0053b48a0d9f0adfc0c4b2609e1e8b0234671a80d43f498371c2c11eaf13',
-        retrievedOn: '2026-12-26',
-        mediaType: 'application/pdf',
-      },
-    ],
-  },
-  // The act whose text of art. 3, 4, 4^2 and 12 of Legea nr. 70/2015 is in force.
-  {
-    id: 'OUG115/2023',
-    kind: 'act',
-    title:
-      'Ordonanța de urgență a Guvernului nr. 115/2023 privind unele măsuri fiscal-bugetare în domeniul cheltuielilor publice, pentru consolidare fiscală, combaterea evaziunii fiscale, pentru modificarea și completarea unor acte normative, precum și pentru prorogarea unor termene',
-    issuer: 'Guvernul României',
-    publication: 'Monitorul Oficial nr. 1.139 din 15 decembrie 2023',
-    urls: ['https://static.anaf.ro/static/10/Anaf/legislatie/OUG_115_2023.pdf'],
-    fetch: true,
-    snapshots: [
-      {
-        url: 'https://static.anaf.ro/static/10/Anaf/legislatie/OUG_115_2023.pdf',
-        sha256: 'ee1a4629e6ef0089874cd891a5efa86d89a16341518ed88e0dbabae99ec41184',
         retrievedOn: '2026-12-26',
         mediaType: 'application/pdf',
       },
@@ -2107,6 +2107,23 @@ export const clauses: readonly Clause[] = [
       'Pentru persoanele impozabile care optează pentru sistemul TVA la încasare, exigibilitatea intervine la data încasării contravalorii integrale sau parțiale a livrării ori prestării. Plafonul sistemului este de 5.000.000 lei în perioada 1 martie – 31 decembrie 2026 și de 5.500.000 lei începând cu 1 ianuarie 2027.',
   },
   {
+    id: 'LJR/Cod-fiscal-2025:art.282(3)(a)',
+    source: 'LJR/Cod-fiscal-2025',
+    locator:
+      'art. 282 alin. (3) lit. a) și nota de consolidare (Legea nr. 296/2020, art. I pct. 158)',
+    status: 'located',
+    summary:
+      'Plafonul sistemului TVA la încasare, pentru cifra de afaceri din anul precedent și din anul în curs, era de 4.500.000 lei de la 1 ianuarie 2021.',
+  },
+  {
+    id: 'OUG8/2026:art.9',
+    source: 'OUG8/2026',
+    locator: 'art. 9 alin. (1) și (2)',
+    status: 'located',
+    summary:
+      'Persoanele care aplică TVA la încasare și care în ianuarie sau februarie 2026 depășesc 4.500.000 lei, dar nu 5.000.000 lei, nu sunt radiate din registru; pentru depășirea din februarie nu depun nici notificarea de la art. 324 alin. (14).',
+  },
+  {
     id: 'ANAF/Cod-fiscal-consolidat:art.282(4)',
     source: 'ANAF/Cod-fiscal-consolidat',
     locator: 'art. 282 alin. (4) lit. a)–d)',
@@ -2185,6 +2202,14 @@ export const clauses: readonly Clause[] = [
     status: 'located',
     summary:
       'Persoana care aplică sistemul TVA la încasare și depășește plafonul în cursul anului notifică organul fiscal până la data de 20 a lunii următoare perioadei fiscale în care l-a depășit; altfel este radiată din oficiu din registru.',
+  },
+  {
+    id: 'ANAF/Cod-fiscal-consolidat:norme.art.282.pct.26(5)',
+    source: 'ANAF/Cod-fiscal-consolidat',
+    locator: 'norme metodologice, art. 282, pct. 26 alin. (5)',
+    status: 'located',
+    summary:
+      'Cine depășește plafonul în cursul anului aplică TVA la încasare până la sfârșitul perioadei fiscale următoare celei în care l-a depășit.',
   },
   {
     id: 'ANAF/Cod-fiscal-consolidat:norme.art.282.pct.26',

@@ -14,6 +14,8 @@ import {
 } from '../src/ro/reviews/specs/receipts';
 import { vehicleAnswerRecord } from '../src/ro/reviews/specs/world';
 import { questionKinds } from '../src/questions/kinds';
+import type { ReverseChargeRule } from '../src/ro/receipts/parameters';
+import { RuleContext } from '../src/rules';
 import type { LocalDate } from '../src/time';
 
 // Codul fiscal art. 319 alin. (12) lit. a), art. 290 alin. (2) and the norms' pct. 69 alin. (6):
@@ -410,15 +412,35 @@ describe('invoices.reverseCharge', () => {
         }).evaluation,
       ),
     ).toContain('ACCOUNT');
-    // 2027 is not read yet: lit. c)–f) and i)–l) end with 2026 (art. 331 alin. (6)).
-    const later = reverseChargeInvoice({
-      issueDate: '2027-01-05',
+    // 2025 is the first year read.
+    const earlier = reverseChargeInvoice({
+      issueDate: '2024-12-05',
       purchase: true,
       lines: [{ description: 'Deșeuri', net: '10000.00' }],
     });
-    expect(codes(reverseChargeEvaluation(register, later, { parts }).evaluation)).toContain(
+    expect(codes(reverseChargeEvaluation(register, earlier, { parts }).evaluation)).toContain(
       'RULE_GAP',
     );
+  });
+
+  test('2027: phones and cereals stay under reverse charge (OUG nr. 52/2026, to 31 December 2030)', () => {
+    const phones = reverseChargeInvoice({
+      issueDate: '2027-01-05',
+      purchase: true,
+      lines: [{ description: 'Telefoane mobile', net: '30000.00' }],
+    });
+    const { evaluation } = reverseChargeEvaluation(register, phones, {
+      parts: [{ category: 'mobile_phones', account: '6028', amount: '30000.00' }],
+    });
+    expect(evaluation.issues.filter((issue) => issue.severity === 'block')).toEqual([]);
+    expect(lines(evaluation)).toContain('C 4427 630000');
+    const rule = (day: string) =>
+      new RuleContext(register, 'preview').param<ReverseChargeRule>(
+        'ro.vat.reverse_charge.domestic',
+        'vat_chargeability_date',
+        day as LocalDate,
+      );
+    expect(rule('2027-06-30')).toEqual(rule('2026-12-31'));
   });
 
   test('the threshold counts the phones, circuits and laptops of one invoice together', () => {
