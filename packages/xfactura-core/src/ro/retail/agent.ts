@@ -100,7 +100,7 @@ export const detectors: readonly AgentDetector[] = [
   {
     kind: 'close.finding',
     summary:
-      "The month close: ZREPORT_GAP (a register's report numbers skip one: a day not booked), ZREPORT_DAY (a day between two reports without one, the shop closed or a report missing), ZREPORT_CUMULATIVE (the fiscal memory's running total does not follow from the reports), ZREPORT_UNBOOKED; RETAIL_DISCHARGE_MISSING (a warehouse at retail price with exits and no discharge of their markup and VAT), RETAIL_COUNT_MISSING (the financial year's last month without the count at sale price), CARDS_IN_TRANSIT (card takings not settled by the next month's end).",
+      "The month close: ZREPORT_GAP (a register's report numbers skip one: a day not booked), ZREPORT_DAY (a day between two reports without one, the shop closed or a report missing), ZREPORT_CUMULATIVE (the fiscal memory's running total does not follow from the reports), ZREPORT_UNBOOKED; RETAIL_DISCHARGE_MISSING (a warehouse at retail price with exits and no discharge of their markup and VAT), RETAIL_COUNT_MISSING (the financial year's last month without the count at sale price, which lists every rate the warehouse holds, a rate left out being RETAIL_COUNT_RATE), CARDS_IN_TRANSIT (card takings not settled by the next month's end).",
     rules: ['ro.retail.zreport', 'ro.stock.retail.coefficient'],
     next: [
       { operation: 'retail.importZ', by: 'agent' },

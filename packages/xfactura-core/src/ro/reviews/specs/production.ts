@@ -232,7 +232,7 @@ const payroll: PayrollRunState = {
   ],
 };
 const labourTurnover: [string, AccountTurnover[]] = [
-  turnoverKey({ prefixes: ['64'], from: FROM, to: END }),
+  turnoverKey({ prefixes: ['64'], from: FROM, to: END, beforeClosing: true }),
   [
     { account: '641', debit: 500_000n, credit: 0n },
     { account: '646', debit: 11_250n, credit: 0n },

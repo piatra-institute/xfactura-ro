@@ -30,6 +30,7 @@ import {
   textLabel,
   treatmentName,
 } from '../kernel/work-names';
+import { closingMessage, closingQuestion } from 'xfactura-core/ro/treatments/mixed-closing';
 import type { Transaction } from '../db/database';
 import {
   artifactEvents,
@@ -45,6 +46,8 @@ import {
 import type { Actor, Commands } from '../kernel/commands';
 import type { CloseCheck } from '../kernel/periods';
 import type { TaxAccountWorkItem, WorkStep } from '../kernel/work';
+import type { UnstatedTaxNote } from './d100';
+import { mixedClosings } from '../kernel/state';
 import { standing } from './questions';
 
 /*
@@ -405,7 +408,8 @@ const human = (operation: string, inputHint: WorkStep['inputHint'] = {}): WorkSt
  * What the tax account waits on: the latest statement of the account differing from the books
  * (one item, every differing obligation explained); payments to the single account not yet
  * distributed while obligations of the authority are due; a filed D100 whose inputs changed
- * since, a D710 to file outside the engine and record.
+ * since, a D710 to file outside the engine and record; a person's note on the micro or the profit
+ * tax whose period nobody said, once per note.
  */
 export async function taxAccountWork(
   tx: Transaction,
@@ -413,6 +417,7 @@ export async function taxAccountWork(
   today: LocalDate,
   rules: RuleContext,
   d100Inputs: (tx: Transaction, companyId: string, period: string) => Promise<ReadSetEntry[]>,
+  taxNotes: (tx: Transaction, companyId: string) => Promise<UnstatedTaxNote[]>,
 ): Promise<TaxAccountWorkItem[]> {
   const work: TaxAccountWorkItem[] = [];
   try {
@@ -529,6 +534,57 @@ export async function taxAccountWork(
         artifactId: idLabel('Declarație', 'artifact'),
       },
       next: [agent('questions.ask', request), human('questions.answer')],
+    });
+  }
+  // A note closing 121 beside something else, whose amounts do not agree: what is computed from the
+  // revenue and expenses waits for it.
+  const { notes } = await mixedClosings(tx, companyId, { from: '0001-01-01', to: '9999-12-31' });
+  for (const note of notes) {
+    const question = closingQuestion(note);
+    const message = closingMessage(note);
+    work.push({
+      kind: 'taxaccount.closing',
+      subject: { kind: 'entry', id: note.entryId },
+      severity: 'block',
+      period: note.date.slice(0, 7),
+      message,
+      causes: [causeFromQuestion(question, message)],
+      details: {
+        number: note.number,
+        date: note.date,
+        closing: lei(note.closing),
+        moved: lei(note.moved),
+      },
+      labels: {
+        number: textLabel('Nota nr.'),
+        date: dateLabel('Data notei'),
+        closing: amountLabel('Rezultat din liniile de închidere', { currency: 'RON' }),
+        moved: amountLabel('Înregistrat în 121', { currency: 'RON' }),
+      },
+      next: [
+        agent('questions.ask', { ...question }),
+        human('questions.answer'),
+        agent('proposals.propose', { treatmentId: 'ledger.reverse' }),
+      ],
+    });
+  }
+  // The answer alone says which quarter's D100 the note changes, if any.
+  for (const { tax, note, question } of await taxNotes(tx, companyId)) {
+    const message = `Pentru contabil: nota nr. ${note.entry.number} din ${note.entry.date} a înregistrat ${lei(note.bani)} lei ca impozit ${tax.tax === 'micro' ? 'pe veniturile microîntreprinderilor' : 'pe profit'} (${tax.account}) în afara calculelor aplicației. Precizați ce perioadă corectează sau că nu corectează niciuna dintre cele calculate.`;
+    work.push({
+      kind: 'taxaccount.note',
+      subject: { kind: 'entry', id: note.entry.id },
+      severity: 'warn',
+      period: note.entry.date.slice(0, 7),
+      message,
+      causes: [causeFromQuestion(question, message)],
+      details: { number: note.entry.number, date: note.entry.date, amount: lei(note.bani) },
+      labels: {
+        number: textLabel('Nota nr.'),
+        date: dateLabel('Data notei'),
+        amount: amountLabel('Impozit înregistrat', { currency: 'RON' }),
+      },
+      next: [agent('questions.ask', question), human('questions.answer')],
     });
   }
   return work;

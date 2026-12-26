@@ -355,6 +355,8 @@ export const questionKindNames: Record<string, string> = {
   'profit.account': 'clasificarea contului pentru impozitul pe profit',
   'profit.losses': 'pierderile fiscale de recuperat',
   'obligation.filed': 'recipisa declarației depuse în afara aplicației',
+  'tax.correction': 'perioada notei care corectează impozitul',
+  'closing.lines': 'liniile care închid veniturile și cheltuielile în 121',
   'vat.refund': 'opțiunea de rambursare sau reportare a TVA',
   'supply.date': 'data livrării sau a prestării',
   'capitalGood.use': 'utilizarea bunului de capital',

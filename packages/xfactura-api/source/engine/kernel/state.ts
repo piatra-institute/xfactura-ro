@@ -22,6 +22,7 @@ import type {
   AccountInfo,
   ControlKind,
   DocumentRecord,
+  EntryBetween,
   EvidenceRecord,
   MovementRecord,
   FiscalYear,
@@ -39,6 +40,7 @@ import type {
   ProductionState,
   AccountTurnover,
   AssetState,
+  MixedClosing,
   ProfitPosting,
   ProfileFact,
   ReadPlan,
@@ -55,6 +57,7 @@ import type {
   WarehouseRecord,
 } from 'xfactura-core/kernel';
 import {
+  entriesBetweenKey,
   itemLinesKey,
   partyStatusKey,
   stockPositionKey,
@@ -73,6 +76,8 @@ import {
 import { movementParts } from './movement-details';
 import { rootOf } from './sources';
 import {
+  actionExecutions,
+  actionRequests,
   assetEvents,
   assetFiscal,
   assets,
@@ -96,6 +101,8 @@ import {
   profileFacts,
   proposals,
   proposalVersions,
+  questionAnswers,
+  questions,
   scheduleRows,
   spvMessages,
   stockItems,
@@ -113,8 +120,154 @@ const date = (value: string) => value as LocalDate;
  * entry, and the line of the entry it reverses. */
 const reversal = alias(proposals, 'turnover_reversal');
 const reversedLine = alias(lines, 'turnover_reversed_line');
+
+/** The entry whose closing a line's entry is judged by: the one it reverses, line by line, or
+ * itself. */
+const closingRoot = sql`coalesce((SELECT substr(p.subject_key, 9) FROM ${proposals} p
+  WHERE p.company_id = ${entries.companyId} AND p.id = ${entries.proposalId}
+    AND substr(p.subject_key, 1, 8) = 'reverse:'), ${entries.id})`;
+/** A person's latest answer to `closing.lines` for that entry, in the order `standing` reads. */
+const closingAnswer = (column: 'id' | 'value_json') => sql`(SELECT a.${sql.raw(column)}
+  FROM ${questions} q CROSS JOIN ${questionAnswers} a
+    ON a.company_id = q.company_id AND a.question_id = q.id
+  WHERE q.company_id = ${entries.companyId} AND q.kind = 'closing.lines'
+    AND q.subject_kind = 'entry' AND q.subject_id = ${closingRoot}
+  ORDER BY coalesce(a.engine_at, 0) DESC, q.id DESC, a.seq DESC LIMIT 1)`;
+
+/** Whether a line closed its account of class 6 or 7 to 121 (`TurnoverQuery.beforeClosing`), in a
+ * query on the lines and their entries. A person's answer says which lines did (`closing.lines`);
+ * without one, a reversal's line counts on the side it reverses. The entries on 121 are one set,
+ * read once per query from the index, so a line of any other entry costs one lookup in it.
+ * `line_no > 0` (lines count from 1) keeps the search for an entry's other lines on the entry's
+ * own key: without statistics SQLite reads every line of the company from the index on accounts. */
+const closesResult = (companyId: string) => sql`(substr(${lines.account}, 1, 1) IN ('6', '7')
+  AND ${lines.entryId} IN (SELECT r.entry_id FROM ${lines} r WHERE r.company_id = ${companyId}
+    AND r.account >= '121.' AND r.account < '121/'
+    UNION ALL SELECT r.entry_id FROM ${lines} r WHERE r.company_id = ${companyId}
+    AND r.account = '121')
+  AND ${entries.journalCode} <> 'DESCHIDERE'
+  AND CASE
+    WHEN NOT EXISTS (SELECT 1 FROM ${lines} o WHERE o.company_id = ${lines.companyId}
+      AND o.entry_id = ${lines.entryId} AND o.line_no > 0 AND substr(o.account, 1, 1) NOT IN ('6', '7')
+      AND substr(o.account, 1, 2) NOT IN ('10', '11', '12')) THEN 1
+    WHEN coalesce(json_extract(${closingAnswer('value_json')}, '$.unknown'), ${closingAnswer('id')} IS NULL) = 0
+      THEN EXISTS (SELECT 1 FROM json_each(${closingAnswer('value_json')}, '$.lines') j
+        WHERE j.value = ${lines.lineNo})
+    ELSE coalesce((SELECT b.side FROM ${proposals} p JOIN ${lines} b ON b.company_id = p.company_id
+        AND b.entry_id = substr(p.subject_key, 9) AND b.line_no = ${lines.lineNo}
+        WHERE p.company_id = ${entries.companyId} AND p.id = ${entries.proposalId}
+          AND substr(p.subject_key, 1, 8) = 'reverse:'), ${lines.side})
+      = CASE WHEN substr(${lines.account}, 1, 3) = '609' THEN 'D'
+          WHEN substr(${lines.account}, 1, 3) = '709' THEN 'C'
+          WHEN substr(${lines.account}, 1, 1) = '6' THEN 'C' ELSE 'D' END
+  END)`;
+
+/** The movements of classes 6 and 7 as before any closing to 121, in a query on the lines and
+ * their entries: neither the closing journal nor what a person closed by hand during the year. */
+export const beforeClosing = (companyId: string) =>
+  sql`(${entries.journalCode} <> 'INCHIDERE' AND NOT ${closesResult(companyId)})`;
 /** +1 for a debit line, −1 for a credit line. */
 const sign = sql`case ${lines.side} when 'D' then 1 else -1 end`;
+
+/**
+ * The entries of a range that close classes 6 and 7 to 121 beside something else (a line on
+ * another account than those and groups 10 to 12), and among them those whose closing cannot be
+ * told: the lines read as the closing do not add up to what 121 moved. What 121 passed on to the
+ * reserves (106), 117 or 129 in the same entry, or to other equity, is no difference. An entry and
+ * its reversal are taken together, so a note cancelled within the range asks for nothing; neither
+ * does one a person said closes nothing. `version` moves with any such entry posted and with any
+ * answer about one; null without such entries.
+ */
+export async function mixedClosings(
+  tx: Transaction,
+  companyId: string,
+  range: { from: string; to: string },
+): Promise<{ notes: MixedClosing[]; version: string | null }> {
+  const rows = await tx
+    .select({
+      entryId: entries.id,
+      line: lines.lineNo,
+      account: lines.account,
+      side: lines.side,
+      bani: lines.bani,
+      root: sql<string>`${closingRoot}`,
+      closes: sql<number>`${closesResult(companyId)}`.mapWith(Number),
+      answerId: sql<string | null>`${closingAnswer('id')}`,
+      answer: sql<string | null>`${closingAnswer('value_json')}`,
+    })
+    .from(lines)
+    .innerJoin(entries, and(eq(entries.companyId, lines.companyId), eq(entries.id, lines.entryId)))
+    .where(
+      and(
+        eq(lines.companyId, companyId),
+        gte(entries.date, range.from),
+        lte(entries.date, range.to),
+        sql`${entries.journalCode} NOT IN ('DESCHIDERE', 'INCHIDERE')`,
+        inArray(
+          entries.id,
+          tx
+            .select({ id: lines.entryId })
+            .from(lines)
+            .where(linesUnder(companyId, ['121'])),
+        ),
+        sql`EXISTS (SELECT 1 FROM ${lines} c WHERE c.company_id = ${lines.companyId}
+          AND c.entry_id = ${lines.entryId} AND c.line_no > 0 AND substr(c.account, 1, 1) IN ('6', '7'))`,
+        sql`EXISTS (SELECT 1 FROM ${lines} o WHERE o.company_id = ${lines.companyId}
+          AND o.entry_id = ${lines.entryId} AND o.line_no > 0 AND substr(o.account, 1, 1) NOT IN ('6', '7')
+          AND substr(o.account, 1, 2) NOT IN ('10', '11', '12'))`,
+      ),
+    )
+    .orderBy(asc(entries.seq), asc(lines.lineNo));
+  if (!rows.length) return { notes: [], version: null };
+  const byRoot = new Map<string, typeof rows>();
+  for (const row of rows) byRoot.set(row.root, [...(byRoot.get(row.root) ?? []), row]);
+  const notes: MixedClosing[] = [];
+  for (const [root, group] of byRoot) {
+    const credited = (test: (row: (typeof rows)[number]) => boolean) =>
+      group.filter(test).reduce((sum, row) => sum + (row.side === 'C' ? row.bani : -row.bani), 0n);
+    const closing = -credited((row) => row.closes === 1);
+    const own = credited((row) => row.account.startsWith('121'));
+    const passedOn = credited((row) => /^(106|117|129)/.test(row.account));
+    const equity = credited((row) => /^1[0-2]/.test(row.account));
+    if ([own, own + passedOn, equity].includes(closing)) continue;
+    const answer = group[0]!.answer;
+    if (answer && (JSON.parse(answer) as { none?: true }).none) continue;
+    const [entry] = await tx
+      .select({ number: entries.number, date: entries.date })
+      .from(entries)
+      .where(and(eq(entries.companyId, companyId), eq(entries.id, root)));
+    // The original's lines, also when only its reversal falls in the range.
+    const own67 = await tx
+      .select({ line: lines.lineNo, account: lines.account, side: lines.side, bani: lines.bani })
+      .from(lines)
+      .where(
+        and(
+          eq(lines.companyId, companyId),
+          eq(lines.entryId, root),
+          sql`substr(${lines.account}, 1, 1) IN ('6', '7')`,
+        ),
+      )
+      .orderBy(asc(lines.lineNo));
+    notes.push({
+      entryId: root,
+      number: Number(entry!.number),
+      date: date(entry!.date),
+      closing,
+      moved: own + passedOn,
+      lines: own67,
+    });
+  }
+  return {
+    notes,
+    version: hashOf(
+      [...byRoot].map(([root, group]) => [
+        root,
+        group[0]!.answerId,
+        ...new Set(group.map((row) => row.entryId)),
+      ]),
+    ),
+  };
+}
 
 /** Lines of posted entries as the effect that recorded them (null columns omitted). */
 export function lineSpec(row: typeof lines.$inferSelect): LineSpec {
@@ -674,16 +827,52 @@ export async function loadOpenItems(
   }));
 }
 
+/** The financial years whose latest executed reviewed action is a close (`years.close`), which the
+ * database lets nothing be dated in. */
+async function lockedYears(tx: Transaction, companyId: string): Promise<Set<string>> {
+  const rows = await tx
+    .select({ operation: actionRequests.operation, input: actionRequests.input })
+    .from(actionRequests)
+    .innerJoin(
+      actionExecutions,
+      and(
+        eq(actionExecutions.companyId, actionRequests.companyId),
+        eq(actionExecutions.requestId, actionRequests.id),
+      ),
+    )
+    .where(
+      and(
+        eq(actionRequests.companyId, companyId),
+        inArray(actionRequests.operation, ['years.close', 'years.reopen']),
+      ),
+    )
+    .orderBy(asc(sql`${actionExecutions}.rowid`));
+  const locked = new Set<string>();
+  for (const row of rows) {
+    const { financialYearId } = JSON.parse(row.input) as { financialYearId: string };
+    if (row.operation === 'years.close') locked.add(financialYearId);
+    else locked.delete(financialYearId);
+  }
+  return locked;
+}
+
 /** Executes a read plan in the caller's transaction and records what was read. */
 export async function loadState(tx: Transaction, companyId: string, plan: ReadPlan) {
   const readSet: ReadSetEntry[] = [];
+  const locked = await lockedYears(tx, companyId);
   const years: FiscalYear[] = (
     await tx
       .select()
       .from(fiscalYears)
       .where(eq(fiscalYears.companyId, companyId))
       .orderBy(asc(fiscalYears.from), asc(fiscalYears.kind))
-  ).map((row) => ({ id: row.id, kind: row.kind, from: date(row.from), to: date(row.to) }));
+  ).map((row) => ({
+    id: row.id,
+    kind: row.kind,
+    from: date(row.from),
+    to: date(row.to),
+    ...(locked.has(row.id) ? { closed: true as const } : {}),
+  }));
 
   const evidenceMap = new Map<string, EvidenceRecord>();
   if (plan.evidence?.length)
@@ -1268,6 +1457,20 @@ export async function loadState(tx: Transaction, companyId: string, plan: ReadPl
     readSet.push({ kind: 'payrollRun', id, version: `${run.resultHash}/${last!.state}` });
   }
 
+  const mixed = new Map<string, MixedClosing>();
+  const mixedReads = new Map<string, ReturnType<typeof mixedClosings>>();
+  /** Keeps the range's entries nobody can tell the closing of; what the read's version adds. */
+  const readMixed = async (
+    query: { from: LocalDate; to: LocalDate },
+    touches: (note: MixedClosing) => boolean,
+  ) => {
+    const key = `${query.from}|${query.to}`;
+    if (!mixedReads.has(key)) mixedReads.set(key, mixedClosings(tx, companyId, query));
+    const { notes, version } = await mixedReads.get(key)!;
+    for (const note of notes) if (touches(note)) mixed.set(note.entryId, note);
+    return version ? `/${version}` : '';
+  };
+
   const turnover = new Map<string, AccountTurnover[]>();
   for (const query of plan.turnover ?? []) {
     const key = turnoverKey(query);
@@ -1276,6 +1479,7 @@ export async function loadState(tx: Transaction, companyId: string, plan: ReadPl
       linesUnder(companyId, query.prefixes),
       gte(entries.date, query.from),
       lte(entries.date, query.to),
+      ...(query.beforeClosing ? [sql`NOT ${closesResult(companyId)}`] : []),
     );
     const join = and(eq(entries.companyId, lines.companyId), eq(entries.id, lines.entryId));
     const rows =
@@ -1339,8 +1543,19 @@ export async function loadState(tx: Transaction, companyId: string, plan: ReadPl
       .innerJoin(entries, join)
       .where(range);
     turnover.set(key, rows);
+    const closings = query.beforeClosing
+      ? await readMixed(query, (note) =>
+          note.lines.some((line) =>
+            query.prefixes.some((prefix) => line.account.startsWith(prefix)),
+          ),
+        )
+      : '';
     // Any line posted in the range changes the count or the last sequence.
-    readSet.push({ kind: 'turnover', id: key, version: `${mark!.count}/${mark!.last}` });
+    readSet.push({
+      kind: 'turnover',
+      id: key,
+      version: `${mark!.count}/${mark!.last}${closings}`,
+    });
   }
 
   const itemLineMap = new Map<string, ItemLines[]>();
@@ -1628,6 +1843,66 @@ export async function loadState(tx: Transaction, companyId: string, plan: ReadPl
     });
   }
 
+  const betweenMap = new Map<string, EntryBetween[]>();
+  for (const query of plan.entriesBetween ?? []) {
+    const key = entriesBetweenKey(query);
+    if (betweenMap.has(key)) continue;
+    const touching = (prefixes: string[]) =>
+      inArray(
+        entries.id,
+        tx.select({ id: lines.entryId }).from(lines).where(linesUnder(companyId, prefixes)),
+      );
+    const rows = await tx
+      .select({
+        id: entries.id,
+        seq: entries.seq,
+        number: entries.number,
+        date: entries.date,
+        account: lines.account,
+        debit:
+          sql<bigint>`sum(CASE WHEN ${lines.side} = 'D' THEN ${lines.bani} ELSE 0 END)`.mapWith(
+            BigInt,
+          ),
+        credit:
+          sql<bigint>`sum(CASE WHEN ${lines.side} = 'C' THEN ${lines.bani} ELSE 0 END)`.mapWith(
+            BigInt,
+          ),
+        closed:
+          sql<bigint>`sum(CASE WHEN ${closesResult(companyId)} THEN (${sign}) * ${lines.bani} ELSE 0 END)`.mapWith(
+            BigInt,
+          ),
+      })
+      .from(entries)
+      .innerJoin(lines, and(eq(lines.companyId, entries.companyId), eq(lines.entryId, entries.id)))
+      .where(
+        and(
+          eq(entries.companyId, companyId),
+          gte(entries.date, query.from),
+          lte(entries.date, query.to),
+          touching([query.account]),
+          touching(query.with),
+        ),
+      )
+      .groupBy(entries.id, entries.seq, entries.number, entries.date, lines.account)
+      .orderBy(asc(entries.seq), asc(lines.account));
+    const found = new Map<string, Omit<EntryBetween, 'rows'> & { rows: AccountTurnover[] }>();
+    for (const { id, number, date: day, account, debit, credit, closed } of rows) {
+      const entry = found.get(id) ?? { id, number, date: date(day), rows: [], closed: 0n };
+      entry.rows.push({ account, debit, credit });
+      entry.closed += closed;
+      found.set(id, entry);
+    }
+    betweenMap.set(key, [...found.values()]);
+    // What such an entry took off 121 is known only once its closing is.
+    const closings = await readMixed(query, (note) => found.has(note.entryId));
+    // Entries never change or go: another one found changes the count and the last sequence.
+    readSet.push({
+      kind: 'entriesBetween',
+      id: key,
+      version: `${found.size}/${rows.at(-1)?.seq ?? 0}${closings}`,
+    });
+  }
+
   const statusMap = new Map<string, PartyStatus>();
   for (const query of plan.partyStatus ?? []) {
     const key = partyStatusKey(query.partyId, query.date);
@@ -1693,6 +1968,8 @@ export async function loadState(tx: Transaction, companyId: string, plan: ReadPl
     ...(assetTakeoverDate ? { assetTakeoverDate } : {}),
     ...(assetOpening ? { assetOpening } : {}),
     profitPostings,
+    entriesBetween: betweenMap,
+    ...(mixed.size ? { mixedClosings: [...mixed.values()] } : {}),
     partyStatus: statusMap,
     // A basis's answers, never a plan's: the proposal adds them (`basisAnswers`).
     answers: new Map(),
@@ -1727,6 +2004,12 @@ export function mergeStates(
   second: Awaited<ReturnType<typeof loadState>>,
 ) {
   const merge = <V>(a: ReadonlyMap<string, V>, b: ReadonlyMap<string, V>) => new Map([...b, ...a]);
+  const mixed = new Map(
+    [...(first.loaded.mixedClosings ?? []), ...(second.loaded.mixedClosings ?? [])].map((note) => [
+      note.entryId,
+      note,
+    ]),
+  );
   const loaded: Loaded = {
     years: first.loaded.years,
     evidence: merge(first.loaded.evidence, second.loaded.evidence),
@@ -1755,6 +2038,8 @@ export function mergeStates(
     profitPostings: first.loaded.profitPostings.length
       ? first.loaded.profitPostings
       : second.loaded.profitPostings,
+    entriesBetween: merge(first.loaded.entriesBetween, second.loaded.entriesBetween),
+    ...(mixed.size ? { mixedClosings: [...mixed.values()] } : {}),
     partyStatus: merge(first.loaded.partyStatus, second.loaded.partyStatus),
     answers: merge(first.loaded.answers, second.loaded.answers),
     stock: merge(first.loaded.stock, second.loaded.stock),

@@ -22,7 +22,7 @@ import {
   parseScaled,
 } from '../../money';
 import { RuleGapError, type RuleContext } from '../../rules';
-import { isLocalDate, monthEnd, type LocalDate, type Month } from '../../time';
+import { addDays, isLocalDate, monthEnd, type LocalDate, type Month } from '../../time';
 import { controlKindOf } from '../chart';
 import {
   financingClauses,
@@ -40,7 +40,17 @@ import {
   type Instalment,
   type ScheduleMethod,
 } from '../financing';
+import { addWorkingDays } from '../calendar';
 import { selectRate } from '../fx';
+import {
+  beforehandEvidence,
+  beforehandFields,
+  earlierFields,
+  grossMemo,
+  taxedTwice,
+  taxShare,
+  type TaxedGross,
+} from './withheld-gross';
 
 const block = (code: string, message: string, path?: string): Issue => ({
   code,
@@ -632,6 +642,8 @@ export const withholdingInput = z
     /** The gross interest paid now. */
     gross: amount,
     authorityId: z.uuid(),
+    ...beforehandFields,
+    ...earlierFields,
   })
   .strict();
 export type InterestWithholdingInput = z.infer<typeof withholdingInput>;
@@ -654,10 +666,16 @@ export const interestWithholding: Treatment<InterestWithholdingInput> = {
   toolset: 'tax',
   dataClasses: ['books', 'tax'],
   subject: (input) => `interest-tax:${input.openItem}:${input.date}`,
-  plan: (input) => ({ openItems: [{ ids: [input.openItem] }], parties: [input.authorityId] }),
+  // The loans and their schedules, for the interest due by the payment that is not accrued yet.
+  plan: (input) => ({
+    ...accrualReads,
+    openItems: [{ ids: [input.openItem], history: true }, ...accrualReads.openItems!],
+    parties: [input.authorityId],
+    evidence: beforehandEvidence(input),
+  }),
   followUp(input, loaded) {
     const item = loaded.openItems.get(input.openItem);
-    return item ? { parties: [item.partyId] } : null;
+    return item ? { parties: [item.partyId], entries: [...(item.history ?? [])] } : null;
   },
   evaluate(input, loaded, rules: RuleContext) {
     const issues: Issue[] = [];
@@ -694,17 +712,48 @@ export const interestWithholding: Treatment<InterestWithholdingInput> = {
     if (gross === 0n) issues.push(block('AMOUNT', 'Dobânda plătită este zero.', 'gross'));
     if (issues.length) return { effect: null, issues };
 
+    const rateOn = (date: LocalDate) =>
+      rules.param<string>('ro.interest.tax_rate', 'payment_date', date, {
+        beneficiary: 'individual',
+      });
     let rate: string;
     let rounding: string;
     try {
-      rate = rules.param<string>('ro.interest.tax_rate', 'payment_date', input.date, {
-        beneficiary: 'individual',
-      });
+      rate = rateOn(input.date);
       rounding = rules.param<string>(
         'ro.declaration.rounding',
         'reporting_period_start',
         `${input.date.slice(0, 7)}-01` as LocalDate,
       );
+      // Taxed once, on the interest owed by the payment: what the item accrued and what the
+      // loan's schedule adds to it by then, an instalment due on a non-working day and paid on
+      // the last working day before it included.
+      // Paid sooner than that, the next instalment's interest counts whole, once the net of what was
+      // taxed before is paid: until then the item's balance is that net.
+      const through = addDays(addWorkingDays(input.date, 1), -1);
+      const added = (books: TaxedGross) => {
+        const loans = accruing(loaded).flatMap(({ item: loan, rows }) => {
+          const { accrued, openItem } = accruedOf(loaded, loan);
+          return openItem === item.id ? [{ rows, accrued }] : [];
+        });
+        const by = (day: LocalDate) =>
+          loans
+            .map(({ rows, accrued }) => interestAccrued(rows, day) - accrued)
+            .reduce((sum, due) => (due > 0n ? sum + due : sum), 0n);
+        const due = by(through);
+        if (books.paid < books.taxed - books.withheld) return due;
+        const next = loans
+          .flatMap(({ rows }) => rows.map((row) => row.to))
+          .sort()
+          .find((day) => books.gross + by(day) > books.taxed);
+        return next && by(next) > due ? by(next) : due;
+      };
+      const twice = taxedTwice(item, loaded, gross, (date) => taxShare(rateOn(date)), {
+        at: input.date,
+        added,
+        stated: input,
+      });
+      if (twice) return { effect: null, issues: [twice] };
     } catch (error) {
       if (!(error instanceof RuleGapError)) throw error;
       return { effect: null, issues: [block('RULE_GAP', error.message)] };
@@ -724,6 +773,7 @@ export const interestWithholding: Treatment<InterestWithholdingInput> = {
           bani: tax,
           openItem: item.id,
           partyId: item.partyId,
+          memo: grossMemo(gross),
         },
         {
           account: '446',

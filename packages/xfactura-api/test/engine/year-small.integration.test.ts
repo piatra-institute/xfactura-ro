@@ -2229,10 +2229,11 @@ official('a non-payer SRL on micro tax over FY2026', () => {
       yearEnd: '2026-12-31',
       evidenceId: (await s.evidence('nota-inchidere-2026.pdf')).id,
     });
-    expect(closing.effect!.lines.find((line) => line.account === '121')).toMatchObject({
-      side: 'C',
-      amount: '418306.22',
-    });
+    expect(
+      closing
+        .effect!.lines.filter((line) => line.account === '121')
+        .map((line) => `${line.side} ${line.amount}`),
+    ).toEqual(['C 470232.80', 'D 51926.58']);
     // FY2026's statement: the agent asks its chapters, the owner answers them (the package is
     // ANAF's to publish; the inputs wait for it).
     await s.invoke(b.agent, 'annual.ask', { kind: 'S1005', year: 2026 });

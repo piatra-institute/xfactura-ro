@@ -456,6 +456,94 @@ describe('determinations', () => {
     ).toMatchObject({ kind: 'determination.missing', severity: 'block' });
   });
 
+  test('twelve months closed to 121 by hand cross the micro limit and the VAT threshold on the same day', async () => {
+    const lastDay = (month: number) =>
+      new Date(Date.UTC(2026, month, 0)).toISOString().slice(0, 10);
+    /** 50,000 lei sold on every month's last day, closed the same day or never. */
+    const year = async (closing: boolean) => {
+      const { s, sell, evaluate, setToday } = await company({
+        year: 2026,
+        today: '2026-01-31',
+        facts: {
+          ...scope,
+          'vat.status': ['non_vat', '2020-01-01'],
+          'vat.eu': ['none', '2020-01-01'],
+          income_tax: ['micro', '2026-01-01'],
+        },
+      });
+      const months: Record<string, string>[] = [];
+      for (let month = 1; month <= 12; month++) {
+        const date = lastDay(month);
+        setToday(date);
+        // August's sales in two invoices, the first one closed before the second is booked.
+        for (const [number, amount] of month === 8
+          ? [
+              ['V-8', '20000.00'],
+              ['V-8b', '30000.00'],
+            ]
+          : [[`V-${month}`, '50000.00']]) {
+          await sell({
+            number: number!,
+            date,
+            category: 'O',
+            rate: '0',
+            tax: '0.00',
+            net: amount!,
+            gross: amount!,
+          });
+          if (closing)
+            await s.book('ledger.general', {
+              date,
+              purpose: 'general',
+              reference: `NC-${number}`,
+              description: 'Închiderea conturilor de venituri',
+              evidenceId: (await s.evidence('nota.pdf')).id,
+              lines: [
+                { account: '704', side: 'D', amount },
+                { account: '121', side: 'C', amount },
+              ],
+            });
+        }
+        const { watches } = await evaluate(2026);
+        months.push(Object.fromEntries(watches.map((watch) => [watch.key, `${watch.percent}`])));
+      }
+      const { determinations } = await evaluate(2026);
+      return {
+        months,
+        determined: ['income_tax', 'vat.threshold', 'vat.status', 'size.category'].map((axis) => {
+          const { status, value, changes, lines } = find(determinations, axis);
+          return { axis, status, value, changes, lines };
+        }),
+        registration: await s
+          .invoke<{
+            threshold: { crossed: string | null; transaction: { number: string | null } | null };
+            exposure: { consideration: string } | null;
+          }>(s.owner, 'vat.registration', { year: 2026 })
+          .then(({ threshold, exposure }) => [
+            threshold.crossed,
+            threshold.transaction?.number,
+            exposure?.consideration,
+          ]),
+        work: (await work(s, s.owner))
+          .filter((item) => /^(threshold|determination)\./.test(item.kind))
+          .map((item) => [item.kind, item.subject.id, item.severity, item.message]),
+      };
+    };
+    const open = await year(false);
+    expect(await year(true)).toEqual(open);
+    // 8 × 50,000 = 400,000 over 395,000 lei; 11 × 50,000 = 550,000 over 508,000, in quarter IV.
+    const first = (key: string) =>
+      open.months.findIndex((watches) => Number(watches[key] ?? 0) >= 100) + 1;
+    expect([first('ro.vat.exemption.threshold'), first('ro.micro.revenue_limit_eur')]).toEqual([
+      8, 11,
+    ]);
+    // Owed with VAT: the second invoice of August and the four months after it.
+    expect(open.registration).toEqual(['2026-08-31', 'V-8b', '230000.00']);
+    expect(open.determined[1]!.changes).toMatchObject([
+      { value: 'exceeded', effectiveFrom: '2026-08-31' },
+    ]);
+  }, 240_000);
+
   test('books from 1 January 2026: the worklist asks nothing of 2025, and offers no D212 while the form is unknown', async () => {
     const from = '2026-01-01';
     const { s, record, setToday } = await company({

@@ -129,7 +129,7 @@ export const detectors: readonly AgentDetector[] = [
     kind: 'yearend.review',
     check: 'inventory.differences',
     summary:
-      "The inventory found cash or fixed-asset differences that no `inventory.differences` posting of its date books; a bank's balance differs from its statement; stock is held (not covered until G1).",
+      "The inventory found cash or fixed-asset differences that no `inventory.differences` posting of its date books; a bank's balance differs from its statement; an asset no longer in use still holds its impairment on 29x; stock is held (not covered until G1).",
     rules: ['ro.inventory.accounts', 'OMF2861/2009:pct.39-40', 'OMF2861/2009:pct.44-45'],
     next: [
       { operation: 'proposals.propose', by: 'agent' },
@@ -189,7 +189,7 @@ export const detectors: readonly AgentDetector[] = [
     kind: 'yearend.review',
     check: 'result',
     summary:
-      "The year's result: for a profit payer the year's profit tax, after the impairments and provisions (OMFP 1802/2014 pct. 388 alin. (3)); then the revenue and expenses closed into 121.",
+      "The year's result: for a profit payer the year's profit tax, after the impairments and provisions (OMFP 1802/2014 pct. 388 alin. (3)); then the revenue and expenses closed into 121 (`year.closeResult`), the legal reserve set aside (`year.legalReserve`: RESERVE_PROFIT above the profit, LEGAL_RESERVE and LEGAL_RESERVE_CAP confirmed), and on the next year's first day the result carried to 117 (`year.transferResult`: OTHER_RESULT while an earlier year is still on 121).",
     rules: ['OMFP1802/2014:pct.387-388'],
     next: [
       { operation: 'yearend.profitDeterminations', by: 'agent' },

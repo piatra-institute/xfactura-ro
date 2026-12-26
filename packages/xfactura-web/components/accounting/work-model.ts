@@ -38,6 +38,8 @@ export const kindFamilies: Record<WorkItem['kind'], Family> = {
   'taxaccount.differs': 'bank',
   'taxaccount.undistributed': 'bank',
   'taxaccount.correction': 'deadlines',
+  'taxaccount.note': 'deadlines',
+  'taxaccount.closing': 'deadlines',
   'vat.prorata': 'closing',
   'vat.capitalGoods': 'closing',
   'margin.travel': 'closing',

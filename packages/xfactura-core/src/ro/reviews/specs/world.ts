@@ -54,6 +54,7 @@ export function emptyLoaded(profile: ProfileFact[]): Loaded {
     itemLines: new Map(),
     assets: new Map(),
     profitPostings: [],
+    entriesBetween: new Map(),
     partyStatus: new Map(),
     answers: new Map(),
     stock: new Map(),
@@ -313,11 +314,11 @@ export function microLoaded(world: MicroQuarter): Loaded {
   ]);
   const turnover = loaded.turnover as Map<string, AccountTurnover[]>;
   turnover.set(
-    turnoverKey({ prefixes: ['6', '7'], from: range.from, to: range.to }),
+    turnoverKey({ prefixes: ['6', '7'], from: range.from, to: range.to, beforeClosing: true }),
     turnoverRows(world.quarterRevenue),
   );
   turnover.set(
-    turnoverKey({ prefixes: ['6', '7'], from: range.yearStart, to: range.to }),
+    turnoverKey({ prefixes: ['6', '7'], from: range.yearStart, to: range.to, beforeClosing: true }),
     turnoverRows(world.yearRevenue),
   );
   return loaded;

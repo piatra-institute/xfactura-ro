@@ -754,6 +754,110 @@ const obligationFiled = define({
 export type ObligationFiledAnswer = z.infer<ReturnType<typeof obligationFiled.answer>>;
 
 /**
+ * The period of a note that booked the micro-enterprise or the profit tax by hand, on an item of
+ * its own: neither the note nor its item says which quarter's or year's tax it corrects, and a new
+ * computation would book the same correction again.
+ */
+const taxCorrection = define({
+  id: 'tax.correction',
+  summary:
+    "For the accountant: which quarter or year a person's own note on the micro-enterprise or the profit tax corrects (one of the periods computed, with the document behind it), or that it corrects none of them: the next computation and the D100 count it there. Until someone knows, the computation waits.",
+  holds: 'untilChanged',
+  subjects: ['entry'],
+  params: z
+    .object({
+      tax: z.enum(['micro', 'profit']),
+      /** The note as the journal shows it. */
+      number: z.number().int().optional(),
+      date: day.optional(),
+      /** What it added to the tax, in lei; negative when it lowered it. */
+      amount: z
+        .string()
+        .regex(/^-?(0|[1-9]\d{0,15})(\.\d{1,2})?$/)
+        .optional(),
+      /** The periods it may correct: those the books hold a computation of. */
+      periods: z
+        .array(z.string().regex(/^\d{4}(-Q[1-4])?$/))
+        .min(1)
+        .max(200)
+        .optional(),
+    })
+    .strict(),
+  // The micro tax is computed by quarter; the profit tax for quarters I to III and for the year.
+  answer: (params) =>
+    z.union([
+      z
+        .object({
+          period: params.periods
+            ? z.enum(params.periods)
+            : z.string().regex(params.tax === 'micro' ? /^\d{4}-Q[1-4]$/ : /^\d{4}(-Q[1-3])?$/),
+          evidenceId: z.uuid(),
+        })
+        .strict(),
+      z.object({ none: z.literal(true), reason: z.string().trim().min(1).max(500) }).strict(),
+      // Nobody knows yet: the computation and the D100 go on asking.
+      z.object({ unknown: z.literal(true) }).strict(),
+    ]),
+  prompt: (_subject, params) =>
+    `Pentru contabil: ce perioadă corectează nota contabilă${params.number ? ` nr. ${params.number}` : ''}${params.date ? ` din ${params.date}` : ''}, care a înregistrat ${params.amount ? `${params.amount} lei ` : ''}la ${params.tax === 'micro' ? 'impozitul pe veniturile microîntreprinderilor (698 = 4418)' : 'impozitul pe profit (691 = 4411)'}? Indicați ${params.periods ? `una dintre perioadele calculate (${params.periods.join(', ')})` : params.tax === 'micro' ? 'trimestrul (de exemplu 2026-Q1)' : 'trimestrul (de exemplu 2026-Q1) sau anul (2026)'} și documentul, ori explicați de ce nu corectează niciuna. Dacă nu știți, întrebați contabilul: până la răspuns, diferența nu se înregistrează.`,
+  evidence: (value) => ('evidenceId' in value ? [value.evidenceId] : []),
+});
+export type TaxCorrectionAnswer = z.infer<ReturnType<typeof taxCorrection.answer>>;
+
+/**
+ * Which lines of an entry close classes 6 and 7 to 121, when the entry also books something else
+ * and the lines read as the closing do not add up to what 121 moved.
+ */
+const closingLines = define({
+  id: 'closing.lines',
+  summary:
+    "For the accountant: which lines of a person's own note close revenue and expenses to 121, when the same note books something else and the amounts do not agree. Until the note is split or someone answers, everything computed from the revenue and expenses waits.",
+  holds: 'untilChanged',
+  subjects: ['entry'],
+  params: z
+    .object({
+      /** The note as the journal shows it. */
+      number: z.number().int().optional(),
+      date: day.optional(),
+      /** Its lines on classes 6 and 7, by their number in the note. */
+      lines: z
+        .array(
+          z
+            .object({
+              line: z.number().int().min(1),
+              account: z.string().max(40),
+              side: z.enum(['D', 'C']),
+              /** In lei; negative in a red storno. */
+              amount: z.string().regex(/^-?(0|[1-9]\d{0,15})(\.\d{1,2})?$/),
+            })
+            .strict(),
+        )
+        .min(1)
+        .max(1000)
+        .optional(),
+    })
+    .strict(),
+  answer: (params) => {
+    const offered = params.lines?.map((item) => item.line);
+    const line = z
+      .number()
+      .int()
+      .min(1)
+      .refine((value) => !offered || offered.includes(value), 'Linia nu este în listă.');
+    return z.union([
+      z.object({ lines: z.array(line).min(1).max(1000) }).strict(),
+      z.object({ none: z.literal(true), reason: z.string().trim().min(1).max(500) }).strict(),
+      // Nobody knows yet: what reads the revenue and expenses goes on waiting.
+      z.object({ unknown: z.literal(true) }).strict(),
+    ]);
+  },
+  prompt: (_subject, params) =>
+    `Pentru contabil: care linii din nota contabilă${params.number ? ` nr. ${params.number}` : ''}${params.date ? ` din ${params.date}` : ''} închid conturile de venituri și cheltuieli în 121?${params.lines ? ` Liniile din clasele 6 și 7: ${params.lines.map((item) => `${item.line}) ${item.side} ${item.account} ${item.amount} lei`).join('; ')}.` : ''} Indicați numerele liniilor de închidere, ori explicați de ce niciuna nu este închidere. Dacă o singură linie cuprinde și închiderea, și altă operațiune, stornați nota și înregistrați-le separat.`,
+  evidence: () => [],
+});
+export type ClosingLinesAnswer = z.infer<ReturnType<typeof closingLines.answer>>;
+
+/**
  * A VAT period's negative balance above 5,000 lei: refunded, on the D300's request (the
  * return is the refund request, Codul fiscal art. 303 alin. (7)), or carried forward to the next
  * period. The company's choice, a person's to make; the D300 is prepared with it.
@@ -983,6 +1087,8 @@ export const questionKinds = {
   'profit.account': profitAccount,
   'profit.losses': profitLosses,
   'obligation.filed': obligationFiled,
+  'tax.correction': taxCorrection,
+  'closing.lines': closingLines,
   'vat.refund': vatRefund,
   'supply.date': supplyDate,
   'capitalGood.use': capitalGoodUse,

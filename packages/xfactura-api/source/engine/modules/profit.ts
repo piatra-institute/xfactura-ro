@@ -1,4 +1,4 @@
-import { and, asc, eq, gte, inArray, lte, ne, or, like, sql } from 'drizzle-orm';
+import { and, asc, eq, gte, inArray, lte, or, like, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import type { JsonValue } from 'xfactura-core/kernel';
 import { normalizePlate, type ProfitAccountAnswer } from 'xfactura-core/questions/kinds';
@@ -9,7 +9,7 @@ import type { Transaction } from '../db/database';
 import { documents, entries, lines, proposals, proposalVersions } from '../db/schema';
 import type { Actor, Commands } from '../kernel/commands';
 import { entryStands } from '../kernel/ledger';
-import { loadState } from '../kernel/state';
+import { beforeClosing, loadState } from '../kernel/state';
 import type { ProfitWorkItem, WorkStep } from '../kernel/work';
 import {
   amountLabel,
@@ -184,7 +184,7 @@ export class Profit {
                 or(eq(lines.account, account), like(lines.account, `${account}.%`)),
                 gte(entries.date, start || `${input.year}-01-01`),
                 lte(entries.date, end),
-                ne(entries.journalCode, 'INCHIDERE'),
+                beforeClosing(actor.companyId),
               ),
             )
             .groupBy(entries.id)
@@ -323,7 +323,7 @@ export async function profitWork(
           or(like(lines.account, '6%'), like(lines.account, '7%')),
           gte(entries.date, start),
           lte(entries.date, end),
-          ne(entries.journalCode, 'INCHIDERE'),
+          beforeClosing(companyId),
         ),
       )
       .groupBy(lines.account);

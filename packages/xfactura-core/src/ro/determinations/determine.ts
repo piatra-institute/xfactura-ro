@@ -121,6 +121,9 @@ export interface YearActivity {
   /** Each day's supplies in the bases of art. 310 alin. (2) and art. 282 alin. (3^1), not
    * cumulative, in date order. */
   days: readonly { date: LocalDate; exemption: bigint; vat: bigint }[];
+  /** Notes whose closing of classes 6 and 7 to 121 nobody can tell apart (`mixedClosings` of the
+   * kernel), by date: from there on the turnover booked on 7 is not known. */
+  mixed?: readonly { date: LocalDate; reason: string; question: QuestionRequest }[];
   /** The day the company's first financial year begins, when within this year: a company set up
    * during the year (Legea nr. 82/1991 art. 27 alin. (8)), whose books hold it from its start. */
   start?: LocalDate | null;
@@ -411,6 +414,16 @@ export class Draft {
         inputs: this.inputs,
       }),
     };
+  }
+
+  /** Waits for the notes that leave a turnover unknown. */
+  mixed(notes: NonNullable<YearActivity['mixed']>) {
+    for (const note of notes) {
+      this.line(note.reason);
+      this.ask(note.question);
+    }
+    this.inputs.mixedClosings = notes.map((note) => note.question.subject.id);
+    return this.needs(notes[0]!.reason);
   }
 
   notApplicable(reason: string) {
@@ -851,6 +864,10 @@ export function determineIncomeTax(
         const linked = answer?.linked ?? [];
         for (let quarter = 1; quarter <= 4; quarter++) {
           if (quarterStart(year, quarter) > context.today) break;
+          const mixed = (context.activity.mixed ?? []).filter(
+            (note) => note.date < quarterStart(year, quarter + 1),
+          );
+          if (mixed.length) return draft.mixed(mixed);
           own += context.activity.quarterTurnover[quarter - 1]!;
           const others = linked.length ? linkedThrough(linked, quarter, linkedRule.normaShare) : 0n;
           if (own > limitLei) {
@@ -1091,6 +1108,10 @@ function registrationYearPeriod(context: DeterminationContext, draft: Draft): De
     return draft.needs(
       `Cursul de la 31.12.${year - 1} sau achizițiile din ${year} nu sunt cunoscute.`,
     );
+  const mixed = (context.activity.mixed ?? []).filter(
+    (note) => note.date >= from && note.date < registration,
+  );
+  if (mixed.length) return draft.mixed(mixed);
   const turnover = context.activity.days
     .filter((day) => day.date >= from && day.date < registration)
     .reduce((sum, day) => sum + day.exemption, 0n);
@@ -1453,6 +1474,8 @@ export function determineVatThreshold(
       );
     }
     const limit = BigInt(threshold) * 100n;
+    const mixed = mixedUnderExemption(context, limit);
+    if (mixed.length) return draft.mixed(mixed);
     const { total, crossed } = exemptionCrossing(context, limit);
     draft.inputs.exemptionTurnover = money(total);
     draft.inputs.crossed = crossed;
@@ -1499,6 +1522,19 @@ export function exemptionCrossing(
     if (total > limit) return { total, crossed: day.date };
   }
   return { total, crossed: null };
+}
+
+/** The notes that leave the supplies under the exemption unknown: those dated while the company is
+ * outside VAT, up to the day the threshold is passed. */
+export function mixedUnderExemption(context: DeterminationContext, limit: bigint) {
+  const notes = context.activity.mixed ?? [];
+  if (!notes.length) return [];
+  const { crossed } = exemptionCrossing(context, limit);
+  return notes.filter(
+    (note) =>
+      (!crossed || note.date <= crossed) &&
+      recordedAt(context.facts, 'vat.status', addDays(note.date, -1)) !== 'normal_vat',
+  );
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1687,6 +1723,8 @@ export function determineVatStatus(
     );
     const limit = BigInt(threshold) * 100n;
     const kept = context.activity.kept || Boolean(context.activity.start);
+    const mixed = atStart === 'non_vat' && kept ? mixedUnderExemption(context, limit) : [];
+    if (mixed.length) return draft.mixed(mixed);
     const crossing = atStart === 'non_vat' && kept ? exemptionCrossing(context, limit) : null;
     const recorded = context.facts.filter(
       (fact) =>
@@ -1752,6 +1790,10 @@ export function determineVatStatus(
         return draft.needs(
           `Anularea înregistrării de la ${event.date} cere cifra de afaceri a anului ${year - 1} (art. 310 alin. (7)).`,
         );
+      const unclear = (context.activity.mixed ?? []).filter(
+        (note) => note.date >= first && note.date < event.date,
+      );
+      if (unclear.length) return draft.mixed(unclear);
       const current = context.activity.days
         .filter((item) => item.date >= first && item.date < event.date)
         .reduce((sum, item) => sum + item.exemption, 0n);
@@ -1913,6 +1955,9 @@ export function thresholdWatches(
   const start = `${year}-01-01`;
   const at = context.today < `${year}-12-31` ? context.today : `${year}-12-31`;
   const watches: ThresholdWatch[] = [];
+  const unsure = context.activity.mixed?.length
+    ? ` Suma nu este sigură: ${context.activity.mixed[0]!.reason}`
+    : '';
   const watch = (item: Omit<ThresholdWatch, 'percent' | 'year'>) => {
     if (item.limit <= 0n) return;
     const percent = Number((item.value * 100n) / item.limit);
@@ -1943,7 +1988,7 @@ export function thresholdWatches(
         limit: limitLei,
         value,
         clauses: [code('art.52(1),(5)')],
-        message: `Cifra de afaceri cumulată din ${year}, ${lei(value)} lei, față de limita microîntreprinderii de ${lei(limitLei)} lei (${limit} €).`,
+        message: `Cifra de afaceri cumulată din ${year}, ${lei(value)} lei, față de limita microîntreprinderii de ${lei(limitLei)} lei (${limit} €).${unsure}`,
       });
     }
   }
@@ -1964,7 +2009,7 @@ export function thresholdWatches(
         limit: BigInt(threshold) * 100n,
         value,
         clauses: [code('art.310(1)-(2),(6)')],
-        message: `Livrările cu locul în România din ${year}, ${lei(value)} lei, față de plafonul de scutire de ${threshold} lei (art. 310).`,
+        message: `Livrările cu locul în România din ${year}, ${lei(value)} lei, față de plafonul de scutire de ${threshold} lei (art. 310).${unsure}`,
       });
     }
   }

@@ -1823,6 +1823,22 @@ export const clauses: readonly Clause[] = [
       'Prevederile art. XII pct. 3–11, 16 și 18–20 se aplică începând cu veniturile anului 2026.',
   },
   {
+    id: 'L239/2025:art.XXIV.pct.1',
+    source: 'L239/2025',
+    locator: 'art. XXIV pct. 1 (art. 67 alin. (2^3)–(2^6) din Legea nr. 31/1990)',
+    status: 'located',
+    summary:
+      'Societatea al cărei activ net, pe baza situațiilor financiare anuale aprobate, este sub jumătate din capitalul social subscris nu poate restitui împrumuturile luate de la acționari, asociați sau alte persoane afiliate; încălcarea atrage răspunderea solidară și amendă de la 10.000 la 200.000 lei.',
+  },
+  {
+    id: 'L239/2025:art.XXIV.pct.2',
+    source: 'L239/2025',
+    locator: 'art. XXIV pct. 2 (art. 69^1 din Legea nr. 31/1990)',
+    status: 'located',
+    summary:
+      'Dividendele, inclusiv cele interimare, nu se pot repartiza cât timp activul net este sub jumătate din capitalul social subscris, pe baza situațiilor financiare aprobate, decât după reîntregirea lui; cu pierdere contabilă reportată, numai după constituirea rezervelor legale, acoperirea pierderii și constituirea rezervelor statutare.',
+  },
+  {
     id: 'OPANAF2736/2025:instr.pct.47.1',
     source: 'OPANAF2736/2025',
     locator: 'anexa nr. 2 (instrucțiuni), cap. I, secțiunea a 3-a, subsecțiunea a 2-a, pct. 47.1',

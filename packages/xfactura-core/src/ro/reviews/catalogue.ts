@@ -858,6 +858,20 @@ export const keyAnnotations: Readonly<Record<string, KeyAnnotation>> = {
     },
     obligations: ['D100.dividends', 'D205'],
   },
+  'ro.company.net_assets_share': {
+    reach: {
+      estimate: 2,
+      profiles: ['RO-OWN-01', 'RO-SRV-01', 'RO-SRV-02', 'RO-TAX-MICRO'],
+      basis:
+        'Every dividend decision (dividends.distribute, dividends.interim) and every bank repayment of a shareholder’s loan (bank.settle on 4551).',
+    },
+    risk: {
+      kind: 'presentation',
+      basis:
+        'A dividend refused, or a repayment confirmed: the company is fined 10,000 to 200,000 lei for one the law forbids.',
+    },
+    obligations: [],
+  },
   'ro.rent.tax_rate': {
     reach: {
       estimate: 2,

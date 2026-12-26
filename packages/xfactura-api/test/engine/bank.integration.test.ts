@@ -628,6 +628,60 @@ describe('settlement', () => {
     expect([item?.account, item?.kind]).toEqual(['4551', 'payable']);
   });
 
+  // Legea nr. 31/1990 art. 67 alin. (2^4): 1,000 of capital and 600 of loss taken over on 1
+  // January leave net assets of 400, below half; the money already left the bank, so a person
+  // confirms the repayment.
+  test('an associate’s loan repaid while the net assets are below half of the capital is confirmed', async () => {
+    const { s, receipt, payment } = await books();
+    const { id: evidenceId } = await s.evidence();
+    const associate = await s.party('Asociat SRL');
+    const loan = await s.book('bank.settle', {
+      movementId: receipt.id,
+      opens: [{ account: '4551', partyId: associate.id, amount: receipt.amount }],
+    });
+    const repay = {
+      movementId: payment.id,
+      allocations: [{ openItem: loan.effect!.openItems[0]!.id, amount: '50.00' }],
+      lines: [{ account: '628', amount: '50.00' }],
+    };
+    const sound = await s.propose('bank.settle', repay);
+    expect(codes(sound)).toEqual([]);
+    await s.book(
+      'ledger.general',
+      journal(
+        evidenceId,
+        [
+          { account: '1171', side: 'D', amount: '600.00' },
+          { account: '462', side: 'C', amount: '600.00', newItem: 'datorie' },
+        ],
+        { date: '2026-01-01', newItems: [{ ref: 'datorie', partyId: associate.id }] },
+      ),
+    );
+    const asked = await s.revise('bank.settle', sound, repay);
+    expect(asked.issues.map((issue) => `${issue.severity}:${issue.code}`)).toEqual([
+      'ack:SHAREHOLDER_LOAN_REPAYMENT',
+    ]);
+    expect(lines(asked)).toEqual(['C 5121 100.00', 'D 4551 50.00', 'D 628 50.00']);
+    // The loan's interest (4558) is not the loan the law keeps in the company.
+    const interest = await s.book(
+      'ledger.general',
+      journal(
+        evidenceId,
+        [
+          { account: '666', side: 'D', amount: '50.00' },
+          { account: '4558', side: 'C', amount: '50.00', newItem: 'dobanda' },
+        ],
+        { date: '2026-01-01', newItems: [{ ref: 'dobanda', partyId: associate.id }] },
+      ),
+    );
+    const paid = await s.revise('bank.settle', asked, {
+      ...repay,
+      allocations: [{ openItem: interest.effect!.openItems[0]!.id, amount: '50.00' }],
+    });
+    expect(lines(paid)).toContain('D 4558 50.00');
+    expect(codes(paid)).not.toContain('SHAREHOLDER_LOAN_REPAYMENT');
+  });
+
   test('a receipt cannot settle more than the receivable', async () => {
     const { s, receipt } = await books();
     const { id: evidenceId } = await s.evidence();

@@ -1,11 +1,19 @@
 import { keepsRegister, stockAccounts, stockPositions } from './stock';
-import { and, asc, desc, eq, gte, inArray, isNotNull, lte, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, inArray, isNotNull, like, lte, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { requireCondition } from 'xfactura-core/errors';
 import type { JsonValue, Loaded } from 'xfactura-core/kernel';
-import { convertMinor, formatMoney, LEDGER_CURRENCY, parseMoney } from 'xfactura-core/money';
+import {
+  convertMinor,
+  divRound,
+  formatMoney,
+  LEDGER_CURRENCY,
+  parseMoney,
+  parseScaled,
+} from 'xfactura-core/money';
 import { booksSystemOf } from 'xfactura-core/ro/entity';
 import { selectRate } from 'xfactura-core/ro/fx';
+import type { ReceivableImpairment } from 'xfactura-core/ro/profit';
 import { invoiceKinds } from 'xfactura-core/ro/treatments/invoices';
 import { monetaryKinds } from 'xfactura-core/ro/treatments/revaluation';
 import {
@@ -39,6 +47,7 @@ import {
   actionRequests,
   artifactEvents,
   artifacts,
+  assetEvents,
   bankMovements,
   dispositions,
   documentLinks,
@@ -67,7 +76,7 @@ import {
   personnelConfirmations,
 } from '../kernel/personal';
 import type { CloseCheck, Finding } from '../kernel/periods';
-import { loadState } from '../kernel/state';
+import { beforeClosing, loadState } from '../kernel/state';
 import type { WorkStep, Withheld, YearEndWorkItem } from '../kernel/work';
 import {
   axisName,
@@ -821,6 +830,31 @@ export async function yearEndReview(
         ],
       });
   }
+  // An asset taken off the books with its impairment left on 29x (pct. 95 alin. (3)).
+  const left = single
+    ? []
+    : (await assetsAt(tx, companyId, end)).filter((row) => !row.inUse && row.impaired > 0n);
+  if (left.length)
+    push({
+      check: 'inventory.differences',
+      about: 'impairment.disposed',
+      severity: 'block',
+      message: `${left.map(({ asset }) => asset.number).join(', ')}: activul nu mai este în folosință, dar ajustarea lui pentru depreciere este încă în conturile 29x. Se reia la venituri (OMFP nr. 1.802/2014 pct. 95 alin. (3)).`,
+      details: {
+        date: end,
+        assets: left.map(({ asset, impaired }) => ({
+          assetId: asset.id,
+          number: asset.number,
+          impaired: lei(impaired),
+        })),
+      },
+      next: [
+        propose('impairment.assets', {
+          date: end,
+          assets: left.map(({ asset }) => ({ assetId: asset.id, value: '0.00' })),
+        }),
+      ],
+    });
   for (const item of comparison.differences)
     if (item.kind === 'bank')
       push({
@@ -1653,25 +1687,71 @@ export class YearEnd {
   /**
    * What the year's impairments and provisions tell the profit tax (art. 26): the deductible parts
    * their postings computed, and the reversals of parts not deducted (art. 23 lit. d)), as
-   * `tax.profit`'s `determinations`.
+   * `tax.profit`'s `determinations`. A receivable's impairment is noted at its whole amount, of
+   * which the bridge deducts the share of art. 26 alin. (1) lit. c); only that share is counted as
+   * deducted here. A reversal takes back the deducted and the non-deducted parts in the proportion
+   * the allowance holds them.
    */
   profitDeterminations(actor: Actor, input: z.infer<typeof profitDeterminationsInput>) {
     return this.commands.read(actor, 'yearend.profitDeterminations', async (tx) => {
       const from = `${input.year}-01-01`;
       const to = `${input.year}-12-31`;
-      const kinds = ['impairment.receivables', 'impairment.assets', 'provisions.record'];
+      const kinds = [
+        'impairment.receivables',
+        'impairment.assets',
+        'provisions.record',
+        // The disposal of an asset releases the impairment it holds.
+        'assets.derecognize',
+      ];
       const all = await postingsOf(tx, actor.companyId, kinds, '1900-01-01', to);
+      // A derecognition names its asset only: its document is the disposal's.
+      const disposalEvidence = async (assetId: string) => {
+        const [event] = await tx
+          .select({ evidenceId: assetEvents.evidenceId })
+          .from(assetEvents)
+          .where(
+            and(
+              eq(assetEvents.companyId, actor.companyId),
+              eq(assetEvents.assetId, assetId),
+              eq(assetEvents.kind, 'disposed'),
+            ),
+          )
+          .orderBy(desc(assetEvents.seq))
+          .limit(1);
+        return event?.evidenceId ?? '';
+      };
       // What each item's earlier postings deducted, to tell a reversal's taxable part.
       const deducted = new Map<string, bigint>();
       const constituted = new Map<string, bigint>();
       const items: JsonValue[] = [];
       const bani = (text: string) => BigInt(Math.round(Number(text) * 100));
+      const rules = await this.rules(tx, actor.companyId);
+      // The share of an item's receivable notes, at the rule of each note's year: read only when
+      // the item is reversed, so a year without the rule stops nothing else.
+      const shared: { item: string; date: string; base: bigint }[] = [];
+      const deductShares = (item: string) => {
+        for (const note of shared.splice(0)) {
+          if (note.item !== item) {
+            shared.push(note);
+            continue;
+          }
+          const { share } = rules.param<ReceivableImpairment>(
+            'ro.profit.receivables',
+            'reporting_period_start',
+            `${note.date.slice(0, 4)}-01-01` as LocalDate,
+          );
+          const allowed = divRound(note.base * parseScaled(share, 4), 1_000_000n, 'floor');
+          deducted.set(item, (deducted.get(item) ?? 0n) + allowed);
+        }
+      };
       for (const posting of all) {
         const notes = (posting.effect.explanation?.details?.profit ??
           []) as unknown as ProfitNote[];
         const inYear = posting.date >= from;
         for (const note of notes) {
-          deducted.set(note.item, (deducted.get(note.item) ?? 0n) + bani(note.amount));
+          if (note.rule === 'receivables')
+            shared.push({ item: note.item, date: posting.date, base: bani(note.amount) });
+          else deducted.set(note.item, (deducted.get(note.item) ?? 0n) + bani(note.amount));
           if (inYear)
             items.push({
               account: note.account,
@@ -1699,22 +1779,31 @@ export class YearEnd {
           if (up) constituted.set(key, (constituted.get(key) ?? 0n) + amount);
           else {
             const held = constituted.get(key) ?? 0n;
+            deductShares(key);
             const fromDeducted = deducted.get(key) ?? 0n;
             const nondeducted = held > fromDeducted ? held - fromDeducted : 0n;
-            const exempt = amount < nondeducted ? amount : nondeducted;
+            const exempt =
+              amount < held
+                ? divRound(nondeducted * amount, held, 'halfAwayFromZero')
+                : nondeducted;
             constituted.set(key, held - amount);
+            const taxed = amount - exempt;
+            deducted.set(key, fromDeducted > taxed ? fromDeducted - taxed : 0n);
             if (inYear && exempt > 0n && !/^428/.test(line.account))
               items.push({
                 account:
                   posting.treatmentId === 'impairment.receivables'
                     ? '7814'
-                    : posting.treatmentId === 'impairment.assets'
-                      ? '7813'
-                      : '7812',
+                    : posting.treatmentId === 'provisions.record'
+                      ? '7812'
+                      : '7813',
                 rule: 'nontaxable',
                 amount: lei(exempt),
                 clause: 'art.23(d)',
-                evidenceId: String(posting.input.evidenceId ?? ''),
+                evidenceId:
+                  posting.treatmentId === 'assets.derecognize'
+                    ? await disposalEvidence(String(posting.input.assetId))
+                    : String(posting.input.evidenceId ?? ''),
                 entryId: posting.entryId,
               });
           }
@@ -1749,6 +1838,65 @@ export function yearEndChecks(
               },
             ]
           : [];
+      },
+    },
+    {
+      id: 'yearend.transfer',
+      async run(tx, companyId, month) {
+        const years = await yearsOf(tx, companyId);
+        const year = years.find(
+          (item) => item.from.slice(0, 7) <= month && month <= item.to.slice(0, 7),
+        );
+        if (!year) return [];
+        // Up to the month's end, the year's own closing on its last day left out.
+        const end = `${month}-31`;
+        const until = end < year.to ? end : addDays(year.to as LocalDate, -1);
+        // Without the year's own accounts closed by hand to 121, which are not the ended year's.
+        const own = sql`(substr(${lines.account}, 1, 1) IN ('6', '7') AND ${entries.date} > ${year.from}
+          AND NOT ${beforeClosing(companyId)})`;
+        const held = async (to: string) =>
+          tx
+            .select({
+              account: sql<string>`CASE WHEN ${own} THEN '121' ELSE substr(${lines.account}, 1, 3) END`,
+              bani: sql<bigint>`-sum(${sign} * ${lines.bani})`.mapWith(BigInt),
+            })
+            .from(lines)
+            .innerJoin(entries, posted)
+            .where(
+              and(
+                eq(lines.companyId, companyId),
+                // Only the entries on 121 or 129, from the index: a line of any other counts nothing.
+                inArray(
+                  lines.entryId,
+                  tx
+                    .select({ id: lines.entryId })
+                    .from(lines)
+                    .where(linesUnder(companyId, ['121', '129'])),
+                ),
+                or(like(lines.account, '121%'), like(lines.account, '129%'), own),
+                lte(entries.date, to),
+              ),
+            )
+            .groupBy(sql`1`)
+            .orderBy(sql`1`);
+        // What 121 and 129 hold on the first day is the ended year's; the year's own opening of
+        // books taken over later is not.
+        const began = (await held(year.from)).filter((row) => row.bani !== 0n);
+        if (!began.length) return [];
+        const left = (await held(until)).filter(
+          (row) => row.bani !== 0n && began.some((item) => item.account === row.account),
+        );
+        if (!left.length) return [];
+        const yearEnd = addDays(year.from as LocalDate, -1);
+        return [
+          {
+            code: 'RESULT_NOT_TRANSFERRED',
+            severity: 'warn' as const,
+            message: `Rezultatul exercițiului încheiat la ${yearEnd} este încă în ${left.map((row) => `contul ${row.account} (${lei(row.bani < 0n ? -row.bani : row.bani)} lei)`).join(' și ')}: preluați-l în 1171 (year.transferResult) înainte de a închide luna. Preluarea poartă data de ${year.from}: după închidere, lunile începând cu ${year.from.slice(0, 7)} trebuie redeschise, iar declarațiile 406 depuse pentru ele, retransmise.`,
+            count: left.length,
+            items: [yearEnd],
+          },
+        ];
       },
     },
     {

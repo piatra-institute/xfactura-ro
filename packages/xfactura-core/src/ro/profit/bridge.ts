@@ -10,6 +10,7 @@ import {
 import { RuleGapError, type RuleContext } from '../../rules';
 import type { LocalDate } from '../../time';
 import { d101Rows, deriveD101Rows, type D101Row, type D101Rows } from '../declarations/d101';
+import { depreciationAt } from '../treatments/assets';
 import {
   expenseClassifications,
   isFinancial,
@@ -65,7 +66,17 @@ export const determinationRules = [
   'related_expenses',
   /** Another non-deductible part of an account (art. 25 alin. (4), the letter given): rd. 33. */
   'nondeductible',
+  /** A value booked on 6583 that no card taken out of use explains and that is deductible: a part
+   * of an asset replaced (art. 28 alin. (18)), an investment given up: not added back. */
+  'disposal_deductible',
+  /** The part of 641 paid without an employment contract (an administrator's mandate): not a
+   * salary under the Labour Code (art. 159 alin. (1)), so outside the base of the social
+   * expenses' limit (art. 25 alin. (3) lit. b)). It adds no row of its own. */
+  'not_salary',
 ] as const;
+
+/** The clauses a `disposal_deductible` amount rests on. */
+const disposalClauses = ['art.28(17)', 'art.28(18)', 'art.25(1)'] as const;
 
 export const determinationInput = z
   .object({
@@ -73,13 +84,16 @@ export const determinationInput = z
     rule: z.enum(determinationRules),
     /** For `receivables`, the impairment that qualifies; otherwise the amount itself. */
     amount: lei,
-    /** The letter of the law: art. 26 for provisions, art. 23 or art. 25 alin. (4) otherwise. */
+    /** The letter of the law: art. 26 for provisions, art. 28 or art. 25 alin. (1) for a value on
+     * 6583, art. 23 or art. 25 alin. (4) otherwise. */
     clause: z.enum([
       'art.26(1)(b)',
       'art.26(1)(c)',
       'art.26(1)(j)',
       'art.26(1)(n)',
+      'art.25(3)(b)',
       'art.25(4)(e)',
+      ...disposalClauses,
       ...profitClassificationClauses,
     ]),
     evidenceId: z.uuid(),
@@ -119,9 +133,12 @@ export interface BridgeBooks {
   /** The legal reserve (1061) at the year's start. */
   reserve: bigint;
   /** For a company that left the micro-enterprise regime after the first quarter: the favourable
-   * FX difference (765 − 665) from 1 January to the day before `start` (art. 53 alin. (2) lit.
+   * FX difference (765 − 665, with the stated part of 768 − 668) from 1 January to the day before `start` (art. 53 alin. (2) lit.
    * b)), an item similar to revenue. Null otherwise. */
   microFx: bigint | null;
+  /** The document behind the part of 768 and 668 the difference includes, for claims and debts
+   * settled by a currency's rate, when one was stated. */
+  microIndexed?: string;
   /** The fixed assets, with their fiscal basis when one is recorded. */
   assets: readonly AssetState[];
   /** Loss vintages at the year's start; null when nobody stated them. */
@@ -466,6 +483,8 @@ export function computeBridge(
   // Stated amounts, within what each account holds.
   const held = new Map(rows.map((row) => [row.account, amountOf(row)]));
   const stated = new Map<string, bigint>();
+  /** The documents behind the part of 641 that is not a salary. */
+  const notSalary: string[] = [];
   const reservation = (() => {
     try {
       return rules.param<ReceivableImpairment>(
@@ -481,18 +500,27 @@ export function computeBridge(
   for (const [index, item] of options.determinations.entries()) {
     const bani = parseMoney(item.amount, 'RON');
     const path = `determinations.${index}`;
-    const total = (stated.get(item.account) ?? 0n) + bani;
-    stated.set(item.account, total);
+    // What is not a salary only narrows a base: it takes nothing from the other stated amounts.
+    const statedAs = `${item.account} ${item.rule === 'not_salary' ? 'base' : 'amount'}`;
+    const total = (stated.get(statedAs) ?? 0n) + bani;
+    stated.set(statedAs, total);
     const available = held.get(item.account) ?? 0n;
     const nature = natureOf(item.account).nature;
     const expense = item.account.startsWith('6');
     const fits =
       item.rule === 'nontaxable'
         ? !expense
-        : item.rule === 'provision_deductible' || item.rule === 'receivables'
-          ? nature === 'provision'
-          : expense;
-    if (!fits || total > available || bani === 0n) {
+        : item.rule === 'disposal_deductible'
+          ? nature === 'asset_disposal'
+          : item.rule === 'provision_deductible' || item.rule === 'receivables'
+            ? nature === 'provision'
+            : item.rule === 'not_salary'
+              ? nature === 'salaries'
+              : expense;
+    const cited =
+      (item.rule === 'disposal_deductible') ===
+      (disposalClauses as readonly string[]).includes(item.clause);
+    if (!fits || !cited || total > available || bani === 0n) {
       issues.push({
         ...block(
           'PROFIT_DETERMINATION',
@@ -500,6 +528,11 @@ export function computeBridge(
         ),
         path,
       });
+      continue;
+    }
+    if (item.rule === 'not_salary') {
+      salaries -= bani;
+      notSalary.push(item.evidenceId);
       continue;
     }
     const clause = `${CODE}:${item.clause}`;
@@ -590,8 +623,15 @@ export function computeBridge(
     accounts: groups.social.map((item) => item.account),
     clause: `${CODE}:art.25(3)(b)`,
     text: `Cheltuieli sociale ${ron(social)} lei peste ${socialRate}% din cheltuielile cu salariile (${ron(socialLimit)} lei).`,
-    basis: groups.social.map((item) => item.basis),
+    basis: [...groups.social.map((item) => item.basis), ...notSalary],
   });
+  if (social > 0n && salaries > 0n && notSalary.length === 0)
+    issues.push({
+      code: 'PROFIT_SOCIAL_BASE',
+      severity: 'info',
+      message: `Limita cheltuielilor sociale s-a calculat la tot contul 641 (${ron(salaries)} lei): dacă acesta cuprinde și remunerații din contracte de mandat, indicați suma lor.`,
+      path: 'determinations',
+    });
 
   // Fiscal depreciation, for every asset with an effect in the period.
   const deductions: AssetDeduction[] = [];
@@ -626,15 +666,86 @@ export function computeBridge(
           asset.commissionedOn,
         ),
     });
-    if (problems.length) {
-      issues.push(...problems);
-      continue;
-    }
+    issues.push(...problems);
+    if (problems.some((issue) => issue.severity === 'block')) continue;
     const cap = firstYearCapOf(basis, depreciation, superAccelerated);
     deductions.push(
       assetDeduction(asset, basis, { from: period.start, to: period.end }, depreciation, cap),
     );
   }
+  // What 6583 adds back is replaced by the fiscal value of the assets that left: a value booked on
+  // it without the card of its asset is taxed whole, unless a determination states it. The
+  // depreciation without the disposal's month gives the most a card explains, with it the least,
+  // whichever the company's policy for that month is; land (not depreciable) explains its whole
+  // value.
+  const disposals = rows.filter((row) => natureOf(row.account).nature === 'asset_disposal');
+  const written = disposals.reduce((total, row) => total + amountOf(row), 0n);
+  const left = books.assets.filter(
+    (asset) =>
+      asset.disposedOn && asset.disposedOn >= period.start && asset.disposedOn <= period.end,
+  );
+  const explained = (excludeMonth: boolean) =>
+    left.reduce(
+      (total, asset) =>
+        total +
+        asset.value -
+        (asset.fiscal?.method === 'none'
+          ? 0n
+          : depreciationAt(asset, asset.disposedOn!, excludeMonth)),
+      0n,
+    );
+  const declared = (rule: BridgeDetermination['rule']) =>
+    options.determinations
+      .filter((item) => item.rule === rule && natureOf(item.account).nature === 'asset_disposal')
+      .reduce((total, item) => total + parseMoney(item.amount, 'RON'), 0n);
+  const deducted = declared('disposal_deductible');
+  if (deducted > 0n)
+    add({
+      row: 'P28',
+      bani: -deducted,
+      accounts: disposals.map((row) => row.account),
+      clause: `${CODE}:art.28(17)`,
+      text: 'Valori din 6583 fără fișă scoasă din funcțiune, stabilite ca deductibile.',
+      basis: options.determinations
+        .filter((item) => item.rule === 'disposal_deductible')
+        .map((item) => item.evidenceId),
+    });
+  if (deducted > positive(written - explained(false)))
+    issues.push({
+      code: 'ASSET_DISPOSAL_DEDUCTED',
+      severity: 'ack',
+      message: `Din contul 6583 sunt stabiliți ca deductibili ${ron(deducted)} lei, mai mult decât lasă neexplicat fișele mijloacelor fixe scoase din funcțiune. Valoarea fiscală a acestor active se deduce deja la rd. 11: confirmați că suma nu le cuprinde.`,
+    });
+  // What is left without a card is already in what 6583 adds back: a non-deductible amount stated
+  // on it moves to its own row instead of being added a second time.
+  const unexplained = positive(written - explained(true) - deducted);
+  const stated6583 = declared('nondeductible');
+  const moved = stated6583 < unexplained ? stated6583 : unexplained;
+  if (moved > 0n) {
+    add({
+      row: 'P28',
+      bani: -moved,
+      accounts: disposals.map((row) => row.account),
+      clause: `${CODE}:art.28(17)`,
+      text: 'Valori din 6583 fără fișă scoasă din funcțiune, adăugate la rd. 33 ca nedeductibile.',
+      basis: options.determinations
+        .filter((item) => item.rule === 'nondeductible')
+        .map((item) => item.evidenceId),
+    });
+  }
+  // With cards taken out of use too, which of the two the statement means is the person's to say.
+  if (moved > 0n && explained(true) > 0n)
+    issues.push({
+      code: 'ASSET_DISPOSAL_NONDEDUCTIBLE',
+      severity: 'ack',
+      message: `Din contul 6583 sunt stabiliți ca nedeductibili ${ron(stated6583)} lei, din care ${ron(moved)} lei sunt socotiți în partea fără fișă a contului (${ron(unexplained)} lei), impozitată deja. Dacă suma privește un activ cu fișă, a cărui valoare fiscală se deduce la rd. 11, adăugați la ea și partea fără fișă; altfel, confirmați.`,
+    });
+  if (unexplained > moved)
+    issues.push({
+      code: 'ASSET_DISPOSAL_CARD',
+      severity: 'ack',
+      message: `Contul 6583 are ${ron(written)} lei în perioadă, din care ${ron(unexplained - moved)} lei nu se regăsesc în fișele mijloacelor fixe scoase din funcțiune: suma se impozitează integral. Pentru un activ vândut sau casat, inclusiv un teren, înregistrați fișa, regimul fiscal (assets.recordFiscal; pentru teren, metoda none, cu valoarea lui fiscală) și scoaterea din funcțiune (assets.dispose), ca valoarea fiscală rămasă să se deducă (art. 7 pct. 44 lit. c), art. 28 alin. (17)). Pentru o parte înlocuită dintr-un activ sau o investiție abandonată, stabiliți suma deductibilă pe baza documentelor (determinations, disposal_deductible). Altfel, confirmați impozitarea ei.`,
+    });
   const full = (method: string) =>
     deductions
       .filter((item) => item.method === method)
@@ -670,10 +781,10 @@ export function computeBridge(
     add({
       row: 'P8',
       bani: books.microFx,
-      accounts: ['765', '665'],
+      accounts: books.microIndexed ? ['765', '768', '665', '668'] : ['765', '665'],
       clause: `${CODE}:art.53(2)(b)`,
-      text: 'Diferența favorabilă de curs valutar din perioada de microîntreprindere a anului, element similar veniturilor în primul trimestru cu impozit pe profit.',
-      basis: [],
+      text: `Diferența favorabilă de curs valutar din perioada de microîntreprindere a anului${books.microIndexed ? ', cu veniturile și cheltuielile financiare aferente creanțelor și datoriilor cu decontare în funcție de cursul unei valute' : ''}, element similar veniturilor în primul trimestru cu impozit pe profit.`,
+      basis: books.microIndexed ? [books.microIndexed] : [],
     });
 
   // The legal reserve: 5% of the accounting profit plus the profit tax, until it reaches a fifth

@@ -504,7 +504,11 @@ export const reversal: Treatment<ReversalInput> = {
       date: input.date,
       journalClass:
         entry.journalClass === 'memo' &&
-        (moves.length || entry.journalCode === 'DESCHIDERE' || recordsProrata(entry.taxEntries))
+        (moves.length ||
+          entry.journalCode === 'DESCHIDERE' ||
+          // A profit tax computation, or a tax decision, that booked nothing.
+          entry.journalCode === 'IMPOZITE' ||
+          recordsProrata(entry.taxEntries))
           ? 'memo'
           : 'general',
       journalCode: entry.journalCode,

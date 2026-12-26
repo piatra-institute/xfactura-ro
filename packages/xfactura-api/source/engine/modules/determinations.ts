@@ -37,6 +37,7 @@ import {
 } from 'xfactura-core/questions/kinds';
 import type { RuleContext } from 'xfactura-core/rules';
 import { bucharestDate, type LocalDate } from 'xfactura-core/time';
+import { closingMessage, closingQuestion } from 'xfactura-core/ro/treatments/mixed-closing';
 import type { Transaction } from '../db/database';
 import {
   assetEvents,
@@ -64,6 +65,7 @@ import {
 import { holderOf } from '../kernel/pit-marks';
 import type { Actor, Commands } from '../kernel/commands';
 import { entryStands } from '../kernel/ledger';
+import { beforeClosing, mixedClosings } from '../kernel/state';
 import {
   amountLabel,
   axisName,
@@ -357,7 +359,19 @@ async function keeps(tx: Transaction, companyId: string, year: number) {
   return Boolean(row);
 }
 
-/** The year's turnover of classes 6 and 7 by account, without the closing journal. */
+/** The range's notes that leave its revenue unknown, with the question that settles each. */
+async function mixedNotes(tx: Transaction, companyId: string, from: string, to: string) {
+  const { notes } = await mixedClosings(tx, companyId, { from, to });
+  return notes
+    .filter((note) => note.lines.some((line) => line.account.startsWith('7')))
+    .map((note) => ({
+      date: note.date,
+      reason: closingMessage(note),
+      question: closingQuestion(note),
+    }));
+}
+
+/** The turnover of class 7 by account, as before any closing to 121. */
 async function yearTurnover(tx: Transaction, companyId: string, from: string, to: string) {
   return tx
     .select({ account: lines.account, debit, credit })
@@ -369,7 +383,7 @@ async function yearTurnover(tx: Transaction, companyId: string, from: string, to
         gte(entries.date, from),
         lte(entries.date, to),
         sql`substr(${lines.account}, 1, 1) = '7'`,
-        ne(entries.journalCode, 'INCHIDERE'),
+        beforeClosing(companyId),
       ),
     )
     .groupBy(lines.account);
@@ -416,7 +430,7 @@ async function outputBases(tx: Transaction, companyId: string, from: string, to:
         gte(entries.date, from),
         lte(entries.date, to),
         sql`substr(${lines.account}, 1, 2) = '70'`,
-        ne(entries.journalCode, 'INCHIDERE'),
+        beforeClosing(companyId),
       ),
     )
     .groupBy(entries.date);
@@ -567,24 +581,21 @@ async function figuresOf(
     const headcount = monthlyHeadcount(contracts, year);
     const withEmployees = headcount.filter((count) => count > 0);
     const assets = ended ? await totalAssets(tx, companyId, to) : null;
+    const [mixed] = await mixedNotes(tx, companyId, from, to);
+    const booked = (bani: bigint): Known<bigint> =>
+      mixed ? unknown(mixed.reason, mixed.question) : known(bani, 'books');
     figures = {
       year,
       kept,
-      turnover: known(netCredit(turnover, inTurnover), 'books'),
-      netTurnover: known(netCredit(turnover, inTurnover), 'books'),
-      totalRevenue: known(
-        netCredit(turnover, () => true),
-        'books',
-      ),
+      turnover: booked(netCredit(turnover, inTurnover)),
+      netTurnover: booked(netCredit(turnover, inTurnover)),
+      totalRevenue: booked(netCredit(turnover, () => true)),
       vatTurnover: known(
         days.reduce((sum, day) => sum + day.vat, 0n),
         'books',
       ),
       vatDays: days,
-      exemptionTurnover: known(
-        days.reduce((sum, day) => sum + day.exemption, 0n),
-        'books',
-      ),
+      exemptionTurnover: booked(days.reduce((sum, day) => sum + day.exemption, 0n)),
       totalAssets: !assets
         ? unknown(
             `Exercițiul ${year} nu s-a încheiat: totalul activelor se citește la 31.12.${year}.`,
@@ -670,8 +681,10 @@ async function activityOf(tx: Transaction, companyId: string, year: number): Pro
     quarters.push(netCredit(rows, inTurnover));
   }
   const first = await firstBooksDay(tx, companyId);
+  const mixed = await mixedNotes(tx, companyId, `${year}-01-01`, `${year}-12-31`);
   return {
     year,
+    ...(mixed.length ? { mixed } : {}),
     kept: await keeps(tx, companyId, year),
     quarterTurnover: quarters as unknown as YearActivity['quarterTurnover'],
     days: await outputBases(tx, companyId, `${year}-01-01`, `${year}-12-31`),

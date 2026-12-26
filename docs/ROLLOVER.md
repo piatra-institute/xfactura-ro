@@ -17,6 +17,7 @@ Generated from the [Romanian register](../packages/xfactura-core/src/ro/register
 | ro.cass.option | pit | · | COVERED | covering: ro.cass.option/2026-01-01 | reviewedThrough=2027-06-30 | extracted | ANAF/Cod-fiscal-consolidat:art.180(2) |
 | ro.cass.other | pit | · | COVERED | covering: ro.cass.other/2026-01-01 | reviewedThrough=2027-06-30 | extracted | ANAF/Cod-fiscal-consolidat:art.170(2)-(3) |
 | ro.cass.rate | pit | · | COVERED | covering: ro.cass.rate/2026-01-01 | reviewedThrough=2027-06-30 | extracted | ANAF/Cod-fiscal-consolidat:art.156 |
+| ro.company.net_assets_share | dividends | · | COVERED | covering: ro.company.net_assets_share/2025-12-18 | reviewedThrough=2027-06-30 | extracted | L239/2025:art.XXIV.pct.1; L239/2025:art.XXIV.pct.2 |
 | ro.d406.assets.presentation | saft | · | BEYOND_HORIZON | covering: ro.d406.assets.presentation/2025-01-01 | reviewedThrough=2026-12-31 | extracted | ANAF/SAFT_FAQ_2022:MF.A.25-SD.AT.18; ANAF/SAFT_Ghid_2021:2.12 |
 | ro.d406.conversion | saft | · | BEYOND_HORIZON | covering: ro.d406.conversion/2025-07-01 | reviewedThrough=2026-12-31 | extracted | ANAF/D406:S.AM.1-4; ANAF/D406:S.TI.4; ANAF/SAFT_FAQ_2022:MF.C.6 |
 | ro.d406.late_purchases | saft | · | BEYOND_HORIZON | covering: ro.d406.late_purchases/2025-07-01 | reviewedThrough=2026-12-31 | extracted | ANAF/SAFT_FAQ_2022:R3.primite-tarziu; ANAF/SAFT_FAQ_2022:R1.registru-jurnal |

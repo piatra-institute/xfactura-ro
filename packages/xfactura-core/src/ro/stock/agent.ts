@@ -108,7 +108,7 @@ export const detectors: readonly AgentDetector[] = [
   {
     kind: 'close.finding',
     summary:
-      'The month close: STOCK_LEDGER_DIFFERS when a stock account holds a balance the register does not explain (a booking without moves, an opening not taken over); STOCK_PERIOD_COST_MISSING when, under the periodic average, the month’s exits have no costing.',
+      'The month close: STOCK_LEDGER_DIFFERS when a stock account holds a balance the register does not explain (a booking without moves, an opening not taken over); STOCK_PERIOD_COST_MISSING when, under the periodic average, the month’s exits have no costing (work in progress, 331, is not averaged).',
     rules: ['ro.stock.accounts', 'ro.stock.methods'],
     next: [
       { operation: 'stock.register', by: 'agent' },

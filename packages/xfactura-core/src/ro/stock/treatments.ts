@@ -12,6 +12,7 @@ import {
   type OpenItemSpec,
   type StockFlows,
   type StockItemRecord,
+  type StockLayerState,
   type Treatment,
   type TurnoverQuery,
   type WarehouseRecord,
@@ -675,14 +676,25 @@ export function periodCostOf(
 }
 
 /**
+ * A layer's month, as `periodCostOf`; null for what is not averaged. Work in progress (331) is
+ * not: it is set by the count at the period's end, at its production cost (pct. 288), and taken
+ * back whole at the next one's start (the function of 331), so its exit has its own value.
+ */
+export const layerPeriodCost = (layer: StockLayerState) =>
+  layer.method !== 'periodic' || !layer.flows || layer.account.startsWith('331')
+    ? null
+    : periodCostOf(layer.flows);
+
+/**
  * The month's exits under the periodic weighted average (OMFP nr. 1.802/2014 pct. 96 alin. (2):
  * the average of the stock at the period's start and of what entered in it): each exit was
  * valued at the running average when booked, and this brings the month's exits of each pool to
- * the month's average, the difference against the stock account's expense, on its last day.
+ * the month's average, the difference against the stock account's expense, on its last day; the
+ * work in progress is left at its count (`layerPeriodCost`).
  */
 export const stockPeriodCost: Treatment<PeriodCostInput> = {
   id: 'stock.periodCost',
-  version: 1,
+  version: 2,
   description:
     'Costul mediu ponderat al lunii: ieșirile lunii, evaluate provizoriu la costul mediu curent, aduse la media ponderată a stocului de la începutul lunii și a intrărilor ei.',
   input: periodCostInput,
@@ -734,8 +746,7 @@ export const stockPeriodCost: Treatment<PeriodCostInput> = {
     const rows: string[] = [];
     for (const position of loaded.stock.values())
       for (const layer of position.layers) {
-        if (layer.method !== 'periodic' || !layer.flows) continue;
-        const month = periodCostOf(layer.flows);
+        const month = layerPeriodCost(layer);
         if (month === null) continue;
         if (month === 'empty') {
           issues.push(

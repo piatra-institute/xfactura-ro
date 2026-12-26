@@ -179,6 +179,7 @@ export const legalReserveSpec: ReviewSpec = {
   ],
   gaps: [
     'Rezerva legală se înregistrează după închiderea conturilor de rezultat (year.legalReserve); motorul deduce, în calculul anual, rezerva pe care societatea declară că o constituie (legalReserve), iar înregistrarea ei ulterioară nu este comparată automat cu suma dedusă.',
+    'Legea nr. 31/1990 art. 183 nu spune dacă minimul de 5% se ia din profitul dinainte sau de după impozitul pe profit: year.legalReserve îl compară cu profitul dinaintea impozitului, citirea prudentă, și cere confirmare sub el. Expertul stabilește baza.',
   ],
 };
 

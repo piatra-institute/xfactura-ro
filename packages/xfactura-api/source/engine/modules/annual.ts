@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gte, lte, ne, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, lte, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import type { Party } from 'xfactura-core/einvoice';
 import { canonical, hashOf } from 'xfactura-core/hash';
@@ -25,6 +25,7 @@ import type { QuestionRequest } from 'xfactura-core/questions/kinds';
 import { recordedAt } from 'xfactura-core/ro/determinations';
 import { RuleGapError, type RuleContext } from 'xfactura-core/rules';
 import type { LocalDate } from 'xfactura-core/time';
+import { closingMessage } from 'xfactura-core/ro/treatments/mixed-closing';
 import type { Transaction } from '../db/database';
 import {
   employmentTerms,
@@ -39,6 +40,7 @@ import {
   questionWithdrawals,
 } from '../db/schema';
 import type { Actor, Commands } from '../kernel/commands';
+import { beforeClosing, mixedClosings } from '../kernel/state';
 import { standing } from './questions';
 
 /*
@@ -113,7 +115,7 @@ export async function yearBooks(
         eq(lines.companyId, companyId),
         gte(entries.date, year.from),
         lte(entries.date, year.to),
-        ne(entries.journalCode, 'INCHIDERE'),
+        beforeClosing(companyId),
       ),
     )
     .groupBy(lines.account)
@@ -467,6 +469,7 @@ export async function activitySince(tx: Transaction, companyId: string, to: stri
         eq(lines.companyId, companyId),
         lte(entries.date, to),
         sql`substr(${lines.account}, 1, 1) IN ('6', '7')`,
+        beforeClosing(companyId),
       ),
     );
   return Number(row?.count ?? 0) > 0;
@@ -500,6 +503,16 @@ export async function halfYearOf(
   const before = await financialYear(tx, companyId, `${year - 1}-12-31`);
   let turnover: bigint | null = null;
   if (before) {
+    const [mixed] = (await mixedClosings(tx, companyId, before)).notes;
+    if (mixed)
+      return {
+        year,
+        status: 'unknown',
+        due: null,
+        lines: [],
+        versions: [],
+        missing: [closingMessage(mixed)],
+      };
     const books = await yearBooks(tx, companyId, before);
     turnover = books.turnover
       .filter((row) => /^(70|7411)/.test(row.account))

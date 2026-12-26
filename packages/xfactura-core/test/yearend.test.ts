@@ -450,6 +450,58 @@ describe('impairments', () => {
     }
   });
 
+  test('a reversal on a receivable older than 2024 asks what the old rule deducted', () => {
+    const held: ItemLines = {
+      item: `impairment:${ID(30)}`,
+      account: '491',
+      openItem: null,
+      debit: 0n,
+      credit: bani('5000.00'),
+      debitMinor: 0n,
+      creditMinor: 0n,
+    };
+    const origin = (date: string, subject = 'document:x') => ({
+      treatmentId: 'invoices.recognize',
+      subject,
+      date: date as LocalDate,
+      tag: null,
+      documentNumber: 'F-7',
+    });
+    const reversal = (
+      overrides: Partial<OpenItemState>,
+      answers = [answer('collectible', '100')],
+    ) => {
+      const evaluation = run({
+        items: [receivable({ dueDate: null, ...overrides })],
+        answers,
+        itemLines: [held],
+      });
+      expect(evaluation.effect!.lines.map((line) => line.account)).toEqual(['491', '7814']);
+      return evaluation.issues.map((issue) => `${issue.severity}:${issue.code}`);
+    };
+    const asked = ['ack:RECEIVABLE_REVERSAL'];
+    const collected = { balanceBani: 0n, balanceMinor: 0n, history: undefined };
+    for (const state of [{}, collected]) {
+      expect(reversal({ ...state, origin: origin('2023-12-31') })).toEqual(asked);
+      expect(reversal({ ...state, origin: origin('2024-01-01') })).toEqual([]);
+      expect(reversal({ ...state, origin: origin('2026-01-01', 'opening:2026-01-01') })).toEqual(
+        asked,
+      );
+    }
+    // Reversed in part: 12,100 with 80% recoverable needs 2,420 of the 5,000 held.
+    expect(reversal({ origin: origin('2023-12-31') }, [answer('litigation', '80')])).toEqual(asked);
+
+    // A receivable collected since is no longer among the open ones: the follow-up reads it.
+    const input = receivableImpairmentInput.parse({ yearEnd: END, evidenceId: DECISION });
+    const read = (items: OpenItemState[]) =>
+      receivableImpairment.followUp!(
+        input,
+        world({ itemLinePrefixes: ['491'], itemLines: [held], items }),
+      )?.openItems;
+    expect(read([])).toEqual([{ ids: [ID(30)], origins: true }]);
+    expect(read([receivable()])).toBeUndefined();
+  });
+
   test('a recovered customer reverses its impairment; one guaranteed is not deductible', () => {
     const held: ItemLines = {
       item: `impairment:${ID(30)}`,

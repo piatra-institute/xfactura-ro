@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import {
   financialYearOf,
+  itemLinesKey,
   profileAt,
   type AssetState,
   type Effect,
@@ -10,7 +11,7 @@ import {
   type Treatment,
 } from '../../kernel';
 import { divRound, formatMoney, parseMoney } from '../../money';
-import type { RuleContext } from '../../rules';
+import { RuleGapError, type RuleContext } from '../../rules';
 import { addDays, monthEnd, monthOf, monthStart, type LocalDate, type Month } from '../../time';
 import {
   assetDeduction,
@@ -20,6 +21,7 @@ import {
   isFiscalBasis,
 } from '../profit/depreciation';
 import type { SuperAccelerated } from '../profit/parameters';
+import type { ImpairmentAccounts } from '../yearend/parameters';
 
 const block = (code: string, message: string, path?: string): Issue => ({
   code,
@@ -121,10 +123,8 @@ function fiscalTakeoverReview(
           asset.commissionedOn,
         ),
     });
-    if (problems.length) {
-      issues.push(...problems);
-      continue;
-    }
+    issues.push(...problems);
+    if (problems.some((issue) => issue.severity === 'block')) continue;
     const cap = firstYearCapOf(basis, depreciation, superAccelerated);
     const deduction = assetDeduction(
       asset,
@@ -147,9 +147,10 @@ function fiscalTakeoverReview(
       fiscalDepreciation: formatMoney(deduction.depreciation + deduction.full, 'RON'),
     });
   }
-  return issues.length
+  return issues.some((issue) => issue.severity === 'block')
     ? issues
     : [
+        ...issues,
         {
           code: 'ASSET_TAKEOVER_FISCAL',
           severity: 'ack',
@@ -505,25 +506,28 @@ export const assetDepreciation: Treatment<DepreciationInput> = {
   },
 };
 
+const allowances = { prefixes: ['29'] };
+
 export const derecognitionInput = z.object({ assetId: z.uuid() }).strict();
 export type DerecognitionInput = z.infer<typeof derecognitionInput>;
 
 /**
  * An asset disposed of leaves the books on its disposal date: its depreciation booked (28x) and
  * the value not yet recovered (6583) against its value (20x, 21x). Its depreciation must first
- * be booked through the disposal, as the company's policy for the disposal month says. A sale's
- * invoice is recognized on its own.
+ * be booked through the disposal, as the company's policy for the disposal month says. The
+ * impairment it still holds (29x, `impairment:<asset>`) goes to revenue in the same entry (OMFP
+ * nr. 1.802/2014 pct. 95 alin. (3)). A sale's invoice is recognized on its own.
  */
 export const assetDerecognition: Treatment<DerecognitionInput> = {
   id: 'assets.derecognize',
-  version: 1,
+  version: 2,
   description: 'Scoaterea din evidență a unui mijloc fix cedat sau casat.',
   input: derecognitionInput,
   agent: true,
   summary: 'Derecognition of a fixed asset that was sold or scrapped.',
   subject: (input) => `asset-disposal:${input.assetId}`,
-  plan: () => ({ assets: true, profile: true }),
-  evaluate(input, loaded) {
+  plan: () => ({ assets: true, profile: true, itemLines: allowances }),
+  evaluate(input, loaded, rules) {
     const asset = loaded.assets.get(input.assetId);
     if (!asset)
       return { effect: null, issues: [block('ASSET', 'Mijlocul fix nu există.', 'assetId')] };
@@ -567,6 +571,34 @@ export const assetDerecognition: Treatment<DerecognitionInput> = {
         memo: `${asset.number} ${asset.name}`,
       },
     ];
+    // The impairment held, on the account it was booked on.
+    const impaired = (loaded.itemLines.get(itemLinesKey(allowances)) ?? [])
+      .filter((row) => row.item === `impairment:${asset.id}` && row.credit > row.debit)
+      .map((row) => ({ account: row.account, bani: row.credit - row.debit }));
+    const released = impaired.reduce((sum, row) => sum + row.bani, 0n);
+    if (released) {
+      let revenue: string;
+      try {
+        revenue = rules.param<ImpairmentAccounts>(
+          'ro.impairment.accounts',
+          'accounting_transaction_date',
+          asset.disposedOn,
+        ).assets.revenue;
+      } catch (error) {
+        if (!(error instanceof RuleGapError)) throw error;
+        return { effect: null, issues: [block('RULE_GAP', error.message)] };
+      }
+      lines.push(
+        ...impaired.map(({ account, bani }): LineSpec => ({
+          account,
+          side: 'D',
+          bani,
+          analytics: { item: `impairment:${asset.id}` },
+          memo: `${asset.number} ${asset.name}`,
+        })),
+        { account: revenue, side: 'C', bani: released },
+      );
+    }
     const effect: Effect = {
       schema: 'effect@1',
       date: asset.disposedOn,
@@ -578,8 +610,14 @@ export const assetDerecognition: Treatment<DerecognitionInput> = {
       taxEntries: [],
       schedules: [],
       explanation: {
-        summary: `Valoare ${formatMoney(asset.value, 'RON')} lei, amortizată ${formatMoney(asset.depreciated, 'RON')} lei, rămasă ${formatMoney(remaining, 'RON')} lei.`,
-        details: { asset: asset.number, policy },
+        summary: `Valoare ${formatMoney(asset.value, 'RON')} lei, amortizată ${formatMoney(asset.depreciated, 'RON')} lei, rămasă ${formatMoney(remaining, 'RON')} lei.${released ? ` Ajustarea pentru depreciere de ${formatMoney(released, 'RON')} lei se reia la venituri.` : ''}`,
+        details: {
+          asset: asset.number,
+          policy,
+          ...(released
+            ? { released: formatMoney(released, 'RON'), clauses: ['OMFP1802/2014:pct.95'] }
+            : {}),
+        },
       },
     };
     return { effect, issues: [] };

@@ -174,7 +174,12 @@ export type LateRegistrationInput = z.infer<typeof lateRegistrationInput>;
 export function lateRegistrationRange(input: Pick<LateRegistrationInput, 'from' | 'until'>) {
   return {
     periods: periodsOf(input.from, input.until),
-    revenue: { prefixes: ['70'], from: input.from, to: input.until } satisfies TurnoverQuery,
+    revenue: {
+      prefixes: ['70'],
+      from: input.from,
+      to: input.until,
+      beforeClosing: true,
+    } satisfies TurnoverQuery,
     stock: balanceQuery(['3', '231'], addDays(input.from, -1)),
   };
 }

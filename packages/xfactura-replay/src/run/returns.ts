@@ -98,9 +98,9 @@ export const blockedReasons = [
   /** Income or expense accounts keep a balance at the year's end: the replayed books hold no
    * closing of them, which the statement needs (the accounts are listed). */
   'YEAR_NOT_CLOSED',
-  /** The accounts are closed into 121, but by the accountant's own entries under their journal:
-   * the statement reads the year's turnover without the engine's closing journal (INCHIDERE)
-   * only, so those entries count as turnover and 121 is not the result. */
+  /** The accounts are closed, but 121 is not the result of the year's turnover, read as before
+   * its closings: the accountant's own entries closed them in a way that reading does not know,
+   * or 121 also holds another year's result. */
   'CLOSING_JOURNAL',
   /** The engine's own problems with the replayed books: an engine finding. */
   'ENGINE_PROBLEMS',

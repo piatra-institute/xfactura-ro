@@ -229,6 +229,11 @@ export const profitClauses: readonly Clause[] = [
     'Amortizarea fiscală se determină fără amortizarea contabilă; câștigul sau pierderea la vânzarea ori scoaterea din funcțiune se calculează pe valoarea fiscală minus amortizarea fiscală.',
   ),
   cf(
+    'art.28(18)',
+    'art. 28 alin. (18)',
+    'La înlocuirea unor părți componente ale unui mijloc fix, valoarea fiscală rămasă neamortizată a părților înlocuite este cheltuială deductibilă, iar valoarea fiscală a activului se recalculează.',
+  ),
+  cf(
     'art.31(1)',
     'art. 31 alin. (1)',
     'Pierderile fiscale anuale din 2024 se recuperează din profiturile impozabile, în limita a 70%, în următorii 5 ani consecutivi, în ordinea înregistrării, la fiecare termen de plată.',

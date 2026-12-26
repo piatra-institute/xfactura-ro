@@ -13,6 +13,25 @@ import { divRound, formatMoney, parseMoney, parseScaled } from '../../money';
 import { RuleGapError } from '../../rules';
 import { addDays, isLocalDate, type LocalDate } from '../../time';
 import { taxDue } from './due';
+import { fxDifference, indexedDifferencesInput } from './indexed-differences';
+import {
+  closingQueries,
+  closingRead,
+  differenceLines,
+  itemEntries,
+  leftOutIssues,
+  leftOutNotes,
+  microRoundsTax,
+  noteNames,
+  noteQuestions,
+  notesTotal,
+  offeredPeriods,
+  periodTax,
+  roundsRead,
+  statedPeriods,
+  unstatedNotes,
+  yearClosed,
+} from './tax-rounds';
 
 const block = (code: string, message: string, path?: string): Issue => ({
   code,
@@ -101,8 +120,29 @@ export const microTaxInput = z
       })
       .strict()
       .optional(),
+    /** For the quarter that adds the year's exchange difference (the fourth, or the last one of a
+     * company that ceases to exist), required once 768 or 668 may change it: the part of them
+     * that belongs to claims and debts settled by a currency's rate (art. 53 alin. (2) lit. b)). */
+    indexedDifferences: indexedDifferencesInput.optional(),
+    /** The company ceases to exist and this is the last quarter it is taxed for: the year's
+     * exchange difference is taxed now (art. 53 alin. (2) lit. b)). */
+    lastQuarter: z
+      .object({
+        /** The dissolution's or the striking off's document. */
+        evidenceId: z.uuid(),
+      })
+      .strict()
+      .optional(),
   })
-  .strict();
+  .strict()
+  .refine(
+    (input) => !input.indexedDifferences || input.quarter.endsWith('Q4') || input.lastQuarter,
+    {
+      message:
+        'Diferența de curs a anului se adaugă la baza impozabilă în trimestrul IV sau în ultimul trimestru al companiei care își încetează existența.',
+      path: ['indexedDifferences'],
+    },
+  );
 export type MicroTaxInput = z.infer<typeof microTaxInput>;
 
 function quarterRange(quarter: string) {
@@ -126,8 +166,10 @@ function quarterRange(quarter: string) {
 
 const queries = (quarter: string) => {
   const range = quarterRange(quarter);
-  const inQuarter: TurnoverQuery = { prefixes: ['6', '7'], from: range.from, to: range.to };
-  const yearToDate: TurnoverQuery = { prefixes: ['6', '7'], from: range.yearStart, to: range.to };
+  // The accounts as before a closing by hand, month by month or by quarter.
+  const books = { prefixes: ['6', '7'], to: range.to, beforeClosing: true as const };
+  const inQuarter: TurnoverQuery = { ...books, from: range.from };
+  const yearToDate: TurnoverQuery = { ...books, from: range.yearStart };
   return { range, inQuarter, yearToDate };
 };
 
@@ -183,10 +225,60 @@ function assetTransfersOf(input: MicroTaxInput, assetSales: bigint) {
 }
 
 /**
+ * What is wrong with the stated exclusions. Each leaves the base once: one per account and
+ * letter, nothing of an account the law already excludes by its nature, and together at most the
+ * revenue booked on that account itself. An account and its analytics are each stated with their
+ * own.
+ */
+function exclusionIssues(input: MicroTaxInput, quarter: readonly AccountTurnover[]): Issue[] {
+  const issues: Issue[] = [];
+  const totals = new Map<string, bigint>();
+  for (const [index, item] of input.determinations.entries()) {
+    const path = `determinations.${index}`;
+    const excluded = parseMoney(item.excluded, 'RON');
+    const total = (totals.get(item.account) ?? 0n) + excluded;
+    totals.set(item.account, total);
+    const own = quarter
+      .filter((row) => row.account === item.account)
+      .reduce((sum, row) => sum + row.credit - row.debit, 0n);
+    if (excluded !== 0n && (total > own || item.letter === null))
+      issues.push(
+        block(
+          'MICRO_DETERMINATION',
+          item.letter === null
+            ? `Suma scăzută din contul ${item.account} nu are temei: indicați litera din art. 53 alin. (1).`
+            : `Suma scăzută din contul ${item.account} (${formatMoney(total, 'RON')} lei) depășește veniturile înregistrate în trimestru chiar în acest cont (${formatMoney(own, 'RON')} lei); pentru conturile lui analitice sumele se indică separat.`,
+          path,
+        ),
+      );
+    const earlier = input.determinations.slice(0, index);
+    if (earlier.some((other) => other.account === item.account && other.letter === item.letter))
+      issues.push(
+        block(
+          'MICRO_DETERMINATION_TWICE',
+          `Contul ${item.account} apare de două ori cu același temei: indicați suma scăzută o singură dată.`,
+          path,
+        ),
+      );
+    const nature = excludedAccounts.find(([prefix]) => item.account.startsWith(prefix));
+    if (nature && excluded > 0n)
+      issues.push(
+        block(
+          'MICRO_DETERMINATION_TWICE',
+          `Veniturile din contul ${nature[0]} se scad deja din baza impozabilă (art. 53 alin. (1) lit. ${nature[1]})): nu le mai cuprindeți în suma scăzută din contul ${item.account}.`,
+          path,
+        ),
+      );
+  }
+  return issues;
+}
+
+/**
  * The quarterly tax on a micro-enterprise's revenues (Codul fiscal title III): 1% of the
  * quarter's revenues of any source, less those art. 53 alin. (1) excludes and plus those its
  * alin. (2) adds, while the year's turnover stays within the limit. Books the tax (698 = 4418)
- * as owed to the tax authority.
+ * as owed to the tax authority. A later round computes the quarter again and books only the
+ * difference from what its standing rounds booked, less tax included (`tax-rounds.ts`).
  */
 export const microTax: Treatment<MicroTaxInput> = {
   id: 'tax.micro',
@@ -201,15 +293,24 @@ export const microTax: Treatment<MicroTaxInput> = {
   plan: (input) => {
     const { range, inQuarter, yearToDate } = queries(input.quarter);
     return {
-      turnover: [inQuarter, yearToDate],
+      turnover: [inQuarter, yearToDate, ...Object.values(closingQueries(range.year))],
+      itemLines: closingRead,
       parties: [input.authorityId],
       evidence: [
         ...input.determinations.map((item) => item.evidenceId),
         ...(input.assetTransfers ? [input.assetTransfers.evidenceId] : []),
+        ...(input.indexedDifferences ? [input.indexedDifferences.evidenceId] : []),
+        ...(input.lastQuarter ? [input.lastQuarter.evidenceId] : []),
       ],
       profile: true,
       fx: [{ currency: 'EUR', until: range.before }],
+      openItems: [roundsRead(microRoundsTax)],
     };
+  },
+  // The entries on the tax's items: the rounds, the notes of a person and the payments.
+  followUp(_input, loaded) {
+    const entries = itemEntries(loaded, microRoundsTax);
+    return entries.length ? { entries } : null;
   },
   evaluate(input, loaded, rules) {
     const issues: Issue[] = [];
@@ -254,6 +355,30 @@ export const microTax: Treatment<MicroTaxInput> = {
           'assetTransfers.evidenceId',
         ),
       );
+    if (input.indexedDifferences && !loaded.evidence.has(input.indexedDifferences.evidenceId))
+      issues.push(
+        block(
+          'EVIDENCE',
+          'Documentul justificativ nu este disponibil.',
+          'indexedDifferences.evidenceId',
+        ),
+      );
+    if (input.lastQuarter && !loaded.evidence.has(input.lastQuarter.evidenceId))
+      issues.push(
+        block('EVIDENCE', 'Documentul justificativ nu este disponibil.', 'lastQuarter.evidenceId'),
+      );
+    // The year's taxes are computed before its result is closed.
+    if (yearClosed(loaded, range.year, true))
+      return {
+        effect: null,
+        issues: [
+          ...issues,
+          block(
+            'YEAR_CLOSED',
+            `Rezultatul anului ${range.year} este închis (121): impozitul trimestrelor lui se calculează înainte de închiderea conturilor de venituri și cheltuieli. Stornați întâi închiderea sau, după aprobarea situațiilor financiare, corectați eroarea pe rezultatul reportat (1174).`,
+          ),
+        ],
+      };
 
     let rate: string;
     let limit: string;
@@ -330,17 +455,18 @@ export const microTax: Treatment<MicroTaxInput> = {
               `Veniturile din contul ${row.account} se scad din baza impozabilă doar în anumite cazuri (art. 53 alin. (1)): stabiliți cât se scade.`,
             ),
           );
-    for (const [index, item] of input.determinations.entries()) {
-      const excluded = parseMoney(item.excluded, 'RON');
-      if (excluded > net(quarter, item.account) || (item.letter === null && excluded !== 0n))
-        issues.push(
-          block(
-            'MICRO_DETERMINATION',
-            `Suma scăzută din contul ${item.account} depășește veniturile lui din trimestru sau nu are temei.`,
-            `determinations.${index}`,
-          ),
-        );
-    }
+    issues.push(...exclusionIssues(input, quarter));
+    // The year's favourable exchange difference, taxed in the fourth quarter or in the last one.
+    const fx =
+      range.index === 4 || input.lastQuarter
+        ? fxDifference(year, input.indexedDifferences, {
+            excluded: input.determinations
+              .filter((item) => item.letter === 'i' && item.account.startsWith('768'))
+              .reduce((sum, item) => sum + parseMoney(item.excluded, 'RON'), 0n),
+            revenue: net(quarter, '768'),
+          })
+        : { bani: 0n, issues: [] };
+    issues.push(...fx.issues);
     issues.push(
       ack(
         'MICRO_EMPLOYEE',
@@ -361,10 +487,17 @@ export const microTax: Treatment<MicroTaxInput> = {
         bani: parseMoney(item.excluded, 'RON'),
       }));
     const discounts = net(quarter, '609');
-    const fxGain = range.index === 4 ? net(year, '765') - net(year, '665', 'D') : 0n;
     const additions = [
       ...(discounts > 0n ? [{ letter: 'a', account: '609', bani: discounts }] : []),
-      ...(fxGain > 0n ? [{ letter: 'b', account: '765-665', bani: fxGain }] : []),
+      ...(fx.bani > 0n
+        ? [
+            {
+              letter: 'b',
+              account: input.indexedDifferences ? '765+768-665-668' : '765-665',
+              bani: fx.bani,
+            },
+          ]
+        : []),
     ];
     // Revenue from selling fixed assets (7583) is not among the exclusions: it stays in the base.
     const base =
@@ -376,16 +509,53 @@ export const microTax: Treatment<MicroTaxInput> = {
       base > 0n
         ? divRound(base * parseScaled(rate, 4), 100_000_000n, 'halfAwayFromZero') * 100n
         : 0n;
-    if (tax === 0n)
+    const stated = statedPeriods(loaded, microRoundsTax);
+    const { items, booked } = periodTax(loaded, microRoundsTax, input.quarter, stated);
+    const difference = tax - booked;
+    // Notes of a person on the tax, whose quarter nobody said. One dated in the quarter is named:
+    // it may be of an earlier period, and this tax does not count it. With one made since, nothing
+    // is left to book, without it or with it, or the difference waits for the answer.
+    const since = { from: range.to };
+    const notes = unstatedNotes(loaded, microRoundsTax, stated, since);
+    const offered = offeredPeriods(loaded, microRoundsTax, [input.quarter]);
+    const inside = { from: range.from, to: addDays(range.to, -1) };
+    const leftOut = [
+      ...unstatedNotes(loaded, microRoundsTax, stated, inside),
+      ...leftOutNotes(loaded, microRoundsTax, stated, offered, { from: range.from }),
+    ];
+    if (difference === 0n)
+      return {
+        effect: null,
+        issues: [
+          ...issues,
+          ...leftOutIssues(microRoundsTax, [...leftOut, ...notes]),
+          booked === 0n
+            ? block(
+                'ZERO_TAX',
+                `Impozitul trimestrului ${input.quarter} este zero: nu se înregistrează nimic (declarația se depune).`,
+              )
+            : block(
+                'TAX_UNCHANGED',
+                `Impozitul trimestrului ${input.quarter} este deja înregistrat (${formatMoney(booked, 'RON')} lei): noul calcul nu îl schimbă.`,
+              ),
+        ],
+      };
+    issues.push(...leftOutIssues(microRoundsTax, leftOut));
+    if (notes.length && difference === notesTotal(notes))
       return {
         effect: null,
         issues: [
           ...issues,
           block(
-            'ZERO_TAX',
-            `Impozitul trimestrului ${input.quarter} este zero: nu se înregistrează nimic (declarația se depune).`,
+            'TAX_UNCHANGED',
+            `Impozitul trimestrului ${input.quarter} este deja înregistrat corect (${formatMoney(tax, 'RON')} lei), cu notele ${noteNames(notes)}: nu mai este nimic de înregistrat. Dacă ultima rundă înregistrată a dat altă sumă, D100 întreabă întâi ce trimestru corectează aceste note.`,
           ),
         ],
+      };
+    if (notes.length)
+      return {
+        effect: null,
+        issues: [...issues, ...noteQuestions(microRoundsTax, notes, offered)],
       };
 
     const effect: Effect = {
@@ -394,27 +564,20 @@ export const microTax: Treatment<MicroTaxInput> = {
       journalClass: 'general',
       journalCode: 'IMPOZITE',
       description: `Impozit pe veniturile microîntreprinderii ${input.quarter}${input.round > 1 ? ` (runda ${input.round})` : ''}`,
-      lines: [
-        { account: '698', side: 'D', bani: tax },
-        { account: '4418', side: 'C', bani: tax, openItem: 'micro', partyId: input.authorityId },
-      ],
-      openItems: [
-        {
-          ref: 'micro',
-          kind: 'tax.payable',
-          controlAccount: '4418',
-          partyId: input.authorityId,
-          currency: 'RON',
-          normalSide: 'C',
-          mayReverse: false,
-          // Due with the quarter's D100 (art. 56 alin. (1)).
-          ...taxDue('D100.micro', range.from.slice(0, 7), range.to.slice(0, 7), rules),
-        },
-      ],
+      ...differenceLines({
+        difference,
+        account: '4418',
+        counter: '698',
+        items,
+        ref: 'micro',
+        partyId: input.authorityId,
+        // Due with the quarter's D100 (art. 56 alin. (1)).
+        dueDate: taxDue('D100.micro', range.from.slice(0, 7), range.to.slice(0, 7), rules),
+      }),
       taxEntries: [],
       schedules: [],
       explanation: {
-        summary: `Venituri ${formatMoney(revenue, 'RON')} lei, bază ${formatMoney(base, 'RON')} lei, impozit ${rate}%: ${formatMoney(tax, 'RON')} lei.`,
+        summary: `Venituri ${formatMoney(revenue, 'RON')} lei, bază ${formatMoney(base, 'RON')} lei, impozit ${rate}%: ${formatMoney(tax, 'RON')} lei${booked ? `, din care ${formatMoney(booked, 'RON')} lei înregistrați deja: ${difference > 0n ? 'de adăugat' : 'de scăzut'} ${formatMoney(difference > 0n ? difference : -difference, 'RON')} lei` : ''}.`,
         details: {
           quarter: input.quarter,
           revenue: formatMoney(revenue, 'RON'),
@@ -431,6 +594,13 @@ export const microTax: Treatment<MicroTaxInput> = {
           base: formatMoney(base, 'RON'),
           rate,
           rounding,
+          ...(booked
+            ? {
+                tax: formatMoney(tax, 'RON'),
+                booked: formatMoney(booked, 'RON'),
+                difference: formatMoney(difference, 'RON'),
+              }
+            : {}),
           turnover: formatMoney(turnover, 'RON'),
           ...(input.assetTransfers
             ? {

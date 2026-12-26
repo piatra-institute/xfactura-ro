@@ -21,6 +21,7 @@ import {
 import {
   agent,
   capitalGoodAdjustment,
+  immovableAsset,
   lateRegistrationExposure,
   type CapitalGoodsRule,
 } from '../src/ro/nonpayers';
@@ -357,6 +358,32 @@ describe('the VAT owed for registering late (art. 310 alin. (6^1)–(6^2))', () 
         rule,
       ).bani,
     ).toBe(0n);
+    // Land and investment property, whose classification need not be a construction's: twenty
+    // years too. 100,000 of 2021, left in 2026: 15 of 20.
+    for (const [account, catalogCode, immovable] of [
+      ['2111', '9.9', true],
+      ['2112', '9.9', true],
+      ['215', '9.9', true],
+      ['212', '9.9', true],
+      ['214', '1.6.4', true],
+      ['2133', '2.3.2.1', false],
+      ['214', '2.2.9', false],
+    ] as const)
+      expect([account, immovableAsset({ account, catalogCode })]).toEqual([account, immovable]);
+    expect(
+      capitalGoodAdjustment(
+        {
+          ...good,
+          immovable: immovableAsset({ account: '2111', catalogCode: '9.9' }),
+          acquiredOn: '2021-02-01' as LocalDate,
+          vatBani: lei('100000'),
+          deductedBani: lei('100000'),
+        },
+        'deregistration',
+        '2026-06-01' as LocalDate,
+        rule,
+      ),
+    ).toMatchObject({ years: 20, remaining: 15, bani: -lei('75000') });
   });
 });
 

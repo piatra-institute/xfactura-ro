@@ -348,6 +348,18 @@ export const clauseAnchors: Readonly<Record<string, readonly Anchor[]>> = {
       to: 'se aplică începând cu veniturile aferente anului 2026;',
     },
   ],
+  'L239/2025:art.XXIV.pct.1': [
+    {
+      from: '(24) Societăţile care, pe baza situaţiilor financiare anuale',
+      to: 'al preşedintelui Agenţiei Naţionale de Administrare Fiscală."',
+    },
+  ],
+  'L239/2025:art.XXIV.pct.2': [
+    {
+      from: '"Art. 691 - (1) Societăţile care, la sfârşitul exerciţiului financiar curent',
+      to: 'nu au reîntregit activul net la valoarea minimă prevăzută de lege."',
+    },
+  ],
   'LJR/Cod-fiscal-2025:art.69(3)': [
     {
       from: '(3) Norma de venit pentru fiecare activitate desfășurată de contribuabil nu poate fi mai mică decât salariul',

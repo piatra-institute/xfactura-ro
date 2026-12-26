@@ -7,6 +7,7 @@ export {
   consumeInput,
   itemOf,
   openingInput,
+  layerPeriodCost,
   periodCostInput,
   periodCostOf,
   productAccounts,

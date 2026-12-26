@@ -318,7 +318,7 @@ import { d205Declaration } from './modules/d205';
 import { d207Declaration } from './modules/d207';
 import { d212Declaration } from './modules/d212';
 import { d204Declaration } from './modules/d204';
-import { d100Declaration } from './modules/d100';
+import { d100Declaration, unstatedTaxNotes } from './modules/d100';
 import { d101Declaration } from './modules/d101';
 import { Profit, profitWork, profitYearInput } from './modules/profit';
 import { pitWork } from './modules/pit-work';
@@ -1118,6 +1118,7 @@ export class Engine {
             today,
             await this.proposals.ruleContext(tx, companyId),
             (tx2, company, period) => filedD100.inputs(tx2, company, period),
+            unstatedTaxNotes,
           ),
         modules: [undeliveredDetector, this.schedules.detector()],
         operations: () => this.operations,

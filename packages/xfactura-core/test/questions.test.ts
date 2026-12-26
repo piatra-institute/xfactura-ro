@@ -15,6 +15,7 @@ describe('question kinds', () => {
       'annual.informative',
       'capitalGood.use',
       'choice',
+      'closing.lines',
       'deferral.schedule',
       'determination.confirm',
       'etransport.uit',
@@ -43,6 +44,7 @@ describe('question kinds', () => {
       'retail.goods',
       'stock.item',
       'supply.date',
+      'tax.correction',
       'vat.refund',
       'vehicle.use',
       'year.figures',
@@ -55,6 +57,36 @@ describe('question kinds', () => {
       if (kind.holds === 'perPeriod') expect(kind.period).toBeDefined();
     }
     expect(questionKind('unknown')).toBeUndefined();
+  });
+
+  test('a note on the tax is placed in a computed period, in none, or left for the accountant', () => {
+    const kind = questionKinds['tax.correction'];
+    const evidenceId = '0b6f8f0e-2b1a-4f7e-9a51-1d2c3b4a5e6f';
+    const params = kind.params.parse({ tax: 'profit', periods: ['2026-Q1', '2026'] });
+    const takes = (value: unknown) => kind.answer(params).safeParse(value).success;
+    expect(takes({ period: '2026-Q1', evidenceId })).toBe(true);
+    expect(takes({ period: '2026-Q2', evidenceId })).toBe(false);
+    expect(takes({ none: true, reason: 'Garanție' })).toBe(true);
+    expect(takes({ unknown: true })).toBe(true);
+    expect(kind.evidence({ unknown: true })).toEqual([]);
+    const prompt = kind.prompt({ kind: 'entry', id: 'e' }, params);
+    expect(prompt).toMatch(/^Pentru contabil: /);
+    expect(prompt).toContain('2026-Q1, 2026');
+  });
+
+  test('the closing lines of a note are among its lines, none of them, or left for the accountant', () => {
+    const kind = questionKinds['closing.lines'];
+    const params = kind.params.parse({
+      number: 7,
+      lines: [{ line: 3, account: '704', side: 'D', amount: '90000.00' }],
+    });
+    const takes = (value: unknown) => kind.answer(params).safeParse(value).success;
+    expect(takes({ lines: [3] })).toBe(true);
+    expect(takes({ lines: [2] })).toBe(false);
+    expect(takes({ lines: [] })).toBe(false);
+    expect(takes({ none: true, reason: 'Aport' })).toBe(true);
+    expect(takes({ unknown: true })).toBe(true);
+    expect(kind.prompt({ kind: 'entry', id: 'e' }, params)).toContain('3) D 704 90000.00 lei');
   });
 
   test('answers are checked against the kind, and cite their evidence', () => {

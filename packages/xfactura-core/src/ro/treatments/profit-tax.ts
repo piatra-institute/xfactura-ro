@@ -38,6 +38,26 @@ import { recoverLosses, type LossVintage } from '../profit/losses';
 import type { InterestCeiling, MinimumTax } from '../profit/parameters';
 import { vehicleAnswer, vehicleDeduction } from '../vehicles';
 import { taxDue } from './due';
+import { fxDifference, fxDifferenceAccounts, indexedDifferencesInput } from './indexed-differences';
+import {
+  closingQueries,
+  closingRead,
+  differenceLines,
+  itemEntries,
+  leftOutIssues,
+  leftOutNotes,
+  noteNames,
+  noteQuestions,
+  notesTotal,
+  offeredPeriods,
+  periodTax,
+  profitRoundsTax,
+  roundsRead,
+  statedPeriods,
+  unstatedNotes,
+  yearClosed,
+  type PeriodTax,
+} from './tax-rounds';
 
 /*
  * The profit tax of a Romanian legal person (Codul fiscal title II) under the quarterly system
@@ -48,7 +68,9 @@ import { taxDue } from './due';
  * Booked 691 = 4411, owed to the tax authority; a year that owes less than its quarters
  * declared books the difference back (4411 = 691). Every computation is posted, a quarter or a
  * year with nothing to book as a memorandum: the position it records (the bridge's rows, the
- * loss vintages) is what the returns and the fiscal register are read from.
+ * loss vintages) is what the returns and the fiscal register are read from. A later round of a
+ * period computes it again and books only the difference from what the period's standing rounds
+ * booked (`tax-rounds.ts`); its position holds the period's whole tax, as the first one's does.
  *
  * A prior-year correction booked on 1174 (`correction.priorYear`) changes the corrected year's
  * fiscal result (art. 19 alin. (3) lit. a)): the year's rectification recomputes its tax from
@@ -84,6 +106,10 @@ export const profitTaxInput = z
      * deductible part, 5% of the accounting profit plus the tax until it reaches a fifth of the
      * capital, is deducted (art. 26 alin. (1) lit. a)). */
     legalReserve: z.object({ evidenceId: z.uuid() }).strict().optional(),
+    /** For a company that left the micro-enterprise regime after the first quarter, required once
+     * the micro months have revenue on 768: the part of 768 and 668 that belongs to claims and
+     * debts settled by a currency's rate (art. 53 alin. (2) lit. b)). */
+    indexedDifferences: indexedDifferencesInput.optional(),
     /** A closed year's rectification after prior-year corrections booked on 1174. */
     rectification: z.boolean().default(false),
   })
@@ -156,19 +182,28 @@ function regimeOf(loaded: Loaded, period: Period) {
 /** The reads that depend on what the first read found: the period's start. */
 function booksQueries(period: Period, start: LocalDate) {
   const always = '1900-01-01' as LocalDate;
+  // Classes 6 and 7 as before a closing by hand, month by month or by quarter.
+  const beforeClosing = true;
   return {
-    result: { prefixes: ['6', '7', '121'], from: start, to: period.end } satisfies TurnoverQuery,
+    result: {
+      prefixes: ['6', '7'],
+      from: start,
+      to: period.end,
+      beforeClosing,
+    } satisfies TurnoverQuery,
     capital: { prefixes: ['1012'], from: always, to: period.end } satisfies TurnoverQuery,
     reserve: { prefixes: ['1061'], from: always, to: period.before } satisfies TurnoverQuery,
     microFx: {
-      prefixes: ['765', '665'],
+      prefixes: fxDifferenceAccounts,
       from: period.yearStart,
       to: addDays(start, -1),
+      beforeClosing,
     } satisfies TurnoverQuery,
     previous: {
       prefixes: ['70'],
       from: `${period.year - 1}-01-01` as LocalDate,
       to: period.before,
+      beforeClosing,
     } satisfies TurnoverQuery,
   };
 }
@@ -249,6 +284,22 @@ function latestPositions(loaded: Loaded) {
   for (const { position } of positionsOf(loaded))
     if (position.schema === POSITION) latest.set(position.period, position);
   return latest;
+}
+
+/** The standing computations of the year's later periods: its later quarters, the year after them
+ * and its rectifications after it. */
+function laterPostings(loaded: Loaded, period: Period) {
+  const own = period.quarter ?? 4;
+  return positionsOf(loaded).flatMap(({ posting, position }) => {
+    if (position.schema !== POSITION || position.year !== period.year) return [];
+    const order =
+      position.kind === 'quarter'
+        ? Number(position.period.slice(6))
+        : position.kind === 'year'
+          ? 4
+          : 5;
+    return order > own ? [{ posting, position }] : [];
+  });
 }
 
 /** The BNR EUR rate valid on a day: the latest published on or before it, at most 7 days old. */
@@ -379,7 +430,7 @@ function scopeIssues(
  */
 export const profitTax: Treatment<ProfitTaxInput> = {
   id: 'tax.profit',
-  version: 1,
+  version: 2,
   description:
     'Impozitul pe profit al unui trimestru (sistemul trimestrial) sau al anului, din rezultatul contabil ajustat fiscal.',
   input: profitTaxInput,
@@ -395,10 +446,14 @@ export const profitTax: Treatment<ProfitTaxInput> = {
       profile: true,
       profitPostings: true,
       assets: true,
+      ...(input.rectification
+        ? {}
+        : { openItems: [roundsRead(profitRoundsTax)], itemLines: closingRead }),
       parties: [input.authorityId],
       evidence: [
         ...input.determinations.map((item) => item.evidenceId),
         ...(input.legalReserve ? [input.legalReserve.evidenceId] : []),
+        ...(input.indexedDifferences ? [input.indexedDifferences.evidenceId] : []),
       ],
       fx: [
         { currency: 'EUR', until: period.end },
@@ -411,13 +466,23 @@ export const profitTax: Treatment<ProfitTaxInput> = {
     const period = periodOf(input.period);
     const { start } = regimeOf(loaded, period);
     const queries = booksQueries(period, start);
+    // What the books hold as the tax of this period and of the year's quarters: the entries on the
+    // tax's items, a person's notes included.
+    const entries = [
+      ...new Set([
+        ...itemEntries(loaded, profitRoundsTax),
+        ...laterPostings(loaded, period).map(({ posting }) => posting.entryId),
+      ]),
+    ];
     return {
+      ...(entries.length ? { entries } : {}),
       turnover: [
         queries.result,
         queries.capital,
         queries.reserve,
         queries.previous,
         ...(start > period.yearStart ? [queries.microFx] : []),
+        ...(period.quarter === null ? Object.values(closingQueries(period.year)) : []),
       ],
     };
   },
@@ -444,6 +509,14 @@ export const profitTax: Treatment<ProfitTaxInput> = {
     if (input.legalReserve && !loaded.evidence.has(input.legalReserve.evidenceId))
       issues.push(
         block('EVIDENCE', 'Documentul justificativ nu este disponibil.', 'legalReserve.evidenceId'),
+      );
+    if (input.indexedDifferences && !loaded.evidence.has(input.indexedDifferences.evidenceId))
+      issues.push(
+        block(
+          'EVIDENCE',
+          'Documentul justificativ nu este disponibil.',
+          'indexedDifferences.evidenceId',
+        ),
       );
     if (input.rectification) return rectify(input, loaded, rules, period, issues);
 
@@ -511,8 +584,8 @@ export const profitTax: Treatment<ProfitTaxInput> = {
 
     try {
       const queries = booksQueries(period, regime.start);
-      const all = loaded.turnover.get(turnoverKey(queries.result)) ?? [];
-      if (all.some((row) => row.account.startsWith('121') && row.debit !== row.credit))
+      // By hand, only the year's own closing counts: a quarter reads its accounts as before it.
+      if (yearClosed(loaded, period.year, period.quarter === null))
         return {
           effect: null,
           issues: [
@@ -523,7 +596,7 @@ export const profitTax: Treatment<ProfitTaxInput> = {
             ),
           ],
         };
-      const result = all.filter((row) => /^[67]/.test(row.account));
+      const result = loaded.turnover.get(turnoverKey(queries.result)) ?? [];
       issues.push(...scopeIssues(loaded, rules, period, regime.start, result));
       const net = (key: TurnoverQuery, prefix: string) =>
         (loaded.turnover.get(turnoverKey(key)) ?? [])
@@ -531,8 +604,21 @@ export const profitTax: Treatment<ProfitTaxInput> = {
           .reduce((sum, row) => sum + row.credit - row.debit, 0n);
       const microFx =
         regime.start > period.yearStart && regime.exitQuarter !== null && regime.exitQuarter > 1
-          ? net(queries.microFx, '765') + net(queries.microFx, '665')
+          ? fxDifference(
+              loaded.turnover.get(turnoverKey(queries.microFx)) ?? [],
+              input.indexedDifferences,
+              { excluded: 0n, revenue: 0n },
+            )
           : null;
+      if (microFx) issues.push(...microFx.issues);
+      else if (input.indexedDifferences)
+        issues.push(
+          block(
+            'MICRO_INDEXED_DIFFERENCES',
+            'Diferențele din perioada de microîntreprindere sunt elemente similare veniturilor doar când compania a trecut la impozitul pe profit în cursul anului, după primul trimestru (art. 53 alin. (2) lit. b)).',
+            'indexedDifferences',
+          ),
+        );
 
       // Loss vintages at the year's start: the latest earlier annual position's, else what a
       // person stated for the books' start (`profit.losses`).
@@ -572,7 +658,8 @@ export const profitTax: Treatment<ProfitTaxInput> = {
         rows: result,
         capital: net(queries.capital, '1012'),
         reserve: net(queries.reserve, '1061'),
-        microFx,
+        microFx: microFx && microFx.bani,
+        ...(input.indexedDifferences ? { microIndexed: input.indexedDifferences.evidenceId } : {}),
         assets: [...loaded.assets.values()],
         losses: losses ?? [],
         classification: (account) => {
@@ -623,6 +710,97 @@ export const profitTax: Treatment<ProfitTaxInput> = {
               severity: 'ack',
               message: `Trimestrul ${quarter} nu are impozitul pe profit calculat: confirmați că se calculează cumulat acum.`,
             });
+      const stated = statedPeriods(loaded, profitRoundsTax);
+      const own = periodTax(loaded, profitRoundsTax, input.period, stated);
+      // An earlier quarter's books that differ from its last computation: a round booked whole
+      // beside another. The quarter's own new round takes the difference back.
+      const differing = [1, 2, 3].flatMap((quarter) => {
+        if (period.quarter !== null && quarter >= period.quarter) return [];
+        const label = `${period.year}-Q${quarter}`;
+        const { booked } = periodTax(loaded, profitRoundsTax, label, stated);
+        const computed = BigInt(latest.get(label)?.tax.due ?? '0') * 100n;
+        return booked === computed ? [] : [{ label, booked, computed }];
+      });
+      // Notes of a person on the tax, whose period nobody said, since the regime's start: a quarter
+      // may have been taxed by hand before the first one computed here. When they bring the earlier
+      // quarters, or this period, to what was computed, or nothing is left to book without them,
+      // nothing is asked; otherwise they are, before any difference is booked.
+      const since = { from: regime.start, to: `${period.year}-12-31` as LocalDate };
+      const notes = unstatedNotes(loaded, profitRoundsTax, stated, since);
+      const firstQuarter = Math.ceil(Number(regime.start.slice(5, 7)) / 3);
+      const offered = offeredPeriods(loaded, profitRoundsTax, [
+        ...[...latest.values()].flatMap((item) =>
+          item.kind === 'rectification' ? [] : [item.period],
+        ),
+        ...[1, 2, 3]
+          .filter(
+            (quarter) =>
+              quarter >= firstQuarter && (period.quarter === null || quarter < period.quarter),
+          )
+          .map((quarter) => `${period.year}-Q${quarter}`),
+        input.period,
+      ]);
+      const noted = notesTotal(notes);
+      const over = differing.reduce((sum, item) => sum + item.booked - item.computed, 0n);
+      const due = (bridge.rows.P48 - declared) * 100n;
+      const ownDue = period.quarter === null || due > 0n ? due : 0n;
+      // A later period's computation is cumulated and took off what this one had declared then: a
+      // different tax here would be booked twice. A round that finds the same tax changes nothing
+      // it read, and may still put the period's books right. A period nobody computed declared
+      // nothing: its tax counts as zero.
+      const later = laterPostings(loaded, period);
+      const before = latest.get(input.period);
+      if (later.length && BigInt(before?.tax.due ?? 0) * 100n !== ownDue) {
+        const names = [...later]
+          .reverse()
+          .map(({ posting, position }) => {
+            const entry = loaded.entries.get(posting.entryId);
+            return `${position.period} (nota nr. ${entry?.number ?? posting.seq} din ${posting.date})`;
+          })
+          .join(', ');
+        issues.push(
+          block(
+            'PROFIT_ORDER',
+            `Impozitul pe profit se calculează cumulat, perioadă după perioadă, iar pentru ${period.year} sunt deja înregistrate calcule ulterioare, care nu țin cont de cel de acum: ${names}. Impozitul pentru ${input.period} s-ar înregistra de două ori. Stornați întâi aceste note, în ordinea de mai sus, calculați ${input.period}, apoi perioadele următoare. Dacă impozitul din ele este plătit și nota nu se mai poate storna, calculați o rundă nouă a ultimei perioade: ea cuprinde și diferența.`,
+            'period',
+            { entries: [...later].reverse().map(({ posting }) => posting.entryId) },
+          ),
+        );
+      }
+      const settled = !differing.length && ownDue === own.booked;
+      const quartersRight = notes.length > 0 && over + noted === 0n;
+      // Only notes made once the period ended can hold its tax.
+      const ownRight =
+        notes.length > 0 &&
+        !differing.length &&
+        ownDue - own.booked === noted &&
+        notes.every(({ entry }) => entry.date >= period.end);
+      issues.push(
+        ...leftOutIssues(profitRoundsTax, [
+          ...leftOutNotes(loaded, profitRoundsTax, stated, offered, since),
+          ...(settled && !quartersRight ? notes : []),
+        ]),
+      );
+      if (notes.length && !quartersRight && !ownRight && !settled)
+        issues.push(...noteQuestions(profitRoundsTax, notes, offered));
+      else if (quartersRight || ownRight)
+        issues.push({
+          code: 'PROFIT_NOTES',
+          severity: 'info',
+          message: `Notele ${noteNames(notes)} aduc impozitul pe profit înregistrat la suma calculată: nu mai este nimic de corectat pentru ele.`,
+        });
+      else
+        for (const { label, booked, computed } of differing) {
+          // Without a computation of its own, the quarter's tax is not taken off this one's.
+          const missing = !latest.has(label);
+          issues.push({
+            code: 'PROFIT_QUARTER_BOOKED',
+            severity: missing || period.quarter === null ? 'block' : 'ack',
+            message: missing
+              ? `Trimestrul ${label.slice(6)} are înregistrat un impozit pe profit de ${ron(booked)} lei, dar nu are calcul: calculați-l întâi (${label}), altfel impozitul lui s-ar înregistra a doua oară.`
+              : `Trimestrul ${label.slice(6)} are înregistrat un impozit pe profit de ${ron(booked)} lei, iar ultimul lui calcul dă ${ron(computed)} lei: calculați-l din nou într-o rundă nouă (${label}), care înregistrează doar diferența${period.quarter === null ? ', înainte de impozitul anului' : ''}.`,
+          });
+        }
       // Asked only while the reserve has room: once it reached a fifth of the capital at the
       // year's start, nothing is set aside and nothing is deducted (art. 183, art. 26 alin. (1)).
       if (!input.legalReserve && bridge.bases.reserveRoom > 0n && bridge.bases.profitBeforeTax > 0n)
@@ -633,7 +811,16 @@ export const profitTax: Treatment<ProfitTaxInput> = {
         });
       if (issues.some((issue) => issue.severity === 'block')) return { effect: null, issues };
       return {
-        effect: booking(input, period, regime, bridge, declared, losses ?? [], rules),
+        effect: booking(
+          input,
+          { ...own, booked: ownRight ? own.booked + noted : own.booked },
+          period,
+          regime,
+          bridge,
+          declared,
+          losses ?? [],
+          rules,
+        ),
         issues,
       };
     } catch (error) {
@@ -646,6 +833,8 @@ export const profitTax: Treatment<ProfitTaxInput> = {
 /** The booking of a computation, and the position its explanation records. */
 function booking(
   input: ProfitTaxInput,
+  /** What the books hold as the period's tax. */
+  rounds: PeriodTax,
   period: Period,
   regime: { start: LocalDate; exitQuarter: number | null },
   bridge: BridgeResult,
@@ -690,10 +879,11 @@ function booking(
     period,
     position,
     bridge.lines,
-    annual ? due : due > 0n ? due : 0n,
+    BigInt(position.tax.due) * 100n - rounds.booked,
     '691',
     bridge,
     rules,
+    rounds,
   );
 }
 
@@ -712,13 +902,15 @@ function effectOf(
   period: Period,
   position: ProfitPosition,
   bridgeLines: readonly BridgeLine[],
-  /** In whole lei: positive owed, negative to recover. */
+  /** In bani: positive owed, negative to recover. */
   amount: bigint,
   counter: '691' | '1174',
   bridge: BridgeResult | null,
   rules: RuleContext,
+  /** What the period's earlier rounds booked, and their items. */
+  rounds: Pick<PeriodTax, 'booked' | 'items'> = { booked: 0n, items: [] },
 ): Effect {
-  const bani = amount * 100n;
+  const whole = (bani: bigint) => (bani % 100n ? ron(bani) : String(bani / 100n));
   const label =
     position.kind === 'quarter'
       ? `trimestrul ${period.quarter} ${period.year}`
@@ -728,6 +920,7 @@ function effectOf(
   const details = {
     position: position as unknown as JsonValue,
     lines: linesJson(bridgeLines),
+    ...(rounds.booked ? { booked: ron(rounds.booked), difference: ron(amount) } : {}),
     ...(bridge
       ? {
           bases: {
@@ -760,7 +953,7 @@ function effectOf(
       'OUG59/2005:art.1(1)',
     ],
   };
-  const summary = `Profit impozabil ${position.rows.P40} lei${position.rows.P40a !== '0' ? `, pierdere fiscală ${position.rows.P40a} lei` : ''}, impozit ${position.tax.cumulative} lei, declarat anterior ${position.tax.declared} lei: ${amount > 0n ? `de plată ${amount}` : amount < 0n ? `de recuperat ${-amount}` : 'nimic de înregistrat'} lei.`;
+  const summary = `Profit impozabil ${position.rows.P40} lei${position.rows.P40a !== '0' ? `, pierdere fiscală ${position.rows.P40a} lei` : ''}, impozit ${position.tax.cumulative} lei, declarat anterior ${position.tax.declared} lei${rounds.booked ? `, înregistrat deja în rundele perioadei ${whole(rounds.booked)} lei` : ''}: ${amount > 0n ? `de plată ${whole(amount)}` : amount < 0n ? `de recuperat ${whole(-amount)}` : 'nimic de înregistrat'} lei.`;
   const base = {
     schema: 'effect@1' as const,
     date: input.date as LocalDate,
@@ -771,46 +964,28 @@ function effectOf(
     explanation: { summary, details: details as JsonValue },
   };
   if (amount === 0n) return { ...base, journalClass: 'memo', lines: [], openItems: [] };
-  const owed = amount > 0n;
   return {
     ...base,
     journalClass: 'general',
-    lines: owed
-      ? [
-          { account: counter, side: 'D', bani },
-          { account: '4411', side: 'C', bani, openItem: 'profit', partyId: input.authorityId },
-        ]
-      : [
-          {
-            account: '4411',
-            side: 'D',
-            bani: -bani,
-            openItem: 'profit',
-            partyId: input.authorityId,
-          },
-          { account: counter, side: 'C', bani: -bani },
-        ],
-    openItems: [
-      {
-        ref: 'profit',
-        kind: 'tax.payable',
-        controlAccount: '4411',
-        partyId: input.authorityId,
-        currency: 'RON',
-        normalSide: owed ? 'C' : 'D',
-        mayReverse: false,
-        // Due with its return: a quarter's D100 (art. 41 alin. (1)), the year's (and its
-        // rectification's) D101.
-        ...(period.quarter === null
+    ...differenceLines({
+      difference: amount,
+      account: '4411',
+      counter,
+      items: rounds.items,
+      ref: 'profit',
+      partyId: input.authorityId,
+      // Due with its return: a quarter's D100 (art. 41 alin. (1)), the year's (and its
+      // rectification's) D101.
+      dueDate:
+        period.quarter === null
           ? taxDue('D101', `${period.year}-01`, `${period.year}-12`, rules)
           : taxDue(
               'D100.profit',
               `${period.year}-${pad(period.quarter * 3 - 2)}`,
               `${period.year}-${pad(period.quarter * 3)}`,
               rules,
-            )),
-      },
-    ],
+            ),
+    }),
   };
 }
 
@@ -943,7 +1118,16 @@ function rectify(
       message: `Rectificarea anului ${period.year} schimbă pierderile reportate ale anilor următori${derived.P40a !== BigInt(latest.rows.P40a ?? '0') ? '' : ' doar dacă pierderea s-a schimbat'}: verificați calculele anilor de după el.`,
     });
     return {
-      effect: effectOf(input, period, position, lines, derived.P48 - previous, '1174', null, rules),
+      effect: effectOf(
+        input,
+        period,
+        position,
+        lines,
+        (derived.P48 - previous) * 100n,
+        '1174',
+        null,
+        rules,
+      ),
       issues,
     };
   } catch (error) {

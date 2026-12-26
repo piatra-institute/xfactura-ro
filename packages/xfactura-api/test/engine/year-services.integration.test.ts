@@ -1093,10 +1093,11 @@ describe('profile 1: a micro-enterprise services SRL, monthly VAT, through FY202
     // (the periods of April–November in full, 4,100.00, and 30 of December's 31 days of 400.00,
     // 387.10); 6811 10 × 250.00 = 2,500.00; 698 704 + 3 × 600 = 2,504.00; 613 2,400.00; 6458
     // 500.00; 6028 300.00; 6022 273.96; 627 12 × 15.00 = 180.00. Profit: 19,412.39.
-    expect(closing.effect!.lines.find((line) => line.account === '121')).toMatchObject({
-      side: 'C',
-      amount: '19412.39',
-    });
+    expect(
+      closing
+        .effect!.lines.filter((line) => line.account === '121')
+        .map((line) => `${line.side} ${line.amount}`),
+    ).toEqual(['C 250387.78', 'D 230975.39']);
     expect((await review()).items.filter((item) => item.severity === 'block')).toEqual([]);
 
     // December's returns, its checks and its close; then the year.
@@ -2610,10 +2611,11 @@ describe('profile 2: a profit-tax services SRL, quarterly VAT, through FY2026', 
       yearEnd: end,
       evidenceId: await b.paper('nota-inchidere-2026.pdf'),
     });
-    expect(result.effect!.lines.find((line) => line.account === '121')).toMatchObject({
-      side: 'C',
-      amount: '205864.00',
-    });
+    expect(
+      result
+        .effect!.lines.filter((line) => line.account === '121')
+        .map((line) => `${line.side} ${line.amount}`),
+    ).toEqual(['C 300000.00', 'D 94136.00']);
     await b.flush();
     expect((await review()).items.filter((item) => item.severity === 'block')).toEqual([]);
 

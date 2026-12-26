@@ -3,6 +3,7 @@
     "D100": [],
     "D101": [],
     "D112": [
+      "ro.company.net_assets_share",
       "ro.deadline.D100.dividends",
       "ro.deadline.D100.micro",
       "ro.deadline.D100.profit",
@@ -113,6 +114,7 @@
       "ro.declaration.rounding",
       "ro.entity.employees",
       "ro.garnishment.limits",
+      "ro.impairment.accounts",
       "ro.min_wage.contributions",
       "ro.payroll.amount_rounding",
       "ro.payroll.benefit.car",
@@ -169,6 +171,7 @@
       "ro.declaration.rounding",
       "ro.entity.employees",
       "ro.garnishment.limits",
+      "ro.impairment.accounts",
       "ro.min_wage.contributions",
       "ro.payroll.amount_rounding",
       "ro.payroll.benefit.car",
@@ -211,6 +214,7 @@
       "ro.sick.percent"
     ],
     "D300": [
+      "ro.company.net_assets_share",
       "ro.deadline.D100.dividends",
       "ro.deadline.D100.micro",
       "ro.deadline.D100.profit",
@@ -287,6 +291,7 @@
       "ro.vat.stock_adjustment"
     ],
     "D301": [
+      "ro.company.net_assets_share",
       "ro.deadline.D100.dividends",
       "ro.deadline.D100.micro",
       "ro.deadline.D100.profit",
@@ -364,6 +369,7 @@
       "ro.vat.stock_adjustment"
     ],
     "D390": [
+      "ro.company.net_assets_share",
       "ro.deadline.D100.dividends",
       "ro.deadline.D100.micro",
       "ro.deadline.D100.profit",
@@ -441,6 +447,7 @@
       "ro.vat.stock_adjustment"
     ],
     "D394": [
+      "ro.company.net_assets_share",
       "ro.deadline.D100.dividends",
       "ro.deadline.D100.micro",
       "ro.deadline.D100.profit",
@@ -551,6 +558,7 @@
       "ro.vat.stock_adjustment"
     ],
     "D398": [
+      "ro.company.net_assets_share",
       "ro.deadline.D100.dividends",
       "ro.deadline.D100.micro",
       "ro.deadline.D100.profit",
@@ -627,6 +635,7 @@
       "ro.vat.stock_adjustment"
     ],
     "D406": [
+      "ro.company.net_assets_share",
       "ro.d406.assets.presentation",
       "ro.d406.conversion",
       "ro.d406.late_purchases",
@@ -744,6 +753,7 @@
         "ro.cass.option",
         "ro.cass.other",
         "ro.cass.rate",
+        "ro.company.net_assets_share",
         "ro.d406.assets.presentation",
         "ro.d406.conversion",
         "ro.d406.late_purchases",
@@ -905,6 +915,7 @@
         "ro.cass.option",
         "ro.cass.other",
         "ro.cass.rate",
+        "ro.company.net_assets_share",
         "ro.d406.assets.presentation",
         "ro.d406.conversion",
         "ro.d406.late_purchases",
@@ -1066,6 +1077,7 @@
         "ro.cass.option",
         "ro.cass.other",
         "ro.cass.rate",
+        "ro.company.net_assets_share",
         "ro.d406.assets.presentation",
         "ro.d406.conversion",
         "ro.d406.late_purchases",
@@ -1227,6 +1239,7 @@
         "ro.cass.option",
         "ro.cass.other",
         "ro.cass.rate",
+        "ro.company.net_assets_share",
         "ro.d406.assets.presentation",
         "ro.d406.conversion",
         "ro.d406.late_purchases",
@@ -1388,6 +1401,7 @@
         "ro.cass.option",
         "ro.cass.other",
         "ro.cass.rate",
+        "ro.company.net_assets_share",
         "ro.d406.assets.presentation",
         "ro.d406.conversion",
         "ro.d406.late_purchases",
@@ -1592,6 +1606,7 @@
     "automation.demotion": {
       "keys": [
         "ro.cash.limits",
+        "ro.company.net_assets_share",
         "ro.deadline.D100.dividends",
         "ro.deadline.D100.micro",
         "ro.deadline.D100.profit",
@@ -1711,6 +1726,7 @@
     "books.prepare": {
       "keys": [
         "ro.cash.limits",
+        "ro.company.net_assets_share",
         "ro.deadline.D100.dividends",
         "ro.deadline.D100.micro",
         "ro.deadline.D100.profit",
@@ -1829,6 +1845,7 @@
     },
     "closure.evaluate": {
       "keys": [
+        "ro.company.net_assets_share",
         "ro.d406.start",
         "ro.deadline.D100.dividends",
         "ro.deadline.D100.micro",
@@ -1930,6 +1947,7 @@
         "ro.cass.independent",
         "ro.cass.other",
         "ro.cass.rate",
+        "ro.company.net_assets_share",
         "ro.d406.start",
         "ro.deadline.D100.dividends",
         "ro.deadline.D100.micro",
@@ -2073,6 +2091,7 @@
         "ro.cass.option",
         "ro.cass.other",
         "ro.cass.rate",
+        "ro.company.net_assets_share",
         "ro.d406.assets.presentation",
         "ro.d406.conversion",
         "ro.d406.late_purchases",
@@ -2233,6 +2252,7 @@
         "ro.cass.option",
         "ro.cass.other",
         "ro.cass.rate",
+        "ro.company.net_assets_share",
         "ro.d406.assets.presentation",
         "ro.d406.conversion",
         "ro.d406.late_purchases",
@@ -2278,6 +2298,7 @@
         "ro.fx.rate_date.lease",
         "ro.fx.rate_date.vat",
         "ro.garnishment.limits",
+        "ro.impairment.accounts",
         "ro.interest.tax_rate",
         "ro.intrastat.thresholds",
         "ro.ip.expense_rate",
@@ -2375,6 +2396,7 @@
         "ro.cass.option",
         "ro.cass.other",
         "ro.cass.rate",
+        "ro.company.net_assets_share",
         "ro.d406.assets.presentation",
         "ro.d406.conversion",
         "ro.d406.late_purchases",
@@ -2420,6 +2442,7 @@
         "ro.fx.rate_date.lease",
         "ro.fx.rate_date.vat",
         "ro.garnishment.limits",
+        "ro.impairment.accounts",
         "ro.interest.tax_rate",
         "ro.intrastat.thresholds",
         "ro.ip.expense_rate",
@@ -2517,6 +2540,7 @@
         "ro.cass.option",
         "ro.cass.other",
         "ro.cass.rate",
+        "ro.company.net_assets_share",
         "ro.d406.assets.presentation",
         "ro.d406.conversion",
         "ro.d406.late_purchases",
@@ -2562,6 +2586,7 @@
         "ro.fx.rate_date.lease",
         "ro.fx.rate_date.vat",
         "ro.garnishment.limits",
+        "ro.impairment.accounts",
         "ro.interest.tax_rate",
         "ro.intrastat.thresholds",
         "ro.ip.expense_rate",
@@ -2659,6 +2684,7 @@
         "ro.cass.option",
         "ro.cass.other",
         "ro.cass.rate",
+        "ro.company.net_assets_share",
         "ro.d406.assets.presentation",
         "ro.d406.conversion",
         "ro.d406.late_purchases",
@@ -2704,6 +2730,7 @@
         "ro.fx.rate_date.lease",
         "ro.fx.rate_date.vat",
         "ro.garnishment.limits",
+        "ro.impairment.accounts",
         "ro.interest.tax_rate",
         "ro.intrastat.thresholds",
         "ro.ip.expense_rate",
@@ -2801,6 +2828,7 @@
         "ro.cass.option",
         "ro.cass.other",
         "ro.cass.rate",
+        "ro.company.net_assets_share",
         "ro.d406.assets.presentation",
         "ro.d406.conversion",
         "ro.d406.late_purchases",
@@ -2846,6 +2874,7 @@
         "ro.fx.rate_date.lease",
         "ro.fx.rate_date.vat",
         "ro.garnishment.limits",
+        "ro.impairment.accounts",
         "ro.interest.tax_rate",
         "ro.intrastat.thresholds",
         "ro.ip.expense_rate",
@@ -2944,6 +2973,7 @@
         "ro.cass.option",
         "ro.cass.other",
         "ro.cass.rate",
+        "ro.company.net_assets_share",
         "ro.d406.assets.presentation",
         "ro.d406.conversion",
         "ro.d406.late_purchases",
@@ -3104,6 +3134,7 @@
         "ro.cass.option",
         "ro.cass.other",
         "ro.cass.rate",
+        "ro.company.net_assets_share",
         "ro.d406.assets.presentation",
         "ro.d406.conversion",
         "ro.d406.late_purchases",
@@ -3149,6 +3180,7 @@
         "ro.fx.rate_date.lease",
         "ro.fx.rate_date.vat",
         "ro.garnishment.limits",
+        "ro.impairment.accounts",
         "ro.interest.tax_rate",
         "ro.intrastat.thresholds",
         "ro.ip.expense_rate",
@@ -3240,6 +3272,7 @@
     },
     "determinations.evaluate": {
       "keys": [
+        "ro.company.net_assets_share",
         "ro.d406.start",
         "ro.deadline.D100.dividends",
         "ro.deadline.D100.micro",
@@ -3336,6 +3369,7 @@
     },
     "determinations.propose": {
       "keys": [
+        "ro.company.net_assets_share",
         "ro.d406.start",
         "ro.deadline.D100.dividends",
         "ro.deadline.D100.micro",
@@ -3432,6 +3466,7 @@
     },
     "documents.get": {
       "keys": [
+        "ro.company.net_assets_share",
         "ro.fx.adjustment.books",
         "ro.fx.adjustment.vat",
         "ro.fx.rate_date.accounting",
@@ -3478,6 +3513,7 @@
     },
     "documents.link": {
       "keys": [
+        "ro.company.net_assets_share",
         "ro.fx.adjustment.books",
         "ro.fx.adjustment.vat",
         "ro.fx.rate_date.accounting",
@@ -3524,6 +3560,7 @@
     },
     "documents.list": {
       "keys": [
+        "ro.company.net_assets_share",
         "ro.fx.adjustment.books",
         "ro.fx.adjustment.vat",
         "ro.fx.rate_date.accounting",
@@ -3570,6 +3607,7 @@
     },
     "documents.record": {
       "keys": [
+        "ro.company.net_assets_share",
         "ro.fx.adjustment.books",
         "ro.fx.adjustment.vat",
         "ro.fx.rate_date.accounting",
@@ -3616,6 +3654,7 @@
     },
     "documents.supersede": {
       "keys": [
+        "ro.company.net_assets_share",
         "ro.fx.adjustment.books",
         "ro.fx.adjustment.vat",
         "ro.fx.rate_date.accounting",
@@ -3662,6 +3701,7 @@
     },
     "etransport.list": {
       "keys": [
+        "ro.company.net_assets_share",
         "ro.etransport",
         "ro.fx.adjustment.books",
         "ro.fx.adjustment.vat",
@@ -3701,6 +3741,7 @@
     },
     "intrastat.data": {
       "keys": [
+        "ro.company.net_assets_share",
         "ro.etransport",
         "ro.fx.adjustment.books",
         "ro.fx.adjustment.vat",
@@ -3740,6 +3781,7 @@
     },
     "inventory.compare": {
       "keys": [
+        "ro.company.net_assets_share",
         "ro.fx.adjustment.books",
         "ro.fx.adjustment.vat",
         "ro.fx.rate_date.accounting",
@@ -3779,6 +3821,7 @@
     "ledger.post": {
       "keys": [
         "ro.cash.limits",
+        "ro.company.net_assets_share",
         "ro.deadline.D100.dividends",
         "ro.deadline.D100.micro",
         "ro.deadline.D100.profit",
@@ -3901,6 +3944,7 @@
     },
     "obligations.calendar": {
       "keys": [
+        "ro.company.net_assets_share",
         "ro.d406.start",
         "ro.deadline.D100.dividends",
         "ro.deadline.D100.micro",
@@ -3997,6 +4041,7 @@
     },
     "parties.checkVies": {
       "keys": [
+        "ro.company.net_assets_share",
         "ro.etransport",
         "ro.fx.adjustment.books",
         "ro.fx.adjustment.vat",
@@ -4037,6 +4082,7 @@
     "parties.get": {
       "keys": [
         "ro.cash.limits",
+        "ro.company.net_assets_share",
         "ro.efactura.b2c",
         "ro.fx.adjustment.books",
         "ro.fx.adjustment.vat",
@@ -4092,6 +4138,7 @@
     "parties.recordDetails": {
       "keys": [
         "ro.cash.limits",
+        "ro.company.net_assets_share",
         "ro.efactura.b2c",
         "ro.fx.adjustment.books",
         "ro.fx.adjustment.vat",
@@ -4494,6 +4541,7 @@
         "ro.cass.option",
         "ro.cass.other",
         "ro.cass.rate",
+        "ro.company.net_assets_share",
         "ro.d406.assets.presentation",
         "ro.d406.conversion",
         "ro.d406.late_purchases",
@@ -4655,6 +4703,7 @@
         "ro.cass.option",
         "ro.cass.other",
         "ro.cass.rate",
+        "ro.company.net_assets_share",
         "ro.d406.assets.presentation",
         "ro.d406.conversion",
         "ro.d406.late_purchases",
@@ -4815,6 +4864,7 @@
         "ro.cass.other",
         "ro.cass.rate",
         "ro.declaration.rounding",
+        "ro.impairment.accounts",
         "ro.min_wage.contributions",
         "ro.payroll.minimum_wage",
         "ro.pit.limits",
@@ -4854,6 +4904,7 @@
         "ro.cass.other",
         "ro.cass.rate",
         "ro.declaration.rounding",
+        "ro.impairment.accounts",
         "ro.min_wage.contributions",
         "ro.payroll.minimum_wage",
         "ro.pit.limits",
@@ -4885,6 +4936,7 @@
         "ro.cass.other",
         "ro.cass.rate",
         "ro.declaration.rounding",
+        "ro.impairment.accounts",
         "ro.min_wage.contributions",
         "ro.payroll.minimum_wage",
         "ro.pit.limits",
@@ -4917,6 +4969,7 @@
         "ro.cass.option",
         "ro.cass.other",
         "ro.cass.rate",
+        "ro.company.net_assets_share",
         "ro.d406.assets.presentation",
         "ro.d406.conversion",
         "ro.d406.late_purchases",
@@ -5072,6 +5125,7 @@
     "policies.sweep": {
       "keys": [
         "ro.cash.limits",
+        "ro.company.net_assets_share",
         "ro.deadline.D100.dividends",
         "ro.deadline.D100.micro",
         "ro.deadline.D100.profit",
@@ -5196,6 +5250,7 @@
         "ro.cass.independent",
         "ro.cass.other",
         "ro.cass.rate",
+        "ro.company.net_assets_share",
         "ro.d406.start",
         "ro.deadline.D100.dividends",
         "ro.deadline.D100.micro",
@@ -5356,6 +5411,7 @@
         "ro.cass.option",
         "ro.cass.other",
         "ro.cass.rate",
+        "ro.company.net_assets_share",
         "ro.d406.assets.presentation",
         "ro.d406.conversion",
         "ro.d406.late_purchases",
@@ -5511,6 +5567,7 @@
     "proposals.get": {
       "keys": [
         "ro.cash.limits",
+        "ro.company.net_assets_share",
         "ro.deadline.D100.dividends",
         "ro.deadline.D100.micro",
         "ro.deadline.D100.profit",
@@ -5630,6 +5687,7 @@
     "proposals.preview": {
       "keys": [
         "ro.cash.limits",
+        "ro.company.net_assets_share",
         "ro.deadline.D100.dividends",
         "ro.deadline.D100.micro",
         "ro.deadline.D100.profit",
@@ -5749,6 +5807,7 @@
     "proposals.propose": {
       "keys": [
         "ro.cash.limits",
+        "ro.company.net_assets_share",
         "ro.deadline.D100.dividends",
         "ro.deadline.D100.micro",
         "ro.deadline.D100.profit",
@@ -5868,6 +5927,7 @@
     "proposals.revise": {
       "keys": [
         "ro.cash.limits",
+        "ro.company.net_assets_share",
         "ro.deadline.D100.dividends",
         "ro.deadline.D100.micro",
         "ro.deadline.D100.profit",
@@ -5987,6 +6047,7 @@
     "proposals.staleness": {
       "keys": [
         "ro.cash.limits",
+        "ro.company.net_assets_share",
         "ro.deadline.D100.dividends",
         "ro.deadline.D100.micro",
         "ro.deadline.D100.profit",
@@ -6105,6 +6166,7 @@
     },
     "retail.importZ": {
       "keys": [
+        "ro.company.net_assets_share",
         "ro.deadline.efactura",
         "ro.efactura.b2c",
         "ro.fx.adjustment.books",
@@ -6127,6 +6189,7 @@
     },
     "retail.position": {
       "keys": [
+        "ro.company.net_assets_share",
         "ro.deadline.efactura",
         "ro.efactura.b2c",
         "ro.fx.adjustment.books",
@@ -6149,6 +6212,7 @@
     },
     "retail.registers.event": {
       "keys": [
+        "ro.company.net_assets_share",
         "ro.deadline.efactura",
         "ro.efactura.b2c",
         "ro.fx.adjustment.books",
@@ -6171,6 +6235,7 @@
     },
     "retail.registers.list": {
       "keys": [
+        "ro.company.net_assets_share",
         "ro.deadline.efactura",
         "ro.efactura.b2c",
         "ro.fx.adjustment.books",
@@ -6193,6 +6258,7 @@
     },
     "retail.registers.record": {
       "keys": [
+        "ro.company.net_assets_share",
         "ro.deadline.efactura",
         "ro.efactura.b2c",
         "ro.fx.adjustment.books",
@@ -6215,6 +6281,7 @@
     },
     "retail.setup": {
       "keys": [
+        "ro.company.net_assets_share",
         "ro.deadline.efactura",
         "ro.efactura.b2c",
         "ro.fx.adjustment.books",
@@ -6238,6 +6305,7 @@
     "sales.issue": {
       "keys": [
         "ro.cash.limits",
+        "ro.company.net_assets_share",
         "ro.deadline.D100.dividends",
         "ro.deadline.D100.micro",
         "ro.deadline.D100.profit",
@@ -6358,6 +6426,7 @@
     "sales.preview": {
       "keys": [
         "ro.cash.limits",
+        "ro.company.net_assets_share",
         "ro.efactura.b2c",
         "ro.fx.adjustment.books",
         "ro.fx.adjustment.vat",
@@ -6382,6 +6451,7 @@
     "sales.seller.record": {
       "keys": [
         "ro.cash.limits",
+        "ro.company.net_assets_share",
         "ro.efactura.b2c",
         "ro.fx.adjustment.books",
         "ro.fx.adjustment.vat",
@@ -6406,6 +6476,7 @@
     "sales.series.create": {
       "keys": [
         "ro.cash.limits",
+        "ro.company.net_assets_share",
         "ro.efactura.b2c",
         "ro.fx.adjustment.books",
         "ro.fx.adjustment.vat",
@@ -6430,6 +6501,7 @@
     "sales.series.list": {
       "keys": [
         "ro.cash.limits",
+        "ro.company.net_assets_share",
         "ro.efactura.b2c",
         "ro.fx.adjustment.books",
         "ro.fx.adjustment.vat",
@@ -6536,6 +6608,7 @@
     "templates.predictions": {
       "keys": [
         "ro.cash.limits",
+        "ro.company.net_assets_share",
         "ro.deadline.D100.dividends",
         "ro.deadline.D100.micro",
         "ro.deadline.D100.profit",
@@ -6661,6 +6734,7 @@
         "ro.cass.option",
         "ro.cass.other",
         "ro.cass.rate",
+        "ro.company.net_assets_share",
         "ro.d406.assets.presentation",
         "ro.d406.conversion",
         "ro.d406.late_purchases",
@@ -6815,6 +6889,7 @@
     },
     "vat.capitalGoods.register": {
       "keys": [
+        "ro.company.net_assets_share",
         "ro.fx.adjustment.books",
         "ro.fx.adjustment.vat",
         "ro.fx.rate_date.accounting",
@@ -6838,6 +6913,7 @@
     },
     "vat.etva.check": {
       "keys": [
+        "ro.company.net_assets_share",
         "ro.deadline.D100.dividends",
         "ro.deadline.D100.micro",
         "ro.deadline.D100.profit",
@@ -6918,6 +6994,7 @@
     },
     "vat.proRata.compute": {
       "keys": [
+        "ro.company.net_assets_share",
         "ro.fx.adjustment.books",
         "ro.fx.adjustment.vat",
         "ro.fx.rate_date.accounting",
@@ -6941,6 +7018,7 @@
     },
     "vat.registration": {
       "keys": [
+        "ro.company.net_assets_share",
         "ro.d406.start",
         "ro.deadline.D100.dividends",
         "ro.deadline.D100.micro",
@@ -7042,6 +7120,7 @@
         "ro.cass.independent",
         "ro.cass.other",
         "ro.cass.rate",
+        "ro.company.net_assets_share",
         "ro.d406.start",
         "ro.deadline.D100.dividends",
         "ro.deadline.D100.micro",
@@ -7183,6 +7262,7 @@
         "ro.cass.independent",
         "ro.cass.other",
         "ro.cass.rate",
+        "ro.company.net_assets_share",
         "ro.d406.start",
         "ro.deadline.D100.dividends",
         "ro.deadline.D100.micro",
@@ -7324,6 +7404,7 @@
         "ro.cass.independent",
         "ro.cass.other",
         "ro.cass.rate",
+        "ro.company.net_assets_share",
         "ro.d406.start",
         "ro.deadline.D100.dividends",
         "ro.deadline.D100.micro",
@@ -7460,6 +7541,7 @@
     },
     "yearend.profitDeterminations": {
       "keys": [
+        "ro.company.net_assets_share",
         "ro.fx.adjustment.books",
         "ro.fx.adjustment.vat",
         "ro.fx.rate_date.accounting",
@@ -7486,6 +7568,7 @@
     },
     "yearend.review": {
       "keys": [
+        "ro.company.net_assets_share",
         "ro.fx.adjustment.books",
         "ro.fx.adjustment.vat",
         "ro.fx.rate_date.accounting",
@@ -7519,6 +7602,7 @@
         "ro.cass.option",
         "ro.cass.other",
         "ro.cass.rate",
+        "ro.company.net_assets_share",
         "ro.d406.assets.presentation",
         "ro.d406.conversion",
         "ro.d406.late_purchases",
@@ -7673,6 +7757,7 @@
     },
     "years.opening": {
       "keys": [
+        "ro.company.net_assets_share",
         "ro.fx.adjustment.books",
         "ro.fx.adjustment.vat",
         "ro.fx.rate_date.accounting",
@@ -7706,6 +7791,7 @@
         "ro.cass.option",
         "ro.cass.other",
         "ro.cass.rate",
+        "ro.company.net_assets_share",
         "ro.d406.assets.presentation",
         "ro.d406.conversion",
         "ro.d406.late_purchases",

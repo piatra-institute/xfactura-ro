@@ -44,9 +44,10 @@ type Artifact = {
  * for 4.800.000 lei in 2024 and 5.200.000 lei in 2025, paid into the bank, against services
  * bought; a microentity by its filed statements of 2024, beyond two of the microentities' limits
  * (2.250.000 lei of assets, 4.500.000 lei of turnover) in 2024 and 2025, so a small entity in
- * 2025. The engine's date is 10 March 2026, in the filing season.
+ * 2025. The engine's date is 10 March 2026, in the filing season. `byHand`: the accounts closed to
+ * 121 by the accountant's notes, on the last day of the month they moved in.
  */
-async function company(validator?: DukIntegrator) {
+async function company(validator?: DukIntegrator, byHand = false) {
   const now = Date.parse('2026-03-10T10:00:00Z');
   const s = await scenario({
     year: 2024,
@@ -91,11 +92,19 @@ async function company(validator?: DukIntegrator) {
     { account: '5121', side: 'C', amount: '1500000.00' },
   ]);
   const note = async () => (await s.evidence('nota-inchidere.pdf')).id;
-  await s.post(
-    await s.approve(
-      await s.propose('year.closeResult', { yearEnd: '2024-12-31', evidenceId: await note() }),
-    ),
-  );
+  const close = async (year: string, revenue: string, expenses: string) => {
+    if (!byHand)
+      return s.book('year.closeResult', { yearEnd: `${year}-12-31`, evidenceId: await note() });
+    await book(`${year}-06-30`, [
+      { account: '704', side: 'D', amount: revenue },
+      { account: '121', side: 'C', amount: revenue },
+    ]);
+    return book(`${year}-09-30`, [
+      { account: '121', side: 'D', amount: expenses },
+      { account: '628', side: 'C', amount: expenses },
+    ]);
+  };
+  await close('2024', '4800000.00', '1500000.00');
   for (const kind of ['financial', 'fiscal'])
     await s.invoke(s.owner, 'years.create', {
       kind,
@@ -107,8 +116,7 @@ async function company(validator?: DukIntegrator) {
     await s.approve(
       await s.propose('year.transferResult', {
         yearEnd: '2024-12-31',
-        date: '2025-04-15',
-        evidenceId: (await s.evidence('hotarare-aga-2024.pdf')).id,
+        evidenceId: await note(),
       }),
     ),
   );
@@ -120,11 +128,7 @@ async function company(validator?: DukIntegrator) {
     { account: '628', side: 'D', amount: '1600000.00' },
     { account: '5121', side: 'C', amount: '1600000.00' },
   ]);
-  await s.post(
-    await s.approve(
-      await s.propose('year.closeResult', { yearEnd: '2025-12-31', evidenceId: await note() }),
-    ),
-  );
+  await close('2025', '5200000.00', '1600000.00');
   const prepare = (extra: Record<string, unknown> = {}, period = '2025') =>
     s.invoke<Artifact>(s.owner, 'declarations.prepare', {
       kind: 'S1003',
@@ -266,6 +270,39 @@ describe('S1003, the small entities’ statements, from the books', () => {
     ]);
     expect(await findings(artifact.id)).toEqual(['NOT_VALIDATED']);
   });
+
+  /** The statements of the company whose accounts the application closed, and of the one that
+   * closed them by hand in both years. */
+  const both = async (validator?: DukIntegrator) => {
+    const files: string[] = [];
+    for (const byHand of [false, true]) {
+      const { s, prepare } = await company(validator, byHand);
+      await confirmSmall(s);
+      await answerAnnual(s, 'S1003', 2025, 200_000);
+      const artifact = await prepare();
+      expect(artifact.steps.at(-1)!.state).toBe(validator ? 'validated_official' : 'prepared');
+      files.push(Buffer.from(await s.objects.get(s.company.id, artifact.xmlHash)).toString('utf8'));
+    }
+    return files;
+  };
+
+  test('accounts closed to 121 by hand give the same statements, both columns', async () => {
+    const [closed, byHand] = await both();
+    expect(byHand).toBe(closed!);
+    expect([1, 2].map((column) => cell(closed!, 'F20', '69', column))).toEqual([
+      '3300000',
+      '3600000',
+    ]);
+  }, 120_000);
+
+  official(
+    'ANAF’s validator accepts both',
+    async () => {
+      const [closed, byHand] = await both(new DukIntegrator(dist));
+      expect(byHand).toBe(closed!);
+    },
+    240_000,
+  );
 
   official(
     'ANAF’s validator accepts the statements prepared from the books',

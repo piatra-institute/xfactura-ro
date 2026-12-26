@@ -40,6 +40,8 @@ const labels: Record<string, string> = {
   status: 'Stare',
   id: 'Identificator',
   period: 'Perioadă',
+  periods: 'Perioade calculate',
+  taxNotesLeftOut: 'Note de impozit necuprinse în declarație',
   month: 'Lună',
   year: 'An',
   date: 'Dată',

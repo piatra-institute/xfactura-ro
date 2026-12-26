@@ -451,6 +451,26 @@ describe('the retail price method', () => {
       'C 4426 3.47',
     ]);
     expect(evaluation.effect!.taxEntries[0]).toMatchObject({ code: 'ADJ-304', taxBani: -347n });
+    // A rate held in the books and left out of the list is asked for, not taken as all missing;
+    // counted at zero it is; written twice it is refused.
+    const count = (rows: { rate: string; counted: string }[]) => {
+      const other = retailCountInput.parse({ ...input, rows });
+      return retailCount.evaluate(
+        other,
+        shop({ turnover: postings(ledger, retailCount.followUp!(other, shop())!.turnover!) }),
+        rules(),
+      );
+    };
+    const omitted = count([{ rate: '11', counted: '0.00' }]);
+    expect(omitted.issues.map((issue) => issue.code)).toEqual(['RETAIL_COUNT_RATE']);
+    expect(omitted.effect).toBeNull();
+    expect(lines(count([{ rate: '21', counted: '0.00' }]).effect)?.[0]).toBe('C 371.M2-21 1210.00');
+    expect(
+      count([
+        { rate: '21', counted: '1000.00' },
+        { rate: '21', counted: '210.00' },
+      ]).issues.map((issue) => issue.code),
+    ).toEqual(['RETAIL_COUNT_RATE']);
   });
 
   test('the retail accounts take only lines tagged with their warehouse', () => {

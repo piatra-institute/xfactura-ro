@@ -189,10 +189,13 @@ export function capitalGoodAdjustment(
   };
 }
 
-/** Whether a fixed asset is immovable property for art. 305 alin. (2) lit. b): a building of the
- * catalogue's group 1 (HG nr. 2.139/2004, "Construcții"), or held on 212. */
+/** Whether a fixed asset is immovable property for art. 305 alin. (2) lit. b), land and
+ * constructions (art. 292 alin. (2) lit. f), norme pct. 79 alin. (7)): a building of the
+ * catalogue's group 1 (HG nr. 2.139/2004, "Construcții"), or held as land and its improvements
+ * (211), as a construction (212) or as investment property (215), which the catalogue need not
+ * hold. */
 export const immovableAsset = (asset: { catalogCode: string; account: string }) =>
-  asset.catalogCode.startsWith('1.') || asset.account.startsWith('212');
+  asset.catalogCode.startsWith('1.') || /^21[125]/.test(asset.account);
 
 /** Whether an account holds tangible fixed assets (21x), the capital goods of art. 305 alin. (1)
  * lit. a) (art. 266 alin. (1) pct. 3); intangible ones (20x) are not. */

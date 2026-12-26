@@ -25,6 +25,7 @@ import {
   type ParameterRegister,
   type UseMode,
 } from 'xfactura-core/rules';
+import { closingIssue } from 'xfactura-core/ro/treatments/mixed-closing';
 import { effectFingerprint } from 'xfactura-core/templates';
 import { bucharestDate, type LocalDate } from 'xfactura-core/time';
 import type { Transaction } from '../db/database';
@@ -153,6 +154,29 @@ export interface TemplateSource {
   /** The questions whose answers that hold a template version relies on (a vehicle's use): a
    * proposal citing the template cites them too. */
   answers(tx: Transaction, companyId: string, template: TemplateRef): Promise<string[]>;
+}
+
+/** The input a version stored, read by its treatment's schema of today. One that a later schema no
+ * longer reads is as stale as one whose books moved: the proposal is revised. */
+function storedInput(treatment: Treatment, row: { input: string }): unknown {
+  const parsed = treatment.input.safeParse(JSON.parse(row.input));
+  // The fields alone, never what they hold.
+  if (!parsed.success)
+    console.warn('Stored proposal input no longer reads', {
+      treatment: treatment.id,
+      fields: parsed.error.issues.flatMap((issue) =>
+        issue.code === 'unrecognized_keys'
+          ? issue.keys.map((key) => [...issue.path, key].join('.'))
+          : [issue.path.join('.')],
+      ),
+    });
+  requireCondition(
+    parsed.success,
+    'STALE',
+    'Datele cerute de acest tratament s-au schimbat de la întocmirea propunerii. Revizuiți propunerea.',
+    409,
+  );
+  return parsed.data;
 }
 
 /** One version a batch names: it must be the latest, unchanged, and need no acknowledgement. */
@@ -805,6 +829,12 @@ export class Proposals {
     } catch (error) {
       if (!(error instanceof RuleGapError)) throw error;
       issues.push(block('RULE_GAP', error.message, { ...error.gap }));
+    }
+    // A note whose closing to 121 nobody can tell apart leaves the revenue and expenses unknown:
+    // nothing is computed from them.
+    if (loaded.mixedClosings?.length) {
+      issues.push(...loaded.mixedClosings.map(closingIssue));
+      effect = null;
     }
     // Treatments of a company's double-entry books are refused on single-entry books (a PFA, II
     // or IF): at the entry's date, or under the latest regime when nothing would be posted.
@@ -1489,7 +1519,7 @@ export class Proposals {
           .where(and(eq(proposals.companyId, actor.companyId), eq(proposals.id, input.proposalId)));
         const treatment = this.treatment(proposal!.treatmentId);
         // Re-parsing must reproduce the stored input exactly; a non-idempotent schema shows up as STALE.
-        const stored = treatment.input.parse(JSON.parse(row.input));
+        const stored = storedInput(treatment, row);
         const evaluated = await this.evaluate(
           tx,
           actor.companyId,
@@ -1643,7 +1673,7 @@ export class Proposals {
       actor.companyId,
       member.proposalId,
       treatment,
-      treatment.input.parse(JSON.parse(row.input)),
+      storedInput(treatment, row),
       storedBasis(row),
     );
     requireCondition(
@@ -1703,7 +1733,7 @@ export class Proposals {
       let evaluated: Evaluated;
       let input: unknown;
       try {
-        input = treatment.input.parse(JSON.parse(row.input));
+        input = storedInput(treatment, row);
         evaluated = await this.evaluate(
           tx,
           actor.companyId,
@@ -1895,7 +1925,7 @@ export class Proposals {
     const treatment = this.treatments.get(proposal.treatmentId);
     try {
       requireCondition(treatment, 'TREATMENT', 'Tratamentul contabil nu este disponibil.', 404);
-      const input = treatment.input.parse(JSON.parse(row.input));
+      const input = storedInput(treatment, row);
       const evaluated = await this.evaluate(
         tx,
         companyId,

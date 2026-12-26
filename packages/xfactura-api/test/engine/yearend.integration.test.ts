@@ -254,6 +254,263 @@ async function inventoryList(
 const review = (s: Scenario) =>
   s.invoke<Review>(s.owner, 'yearend.review', { financialYearId: s.year.id });
 
+test('a receivable older than 2024, impaired and then collected: its reversal is confirmed', async () => {
+  const s = await scenario({ clock: at('2027-02-20') });
+  open.push(s);
+  const evidence = async () => (await s.evidence('nota.pdf')).id;
+  for (const [axis, value] of [
+    ['income_tax', 'profit'],
+    ['policy.impairment.receivables', 'overdue_180'],
+  ] as const)
+    await s.invoke(s.owner, 'profile.record', {
+      axis,
+      value,
+      effectiveFrom: '2026-01-01',
+      evidenceId: await evidence(),
+    });
+  const client = await s.invoke<{ id: string }>(s.owner, 'parties.create', {
+    kind: 'ro_legal_entity',
+    country: 'RO',
+    name: 'Client SRL',
+  });
+  await s.book(
+    'ledger.general',
+    journal(
+      await evidence(),
+      [
+        { account: '4111', side: 'D', amount: '1000.00', newItem: 'c' },
+        { account: '1012', side: 'C', amount: '1000.00' },
+      ],
+      {
+        date: '2026-01-01',
+        purpose: 'opening',
+        newItems: [{ ref: 'c', partyId: client.id, dueDate: '2023-11-30' }],
+      },
+    ),
+  );
+  const answer = await answered(
+    s,
+    'receivable.collectibility',
+    { kind: 'party', id: client.id },
+    { yearEnd: '2026-12-31' },
+    {
+      status: 'insolvency',
+      recoverable: '0',
+      guaranteed: false,
+      affiliated: false,
+      evidenceIds: [await evidence()],
+    },
+  );
+  const impair = async (round: number, answers: string[]) => {
+    const proposal = await s.invoke<ProposalView>(s.owner, 'proposals.propose', {
+      treatment: 'impairment.receivables',
+      input: { yearEnd: '2026-12-31', evidenceId: await evidence(), round },
+      basis: { answers },
+    });
+    await s.post(await s.approve(proposal, s.reviewer, codes(proposal)));
+    return [lines(proposal), codes(proposal)];
+  };
+  expect(await impair(1, [answer])).toEqual([
+    ['C 491 1000.00', 'D 6814 1000.00'],
+    ['RECEIVABLE_BEFORE_2024'],
+  ]);
+  const [item] = (
+    await s.invoke<{ items: { id: string }[] }>(s.owner, 'openItems.list', { partyId: client.id })
+  ).items;
+  await s.book(
+    'ledger.general',
+    journal(
+      await evidence(),
+      [
+        { account: '5121', side: 'D', amount: '1000.00' },
+        { account: '4111', side: 'C', amount: '1000.00', openItem: item!.id },
+      ],
+      { date: '2026-12-30' },
+    ),
+  );
+  expect(await impair(2, [])).toEqual([
+    ['D 491 1000.00', 'C 7814 1000.00'],
+    ['RECEIVABLE_REVERSAL'],
+  ]);
+  // Nothing was deducted by the application, so the bridge takes the whole reversal out.
+  const { items } = await s.invoke<{ items: { rule: string; amount: string }[] }>(
+    s.owner,
+    'yearend.profitDeterminations',
+    { year: 2026 },
+  );
+  expect(items.map((row) => `${row.rule} ${row.amount}`)).toEqual(['nontaxable 1000.00']);
+});
+
+test('an impairment of a receivable deducted at 30% is reversed with its 70% not taxable', async () => {
+  // Codul fiscal art. 26 alin. (1) lit. c) deducts 30% of 12,100.00 = 3,630.00; reversing it taxes
+  // only that (art. 23 lit. d)): 8,470.00 is not taxable, in the same proportion for a part of it.
+  const s = await scenario({ clock: at('2027-02-20') });
+  open.push(s);
+  for (const [axis, value] of [
+    ['vat.status', 'normal_vat'],
+    ['income_tax', 'profit'],
+    ['policy.impairment.receivables', 'overdue_180'],
+  ] as const)
+    await s.invoke(s.owner, 'profile.record', {
+      axis,
+      value,
+      effectiveFrom: '2026-01-01',
+      evidenceId: (await s.evidence(`${axis}.pdf`)).id,
+    });
+  const xml = await s.invoke<{ id: string }>(s.owner, 'evidence.record', {
+    filename: 'V-1.xml',
+    mediaType: 'application/xml',
+    base64: Buffer.from(
+      invoiceXml({
+        direction: 'sale',
+        number: 'V-1',
+        date: '2026-01-10',
+        net: '10000.00',
+        tax: '2100.00',
+        gross: '12100.00',
+      }),
+    ).toString('base64'),
+  });
+  const document = await s.invoke<{ id: string; partyId: string }>(s.owner, 'invoices.import', {
+    evidenceId: xml.id,
+  });
+  await s.book('invoices.recognize', { documentId: document.id, account: '704' });
+  const question = await s.invoke<{ id: string }>(s.owner, 'questions.ask', {
+    kind: 'receivable.collectibility',
+    subject: { kind: 'party', id: document.partyId },
+    params: { yearEnd: '2026-12-31' },
+  });
+  let round = 0;
+  const impair = async (recoverable: string) => {
+    round += 1;
+    await s.invoke(s.owner, 'questions.answer', {
+      questionId: question.id,
+      value: {
+        status: recoverable === '100' ? 'collectible' : 'insolvency',
+        recoverable,
+        guaranteed: false,
+        affiliated: false,
+        evidenceIds: [(await s.evidence(`creanta-${round}.pdf`)).id],
+      },
+    });
+    const proposal = await s.invoke<ProposalView>(s.owner, 'proposals.propose', {
+      treatment: 'impairment.receivables',
+      input: {
+        yearEnd: '2026-12-31',
+        evidenceId: (await s.evidence(`nota-${round}.pdf`)).id,
+        round,
+      },
+      basis: { answers: [question.id] },
+    });
+    await s.post(await s.approve(proposal, s.reviewer, codes(proposal)));
+    return lines(proposal);
+  };
+  const determined = async () =>
+    (
+      await s.invoke<{ items: { account: string; rule: string; amount: string }[] }>(
+        s.owner,
+        'yearend.profitDeterminations',
+        { year: 2026 },
+      )
+    ).items.map((item) => `${item.account} ${item.rule} ${item.amount}`);
+  expect(await impair('0')).toEqual(['C 491 12100.00', 'D 6814 12100.00']);
+  expect(await determined()).toEqual(['6814 receivables 12100.00']);
+  // Half recovered, then all of it.
+  expect(await impair('50')).toEqual(['D 491 6050.00', 'C 7814 6050.00']);
+  await impair('100');
+  const first = ['6814 receivables 12100.00', '7814 nontaxable 4235.00', '7814 nontaxable 4235.00'];
+  expect(await determined()).toEqual(first);
+  // Impaired and reversed once more: the first cycle's deduction is not counted again.
+  await impair('0');
+  await impair('100');
+  expect(await determined()).toEqual([
+    ...first,
+    '6814 receivables 12100.00',
+    '7814 nontaxable 8470.00',
+  ]);
+}, 120000);
+
+test('an asset disposed of takes its impairment with it, to revenue that is not taxable', async () => {
+  // OMFP 1802 pct. 95 alin. (3). 6,000.00 over 36 months from January: 166.67 a month from
+  // February; worth 4,000.00 on 30 April, 5,500.00 − 4,000.00 = 1,500.00 is impaired.
+  const s = await scenario({ clock: at('2027-02-20') });
+  open.push(s);
+  for (const [axis, value] of [
+    ['income_tax', 'profit'],
+    ['policy.assets.disposal_month', 'excluded'],
+  ] as const)
+    await s.invoke(s.owner, 'profile.record', {
+      axis,
+      value,
+      effectiveFrom: '2026-01-01',
+      evidenceId: (await s.evidence(`${axis}.pdf`)).id,
+    });
+  const asset = await s.invoke<{ id: string }>(s.owner, 'assets.register', {
+    number: 'MF-1',
+    name: 'Laptop',
+    catalogCode: '2.2.9',
+    account: '214',
+    depreciationAccount: '2814',
+    value: '6000.00',
+    lifeMonths: 36,
+    fiscalLifeMonths: 36,
+    commissionedOn: '2026-01-10',
+    evidenceId: (await s.evidence('pif.pdf')).id,
+  });
+  for (const month of ['02', '03', '04', '05'])
+    await s.book('assets.depreciate', { month: `2026-${month}` });
+  const impair = async (date: string, value: string) => {
+    const evidenceId = (await s.evidence(`evaluare-${date}.pdf`)).id;
+    return s.book('impairment.assets', {
+      date,
+      evidenceId,
+      assets: [{ assetId: asset.id, value, evidenceId }],
+    });
+  };
+  expect(lines(await impair('2026-04-30', '4000.00'))).toEqual([
+    'C 2914 1500.00',
+    'D 6813 1500.00',
+  ]);
+  const disposal = (await s.evidence('pv-casare.pdf')).id;
+  await s.invoke(s.owner, 'assets.dispose', {
+    assetId: asset.id,
+    date: '2026-06-20',
+    evidenceId: disposal,
+  });
+  const derecognized = await s.book('assets.derecognize', { assetId: asset.id });
+  expect(lines(derecognized)).toEqual([
+    'D 2814 666.67',
+    'D 6583 5333.33',
+    'C 214 6000.00',
+    'D 2914 1500.00',
+    'C 7813 1500.00',
+  ]);
+  const determinations = await s.invoke<{ items: unknown[] }>(
+    s.owner,
+    'yearend.profitDeterminations',
+    { year: 2026 },
+  );
+  expect(determinations.items).toEqual([
+    {
+      account: '7813',
+      rule: 'nontaxable',
+      amount: '1500.00',
+      clause: 'art.23(d)',
+      evidenceId: disposal,
+      entryId: expect.any(String),
+    },
+  ]);
+  const left = async () =>
+    (await review(s)).items.map((item) => item.id).filter((id) => id.includes('impairment'));
+  expect(await left()).toEqual([]);
+  // An impairment left on 29x after the asset is off the books is asked for at the year's end, and
+  // a zero value books it.
+  await impair('2026-05-31', '4000.00');
+  expect(await left()).toEqual(['inventory.differences|impairment.disposed']);
+  expect(lines(await impair('2026-12-31', '0.00'))).toEqual(['D 2914 1333.33', 'C 7813 1333.33']);
+  expect(await left()).toEqual([]);
+}, 120000);
+
 test('year-end inventory values and impairment use the takeover depreciation anchor', async () => {
   const s = await scenario({ clock: at('2027-02-20') });
   open.push(s);
@@ -496,10 +753,10 @@ describe('the FY2026 close of a services SRL', () => {
       yearEnd: '2026-12-31',
       evidenceId: (await s.evidence('nota-inchidere.pdf')).id,
     });
-    expect(closing.effect?.lines.find((line) => line.account === '121')).toMatchObject({
-      side: 'D',
-      amount: '2562.50',
-    });
+    expect(lines(closing)?.filter((line) => line.includes(' 121 '))).toEqual([
+      'C 121 10020.00',
+      'D 121 12582.50',
+    ]);
     // 10,000.00 + 20.00 revenue, against 300.00 + 1,000.00 + 1,022.50 + 3,000.00 + 7,260.00.
     const remaining = await review(s);
     expect(remaining.items.filter((item) => item.severity === 'block')).toEqual([]);
@@ -688,7 +945,7 @@ describe('the books’ years, their opening and the locked year', () => {
     to,
   });
   /** A PFA's 2026 closed and locked (the shortest year-end the review allows), and its 2027. */
-  async function closedYear() {
+  async function closedYear(lastYearResult = '0.00') {
     const s = await scenario({ clock: at('2027-02-20') });
     open.push(s);
     await s.invoke(s.owner, 'profile.record', {
@@ -703,7 +960,12 @@ describe('the books’ years, their opening and the locked year', () => {
         (await s.evidence('deschidere.pdf')).id,
         [
           { account: '5121', side: 'D', amount: '8000.00' },
-          { account: '1012', side: 'C', amount: '8000.00' },
+          ...(lastYearResult === '0.00'
+            ? [{ account: '1012', side: 'C' as const, amount: '8000.00' }]
+            : [
+                { account: '1012', side: 'C' as const, amount: '7000.00' },
+                { account: '121', side: 'C' as const, amount: lastYearResult },
+              ]),
         ],
         { date: '2026-01-01', purpose: 'opening' },
       ),
@@ -741,6 +1003,32 @@ describe('the books’ years, their opening and the locked year', () => {
     );
     return { s, next };
   }
+
+  // 2025's 1,000 taken over on 121 and never transferred, with 2026 locked: the transfer goes on 1
+  // January 2027 (a double-entry company's case; these books refuse it as single-entry ones). Once
+  // 2026 is reopened it goes on 1 January 2026.
+  test('a result left on 121 through a locked year is carried on the first open year’s first day', async () => {
+    const { s } = await closedYear('1000.00');
+    const input = {
+      yearEnd: '2025-12-31',
+      evidenceId: (await s.evidence('nota-preluare.pdf')).id,
+    };
+    const late = await s.propose('year.transferResult', input);
+    expect(late.effect?.date).toBe('2027-01-01');
+    expect(codes(late)).toContain('RESULT_LATE');
+    const reopening = await s.invoke<ActionView>(s.owner, 'years.reopen.request', {
+      financialYearId: s.year.id,
+      reason: 'Rezultatul anului 2025 nu a fost preluat',
+    });
+    await s.invoke(s.reviewer, 'actions.approve', {
+      id: reopening.id,
+      previewHash: reopening.previewHash,
+    });
+    await s.invoke(s.reviewer, 'actions.execute', { id: reopening.id });
+    const reopened = await s.revise('year.transferResult', late, input);
+    expect(reopened.effect?.date).toBe('2026-01-01');
+    expect(codes(reopened)).not.toContain('RESULT_LATE');
+  }, 60_000);
 
   // The closing snapshot's assets come from the register, which the year lock now guards too: an
   // asset in use by the locked year's end would change its register and closing, and every month

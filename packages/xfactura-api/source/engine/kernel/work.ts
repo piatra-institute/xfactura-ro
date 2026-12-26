@@ -157,6 +157,8 @@ export const workKinds = [
   'taxaccount.differs',
   'taxaccount.undistributed',
   'taxaccount.correction',
+  'taxaccount.note',
+  'taxaccount.closing',
   'vat.prorata',
   'vat.capitalGoods',
   'margin.travel',
@@ -1555,11 +1557,17 @@ function annualDetector(source: AnnualWorkOf): Detector {
 }
 
 // The tax account: the statement of the account differing from the books, payments not yet
-// distributed while obligations are due, a filed D100 to correct (core ro/taxaccount/agent.ts).
+// distributed while obligations are due, a filed D100 to correct, a person's note on a tax whose
+// period nobody said (core ro/taxaccount/agent.ts).
 
 /** An item of the tax account module, as the worklist reads it. */
 export type TaxAccountWorkItem = {
-  kind: 'taxaccount.differs' | 'taxaccount.undistributed' | 'taxaccount.correction';
+  kind:
+    | 'taxaccount.differs'
+    | 'taxaccount.undistributed'
+    | 'taxaccount.correction'
+    | 'taxaccount.note'
+    | 'taxaccount.closing';
   subject: { kind: string; id: string };
   severity: 'block' | 'warn';
   period: string;
@@ -1580,7 +1588,13 @@ function taxAccountDetector(source: TaxAccountWorkOf): Detector {
     `${item.kind}|${item.subject.kind}:${item.subject.id}`;
   return {
     id: 'taxaccount',
-    kinds: ['taxaccount.differs', 'taxaccount.undistributed', 'taxaccount.correction'],
+    kinds: [
+      'taxaccount.differs',
+      'taxaccount.undistributed',
+      'taxaccount.correction',
+      'taxaccount.note',
+      'taxaccount.closing',
+    ],
     async list({ tx, companyId, today }, page) {
       const found = (await source(tx, companyId, today))
         .sort((a, b) => cursorOf(a).localeCompare(cursorOf(b)))

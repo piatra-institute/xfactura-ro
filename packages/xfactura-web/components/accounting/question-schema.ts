@@ -54,6 +54,8 @@ export const questionLabels: Record<string, string> = {
   'profit.account': 'Încadrarea contului',
   'profit.losses': 'Pierderi fiscale',
   'obligation.filed': 'Declarație depusă în afara aplicației',
+  'tax.correction': 'Perioada corecției de impozit',
+  'closing.lines': 'Liniile de închidere în 121',
   'vat.refund': 'Rambursare TVA',
   'supply.date': 'Data livrării sau a prestării',
   'capitalGood.use': 'Folosirea bunului de capital',
@@ -92,6 +94,9 @@ const fieldLabels: Record<string, string> = {
   evidenceIds: 'Documente justificative',
   unavailable: 'Document indisponibil',
   reason: 'Motiv',
+  period: 'Perioada corectată',
+  none: 'Nu corectează niciuna dintre perioade',
+  unknown: 'Nu știu, întreb contabilul',
   value: 'Valoare',
   effectiveFrom: 'Data de la care se aplică',
   supersedesId: 'Faptul înlocuit',
@@ -195,6 +200,16 @@ const variantLabels: Record<string, string[]> = {
   'evidence.missing': ['Atașez documentul', 'Explic de ce lipsește'],
   'determination.confirm': ['Confirm încadrarea', 'Indic altă încadrare'],
   'etransport.uit': ['Înregistrez codul UIT', 'Explic de ce nu este necesar'],
+  'tax.correction': [
+    'Indic perioada corectată',
+    'Explic de ce nu corectează niciuna dintre perioade',
+    'Nu știu, întreb contabilul',
+  ],
+  'closing.lines': [
+    'Indic liniile de închidere',
+    'Explic de ce nicio linie nu este închidere',
+    'Nu știu, întreb contabilul',
+  ],
 };
 const fieldConditions: Record<string, Record<string, string>> = {
   'vehicle.use': {
@@ -276,7 +291,8 @@ export function answerVariants(
                 ? value
                   ? 'Da'
                   : 'Nu'
-                : (enumLabels[String(value)] ?? (name === 'clause' ? String(value) : undefined));
+                : (enumLabels[String(value)] ??
+                  (name === 'clause' || name === 'period' ? String(value) : undefined));
             if (!label) return null;
             options.push({ value: String(value), label });
           }

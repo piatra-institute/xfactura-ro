@@ -42,7 +42,8 @@ export type AnnualYearBooks = {
   year: number;
   /** The closing balances at 31 December (after classes 6 and 7 were closed). */
   closing: readonly AnnualBalance[];
-  /** The year's turnover by account, without the closing journal: debit and credit in bani. */
+  /** The year's turnover by account, classes 6 and 7 as before any closing to 121: debit and
+   * credit in bani. */
   turnover: readonly { account: string; debit: bigint; credit: bigint }[];
   /** Open items still open at 31 December (suppliers, customers, advances). */
   openItems: readonly AnnualOpenItem[];

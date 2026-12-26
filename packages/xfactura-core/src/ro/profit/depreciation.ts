@@ -9,7 +9,8 @@ import type { DepreciationRules, SuperAccelerated } from './parameters';
  * holds: each fixed asset's fiscal basis (method, fiscal value, normal life, whether it is a
  * capped M1 passenger car), recorded on the register with its evidence, gives what the profit tax
  * deducts in a period. Depreciation starts the month after commissioning (alin. (12) lit. a));
- * at disposal the fiscal value left is deducted (alin. (17)). Amounts are in bani, each month's
+ * at disposal the fiscal value left is deducted (alin. (17)), an asset not depreciable (land)
+ * leaving with its whole fiscal value (art. 7 pct. 44 lit. c)). Amounts are in bani, each month's
  * part rounded so the parts add up to the fiscal value.
  */
 
@@ -32,7 +33,8 @@ export const fiscalMethods = [
   /** An item below the value of alin. (2) lit. b) the company chose to deduct in full when put
    * into use (alin. (21), norme pct. 31), rd. 11.3. */
   'full_low_value',
-  /** Not depreciable fiscally (alin. (4)): nothing is deducted. */
+  /** Not depreciable fiscally (alin. (4)), as land: nothing is deducted while it is held, its
+   * fiscal value when it leaves. */
   'none',
 ] as const;
 export type FiscalMethod = (typeof fiscalMethods)[number];
@@ -70,6 +72,32 @@ const block = (code: string, message: string, details?: Issue['details']): Issue
 
 /** The catalogue subgroup of an asset's classification code (`2.1.16.1` is `2.1`). */
 export const subgroupOf = (catalogCode: string) => catalogCode.split('.').slice(0, 2).join('.');
+
+/** „Utilaje și instalații de transportat și ridicat”, 2.3.6 of the catalogue (HG nr. 2.139/2004). */
+const liftingEquipment = (catalogCode: string) => /^2\.3\.6(\.|$)/.test(catalogCode);
+
+/**
+ * What alin. (5) keeps a method from: constructions (the catalogue's group 1) are depreciated
+ * linearly (lit. a)); accelerated is for technological equipment and computers (lit. b)), so not for
+ * means of transport (2.3), animals and plantations (2.4) nor furniture, office and protection
+ * equipment (group 3), left with linear or degressive (lit. c)). Null when the method is allowed.
+ * Handling and lifting equipment (2.3.6) is kept with the means of transport by the catalogue and
+ * may be technological equipment by its use: a person confirms it (`liftingEquipment`).
+ * Subgroup 2.2 holds both the computers and the measuring and control devices: whether the latter
+ * are technological equipment is a reading, and none is made here.
+ */
+function methodRefused(catalogCode: string, method: FiscalMethod): string | null {
+  const group = catalogCode.split('.')[0];
+  if (group === '1' && (method === 'degressive' || method === 'accelerated'))
+    return 'construcțiile se amortizează doar liniar (art. 28 alin. (5) lit. a)).';
+  if (
+    method === 'accelerated' &&
+    !liftingEquipment(catalogCode) &&
+    (group === '3' || ['2.3', '2.4'].includes(subgroupOf(catalogCode)))
+  )
+    return 'amortizarea accelerată este permisă doar pentru echipamente tehnologice și computere; acest mijloc fix se amortizează liniar sau degresiv (art. 28 alin. (5) lit. b) și c)).';
+  return null;
+}
 
 /** The degressive coefficient for a normal life in years, or null when the law gives none. */
 function coefficient(rules: DepreciationRules, years: number): bigint | null {
@@ -146,6 +174,20 @@ export function basisIssues(
 ): Issue[] {
   const issues: Issue[] = [];
   const at = `${asset.number}: `;
+  const refused = methodRefused(asset.catalogCode, basis.method);
+  if (refused)
+    issues.push(
+      block(
+        'FISCAL_METHOD',
+        `${at}${refused} Înregistrați metoda permisă (assets.recordFiscal); ce s-a dedus în plus în anii deja declarați se corectează prin declarația 101 rectificativă a fiecărui an.`,
+      ),
+    );
+  if (basis.method === 'accelerated' && liftingEquipment(asset.catalogCode))
+    issues.push({
+      code: 'FISCAL_METHOD_EQUIPMENT',
+      severity: 'ack',
+      message: `${at}codul ${asset.catalogCode} (utilaje și instalații de transportat și ridicat) face parte din subgrupa mijloacelor de transport. Amortizarea accelerată este permisă doar dacă activul este un echipament tehnologic, adică o mașină, o unealtă sau o instalație de lucru (art. 28 alin. (5) lit. b)): confirmați încadrarea.`,
+    });
   if (['degressive', 'accelerated', 'superaccelerated'].includes(basis.method)) {
     if (basis.lifeMonths % 12 !== 0)
       issues.push(
@@ -209,9 +251,9 @@ export function basisIssues(
 /**
  * What an asset deducts from `from` to `to`: the depreciation of the months of use in the range
  * (from the month after commissioning to the month before it left use), the fiscal value left
- * when it left use in the range, or its whole value when a `full_*` method deducts it at
- * commissioning; an M1 car's months capped at the monthly amount, and its value left at the cap
- * times the months of life left (norme pct. 27).
+ * when it left use in the range (the whole of it for an asset not depreciable), or its whole value
+ * when a `full_*` method deducts it at commissioning; an M1 car's months capped at the monthly
+ * amount, and its value left at the cap times the months of life left (norme pct. 27).
  */
 export function assetDeduction(
   asset: AssetState,
@@ -238,7 +280,10 @@ export function assetDeduction(
       result.full = basis.value;
     return result;
   }
-  if (basis.method === 'none') return result;
+  if (basis.method === 'none') {
+    if (disposed !== null && disposed >= first && disposed <= last) result.disposal = basis.value;
+    return result;
+  }
   const cap = basis.m1 ? parseMoney(rules.m1MonthlyCap, 'RON') : null;
   const through = (months: number) => fiscalThrough(basis, months, rules, firstYearCap);
   const end = disposed === null ? last : Math.min(last, disposed - 1);

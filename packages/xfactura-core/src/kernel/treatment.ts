@@ -58,6 +58,8 @@ export interface ReadPlan {
    * (`correction.priorYear`), with the position each effect recorded: earlier quarters' tax, the
    * years' loss vintages. */
   profitPostings?: boolean;
+  /** The posted entries of a date range that touch an account and one of some others. */
+  entriesBetween?: EntriesBetweenQuery[];
   /**
    * ANAF's status of a Romanian party on a date (`parties.checkStatus`): the latest snapshot
    * taken for exactly that date. A snapshot for an earlier date does not count: ANAF answers for
@@ -329,6 +331,45 @@ export interface ItemLines {
 /** The read key of an item-lines query, as `Loaded.itemLines` holds it. */
 export const itemLinesKey = (query: { prefixes: string[] }) => [...query.prefixes].sort().join(',');
 
+/** The posted entries dated `from` to `to` with a line on an account under `account` and one on an
+ * account under a prefix of `with`. Its version moves only when such an entry is posted. */
+export interface EntriesBetweenQuery {
+  account: string;
+  with: string[];
+  from: LocalDate;
+  to: LocalDate;
+}
+
+/** The read key of the query, as `Loaded.entriesBetween` and the read-set hold it. */
+export const entriesBetweenKey = (query: EntriesBetweenQuery) =>
+  `${query.account}|${[...query.with].sort().join(',')}|${query.from}|${query.to}`;
+
+/** An entry the query found, with the turnover of every account it touches. */
+export interface EntryBetween {
+  id: string;
+  number: number;
+  date: LocalDate;
+  rows: readonly AccountTurnover[];
+  /** The result its lines closed to 121, by the reading of `TurnoverQuery.beforeClosing`: revenue
+   * less expenses, in bani. */
+  closed: bigint;
+}
+
+/** An entry whose lines read as the closing of classes 6 and 7 do not add up to what 121 moved for
+ * them: a sale cancelled, an expense returned or a balance on the unusual side closed in the same
+ * entry. Nobody can say from the books which lines are the closing. */
+export interface MixedClosing {
+  entryId: string;
+  number: number;
+  date: LocalDate;
+  /** The result of the lines read as the closing: revenue less expenses, in bani. */
+  closing: bigint;
+  /** What 121 moved in the entry, without what went on to the reserves, 117 or 129. */
+  moved: bigint;
+  /** Its lines on classes 6 and 7, numbered as in the entry. */
+  lines: readonly { line: number; account: string; side: 'D' | 'C'; bani: bigint }[];
+}
+
 export interface TurnoverQuery {
   prefixes: string[];
   from: LocalDate;
@@ -337,11 +378,21 @@ export interface TurnoverQuery {
    * storno (negative amounts), so a black storno nets against its original instead of adding to
    * both sides' turnover (what moved in and out, as the coefficients of pct. 286 read it). */
   sides?: 'original';
+  /**
+   * Classes 6 and 7 as before they were closed to 121: without the lines that closed them, or
+   * reopened them, in an entry with a line on 121. An entry whose other lines are all on capital
+   * and results (groups 10 to 12) is a closing whole. In one with lines on other accounts too,
+   * the lines on the side that closes the account are the closing, and a line on the other side
+   * (a sale, an expense) stays. An opening entry closes nothing. A person's answer to
+   * `closing.lines` says instead which lines of an entry are its closing; an entry that does not
+   * add up without one is in `Loaded.mixedClosings`.
+   */
+  beforeClosing?: true;
 }
 
 /** The read key of a turnover query, as `Loaded.turnover` holds it. */
 export const turnoverKey = (query: TurnoverQuery) =>
-  `${[...query.prefixes].sort().join(',')}|${query.from}|${query.to}${query.sides ? `|${query.sides}` : ''}`;
+  `${[...query.prefixes].sort().join(',')}|${query.from}|${query.to}${query.sides ? `|${query.sides}` : ''}${query.beforeClosing ? '|beforeClosing' : ''}`;
 
 export interface AccountTurnover {
   account: string;
@@ -397,6 +448,7 @@ export interface ReadSetEntry {
     | 'generalOpening'
     | 'assetOpening'
     | 'profitPostings'
+    | 'entriesBetween'
     | 'partyStatus'
     /** Where a document read comes from: its authority, its group and whether it was
      * superseded (the engine adds it beside the document's own entry). */
@@ -509,6 +561,8 @@ export interface FiscalYear {
   kind: 'financial' | 'fiscal';
   from: LocalDate;
   to: LocalDate;
+  /** Locked by its reviewed close (`years.close`): nothing can be dated in it. */
+  closed?: true;
 }
 
 /** A posted entry as treatments see it: the effect it recorded. */
@@ -680,6 +734,11 @@ export interface Loaded {
   };
   /** In posting order. */
   profitPostings: readonly ProfitPosting[];
+  /** By `entriesBetweenKey(query)`, in posting order. */
+  entriesBetween: ReadonlyMap<string, readonly EntryBetween[]>;
+  /** The entries the `beforeClosing` turnovers and `entriesBetween` cannot tell the closing of:
+   * the engine blocks the proposal until a person splits the entry or says which lines close. */
+  mixedClosings?: readonly MixedClosing[];
   /** By `partyStatusKey`: only the statuses a snapshot exists for. */
   partyStatus: ReadonlyMap<string, PartyStatus>;
   /** By question id: the answers the proposal's basis cites, and only those. */

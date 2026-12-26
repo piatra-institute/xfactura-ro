@@ -21,6 +21,7 @@ import { bookRelease, cashVatClauses, deferredInvoice } from '../cash-vat';
 import { selectRate } from '../fx';
 import { controlKindOf } from '../chart';
 import { holderBooks, ownerPurpose, purposeIssue } from '../pit/owner';
+import { lastApprovedEnds, loanRepaymentNetAssets, statementsQueries } from './net-assets';
 
 const amount = z
   .string()
@@ -102,6 +103,13 @@ export const settlementInput = z
     'Explicați mișcarea bancară.',
   );
 export type SettlementInput = z.infer<typeof settlementInput>;
+
+/** A shareholder's loan (4551) the payment gives back. */
+const repaysShareholder = (input: SettlementInput, loaded: Loaded, received: boolean) =>
+  !received &&
+  input.allocations.some((allocation) =>
+    loaded.openItems.get(allocation.openItem)?.controlAccount.startsWith('4551'),
+  );
 
 const invoiceItem = (item: OpenItemState) =>
   item.documentId !== null && (item.kind === 'receivable' || item.kind === 'payable');
@@ -459,8 +467,12 @@ export const settlement: Treatment<SettlementInput> = {
         ? { fx: [{ currency: movement.currency, until: movement.bookingDate }], profile: true }
         : null;
     const entries = [...new Set([...(invoices?.entries ?? []), ...carried])];
-    return fx || invoices || entries.length
-      ? { ...fx, ...invoices, ...(entries.length ? { entries } : {}) }
+    const equity =
+      movement && repaysShareholder(input, loaded, movement.amountMinor > 0n)
+        ? { turnover: lastApprovedEnds(loaded, movement.bookingDate).flatMap(statementsQueries) }
+        : null;
+    return fx || invoices || entries.length || equity
+      ? { ...fx, ...invoices, ...(entries.length ? { entries } : {}), ...equity }
       : null;
   },
   evaluate(input, loaded, rules) {
@@ -691,6 +703,8 @@ export const settlement: Treatment<SettlementInput> = {
         });
       }
     }
+    if (repaysShareholder(input, loaded, received))
+      issues.push(...loanRepaymentNetAssets(loaded, rules, movement.bookingDate));
     if (explained !== total)
       issues.push(
         block(

@@ -44,9 +44,10 @@ import {
 import { booksSystemOf } from 'xfactura-core/ro/entity';
 import { counties } from 'xfactura-core/ro/geo';
 import type { LocalDate } from 'xfactura-core/time';
+import { closingMessage } from 'xfactura-core/ro/treatments/mixed-closing';
 import type { Transaction } from '../db/database';
 import { companies, entries, fiscalYears, lines, profileFacts } from '../db/schema';
-import { loadState } from '../kernel/state';
+import { beforeClosing, loadState, mixedClosings } from '../kernel/state';
 import {
   activitySince,
   addressLine,
@@ -261,7 +262,7 @@ async function balances(
     .map((row) => ({ ...signed(row.debit, row.credit), account: row.account }));
 }
 
-/** The year's turnover of classes 6 and 7 without the closing into 121 (and its reversals). */
+/** The year's turnover of classes 6 and 7 as before any closing into 121, by hand too. */
 async function turnover(
   tx: Transaction,
   companyId: string,
@@ -277,7 +278,7 @@ async function turnover(
         gte(entries.date, year.from),
         lte(entries.date, year.to),
         sql`substr(${lines.account}, 1, 1) IN ('6', '7')`,
-        ne(entries.journalCode, 'INCHIDERE'),
+        beforeClosing(companyId),
       ),
     )
     .groupBy(lines.account)
@@ -344,6 +345,11 @@ async function inputsOf(tx: Transaction, companyId: string, config: StatementCon
     extra.push(
       ...(await informativeOf(tx, companyId, config.kind, current, config.informative)).inputs,
     );
+    // Which lines closed 121 in a note, as a person answered.
+    const range = { from: `${Number(year) - 1}-01-01`, to: `${year}-12-31` };
+    const { version } = await mixedClosings(tx, companyId, range);
+    if (version)
+      extra.push({ kind: 'answer', id: `closing.lines/${range.from}|${range.to}`, version });
     const disclosures = await disclosuresOf(tx, companyId, config.kind, Number(year));
     if (disclosures.input) extra.push(disclosures.input);
   }
@@ -486,6 +492,15 @@ function statementDeclaration(config: StatementConfig, formats: ReturnFormats): 
           code: 'YEAR_END',
           message: `Nu există un exercițiu financiar încheiat la 31.12.${year}.`,
         });
+      // Both columns read each year's turnover.
+      for (const item of [await financialYear(tx, companyId, `${Number(year) - 1}-12-31`), current])
+        if (item)
+          problems.push(
+            ...(await mixedClosings(tx, companyId, item)).notes.map((note) => ({
+              code: 'CLOSING_MIXED',
+              message: closingMessage(note),
+            })),
+          );
       if (problems.length) return fail();
 
       const ledgerProblems = (rows: S1005LedgerRows, prefix: string) =>

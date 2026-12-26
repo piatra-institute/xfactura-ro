@@ -133,7 +133,6 @@ const documentTypes: Record<string, string> = {
   'assets.derecognize': 'Proces-verbal de scoatere din funcțiune',
   'year.closeResult': 'Notă contabilă de închidere',
   'year.legalReserve': 'Notă contabilă de închidere',
-  'year.transferResult': 'Hotărârea asociaților',
   'fx.revalue': 'Notă de calcul reevaluare',
   'tax.pay': 'Extras de cont',
   'tax.distribute': 'Fișa pe plătitor / notă de distribuire',
@@ -239,7 +238,12 @@ export async function justifyingDocuments(
     const movement =
       row.treatmentId === 'bank.settle' ? movements.get(String(input.movementId)) : undefined;
     found.set(row.entryId, {
-      type: documentTypes[row.treatmentId] ?? 'Notă contabilă',
+      // A result transferred at the shareholders' decision names it; one carried on the year's first
+      // day (no date in its input) is an accounting note.
+      type:
+        row.treatmentId === 'year.transferResult' && input.date !== undefined
+          ? 'Hotărârea asociaților'
+          : (documentTypes[row.treatmentId] ?? 'Notă contabilă'),
       number: movement
         ? movement.reference
         : typeof input.reference === 'string'

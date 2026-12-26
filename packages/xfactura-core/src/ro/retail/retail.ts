@@ -928,7 +928,8 @@ export const retailCountInput = z
     warehouseId: z.uuid(),
     /** The inventory list at sale price and the administrator's decision on it. */
     evidenceId: z.uuid(),
-    /** The goods counted, per VAT rate, at their sale price with VAT. */
+    /** The goods counted, per VAT rate, at their sale price with VAT: every rate the warehouse
+     * holds in the books, a rate found empty at zero. */
     rows: z
       .array(z.object({ rate, counted: money }).strict())
       .min(1)
@@ -943,7 +944,7 @@ export type RetailCountInput = z.infer<typeof retailCountInput>;
 /** The count of a warehouse at sale price: its differences against the books, per rate. */
 export const retailCount: Treatment<RetailCountInput> = {
   id: 'retail.count',
-  version: 1,
+  version: 2,
   description:
     'Inventarierea unei gestiuni la preț cu amănuntul: lipsurile ies la preț de vânzare (cu ajustarea TVA deduse), plusurile intră cu adaosul și TVA neexigibilă.',
   input: retailCountInput,
@@ -1015,7 +1016,21 @@ export const retailCount: Treatment<RetailCountInput> = {
       if (rateSegment(rate) === null) continue;
       const goods = held.goods.get(rate);
       const book = goods ? goods.debit - goods.credit : 0n;
-      const counted = ron(input.rows.find((row) => row.rate === rate)?.counted ?? '0');
+      const listed = input.rows.filter((row) => row.rate === rate);
+      if (listed.length > 1 || (!listed.length && book !== 0n)) {
+        issues.push(
+          block(
+            'RETAIL_COUNT_RATE',
+            listed.length
+              ? `Cota de ${rate}% apare de mai multe ori în listă: indicați o singură valoare numărată.`
+              : `Gestiunea are ${lei(book)} lei la cota de ${rate}%, iar lista nu o cuprinde: indicați valoarea numărată la această cotă, inclusiv 0 dacă nu s-a găsit nimic.`,
+            'rows',
+          ),
+        );
+        continue;
+      }
+      if (!listed.length) continue;
+      const counted = ron(listed[0]!.counted);
       const difference = counted - book;
       differences.push({
         rate,

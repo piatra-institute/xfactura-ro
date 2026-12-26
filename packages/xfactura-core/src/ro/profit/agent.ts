@@ -56,6 +56,27 @@ export const documentTypes: readonly AgentDocumentType[] = [
     evidenceFor: ['tax.profit'],
   },
   {
+    id: 'indexed.differences',
+    title: 'Fișa conturilor 768 și 668 cu diferențele aferente decontării în funcție de curs',
+    summary:
+      "The part of the year's 768 and 668 that belongs to claims and debts in lei settled by a currency's rate (art. 53 alin. (2) lit. b)): added to the micro tax of the fourth quarter (or of the last one, when the company ceases to exist), or an item similar to revenue after leaving the micro-enterprise regime.",
+    evidenceFor: ['tax.micro', 'tax.profit'],
+  },
+  {
+    id: 'salaries.analysis',
+    title: 'Fișa contului 641 cu remunerațiile plătite în baza contractelor de mandat',
+    summary:
+      "What 641 holds beside salaries under the Labour Code: an administrator's mandate stays outside the base of the 5% limit on social expenses (art. 25 alin. (3) lit. b); determinations, not_salary).",
+    evidenceFor: ['tax.profit'],
+  },
+  {
+    id: 'tax.correctionNote',
+    title: 'Documentul care stă la baza notei de corectare a impozitului',
+    summary:
+      "What a person's own note on 4418 or 4411 corrects: the computation or the return of the quarter or the year it belongs to.",
+    evidenceFor: ['tax.correction'],
+  },
+  {
     id: 'd700.receipt',
     title: 'Recipisa declarației 700',
     summary:
@@ -99,6 +120,20 @@ export const questions: readonly AgentQuestion[] = [
     summary:
       "A D700 the company filed through ANAF's portal, which marks it filed on the calendar.",
   },
+  {
+    kind: 'tax.correction',
+    answeredBy: 'owner',
+    evidence: ['tax.correctionNote'],
+    summary:
+      "For the company's accountant: which computed quarter or year a person's own note on the micro-enterprise or the profit tax corrects, or that it corrects none; whoever does not know says so, and the computation waits.",
+  },
+  {
+    kind: 'closing.lines',
+    answeredBy: 'owner',
+    evidence: ['the note and what it was booked from'],
+    summary:
+      "For the company's accountant: which lines of a person's own note close revenue and expenses to 121, when the note also books something else and the amounts do not agree.",
+  },
 ];
 
 export interface AgentDetector extends Omit<DeterminationDetector, 'kind'> {
@@ -124,7 +159,7 @@ export const detectors: readonly AgentDetector[] = [
   {
     kind: 'asset.fiscalMissing',
     summary:
-      'A fixed asset in use in a profit tax year without a fiscal basis on the register: fiscal depreciation cannot replace the book depreciation (art. 28).',
+      'A fixed asset in use in a profit tax year without a fiscal basis on the register: fiscal depreciation cannot replace the book depreciation (art. 28). Land takes the method `none` with its fiscal value, deducted when sold; a method the law does not allow for the catalogue code is refused (FISCAL_METHOD).',
     rules: ['ro.profit.depreciation', 'ro.profit.superaccelerated', 'ro.profit.asset_threshold'],
     next: [{ operation: 'assets.recordFiscal', by: 'agent' }],
   },

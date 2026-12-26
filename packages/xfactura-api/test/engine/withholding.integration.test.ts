@@ -280,6 +280,68 @@ describe('rent paid to an individual', () => {
     expect(both.issues[0]!.message).toContain('100.00 lei în numerar');
   });
 
+  test('a rent’s tax booked without its gross is read back with the flat expenses', async () => {
+    const books = await company();
+    const { s, anaf, person, book } = books;
+    const owed = await book('payees.recognize', {
+      kind: 'rent',
+      partyId: person.id,
+      evidenceId: (await s.evidence('contract-inchiriere.pdf')).id,
+      date: '2026-03-31',
+      period: '2026-03',
+      amount: '1000.00',
+      account: '612',
+    });
+    const openItem = owed.effect!.openItems[0]!.id;
+    await s.book(
+      'ledger.general',
+      journal(
+        (await s.evidence('nota-impozit.pdf')).id,
+        [
+          { account: '462', side: 'D', amount: '32.00', openItem },
+          { account: '446', side: 'C', amount: '32.00', newItem: 't' },
+        ],
+        { date: '2026-04-05', newItems: [{ ref: 't', partyId: anaf.id }] },
+      ),
+    );
+    const withhold = (date: string, gross: string) =>
+      s.propose('payees.withhold', { openItem, date, gross, authorityId: anaf.id });
+    // 32 lei of tax: 10% of the 80% of at least 393.75. At 10% of the whole, 315 would be read.
+    expect(codes(await withhold('2026-04-07', '600.00'))).not.toContain('ALREADY_WITHHELD');
+    const over = await withhold('2026-04-08', '650.00');
+    expect(codes(over)).toEqual(['ALREADY_WITHHELD']);
+    expect(over.issues[0]!.message).toContain('aproximativ');
+  });
+
+  test('a rent paid in two parts is taxed on its gross once, never on the net left', async () => {
+    const books = await company();
+    const { s, anaf, person, book } = books;
+    const owed = await book('payees.recognize', {
+      kind: 'rent',
+      partyId: person.id,
+      evidenceId: (await s.evidence('contract-inchiriere.pdf')).id,
+      date: '2026-03-31',
+      period: '2026-03',
+      amount: '1000.00',
+      account: '612',
+    });
+    const withhold = (date: string, gross: string) =>
+      s.propose('payees.withhold', {
+        openItem: owed.effect!.openItems[0]!.id,
+        date,
+        gross,
+        authorityId: anaf.id,
+      });
+    // 400 − 20% = 320, 10%: 32. The rest, 600 − 20% = 480: 48.
+    await s.post(await s.approve(await withhold('2026-04-05', '400.00')));
+    expect(codes(await withhold('2026-04-06', '968.00'))).toEqual(['ALREADY_WITHHELD']);
+    const rest = await withhold('2026-04-07', '600.00');
+    expect(lines(rest)).toEqual(['D 462 48.00', 'C 446 48.00']);
+    expect(rest.effect!.lines[0]!.memo).toBe('Venit brut 600.00 lei');
+    await s.post(await s.approve(rest));
+    expect(codes(await withhold('2026-04-08', '920.00'))).toEqual(['ALREADY_WITHHELD']);
+  });
+
   official(
     "the month's D100 (628) and the year's D205 (tip 29) pass ANAF's validator; the calendar lists both",
     async () => {
@@ -647,6 +709,57 @@ async function answer(s: Scenario, kind: string, partyId: string, params: unknow
 }
 
 describe('a software licence from a non-resident', () => {
+  test('a tax booked earlier without its gross: what it taxed is stated, not read at today’s rate', async () => {
+    const books = await company();
+    const { s, anaf } = books;
+    const { supplier, item } = await licence(books, '10000.00', '2026-03-05');
+    await books.book(
+      'ledger.general',
+      journal(
+        (await s.evidence('nota-impozit.pdf')).id,
+        [
+          { account: '401', side: 'D', amount: '200.00', openItem: item },
+          { account: '446', side: 'C', amount: '200.00', newItem: 't' },
+        ],
+        { date: '2026-03-20', newItems: [{ ref: 't', partyId: anaf.id }] },
+      ),
+    );
+    const payee = await answer(
+      s,
+      'nonresident.payee',
+      supplier.id,
+      {},
+      {
+        income: 'royalties',
+        beneficiary: 'company',
+        contractEvidenceId: (await s.evidence('contract-licenta.pdf')).id,
+        reason: 'Licență de reproducere și distribuire.',
+      },
+    );
+    const evidenceId = (await s.evidence('calcul-impozit.pdf')).id;
+    const propose = (date: string, gross: string, taxed?: string) =>
+      s.invoke<ProposalView>(s.owner, 'proposals.propose', {
+        treatment: 'nonresidents.withhold',
+        input: {
+          openItem: item,
+          date,
+          gross,
+          authorityId: anaf.id,
+          noExchangeOfInformation: false,
+          borneBy: 'beneficiary',
+          ...(taxed ? { earlier: { taxed, evidenceId } } : {}),
+        },
+        basis: { answers: [payee] },
+      });
+    // 200 lei are 5% of 4,000 or 16% of 1,250: the note does not say.
+    expect(codes(await propose('2026-04-10', '6000.00'))).toEqual(['EARLIER_GROSS']);
+    expect(lines(await propose('2026-04-11', '6000.00', '4000.00'))).toEqual([
+      'D 401 960.00',
+      'C 446 960.00',
+    ]);
+    expect(codes(await propose('2026-04-12', '6000.01', '4000.00'))).toEqual(['ALREADY_WITHHELD']);
+  });
+
   test('asks what it is, withholds 16% without a certificate and asks for it, the treaty rate with one', async () => {
     const books = await company();
     const { s, anaf } = books;
@@ -722,6 +835,10 @@ describe('a software licence from a non-resident', () => {
     await s.post(
       await s.approve(domestic, s.reviewer, ['WHT_CERTIFICATE', 'WHT_DIRECTIVE_INTEREST']),
     );
+    // The net left is not income: it is not taxed on another date.
+    expect(codes(await propose([payee], { date: '2026-03-23', gross: '3360.00' }))).toEqual([
+      'ALREADY_WITHHELD',
+    ]);
 
     // A second licence, paid after the certificate and the treaty's article were presented.
     const second = await licence(books, '2000.00', '2026-04-05', 'DE987654321');
@@ -766,11 +883,50 @@ describe('a software licence from a non-resident', () => {
       rate: '5',
       d207: { incomeType: '24', act: '2' },
     });
+    await s.post(await s.approve(treaty, s.reviewer, ['WHT_DIRECTIVE_INTEREST']));
+    // Taxed at 5% on the whole 2,000, which the entry's note states: without the certificate cited,
+    // the 16% of a later proposal does not make it look like 625.
+    const again = await s.invoke<ProposalView>(s.owner, 'proposals.propose', {
+      treatment: 'nonresidents.withhold',
+      input: { ...input, openItem: second.item, date: '2026-04-21', gross: '1300.00' },
+      basis: { answers: [payee2] },
+    });
+    expect(codes(again)).toEqual(['ALREADY_WITHHELD']);
     // A payment before the certificate was presented takes the domestic rate.
+    const third = await licence(books, '1000.00', '2026-04-05', 'DE111222333');
+    const facts = [
+      [
+        'nonresident.payee',
+        {},
+        {
+          income: 'royalties',
+          beneficiary: 'company',
+          contractEvidenceId: (await s.evidence('contract-licenta-3.pdf')).id,
+          reason: 'Aceeași licență de reproducere și distribuire.',
+        },
+      ],
+      [
+        'nonresident.certificate',
+        { income: 'royalties' },
+        {
+          certificateEvidenceId: (await s.evidence('certificat-rezidenta-3.pdf')).id,
+          state: 'DE',
+          year: 2026,
+          presentedOn: '2026-04-10',
+          income: 'royalties',
+          treatyEvidenceId: (await s.evidence('conventie-ro-de.pdf')).id,
+          article: 'art. 12 alin. (2)',
+          rate: '5',
+        },
+      ],
+    ] as const;
+    const answers: string[] = [];
+    for (const [kind, params, value] of facts)
+      answers.push(await answer(s, kind, third.supplier.id, params, value));
     const early = await s.invoke<ProposalView>(s.owner, 'proposals.propose', {
       treatment: 'nonresidents.withhold',
-      input: { ...input, openItem: second.item, date: '2026-04-08', gross: '1000.00' },
-      basis: { answers: [payee2, certificate] },
+      input: { ...input, openItem: third.item, date: '2026-04-08', gross: '1000.00' },
+      basis: { answers },
     });
     expect(lines(early)).toEqual(['D 401 160.00', 'C 446 160.00']);
     expect(codes(early)).toContain('WHT_CERTIFICATE');

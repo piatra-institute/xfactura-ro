@@ -704,7 +704,22 @@ export const receivableImpairment: Treatment<ReceivableImpairmentInput> = {
       ...new Set([...loaded.openItems.values()].flatMap((item) => item.history ?? [])),
     ];
     const parties = [...new Set([...loaded.openItems.values()].map((item) => item.partyId))];
-    return entries.length || parties.length ? { entries, parties } : null;
+    // The receivables collected since their impairment: when each was recorded.
+    const collected = [
+      ...new Set(
+        [...loaded.itemLines.values()]
+          .flat()
+          .filter((row) => row.item.startsWith('impairment:'))
+          .map((row) => row.item.slice('impairment:'.length)),
+      ),
+    ].filter((id) => !loaded.openItems.has(id));
+    return entries.length || parties.length || collected.length
+      ? {
+          entries,
+          parties,
+          ...(collected.length ? { openItems: [{ ids: collected, origins: true }] } : {}),
+        }
+      : null;
   },
   evaluate(input, loaded, rules) {
     const accounts = rules.param<ImpairmentAccounts>(
@@ -741,15 +756,39 @@ export const receivableImpairment: Treatment<ReceivableImpairmentInput> = {
         accounts.accounts.some((prefix) => item.controlAccount.startsWith(prefix)) &&
         (item.origin?.date ?? '9999-12-31') <= input.yearEnd,
     );
+    /** When a receivable was recorded, against the day the 30% share starts from (art. 26 alin.
+     * (12)): `before` it, `from` it, or `unknown` for a balance taken over at the books' opening. */
+    type Vintage = 'before' | 'from' | 'unknown';
+    const vintageOf = (item: OpenItemState): Vintage =>
+      input.recordedEarlier.includes(item.id) ||
+      (item.dueDate !== null && item.dueDate < deductible.recordedFrom) ||
+      (item.origin !== undefined && item.origin.date < deductible.recordedFrom)
+        ? 'before'
+        : item.origin?.subject.startsWith('opening:')
+          ? 'unknown'
+          : 'from';
+    /** The bridge takes the reversal of an allowance without a profit note as never deducted. */
+    const reversed = (item: OpenItemState | undefined, amount: bigint) => {
+      const vintage = item && vintageOf(item);
+      if (!item || vintage === 'from') return;
+      const number = item.origin?.documentNumber;
+      const who =
+        loaded.parties.get(item.partyId)?.name ??
+        (number ? `Factura ${number}` : 'Creanță încasată');
+      issues.push(
+        ack(
+          'RECEIVABLE_REVERSAL',
+          `${who}: se reia o ajustare de ${lei(amount)} lei pentru o creanță ${vintage === 'before' ? `înregistrată înainte de ${deductible.recordedFrom}` : `venită din soldurile de deschidere, care poate fi înregistrată înainte de ${deductible.recordedFrom}`}. Dacă la constituire aplicația nu a propus nicio deducere, la impozitul pe profit toată reluarea trece la venituri neimpozabile, deși numai partea care nu a fost dedusă este neimpozabilă (Codul fiscal art. 23 lit. d)). Verificați dacă ajustarea a fost dedusă, chiar și parțial, după regula veche: expertul contabil stabilește partea impozabilă. Ajustarea dedusă integral pentru un client în faliment se impozitează deja la reluare.`,
+        ),
+      );
+    };
     type Row = {
       item: string;
       partyId: string;
       party: string;
       balance: bigint;
       overdue: number;
-      /** When it was recorded, against the day the 30% share starts from (art. 26 alin. (12)):
-       * `before` it, `from` it, or `unknown` for a balance taken over at the books' opening. */
-      vintage: 'before' | 'from' | 'unknown';
+      vintage: Vintage;
       target: bigint;
       existing: bigint;
       answer: CollectibilityAnswer | null;
@@ -800,14 +839,7 @@ export const receivableImpairment: Treatment<ReceivableImpairmentInput> = {
         party: loaded.parties.get(item.partyId)?.name ?? item.partyId,
         balance,
         overdue,
-        vintage:
-          input.recordedEarlier.includes(item.id) ||
-          due < deductible.recordedFrom ||
-          (item.origin !== undefined && item.origin.date < deductible.recordedFrom)
-            ? 'before'
-            : item.origin?.subject.startsWith('opening:')
-              ? 'unknown'
-              : 'from',
+        vintage: vintageOf(item),
         target,
         existing,
         answer: answer?.value ?? null,
@@ -896,7 +928,10 @@ export const receivableImpairment: Treatment<ReceivableImpairmentInput> = {
             item: row.item,
           });
         }
-      } else decrease += -delta;
+      } else {
+        decrease += -delta;
+        reversed(loaded.openItems.get(row.item), -delta);
+      }
     }
     for (const [item, existing] of [...leftover].sort(([a], [b]) => a.localeCompare(b))) {
       if (existing === 0n) continue;
@@ -907,8 +942,10 @@ export const receivableImpairment: Treatment<ReceivableImpairmentInput> = {
         analytics: { item: impairmentTag(item) },
         memo: 'Ajustare reluată: creanța nu mai este deschisă sau testată',
       });
-      if (existing > 0n) decrease += existing;
-      else increase += -existing;
+      if (existing > 0n) {
+        decrease += existing;
+        reversed(loaded.openItems.get(item), existing);
+      } else increase += -existing;
       details.push({ item, existing: lei(existing), target: '0.00' });
     }
     if (increase) lines.push({ account: accounts.expense, side: 'D', bani: increase });

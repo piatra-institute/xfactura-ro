@@ -1,6 +1,6 @@
-import { and, asc, eq, gte, lt, lte, ne, sql } from 'drizzle-orm';
+import { and, asc, eq, gte, lt, lte, sql } from 'drizzle-orm';
 import { z } from 'zod';
-import { recordedAt } from 'xfactura-core/ro/determinations';
+import { mixedUnderExemption, recordedAt } from 'xfactura-core/ro/determinations';
 import { formatMoney } from 'xfactura-core/money';
 import {
   capitalGoodAdjustment,
@@ -16,6 +16,7 @@ import { addDays, bucharestDate, monthEnd, type LocalDate, type Month } from 'xf
 import type { Transaction } from '../db/database';
 import { assetEvents, assets, documents, entries, lines, taxEntries } from '../db/schema';
 import type { Actor, Commands } from '../kernel/commands';
+import { beforeClosing } from '../kernel/state';
 import { determinationsOf } from './determinations';
 
 /*
@@ -117,7 +118,7 @@ async function dayRevenue(tx: Transaction, companyId: string, date: string) {
         eq(lines.companyId, companyId),
         eq(entries.date, date),
         sql`substr(${lines.account}, 1, 2) = '70'`,
-        ne(entries.journalCode, 'INCHIDERE'),
+        beforeClosing(companyId),
       ),
     )
     .groupBy(entries.seq, entries.proposalId)
@@ -218,6 +219,13 @@ export async function registrationOf(
     'reporting_period_start',
     `${year}-01-01`,
   );
+  if (limit && threshold?.status === 'needs_evidence')
+    unsupported.push(
+      ...mixedUnderExemption(context, BigInt(limit) * 100n).map((note) => ({
+        code: 'CLOSING_MIXED',
+        message: note.reason,
+      })),
+    );
   const period = determinations.find((item) => item.axis === 'vat.period');
   const recorded =
     facts
@@ -272,7 +280,11 @@ export async function registrationOf(
       out.push(
         `Înregistrarea consemnată este valabilă de la ${recorded}, nu de la data depășirii: o decizie cu altă dată se confirmă cu documentul (determinarea vat.status).`,
       );
-    if (until) {
+    const mixed = (context.activity.mixed ?? []).filter(
+      (note) => until !== null && note.date >= crossed && note.date <= until,
+    );
+    unsupported.push(...mixed.map((note) => ({ code: 'CLOSING_MIXED', message: note.reason })));
+    if (until && !mixed.length) {
       // The period the normal regime should have applied: revenue on 70x, supplies abroad and
       // the purchases with VAT booked without deduction.
       const [revenue] = await tx
@@ -289,7 +301,7 @@ export async function registrationOf(
             gte(entries.date, crossed),
             lte(entries.date, until),
             sql`substr(${lines.account}, 1, 2) = '70'`,
-            ne(entries.journalCode, 'INCHIDERE'),
+            beforeClosing(companyId),
           ),
         );
       const range = await tx

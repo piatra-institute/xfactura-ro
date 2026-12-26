@@ -41,8 +41,13 @@ type Artifact = {
 
 /** 2025, the company's first year: 10,000 lei of capital paid in, a 10,000-lei sale and a
  * 2,000-lei purchase in November with their VAT settled, the result closed and 400 lei set aside
- * as legal reserve. */
-async function firstYear(validator?: DukIntegrator, opening = false, laptop = false) {
+ * as legal reserve. `months` books every month too, and closes them all by hand or the year alone. */
+async function firstYear(
+  validator?: DukIntegrator,
+  opening = false,
+  laptop = false,
+  months?: 'open' | 'byHand',
+) {
   const s = await scenario({
     year: 2025,
     cui,
@@ -138,16 +143,18 @@ async function firstYear(validator?: DukIntegrator, opening = false, laptop = fa
   }
   await settle('2025-11');
   const note = async () => (await s.evidence('nota-inchidere.pdf')).id;
-  await s.post(
-    await s.approve(
-      await s.propose('year.closeResult', { yearEnd: '2025-12-31', evidenceId: await note() }),
-    ),
-  );
+  if (months) await everyMonth(s, months === 'byHand');
+  if (months !== 'byHand')
+    await s.post(
+      await s.approve(
+        await s.propose('year.closeResult', { yearEnd: '2025-12-31', evidenceId: await note() }),
+      ),
+    );
   await s.post(
     await s.approve(
       await s.propose('year.legalReserve', {
         yearEnd: '2025-12-31',
-        amount: '400.00',
+        amount: months ? '839.00' : '400.00',
         evidenceId: await note(),
       }),
     ),
@@ -162,6 +169,50 @@ async function firstYear(validator?: DukIntegrator, opening = false, laptop = fa
     });
   };
   return { s, prepare };
+}
+
+/** Revenue, leased staff and a sponsorship every month, and, by hand, each month's accounts of
+ * classes 6 and 7 closed to 121 on its last day. */
+async function everyMonth(s: Scenario, byHand: boolean) {
+  const book = async (date: string, booked: ['D' | 'C', string, string][]) =>
+    s.book(
+      'ledger.general',
+      journal(
+        (await s.evidence(`nota-${date}.pdf`)).id,
+        booked.map(([side, account, amount]) => ({ side, account, amount })),
+        { date },
+      ),
+    );
+  for (let month = 1; month <= 12; month++) {
+    const m = `2025-${String(month).padStart(2, '0')}`;
+    await book(`${m}-10`, [
+      ['D', '5121', `${1000 + month}.00`],
+      ['C', '704', `${1000 + month}.00`],
+      ['D', '621', '100.00'],
+      ['D', '6587', '50.00'],
+      ['C', '5121', '150.00'],
+    ]);
+    if (!byHand) continue;
+    const last = new Date(Date.UTC(2025, month, 0)).toISOString().slice(0, 10);
+    const bani = (value: string) => BigInt(value.replace('.', ''));
+    const text = (value: bigint) => `${value / 100n}.${String(value % 100n).padStart(2, '0')}`;
+    const own = (await s.trialBalance('2025-01-01', last)).rows
+      .filter((row) => /^[67]/.test(row.account))
+      .map((row) => ({
+        account: row.account,
+        net: bani(row.closing.credit) - bani(row.closing.debit),
+      }))
+      .filter((row) => row.net !== 0n);
+    const result = own.reduce((sum, row) => sum + row.net, 0n);
+    await book(last, [
+      ...own.map((row): ['D' | 'C', string, string] => [
+        row.net > 0n ? 'D' : 'C',
+        row.account,
+        text(row.net > 0n ? row.net : -row.net),
+      ]),
+      [result > 0n ? 'C' : 'D', '121', text(result > 0n ? result : -result)],
+    ]);
+  }
 }
 
 /** The XML's value of a form's row and column. */
@@ -252,6 +303,82 @@ describe('S1005 from the books', () => {
     ]);
     expect(cell(xml, 'F10', '02', 2)).toBe('4500');
   });
+
+  const both = async (validator?: DukIntegrator) => {
+    const files: string[] = [];
+    for (const months of ['open', 'byHand'] as const) {
+      const { s, prepare } = await firstYear(validator, false, true, months);
+      const artifact = await prepare();
+      expect(artifact.steps.at(-1)).toMatchObject(
+        validator ? { state: 'validated_official', detail: null } : { state: 'prepared' },
+      );
+      files.push(
+        Buffer.from(
+          await s.objects.get(s.company.id, (artifact as unknown as { xmlHash: string }).xmlHash),
+        ).toString('utf8'),
+      );
+      // 121 holds what F20 shows, to the leu.
+      const result = (await s.trialBalance()).rows.find((row) => row.account === '121')!.closing;
+      expect(Math.round(Number(result.credit)).toString()).toBe(
+        cell(files.at(-1)!, 'F20', '08', 2)!,
+      );
+    }
+    return files as [string, string];
+  };
+
+  test('twelve months closed to 121 by hand give the same F10, F20, F30 and F40', async () => {
+    const [open, byHand] = await both();
+    expect(byHand).toBe(open);
+    // 10,000 and 12,078 of revenue; 2,000, 1,800 and 1,500 of expenses.
+    expect([cell(open, 'F20', '01', 2), cell(open, 'F20', '08', 2)]).toEqual(['22078', '16778']);
+    // F30, the leased staff and the sponsorships of the year.
+    const year = (row: string) => new RegExp(`F30_0*${row}\\w*="(\\d+)"`, 'g');
+    expect([...open.matchAll(year('132'))].map((found) => found[1])).toContain('1200');
+  }, 240_000);
+
+  test('a note whose closing does not add up holds the statements until a person says which lines close', async () => {
+    const { s, prepare } = await firstYear(undefined, false, true, 'byHand');
+    // An expense returned, and 621 closed with its credit balance.
+    const posted = await s.book(
+      'ledger.general',
+      journal(
+        (await s.evidence('nota-mixta.pdf')).id,
+        [
+          { account: '5121', side: 'D', amount: '100.00' },
+          { account: '621', side: 'C', amount: '100.00' },
+          { account: '621', side: 'D', amount: '100.00' },
+          { account: '121', side: 'C', amount: '100.00' },
+        ],
+        { date: '2025-12-31' },
+      ),
+    );
+    const refused = (await s.refused(prepare()))?.details as {
+      problems: { code: string; message: string }[];
+    };
+    expect(refused.problems.map((problem) => problem.code)).toEqual(['CLOSING_MIXED']);
+    expect(refused.problems[0]!.message).toContain('rezultat de -100.00 lei');
+    expect(refused.problems[0]!.message).toContain('pentru ele 100.00 lei');
+    const asked = await s.invoke<{ id: string }>(s.owner, 'questions.ask', {
+      kind: 'closing.lines',
+      subject: { kind: 'entry', id: posted.entry!.id },
+      params: {},
+    });
+    await s.invoke(s.owner, 'questions.answer', { questionId: asked.id, value: { lines: [3] } });
+    const artifact = await prepare();
+    const xml = Buffer.from(
+      await s.objects.get(s.company.id, (artifact as unknown as { xmlHash: string }).xmlHash),
+    ).toString('utf8');
+    expect([cell(xml, 'F20', '01', 2), cell(xml, 'F20', '08', 2)]).toEqual(['22078', '16878']);
+  }, 240_000);
+
+  official(
+    'ANAF’s validator accepts both',
+    async () => {
+      const [open, byHand] = await both(new DukIntegrator(dist));
+      expect(byHand).toBe(open);
+    },
+    240_000,
+  );
 
   official(
     'ANAF’s validator accepts the statements',

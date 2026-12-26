@@ -668,11 +668,17 @@ const labourQuery = (input: { month: string }): TurnoverQuery => ({
   prefixes: ['64'],
   from: monthStart(input.month as Month),
   to: monthEnd(input.month as Month),
+  beforeClosing: true,
 });
 const overheadQuery = (input: CostInput): TurnoverQuery | null => {
   const prefixes = [...new Set(input.overheads.flatMap((pool) => pool.accounts))].sort();
   return prefixes.length
-    ? { prefixes, from: monthStart(input.month as Month), to: monthEnd(input.month as Month) }
+    ? {
+        prefixes,
+        from: monthStart(input.month as Month),
+        to: monthEnd(input.month as Month),
+        beforeClosing: true,
+      }
     : null;
 };
 

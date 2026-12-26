@@ -20,6 +20,14 @@ import { addDays, isLocalDate, type LocalDate } from '../../time';
 import { interestAccountCodes } from '../financing';
 import { whtCode, type Withheld } from '../withholding/codes';
 import { taxDue } from './due';
+import {
+  beforehandEvidence,
+  beforehandFields,
+  earlierFields,
+  grossMemo,
+  taxedTwice,
+  taxShare,
+} from './withheld-gross';
 import type { NonresidentBeneficiary, NonresidentIncome } from '../withholding/parameters';
 
 /*
@@ -239,6 +247,7 @@ export const payeeWithholdingInput = z
       })
       .strict()
       .optional(),
+    ...earlierFields,
   })
   .strict();
 export type PayeeWithholdingInput = z.infer<typeof payeeWithholdingInput>;
@@ -263,12 +272,13 @@ export const payeeWithholding: Treatment<PayeeWithholdingInput> = {
   dataClasses: ['books', 'tax'],
   subject: (input) => `payee-tax:${input.openItem}:${input.date}`,
   plan: (input) => ({
-    openItems: [{ ids: [input.openItem], origins: true }],
+    openItems: [{ ids: [input.openItem], origins: true, history: true }],
     parties: [input.authorityId],
+    evidence: beforehandEvidence(input),
   }),
   followUp(input, loaded) {
     const item = loaded.openItems.get(input.openItem);
-    return item ? { parties: [item.partyId] } : null;
+    return item ? { parties: [item.partyId], entries: [...(item.history ?? [])] } : null;
   },
   evaluate(input, loaded, rules) {
     const issues: Issue[] = [];
@@ -358,15 +368,27 @@ export const payeeWithholding: Treatment<PayeeWithholdingInput> = {
       );
     if (issues.length) return { effect: null, issues };
 
+    const income = kind === 'rent' ? 'rent' : 'ip';
+    const ratesOn = (date: LocalDate) => ({
+      rate: param<string>(rules, `ro.${income}.tax_rate`, date),
+      expense: param<string>(rules, `ro.${income}.expense_rate`, date),
+    });
     let rate: string;
     let expense: string;
     try {
-      rate = param<string>(rules, `ro.${kind === 'rent' ? 'rent' : 'ip'}.tax_rate`, input.date);
-      expense = param<string>(
-        rules,
-        `ro.${kind === 'rent' ? 'rent' : 'ip'}.expense_rate`,
-        input.date,
+      ({ rate, expense } = ratesOn(input.date));
+      // Taxed once: what is left after a withholding is the net to pay.
+      const twice = taxedTwice(
+        item,
+        loaded,
+        gross,
+        (date) => {
+          const at = ratesOn(date);
+          return taxShare(at.rate, at.expense);
+        },
+        { at: input.date, stated: input },
       );
+      if (twice) return { effect: null, issues: [twice] };
     } catch (error) {
       if (!(error instanceof RuleGapError)) throw error;
       return { effect: null, issues: [block('RULE_GAP', error.message)] };
@@ -399,6 +421,7 @@ export const payeeWithholding: Treatment<PayeeWithholdingInput> = {
           bani: tax,
           openItem: item.id,
           partyId: item.partyId,
+          memo: grossMemo(gross),
         },
         {
           account: '446',
@@ -550,6 +573,8 @@ export const nonresidentWithholdingInput = z
     /** Who bears the tax: withheld from the payment, or borne by the payer on top of it (the
      * gross-up, art. 231 alin. (1^1)). */
     borneBy: z.enum(['beneficiary', 'payer']),
+    ...beforehandFields,
+    ...earlierFields,
   })
   .strict();
 export type NonresidentWithholdingInput = z.infer<typeof nonresidentWithholdingInput>;
@@ -578,13 +603,14 @@ export const nonresidentWithholding: Treatment<NonresidentWithholdingInput> = {
   dataClasses: ['books', 'tax'],
   subject: (input) => `nonresident-tax:${input.openItem}:${input.date}`,
   plan: (input) => ({
-    openItems: [{ ids: [input.openItem] }],
+    openItems: [{ ids: [input.openItem], history: true }],
     parties: [input.authorityId],
+    evidence: beforehandEvidence(input),
     ...(input.distributionEntryId ? { entries: [input.distributionEntryId] } : {}),
   }),
   followUp(input, loaded) {
     const item = loaded.openItems.get(input.openItem);
-    return item ? { parties: [item.partyId] } : null;
+    return item ? { parties: [item.partyId], entries: [...(item.history ?? [])] } : null;
   },
   evaluate(input, loaded, rules) {
     const issues: Issue[] = [];
@@ -811,6 +837,14 @@ export const nonresidentWithholding: Treatment<NonresidentWithholdingInput> = {
         ),
       );
     const rate = byTreaty ? treaty! : domestic;
+    // Taxed once: what is left after a withholding is the net to pay. An earlier withholding
+    // notes the gross it taxed; of one that does not, neither the gross nor the rate is known.
+    const twice = taxedTwice(item, loaded, gross, () => taxShare(rate), {
+      at: input.date,
+      stated: input,
+      rateUnknown: true,
+    });
+    if (twice) return { effect: null, issues: [twice] };
     const tax = taxOf(gross, rate);
     const regime = byTreaty ? 'treaty' : 'domestic';
     const type = nonresidentTypes[income];
@@ -879,6 +913,7 @@ export const nonresidentWithholding: Treatment<NonresidentWithholdingInput> = {
                 bani: tax,
                 openItem: item.id,
                 partyId: item.partyId,
+                memo: grossMemo(gross),
               },
               {
                 account: '446',

@@ -990,3 +990,107 @@ describe('production (G4)', () => {
       expect(j.s.engine.operations.get(id).agent).toBe(true);
   });
 });
+
+// Work in progress is set by the count at the month's end and taken back whole at the next one's
+// start (OMFP 1802/2014 pct. 288 and the function of 331): it is not averaged.
+test('the periodic average leaves the work in progress at its count, and the next month runs', async () => {
+  const s = await scenario({ clock: () => Date.parse('2026-11-10T10:00:00Z') });
+  open.push(s);
+  for (const [axis, value] of Object.entries({
+    'vat.status': 'normal_vat',
+    'vat.period': 'monthly',
+    employer: 'no',
+    'policy.stock.valuation': 'periodic',
+    'policy.stock.inventory': 'permanent',
+    'policy.stock.negative': 'refuse',
+    'policy.production.cost': 'standard',
+  }))
+    await s.invoke(s.owner, 'profile.record', {
+      axis,
+      value,
+      effectiveFrom: '2026-01-01',
+      evidenceId: (await s.evidence(`${axis}.pdf`)).id,
+    });
+  const item = (code: string, account: string) =>
+    s.invoke<{ id: string }>(s.owner, 'stock.items.create', {
+      code,
+      name: code,
+      unit: 'H87',
+      account,
+      vatCategory: 'standard',
+    });
+  const board = await item('PAL', '301');
+  const table = await item('MASA', '345');
+  const progress = await item('PIC', '331');
+  const store = await s.invoke<{ id: string }>(s.owner, 'stock.warehouses.create', {
+    code: 'D1',
+    name: 'Depozit',
+    keeper: 'Pop Ion',
+  });
+  const supplier = await s.party('Furnizor SRL', '14399840');
+  const file = async (name: string) => (await s.evidence(name)).id;
+  await s.book('stock.receive', {
+    date: '2026-03-01',
+    warehouseId: store.id,
+    supplierId: supplier.id,
+    reference: 'AV-1',
+    evidenceId: await file('aviz.pdf'),
+    lines: [{ itemId: board.id, quantity: '100', value: '10000.00' }],
+  });
+  await s.invoke(s.owner, 'production.boms.record', {
+    itemId: table.id,
+    validFrom: '2026-03-01',
+    outputQuantity: '1',
+    standardCost: '500.00',
+    labourHours: '1',
+    machineHours: '1',
+    evidenceId: await file('reteta.pdf'),
+    lines: [{ itemId: board.id, quantity: '2' }],
+  });
+  const order = await s.invoke<{ id: string }>(s.owner, 'production.orders.open', {
+    number: 'CP-1',
+    itemId: table.id,
+    quantity: '10',
+    openedOn: '2026-03-02',
+    evidenceId: await file('comanda.pdf'),
+  });
+  const month = async (period: string, quantity: string) => {
+    await s.book('production.consume', {
+      orderId: order.id,
+      date: `${period}-05`,
+      warehouseId: store.id,
+      reference: `BC-${period}`,
+      evidenceId: await file('bon.pdf'),
+      lines: [{ itemId: board.id, quantity }],
+    });
+    const costed = await s.propose('production.cost', {
+      month: period,
+      labour: { method: 'none' },
+      overheads: [],
+      wip: {
+        evidenceId: await file('inventar-productie.pdf'),
+        orders: [{ orderId: order.id, itemId: progress.id, warehouseId: store.id, quantity: '1' }],
+      },
+    });
+    await s.post(await s.approve(costed, s.reviewer, codes(costed)));
+    return lines(costed);
+  };
+  const findings = async (period: string) =>
+    ((await s.close(period)).preview as { findings: { code: string }[] }).findings.map(
+      (finding) => finding.code,
+    );
+  // 10 boards in March: 1,000.00 in progress. 5 more in April: 1,500.00.
+  expect(await month('2026-03', '10')).toEqual(['D 331 1000.00', 'C 711 1000.00']);
+  await s.book('production.wipReverse', { month: '2026-04' });
+  expect(await month('2026-04', '5')).toEqual(['D 331 1500.00', 'C 711 1500.00']);
+  expect(await findings('2026-04')).not.toContain('STOCK_PERIOD_COST_MISSING');
+  expect(codes(await s.propose('stock.periodCost', { month: '2026-04' }))).toEqual([
+    'NOTHING_TO_BOOK',
+  ]);
+  // May takes the 1,500.00 back, and its costing runs.
+  expect(lines(await s.book('production.wipReverse', { month: '2026-05' }))).toEqual([
+    'C 331 1500.00',
+    'D 711 1500.00',
+  ]);
+  expect(await month('2026-05', '1')).toEqual(['D 331 1600.00', 'C 711 1600.00']);
+}, 120000);

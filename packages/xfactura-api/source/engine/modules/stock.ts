@@ -5,7 +5,7 @@ import { accountCodePattern, formatQuantity, isStockAccount } from 'xfactura-cor
 import { formatMoney } from 'xfactura-core/money';
 import { units } from 'xfactura-core/ro/saft/data/codes';
 import {
-  periodCostOf,
+  layerPeriodCost,
   productionStockAccounts,
   supportedItemAccount,
 } from 'xfactura-core/ro/stock';
@@ -385,8 +385,7 @@ export const stockChecks: CloseCheck[] = [
         count: [...positions.values()]
           .flatMap((position) => position.layers)
           .filter((layer) => {
-            if (layer.method !== 'periodic' || !layer.flows) return false;
-            const costing = periodCostOf(layer.flows);
+            const costing = layerPeriodCost(layer);
             return costing === 'empty' || (costing !== null && costing.difference !== 0n);
           }).length,
       };

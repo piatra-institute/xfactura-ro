@@ -1761,7 +1761,6 @@ describe('the year’s end', () => {
       );
     const transfer = await c.propose('year.transferResult', {
       yearEnd: '2026-12-31',
-      date: '2027-01-08',
       evidenceId: await c.paper('hotarare-aga.pdf'),
     });
     report.push(

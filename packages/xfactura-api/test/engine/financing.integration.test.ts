@@ -4,7 +4,7 @@ import { DukIntegrator } from '../../source/engine/adapters/declaration-validato
 import type { ProposalView } from '../../source/engine/kernel/views';
 import { iban as ronIban } from './fixtures/bank';
 import { invoiceXml, type XmlInput } from './fixtures/invoice';
-import { scenario, type Scenario } from './scenario';
+import { journal, scenario, type Scenario } from './scenario';
 import { formatsThrough2026 } from './fixtures/formats';
 import type { ReturnFormats } from 'xfactura-core/ro/declarations/formats';
 
@@ -344,6 +344,69 @@ describe('a bank loan in euro', () => {
   });
 });
 
+describe('interest paid before its due date', () => {
+  test('counts the next unpaid instalment of that loan alone, once the net taxed before is paid', async () => {
+    const { s, bank, party } = await company();
+    const anaf = await s.invoke<{ id: string }>(s.owner, 'parties.create', {
+      kind: 'ro_public_institution',
+      country: 'RO',
+      name: 'ANAF',
+    });
+    const lender = await party('ro_individual', 'Ionescu Maria');
+    const movement = await bank('RON', [
+      { date: '2026-02-02', amount: '50000.00', reference: 'IMPRUMUT-1' },
+      { date: '2026-02-03', amount: '90000.00', reference: 'IMPRUMUT-2' },
+      { date: '2026-07-28', amount: '-900.00', reference: 'DOBANDA-1' },
+    ]);
+    const lend = async (day: string, principal: string, interest: string) => {
+      const received = await s.book('bank.settle', {
+        movementId: movement(day),
+        opens: [{ account: '4551', partyId: lender.id, amount: principal }],
+      });
+      await s.book('loans.schedule', {
+        openItem: received.effect!.openItems[0]!.id,
+        date: '2026-02-28',
+        evidenceId: (await s.evidence('contract-imprumut.pdf')).id,
+        start: day,
+        instalments: [
+          { due: '2026-08-02', interest },
+          { due: '2026-11-02', principal, interest },
+        ],
+      });
+    };
+    await lend('2026-02-02', '50000.00', '1000.00');
+    await lend('2026-02-03', '90000.00', '3000.00');
+    const accrued = await s.book('loans.accrue', { month: '2026-06' });
+    const interest = accrued.effect!.openItems.find(
+      (item) =>
+        accrued.effect!.lines.find((line) => line.openItem === item.id)!.amount.length ===
+        '817.68'.length,
+    )!;
+    const withhold = (date: string, gross: string) =>
+      s.propose('loans.withhold', { openItem: interest.id, date, gross, authorityId: anaf.id });
+    // Five days before 2 August: the whole 1,000, and not the other loan's 3,000.
+    expect(codes(await withhold('2026-07-27', '1000.01'))).toEqual(['ALREADY_WITHHELD']);
+    const whole = await withhold('2026-07-28', '1000.00');
+    expect(lines(whole)).toEqual(['D 4558 100.00', 'C 446 100.00']);
+    await s.post(await s.approve(whole));
+    // The net is not paid: what the item holds is not income.
+    expect(codes(await withhold('2026-07-29', '900.00'))).toEqual(['ALREADY_WITHHELD']);
+    await s.book('ledger.general', {
+      ...journal(
+        (await s.evidence('plata-dobanda.pdf')).id,
+        [
+          { account: '4558', side: 'D', amount: '900.00', openItem: interest.id },
+          { account: '5311', side: 'C', amount: '900.00' },
+        ],
+        { date: '2026-07-28' },
+      ),
+    });
+    // Paid: the next instalment's 1,000 may be paid early too, and no more.
+    expect(codes(await withhold('2026-10-28', '1000.00'))).toEqual([]);
+    expect(codes(await withhold('2026-10-27', '1000.01'))).toEqual(['ALREADY_WITHHELD']);
+  }, 180_000);
+});
+
 describe('an associate’s loan', () => {
   /** A synthetic CNP with a valid control digit. */
   const cnp = (body: string) => {
@@ -408,7 +471,22 @@ describe('an associate’s loan', () => {
         'ro.declaration.rounding/2016-01-01',
         'ro.interest.tax_rate/individual/2026-01-01',
       ]);
+      // More than the interest of the period (1,000.00) and of the next one's first days: refused.
+      const withhold = (date: string, gross: string) =>
+        s.propose('loans.withhold', {
+          openItem: interest.id,
+          date,
+          gross,
+          authorityId: anaf.id,
+        });
+      expect(codes(await withhold('2026-08-01', '1200.00'))).toEqual(['ALREADY_WITHHELD']);
+      // Due on Sunday 2 August, it may be paid whole on Friday 31 July.
+      expect(lines(await withhold('2026-07-31', '1000.00'))).toEqual([
+        'D 4558 100.00',
+        'C 446 100.00',
+      ]);
       await s.post(await s.approve(withheld));
+      expect(codes(await withhold('2026-08-04', '900.00'))).toEqual(['ALREADY_WITHHELD']);
       await s.book('bank.settle', {
         movementId: movement('2026-08-03'),
         allocations: [{ openItem: interest.id, amount: '900.00' }],

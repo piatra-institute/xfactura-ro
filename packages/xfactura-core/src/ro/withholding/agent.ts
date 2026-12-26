@@ -57,7 +57,7 @@ export const documentTypes: readonly AgentDocumentType[] = [
     id: 'interim.statements',
     title: 'Situațiile financiare interimare și hotărârea AGA de repartizare a dividendelor',
     summary:
-      'The interim balance sheet and profit and loss account approved by the shareholders, and their decision distributing dividends during the year (OMFP nr. 3.067/2018). Evidence for dividends.interim.',
+      'The interim balance sheet and profit and loss account approved by the shareholders, and their decision distributing dividends during the year (OMFP nr. 3.067/2018). Evidence for dividends.interim, which refuses a dividend above the distributable profit (DISTRIBUTABLE) or while the net assets are below half of the capital (NET_ASSETS, `ro.company.net_assets_share`).',
     evidenceFor: ['dividends.interim'],
   },
 ];

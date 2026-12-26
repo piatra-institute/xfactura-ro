@@ -89,7 +89,12 @@ export const questions: readonly AgentQuestion[] = [
 ];
 
 export interface AgentDetector extends Omit<DeterminationDetector, 'kind'> {
-  kind: 'taxaccount.differs' | 'taxaccount.undistributed' | 'taxaccount.correction';
+  kind:
+    | 'taxaccount.differs'
+    | 'taxaccount.undistributed'
+    | 'taxaccount.correction'
+    | 'taxaccount.note'
+    | 'taxaccount.closing';
 }
 
 export const detectors: readonly AgentDetector[] = [
@@ -119,6 +124,27 @@ export const detectors: readonly AgentDetector[] = [
     next: [
       { operation: 'questions.ask', by: 'agent' },
       { operation: 'questions.answer', by: 'human' },
+    ],
+  },
+  {
+    kind: 'taxaccount.note',
+    summary:
+      "A person's own note on the micro-enterprise or the profit tax whose period nobody said (`tax.correction`): the computations and the D100 leave it out or wait for the answer.",
+    rules: ['ro.deadline.D100.micro', 'ro.deadline.D100.profit'],
+    next: [
+      { operation: 'questions.ask', by: 'agent' },
+      { operation: 'questions.answer', by: 'human' },
+    ],
+  },
+  {
+    kind: 'taxaccount.closing',
+    summary:
+      "A person's own note that closes revenue and expenses to 121 beside other lines and does not add up: the profit and micro taxes, the thresholds on turnover, dividends and the annual statements wait until it is reversed and booked in two, or someone says which lines close (`closing.lines`).",
+    rules: ['ro.deadline.D100.micro', 'ro.deadline.D100.profit'],
+    next: [
+      { operation: 'questions.ask', by: 'agent' },
+      { operation: 'questions.answer', by: 'human' },
+      { operation: 'proposals.propose', by: 'agent' },
     ],
   },
 ];
