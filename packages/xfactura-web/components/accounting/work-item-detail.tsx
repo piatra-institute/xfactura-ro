@@ -2,6 +2,7 @@
 
 import { useState, type ComponentType } from 'react';
 import type { ActionView } from 'xfactura-api/contracts';
+import { ResumeStep } from './automation';
 import type { ProposalRead } from './effect-view';
 import { SectionLink, sectionLabels, useAccountingNavigation } from './navigation';
 import { ProposalCard } from './review';
@@ -228,6 +229,7 @@ function WorkStep({
         </form>
       );
   }
+  if (step.operation === 'automation.resume') return <ResumeStep scope={step.inputHint} />;
   // All proposal decisions and posting stay in ProposalCard, bound to its exact version/hash.
   if (
     proposal &&

@@ -20,7 +20,8 @@ export function yearForReturn(years: Year[], key: string | null | undefined) {
 
 /**
  * The sidebar's sections in order. Each view declares its default section and the URL filters it
- * owns; leaving a view drops them. The first view is the default when `view` is absent.
+ * owns; leaving a view drops them. A part that `needs` an operation has a tab only for a person who
+ * may run it. The first view is the default when `view` is absent.
  */
 export const accountingViews = [
   {
@@ -94,6 +95,7 @@ export const accountingViews = [
       { id: 'settings', label: 'Companie' },
       { id: 'periods', label: 'Exerciții și luni' },
       { id: 'members', label: 'Membri' },
+      { id: 'agents', label: 'Agenți', needs: 'agents.list' },
       { id: 'export', label: 'Export' },
       { id: 'setup', label: 'Configurarea companiei', hidden: true },
     ],

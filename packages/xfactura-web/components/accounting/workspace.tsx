@@ -1,6 +1,7 @@
 'use client';
 
-import { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import type { GrantableOperation } from 'xfactura-core/kernel';
 import { ApiError, invoke, upload } from './api';
 import Worklist from './worklist';
 import { useAccountingNavigation, yearForReturn, type Section } from './navigation';
@@ -11,6 +12,7 @@ import Registers, { registerReset, registerTabs } from './registers';
 import Periods from './periods';
 import Settings from './settings';
 import Members from './members';
+import Agents from './agents';
 import Exports from './exports';
 import Setup, { SetupPrompt } from './setup';
 import Questions from './questions';
@@ -32,7 +34,8 @@ export type Evidence = {
   mediaType: string;
   size: number;
 };
-type Capability = { id: string };
+/** An operation this person may run, as `capabilities.list` describes it. */
+export type Capability = GrantableOperation & { description: string };
 /** What every list operation returns: one page of items, and the cursor of the next or null. */
 export type List<T> = { items: T[]; next: string | null };
 
@@ -94,6 +97,10 @@ export type SectionCounts = Partial<Record<'review' | 'questions', SectionCount>
 export type Workspace = {
   company: Company;
   can: (operation: string) => boolean;
+  /** Every operation this person may run; none until they are read. */
+  capabilities: Capability[];
+  /** Why the company could not be read, until a later read succeeds. */
+  loadError: string;
   invoke: <T>(operation: string, input?: unknown) => Promise<T>;
   upload: (file: File) => Promise<{ id: string }>;
   years: Year[];
@@ -129,6 +136,7 @@ const sectionComponents: Record<Section, typeof Documents> = {
   settings: Settings,
   periods: Periods,
   members: Members,
+  agents: Agents,
   export: Exports,
   setup: Setup,
 };
@@ -152,11 +160,16 @@ export default function WorkspaceView({
   onCounts?: (counts: SectionCounts) => void;
 }) {
   const { section, params, href } = useAccountingNavigation();
-  const [capabilities, setCapabilities] = useState<Set<string>>(new Set());
+  const [capabilities, setCapabilities] = useState<Capability[]>([]);
+  const allowed = useMemo(
+    () => new Set(capabilities.map((capability) => capability.id)),
+    [capabilities],
+  );
   const [years, setYears] = useState<Year[]>([]);
   const [evidence, setEvidence] = useState<Evidence[]>([]);
   const [version, setVersion] = useState(0);
   const [error, setError] = useState('');
+  const [loadError, setLoadError] = useState('');
   const [notice, setNotice] = useState('');
   const [summary, setSummary] = useState<{
     read: string;
@@ -207,11 +220,12 @@ export default function WorkspaceView({
         call<List<Evidence>>('evidence.list'),
       ]);
       if (!active) return;
-      setCapabilities(new Set(available.capabilities.map((capability) => capability.id)));
+      setCapabilities(available.capabilities);
       setYears(known.items);
       setEvidence(files.items);
+      setLoadError('');
     })().catch(
-      (reason) => active && setError(reason instanceof Error ? reason.message : String(reason)),
+      (reason) => active && setLoadError(reason instanceof Error ? reason.message : String(reason)),
     );
     return () => {
       active = false;
@@ -281,7 +295,9 @@ export default function WorkspaceView({
   );
   const workspace: Workspace = {
     company,
-    can: (operation) => capabilities.has(operation),
+    can: (operation) => allowed.has(operation),
+    capabilities,
+    loadError,
     invoke: call,
     upload: (file) => upload(company.id, file),
     years,
@@ -299,7 +315,12 @@ export default function WorkspaceView({
 
   return (
     <Context.Provider value={workspace}>
-      <SectionFrame financial={financial} chooseYear={chooseYear} error={error} notice={notice} />
+      <SectionFrame
+        financial={financial}
+        chooseYear={chooseYear}
+        error={error || loadError}
+        notice={notice}
+      />
     </Context.Provider>
   );
 }
@@ -324,7 +345,10 @@ function SectionFrame({
   const Content = sectionComponents[section];
   const registers = registerTabs(can, params.get('register'));
   // A part without a tab (the company's setup) is a flow of its own: no tabs, no year, no action.
-  const parts = view.sections.filter((part) => !('hidden' in part));
+  // A part this person may not use has no tab either, unless it is the one the address shows.
+  const parts = view.sections.filter(
+    (part) => !('hidden' in part) && (!('needs' in part) || can(part.needs) || part.id === section),
+  );
   const flow = !parts.some((part) => part.id === section);
   const tabs =
     view.id === 'registers' && registers.active

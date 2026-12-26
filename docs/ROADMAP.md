@@ -136,7 +136,7 @@ Milestones: by 20 December 2026 the replay balances and D300 is compared for eve
 |---|---|---|
 | Agent runtime | `engine/agent/`: providers for Anthropic, OpenAI and OpenAI-compatible endpoints; the `Keyring` with key ids; egress records; limits and a three-level kill switch; the run loop (intake, worklist, ask, propose, report); run records. | L |
 | MCP over OAuth | An authorization server with PKCE and client ID metadata documents; a consent screen; short-lived tokens bound to grants; scopes matching toolsets; live checks from Claude.ai, Claude Code and ChatGPT. | M |
-| Interface | Built (17 November 2026): the shell with Acasă, De verificat, Întrebări, Documente, Bancă, Registre, Declarații and Setări, the company setup, the journal entry grid, evidence beside the effect. Left: one schema-driven form for the treatments without their own, agent credentials and automation, SPV archives, batch approval with exact totals, storno, the month-end actions, the accountant portfolio, camera upload. | L |
+| Interface | Built (17 November 2026): the shell with Acasă, De verificat, Întrebări, Documente, Bancă, Registre, Declarații and Setări, the company setup, the journal entry grid, evidence beside the effect. Left: one schema-driven form for the treatments without their own, creating and revoking policies and templates, SPV archives, batch approval with exact totals, storno, the month-end actions, the accountant portfolio, camera upload. | L |
 | PDF page images | `evidence.render` for providers without PDF input: PDFium compiled to WebAssembly (MIT) or MuPDF (AGPL, which would settle ADR 0004). | S |
 | Chat | Streaming chat with a per-member grant; citations checked against tool results. | M |
 

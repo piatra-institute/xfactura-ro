@@ -1,10 +1,22 @@
 import { afterAll, describe, expect, test } from 'bun:test';
 import { eq } from 'drizzle-orm';
 import { z } from 'zod';
-import type { Treatment } from 'xfactura-core/kernel';
+import {
+  agentAccess,
+  agentPresets,
+  endOfDay,
+  latestExpiryDay,
+  maximumScopes,
+  presetScopes,
+  type AgentPreset,
+  type GrantableOperation,
+  type Treatment,
+} from 'xfactura-core/kernel';
 import { actionDecisions, agentGrants, memberships } from '../../source/engine/db/schema';
 import { Engine } from '../../source/engine/engine';
 import type { ActionView } from '../../source/engine/kernel/actions';
+import { addDays, type LocalDate } from 'xfactura-core/time';
+import { iban } from './fixtures/bank';
 import { scenario, secret, type Scenario } from './scenario';
 
 const open: Scenario[] = [];
@@ -91,6 +103,207 @@ describe('toolset grants', () => {
     expect(refusal?.code).toBe('AGENT_SCOPE');
     const { capabilities } = await grown.capabilities(agent);
     expect(capabilities.map((capability) => capability.id)).not.toContain('test.later.propose');
+  });
+});
+
+describe('presets and the list of grants', () => {
+  test('every preset is issued as asked and holds what its level says, never health data', async () => {
+    const s = await fresh();
+    const { capabilities } = await s.invoke<{ capabilities: GrantableOperation[] }>(
+      s.reviewer,
+      'capabilities.list',
+    );
+    const operations = new Map(s.engine.operations.all().map((item) => [item.id, item]));
+    const held = new Map<string, string[]>();
+    for (const preset of agentPresets) {
+      const scopes = presetScopes(preset, capabilities);
+      expect(scopes.length).toBeLessThanOrEqual(maximumScopes);
+      const grant = await issue(s, scopes);
+      held.set(preset, grant.scopes);
+      const access = agentAccess(grant.scopes, capabilities);
+      expect(access.level).toBe(preset);
+      expect(access.sees).toEqual({
+        personal: preset !== 'read',
+        payroll: preset !== 'read',
+        health: false,
+      });
+      for (const id of grant.scopes) {
+        const operation = operations.get(id)!;
+        expect(operation.agent).toBe(true);
+        expect(operation.dataClasses).not.toContain('health');
+        if (preset === 'read') expect(operation.effect).toBe('read');
+        if (preset === 'propose') expect(operation.reversible).toBe(true);
+      }
+    }
+    // Each level holds the one before it; only the last one posts what a person approved.
+    expect(held.get('propose')).toEqual(expect.arrayContaining(held.get('read')!));
+    expect(held.get('act')).toEqual(expect.arrayContaining(held.get('propose')!));
+    expect(held.get('propose')).toContain('proposals.propose');
+    expect(held.get('propose')).not.toContain('ledger.post');
+    expect(held.get('act')).toEqual(expect.arrayContaining(['ledger.post', 'actions.execute']));
+    for (const scopes of held.values())
+      for (const id of ['exports.request', 'spv.importArchive', 'invoices.importInvoicer'])
+        expect(scopes).not.toContain(id);
+  });
+
+  // What the interface says of an access (`agentAccess`, `privacyNote`) rests on this: the engine
+  // withholds what it has classified, never what a file or a free text merely says.
+  test('no preset keeps a file’s own words from an agent, nor a bank’s text beyond its CNPs', async () => {
+    const s = await fresh();
+    const { capabilities } = await s.invoke<{ capabilities: GrantableOperation[] }>(
+      s.reviewer,
+      'capabilities.list',
+    );
+    const code = '2900501170024';
+    const said = `Salariu Ionescu Maria ${code} concediu medical cod 05`;
+    const uploaded = await s.evidence('adeverinta.txt', `${said} 4200,00`);
+    const statement = await s.evidence(
+      'extras.sta',
+      [
+        ':20:OCT',
+        `:25:${iban}`,
+        ':28C:001/001',
+        ':60F:C261001RON10000,00',
+        ':61:2610151015D4200,00NTRFNONREF//PLATA-1',
+        `:86:${said}`,
+        ':62F:C261031RON5800,00',
+      ].join('\n'),
+    );
+    await s.invoke(s.owner, 'treasury.createAccount', {
+      kind: 'bank',
+      name: 'Cont curent',
+      iban,
+      currency: 'RON',
+      ledgerAccount: '5121',
+      openedOn: '2026-01-01',
+    });
+    await s.invoke(s.owner, 'bank.import', {
+      evidenceId: statement.id,
+      financialYearId: s.year.id,
+    });
+    for (const preset of agentPresets) {
+      const grant = await issue(s, presetScopes(preset, capabilities));
+      expect(agentAccess(grant.scopes, capabilities).files).toBe(true);
+      const agent = await s.engine.agents.authenticate(grant.token, s.company.id);
+      const reads = async (operation: string, input: unknown) =>
+        JSON.stringify(await s.invoke(agent, operation, input));
+      // A file nothing uses yet, and a statement already imported: neither is classified.
+      for (const file of [uploaded, statement])
+        expect((await reads('evidence.read', { id: file.id, mode: 'text' })).includes(said)).toBe(
+          true,
+        );
+      expect((await reads('evidence.list', {})).includes('adeverinta.txt')).toBe(true);
+      const movements = await reads('bank.movements', {});
+      expect(movements.includes('Ionescu Maria')).toBe(true);
+      expect(movements.includes('concediu medical')).toBe(true);
+      expect(movements.includes(code)).toBe(preset !== 'read');
+    }
+    const without = presetScopes('read', capabilities).filter((id) => id !== 'evidence.read');
+    expect(agentAccess(without, capabilities).files).toBe(false);
+  });
+
+  test('what is final or reaches outside in a preset is known by name: a new one is a decision', async () => {
+    const s = await fresh();
+    const { capabilities } = await s.invoke<{ capabilities: GrantableOperation[] }>(
+      s.reviewer,
+      'capabilities.list',
+    );
+    const held = async (preset: AgentPreset) => {
+      const { scopes } = await issue(s, presetScopes(preset, capabilities));
+      return s.engine.operations.all().filter((operation) => scopes.includes(operation.id));
+    };
+    const ids = (operations: { id: string }[]) => operations.map((operation) => operation.id);
+    const [read, propose, act] = [await held('read'), await held('propose'), await held('act')];
+    const external = ['parties.checkStatus', 'parties.checkVies', 'spv.refresh', 'spv.sync'];
+    expect(ids(read.filter((operation) => operation.externalEffect))).toEqual([]);
+    expect(ids(propose.filter((operation) => operation.externalEffect))).toEqual(external);
+    expect(ids(act.filter((operation) => operation.externalEffect))).toEqual(external);
+    expect(ids(propose.filter((operation) => !operation.reversible))).toEqual([]);
+    expect(ids(act.filter((operation) => !operation.reversible))).toEqual([
+      'actions.execute',
+      'declarations.recordOutcome',
+      'ledger.post',
+      'production.orders.close',
+    ]);
+    // The records the presets' hints name, made without a person's decision.
+    for (const id of [
+      'parties.create',
+      'stock.items.create',
+      'assets.register',
+      'bank.import',
+      'automation.pause',
+    ]) {
+      expect(ids(propose)).toContain(id);
+      expect(ids(read)).not.toContain(id);
+    }
+  });
+
+  test('the engine issues through the latest day offered, across the October clock change', async () => {
+    const now = Date.parse('2026-09-01T21:30:00Z');
+    const s = await scenario({ clock: () => now });
+    open.push(s);
+    const until = (day: LocalDate) =>
+      s.invoke(s.reviewer, 'agents.issue', {
+        name: 'Asistent',
+        scopes: ['proposals.list'],
+        expiresAt: endOfDay(day),
+      });
+    const latest = latestExpiryDay(now);
+    await until(latest);
+    expect((await s.refused(until(addDays(latest, 1))))?.code).toBe('AGENT_EXPIRY');
+  });
+
+  test('the same command with the same key gives its credential back to the same person while it lives', async () => {
+    const s = await fresh();
+    const input = { name: 'Asistent', scopes: ['proposals.list'], expiresAt: expiresAt() };
+    const key = 'issue-agent-0001';
+    const once = (actor = s.reviewer) =>
+      s.invoke<{ id: string; token: string }>(actor, 'agents.issue', input, key);
+    const first = await once();
+    const again = await once();
+    expect(again.id).toBe(first.id);
+    expect(again.token === first.token).toBe(true);
+    const other = await once(s.owner);
+    expect(other.id).not.toBe(first.id);
+    expect(other.token === first.token).toBe(false);
+    await s.invoke(s.reviewer, 'agents.revoke', { id: first.id });
+    expect((await s.refused(once()))?.code).toBe('UNAUTHENTICATED');
+  });
+
+  test('the list says whether a credential works now and when it last ran a command', async () => {
+    let now = Date.now();
+    const s = await scenario({ clock: () => now });
+    open.push(s);
+    type Listed = { name: string; status: string; lastCommandAt: string | null };
+    const list = async () =>
+      new Map((await s.list<Listed>(s.owner, 'agents.list')).map((row) => [row.name, row]));
+    const issued = async (name: string, days: number) =>
+      s.invoke<{ id: string; token: string }>(s.reviewer, 'agents.issue', {
+        name,
+        scopes: ['proposals.list', 'automation.pause'],
+        expiresAt: new Date(now + days * 86_400_000).toISOString(),
+      });
+    const short = await issued('Scurt', 1);
+    const revoked = await issued('Revocat', 30);
+    await issued('Lung', 30);
+    const agent = await s.engine.agents.authenticate(short.token, s.company.id);
+    // A read leaves no trace; a command does, on its own grant alone.
+    await s.list(agent, 'proposals.list');
+    expect((await list()).get('Scurt')).toMatchObject({ status: 'active', lastCommandAt: null });
+    await s.invoke(agent, 'automation.pause', { scope: 'company', reason: 'Verificare de probă.' });
+    expect((await list()).get('Scurt')!.lastCommandAt).toMatch(/^\d{4}-\d{2}-\d{2}T/);
+    expect((await list()).get('Lung')!.lastCommandAt).toBeNull();
+    await s.invoke(s.owner, 'agents.revoke', { id: revoked.id });
+    now += 2 * 86_400_000;
+    const states = async () => [...(await list()).values()].map((row) => row.status);
+    expect(await states()).toEqual(['expired', 'revoked', 'active']);
+    // The issuer leaves and comes back: their grants stay ended, as authorization has it.
+    await s.invoke(s.owner, 'company.revoke', { userId: s.reviewer.actorId });
+    expect((await list()).get('Lung')!.status).toBe('ended');
+    await s.join(s.reviewer.actorId, 'reviewer');
+    expect((await list()).get('Lung')!.status).toBe('ended');
+    expect(JSON.stringify([...(await list()).values()])).not.toContain('xfa_');
+    expect((await s.refused(s.invoke(s.viewer, 'agents.list')))?.code).toBe('FORBIDDEN');
   });
 });
 

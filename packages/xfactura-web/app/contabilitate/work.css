@@ -8,6 +8,21 @@
   gap: 10px 20px;
   margin: 0 0 20px;
 }
+/* Automatic posting: its state and its switch, on one line above the work. */
+.acc-automation {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  margin: 0 0 16px;
+  font-size: var(--acc-text-sm);
+}
+.acc-automation-name {
+  font-weight: 600;
+}
+.acc-automation-by {
+  color: var(--acc-text-secondary);
+}
 .acc-filter {
   flex-direction: row;
   align-items: center;

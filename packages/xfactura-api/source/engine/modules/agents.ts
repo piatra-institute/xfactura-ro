@@ -1,10 +1,10 @@
 import { createHmac } from 'node:crypto';
-import { and, asc, eq } from 'drizzle-orm';
+import { and, asc, eq, isNotNull, max } from 'drizzle-orm';
 import { z } from 'zod';
 import { requireCondition } from 'xfactura-core/errors';
 import { canonical } from 'xfactura-core/hash';
 import { toolsets, type DataClass, type Toolset } from 'xfactura-core/kernel';
-import { agentGrants } from '../db/schema';
+import { agentGrants, audit, memberships } from '../db/schema';
 import { idSchema, type Actor, type Commands } from '../kernel/commands';
 import { sha256 } from '../adapters/object-store';
 
@@ -33,8 +33,16 @@ export const grantView = z.object({
   toolsets: z.array(z.enum(toolsets)),
   expiresAt: z.string(),
   revoked: z.boolean(),
+  /**
+   * Whether the credential works now, as authorization decides: `ended` when its issuer's
+   * membership changed since (removed, or joined again), which no longer revives it.
+   */
+  status: z.enum(['active', 'revoked', 'expired', 'ended']),
+  /** When the grant last ran a command, from the audit log; reads are not logged. */
+  lastCommandAt: z.string().nullable(),
   createdBy: z.string(),
 });
+type GrantStatus = z.infer<typeof grantView>['status'];
 
 const columns = {
   id: agentGrants.id,
@@ -45,21 +53,27 @@ const columns = {
   revokedAt: agentGrants.revokedAt,
   createdBy: agentGrants.createdBy,
 };
-const view = (grant: {
-  id: string;
-  name: string;
-  scopes: string[];
-  toolsets: string[];
-  expiresAt: number;
-  revokedAt: number | null;
-  createdBy: string;
-}) => ({
+const view = (
+  grant: {
+    id: string;
+    name: string;
+    scopes: string[];
+    toolsets: string[];
+    expiresAt: number;
+    revokedAt: number | null;
+    createdBy: string;
+  },
+  status: GrantStatus,
+  lastCommandAt: string | null,
+) => ({
   id: grant.id,
   name: grant.name,
   scopes: grant.scopes,
   toolsets: grant.toolsets as Toolset[],
   expiresAt: new Date(grant.expiresAt).toISOString(),
   revoked: grant.revokedAt !== null,
+  status,
+  lastCommandAt,
   createdBy: grant.createdBy,
 });
 
@@ -152,15 +166,19 @@ export class Agents {
           expiresAt,
           createdBy: actor.actorId,
         });
-        return view({
-          id,
-          name: input.name,
-          scopes,
-          toolsets: named,
-          expiresAt,
-          revokedAt: null,
-          createdBy: actor.actorId,
-        });
+        return view(
+          {
+            id,
+            name: input.name,
+            scopes,
+            toolsets: named,
+            expiresAt,
+            revokedAt: null,
+            createdBy: actor.actorId,
+          },
+          'active',
+          null,
+        );
       },
     );
     // A replayed issuance cannot reveal a credential that has since been revoked or expired.
@@ -194,20 +212,45 @@ export class Agents {
   }
 
   list(actor: Actor) {
-    return this.commands.read(actor, 'agents.list', async (tx, access) =>
-      (
-        await tx
-          .select(columns)
-          .from(agentGrants)
-          .where(
-            and(
-              eq(agentGrants.companyId, actor.companyId),
-              access.role === 'owner' ? undefined : eq(agentGrants.createdBy, actor.actorId),
-            ),
-          )
-          .orderBy(asc(agentGrants.createdAt), asc(agentGrants.id))
-      ).map(view),
-    );
+    return this.commands.read(actor, 'agents.list', async (tx, access) => {
+      const rows = await tx
+        .select({
+          ...columns,
+          epoch: agentGrants.membershipEpoch,
+          member: { active: memberships.active, epoch: memberships.epoch },
+        })
+        .from(agentGrants)
+        .innerJoin(
+          memberships,
+          and(
+            eq(memberships.companyId, agentGrants.companyId),
+            eq(memberships.userId, agentGrants.createdBy),
+          ),
+        )
+        .where(
+          and(
+            eq(agentGrants.companyId, actor.companyId),
+            access.role === 'owner' ? undefined : eq(agentGrants.createdBy, actor.actorId),
+          ),
+        )
+        .orderBy(asc(agentGrants.createdAt), asc(agentGrants.id));
+      const commands = new Map(
+        (
+          await tx
+            .select({ agentId: audit.agentId, at: max(audit.createdAt) })
+            .from(audit)
+            .where(and(eq(audit.companyId, actor.companyId), isNotNull(audit.agentId)))
+            .groupBy(audit.agentId)
+        ).map((row) => [row.agentId, row.at]),
+      );
+      const now = this.commands.clock();
+      const status = (row: (typeof rows)[number]): GrantStatus => {
+        if (row.revokedAt !== null) return 'revoked';
+        if (!row.member.active || row.member.epoch !== row.epoch) return 'ended';
+        return row.expiresAt > now ? 'active' : 'expired';
+      };
+      return rows.map((row) => view(row, status(row), commands.get(row.id) ?? null));
+    });
   }
 
   revoke(actor: Actor, key: string, input: { id: string }) {

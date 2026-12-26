@@ -449,6 +449,132 @@
   margin: 0;
 }
 
+/* Agenți: one block per access, then the form and, once, what the agent needs to connect. */
+.acc-agents {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 28px;
+  max-width: 880px;
+}
+.acc-agent-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--acc-border);
+  border-radius: var(--acc-radius-lg);
+  background: var(--acc-raised);
+}
+.acc-agent {
+  padding: 12px 16px;
+}
+.acc-agent + .acc-agent {
+  border-top: 1px solid var(--acc-border);
+}
+.acc-agent-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.accounting .acc-agent-head h3 {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: var(--acc-text-base);
+  font-weight: 600;
+}
+.acc-agent-head .acc-button {
+  margin-left: auto;
+}
+.acc-agent-facts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 20px;
+  margin: 10px 0;
+}
+.acc-agent-facts dt {
+  font-size: var(--acc-text-xs);
+  color: var(--acc-text-muted);
+}
+.acc-agent-facts dd {
+  margin: 0;
+  font-size: var(--acc-text-sm);
+  font-variant-numeric: tabular-nums;
+}
+.accounting :is(.acc-agent-operations, .acc-agent-past) summary {
+  font-size: var(--acc-text-sm);
+  color: var(--acc-text-secondary);
+  cursor: pointer;
+}
+.acc-agent-past {
+  margin-top: 14px;
+}
+.acc-agent-past > .acc-agent-list {
+  margin-top: 10px;
+}
+.acc-agent-operations {
+  font-size: var(--acc-text-sm);
+}
+.acc-agent-operations > details {
+  margin-top: 6px;
+}
+.acc-agent-operations ul {
+  margin: 4px 0 10px;
+  padding-left: 18px;
+  list-style: disc;
+  color: var(--acc-text-secondary);
+}
+.acc-agents > section > h2:focus-visible {
+  outline: 2px solid var(--acc-focus);
+  outline-offset: 2px;
+}
+.acc-agent-does {
+  display: block;
+}
+.acc-agent-does + .acc-agent-does {
+  margin-top: 6px;
+}
+.acc-agents > section > h2,
+.acc-agent-issue h2 {
+  margin: 0 0 12px;
+}
+.acc-agent-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 200px;
+  align-items: start;
+  gap: 14px;
+}
+.acc-agent-form > :not(.acc-field),
+.acc-agent-form > .acc-agent-access {
+  grid-column: 1 / -1;
+  margin: 0;
+}
+.acc-credential {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+  margin-top: 20px;
+  padding: 14px 16px;
+  border: 1px solid var(--acc-border);
+  border-radius: var(--acc-radius-lg);
+  background: var(--acc-raised);
+}
+.accounting .acc-credential :is(h3, p) {
+  margin: 0;
+}
+.acc-copy {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 8px 12px;
+}
+.acc-copy .acc-input {
+  font-variant-numeric: tabular-nums slashed-zero;
+  font-size: var(--acc-text-sm);
+}
+.acc-copy > .acc-field-error {
+  grid-column: 1 / -1;
+}
+
 /* Export */
 .acc-export {
   display: grid;
@@ -530,7 +656,9 @@
   }
   .acc-fact-fields,
   .acc-invite-form,
-  .acc-invitation {
+  .acc-invitation,
+  .acc-agent-form,
+  .acc-copy {
     grid-template-columns: minmax(0, 1fr);
   }
   .acc-fact-upload {

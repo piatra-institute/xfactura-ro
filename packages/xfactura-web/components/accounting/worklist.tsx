@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { AutomationSwitch } from './automation';
 import { useAccountingNavigation } from './navigation';
 import { ProfileCard, useFactRows } from './profile-card';
 import { Button, EmptyState, Select } from './ui';
@@ -41,6 +42,7 @@ export default function Worklist() {
   const needs = useFactRows();
   return (
     <div className="acc-review-view">
+      <AutomationSwitch />
       <ProfileCard needs={needs} />
       <div className="acc-work-toolbar">
         <Select
