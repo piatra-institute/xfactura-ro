@@ -10,7 +10,7 @@ import {
   type Treatment,
 } from 'xfactura-core/kernel';
 import { documentTotals, normalizedNumber } from 'xfactura-core/documents/schemas';
-import { questionOf, type QuestionRequest } from 'xfactura-core/questions/kinds';
+import { questionKind, questionOf, type QuestionRequest } from 'xfactura-core/questions/kinds';
 import { euVatPrefixes } from 'xfactura-core/ro/geo';
 import { externalReturns } from 'xfactura-core/ro/obligations';
 import { mentionedScheme } from 'xfactura-core/ro/schemes';
@@ -84,10 +84,12 @@ import { profileRows } from './state';
 import { pausedScopes } from './automation';
 import { auditHead } from './events';
 import { documentBooked, entryStands, holdsSubject } from './ledger';
+import { missingWorkSteps } from './missing-work-steps';
 import type { OperationRegistry } from './operations';
 import { SYSTEM_PRINCIPAL } from './principals';
+import { askedEarlier, findingItem, holdsClose } from './close-acknowledgement';
 import { waitMessages } from './waits';
-import { closedMonths, type CloseCheck } from './periods';
+import { closedMonths, type CloseCheck, type Finding } from './periods';
 import { groupLinkKinds } from './sources';
 import type { ProposalChange, ProposalView } from './views';
 import {
@@ -223,6 +225,8 @@ export interface Draft {
   causes?: WorkCause[];
   /** What the item is about; its fingerprint hashes them. */
   details: { [key: string]: JsonValue };
+  /** A hash of facts the item does not show, which its fingerprint covers too. */
+  facts?: string;
   /** Romanian labels and value types for keys in `details`. */
   labels?: DetailLabels;
   next: WorkStep[];
@@ -868,7 +872,9 @@ const questionsDetector: Detector = {
           row.subjectKind === 'profile' || row.subjectKind === 'determination'
             ? axisName(row.subjectId)
             : `${subjectKindName(row.subjectKind)} ${row.subjectId}`;
-        const message = `Întrebarea privind ${questionKindName(row.kind)} (${subjectText}) așteaptă răspunsul unei persoane.`;
+        // One its kind no longer takes (`retired`) is only withdrawn.
+        const retired = !!questionKind(row.kind)?.retired?.(json(row.params) as never);
+        const message = `Întrebarea privind ${questionKindName(row.kind)} (${subjectText}) ${retired ? 'nu mai primește răspuns: retrageți-o' : 'așteaptă răspunsul unei persoane'}.`;
         return {
           kind: 'question.open',
           subject: { kind: 'question', id: row.id },
@@ -893,7 +899,7 @@ const questionsDetector: Detector = {
             params: textLabel('Parametri'),
           },
           next: [
-            human('questions.answer', { questionId: row.id }),
+            ...(retired ? [] : [human('questions.answer', { questionId: row.id })]),
             agent('questions.withdraw', { questionId: row.id }),
           ],
           cursor: row.id,
@@ -1024,6 +1030,9 @@ export type Obligation = {
   /** For a blocked return whose deadline's rule is beyond the register's horizon: the year whose
    * rules it waits for. */
   waiting?: number | null;
+  /** For a blocked return whose only obstacles are a yearly fact not recorded yet or a rule not
+   * published yet: its own period can still settle them. */
+  awaited?: true;
   /** Structured causes for why the return is blocked, deduplicated by cause id. */
   causes?: WorkCause[];
   /** For a return the engine prepares: why it cannot be written for its period, or filed as
@@ -1076,7 +1085,9 @@ const filedOutsideSteps = (item: { kind: string; period: string }): WorkStep[] =
 
 /**
  * How much an unfiled return weighs on the worklist. Overdue and rejected returns block. A
- * blocked one blocks once its period has started; before, it warns. One waiting for its year's
+ * blocked one blocks once its period has started; before, it warns. One blocked only by a yearly
+ * fact nobody recorded or a rule not published warns until its period ends, or until its deadline
+ * when it has one (a D700); a fact the books contradict blocks. One waiting for its year's
  * rules (its deadline's rule beyond the register's horizon, before the rollover) blocks no close
  * of the year before: it is information until its period starts, a warning while it runs, and
  * blocks once it ended, its deadline then weeks away. The others warn within 7 days of their
@@ -1087,7 +1098,7 @@ function obligationSeverity(item: Obligation, today: LocalDate): WorkSeverity {
   if (item.status === 'blocked') {
     const started = item.start <= today;
     if (item.waiting) return item.end < today ? 'block' : started ? 'warn' : 'info';
-    return started ? 'block' : 'warn';
+    return (item.awaited ? (item.due ?? item.end) < today : started) ? 'block' : 'warn';
   }
   return item.due && item.due <= addDays(today, 7) ? 'warn' : 'info';
 }
@@ -1195,7 +1206,7 @@ function obligationsDetector(calendar: ObligationsOf): Detector {
               ? item.waiting
                 ? `${returnLabel} pentru ${periodLabelText} așteaptă regulile pentru ${item.waiting}${cleanGap ? `: ${cleanGap.replace(/\.+$/, '')}` : ''}.`
                 : item.question
-                  ? `${returnLabel} pentru ${periodLabelText} depinde de: ${causesText || cleanGap || 'lipsește un fapt.'}`
+                  ? `${returnLabel} pentru ${periodLabelText}${item.due ? `, cu termen la ${item.due},` : ''} depinde de: ${causesText || cleanGap || 'lipsește un fapt.'}`
                   : `${returnLabel} pentru ${periodLabelText} este blocată: ${causesText || cleanGap || 'lipsește regula.'}`
               : `${returnLabel} pentru ${periodLabelText}${item.due ? `, cu termen la ${item.due}` : ''}: ${obligationStatusName(item.status)}.`) +
             formatText,
@@ -1356,8 +1367,9 @@ async function firstYearStart(tx: Transaction, companyId: string) {
  * yearly determination to confirm (`determination.confirm` of `<axis>/<year>`), which a person
  * who knows the year's value may state. From the date its question names (a yearly fact's 1
  * January, the day a threshold was crossed, the determination's start), else from `from` (the
- * first day of the earliest period it blocks, of the books, of the entry), whichever is later;
- * the value is theirs to give. None for any other question.
+ * first day of the earliest period it blocks, of the books, of the entry), whichever is later,
+ * but for a fact of a year before, which holds in that year alone; the value is theirs to give.
+ * None for any other question.
  */
 function factStep(
   question: { kind: string; subject: { id: string }; params: { [key: string]: unknown } },
@@ -1374,7 +1386,8 @@ function factStep(
         ? day(question.params.effectiveFrom)
         : undefined;
   if (named === undefined) return null;
-  const effectiveFrom = [named, from]
+  const past = named !== null && from !== null && named.slice(0, 4) < from.slice(0, 4);
+  const effectiveFrom = (past && yearlyProfileAxes.has(axis) ? [named] : [named, from])
     .filter((date): date is string => date !== null)
     .sort()
     .at(-1);
@@ -1398,6 +1411,8 @@ export type DeterminationWork = {
   causes?: WorkCause[];
   details: { [key: string]: JsonValue };
   labels?: DetailLabels;
+  /** The steps, when they are not a determination's. */
+  next?: WorkStep[];
 };
 export type DeterminationsOf = (
   tx: Transaction,
@@ -1431,7 +1446,7 @@ function determinationsDetector(source: DeterminationsOf): Detector {
         ...(item.causes ? { causes: item.causes } : {}),
         details: item.details,
         ...(item.labels ? { labels: item.labels } : {}),
-        next: [
+        next: item.next ?? [
           agent('determinations.propose', { year: item.year }),
           // A yearly fact nobody recorded: a person who knows it may record it for the year.
           ...(item.kind === 'determination.missing' &&
@@ -1821,7 +1836,8 @@ function payrollDetector(source: PayrollWorkOf): Detector {
 // Month-close checks of the months that ended and are not closed.
 
 /** What to do about a close finding, by its code. */
-const findingSteps: Record<string, (month: Month) => WorkStep[]> = {
+const findingSteps: Record<string, (month: Month, finding: Finding) => WorkStep[]> = {
+  ...missingWorkSteps,
   UNEXPLAINED_MOVEMENTS: () => [propose('bank.settle')],
   TAX_STATEMENT_DIFFERS: () => [agent('taxaccount.reconcile')],
   YEAR_END_REVIEW: () => [agent('work.list', { kinds: ['yearend.review'] })],
@@ -1834,7 +1850,6 @@ const findingSteps: Record<string, (month: Month) => WorkStep[]> = {
   BANK_BALANCE: () => [agent('bank.import'), agent('bank.importCsv')],
   FX_NOT_REVALUED: (month) => [propose('fx.revalue', { date: monthEnd(month) })],
   DEFERRAL_DUE: (month) => [propose('deferrals.release', { month })],
-  SPV_COVERAGE_GAP: () => [agent('spv.sync')],
   SPV_PENDING: () => [agent('spv.refresh')],
   SUPPLIER_STATUS_UNCHECKED: (month) => [agent('parties.checkStatus', { month })],
   LOAN_INTEREST_DUE: () => [propose('loans.accrue')],
@@ -1914,33 +1929,34 @@ function closeDetector(checks: () => CloseCheck[]): Detector {
         )
       ).flat();
       const seen = new Map<string, number>();
-      const items: Draft[] = found.map(({ check, finding }, index) => {
-        const base = `${month}/${check}/${finding.code}`;
+      const items: Draft[] = found.flatMap(({ check, finding }, index) => {
+        if (askedEarlier(finding, month, months)) return [];
+        const { base } = findingItem(month, check, finding);
         const repeat = seen.get(base) ?? 0;
         seen.set(base, repeat + 1);
+        const { subject, details, facts } = findingItem(month, check, finding, repeat);
         return {
           kind: 'close.finding',
-          subject: { kind: 'finding', id: repeat ? `${base}/${repeat}` : base },
+          subject,
           severity: finding.severity,
           due: null,
           period: month,
           message: cleanIdentifierText(finding.message),
-          details: {
-            month,
-            check,
-            code: finding.code,
-            ...(finding.count === undefined ? {} : { count: finding.count }),
-            ...(finding.items ? { items: finding.items.slice(0, 20) } : {}),
-          },
+          details,
+          ...(facts === undefined ? {} : { facts }),
+          ...(finding.withheld
+            ? { withheld: { classes: payClasses, message: finding.withheld, details } }
+            : {}),
           labels: {
             month: periodLabel('Lună'),
             check: textLabel('Verificare'),
             code: textLabel('Cod'),
+            ...(finding.period === undefined ? {} : { period: periodLabel('Perioadă') }),
             ...(finding.count === undefined ? {} : { count: countLabel('Număr') }),
             ...(finding.items ? { items: textLabel('Elemente') } : {}),
           },
           next: [
-            ...(findingSteps[finding.code]?.(month) ?? []),
+            ...(findingSteps[finding.code]?.(month, finding) ?? []),
             ...(finding.severity === 'warn' ? [dispose('human', 'dealt_with')] : []),
           ],
           cursor: `${month}#${index}`,
@@ -1948,7 +1964,10 @@ function closeDetector(checks: () => CloseCheck[]): Detector {
       });
       // The next month to close, unless its close is already requested.
       if (month === months[0] && !(await closePending(tx, companyId, month))) {
-        const blocking = found.filter(({ finding }) => finding.severity === 'block').length;
+        const holding = await Promise.all(
+          found.map(({ check, finding }) => holdsClose(tx, companyId, month, check, finding)),
+        );
+        const blocking = holding.filter(Boolean).length;
         items.push({
           kind: 'period.unclosed',
           subject: { kind: 'month', id: month },
@@ -1956,7 +1975,7 @@ function closeDetector(checks: () => CloseCheck[]): Detector {
           due: null,
           period: month,
           message: blocking
-            ? `Luna ${periodName(month)} s-a încheiat și nu este închisă: rezolvați întâi cele ${blocking} probleme care împiedică închiderea.`
+            ? `Luna ${periodName(month)} s-a încheiat și nu este închisă: rezolvați întâi ${blocking === 1 ? 'problema care împiedică' : `cele ${blocking} probleme care împiedică`} închiderea.`
             : `Luna ${periodName(month)} s-a încheiat și nu este închisă: cereți închiderea ei.`,
           details: { month, blocking },
           labels: { month: periodLabel('Lună'), blocking: countLabel('Blocaje') },
@@ -3328,6 +3347,7 @@ export class Work {
         kind: draft.kind,
         subject: draft.subject,
         details: draft.details,
+        ...(draft.facts === undefined ? {} : { facts: draft.facts }),
       });
       const redacted = draft.withheld && !caller.discloses(draft.withheld.classes);
       const shown = redacted

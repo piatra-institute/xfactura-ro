@@ -6,6 +6,7 @@ import {
   questionKinds,
   questionOf,
 } from '../src/questions/kinds';
+import { d700Kinds } from '../src/ro/return-names';
 
 describe('question kinds', () => {
   test('each kind says what it asks, to whom it applies and how long an answer holds', () => {
@@ -24,6 +25,7 @@ describe('question kinds', () => {
       'goods.proof',
       'leave.untaken',
       'micro.conditions',
+      'micro.exitDay',
       'nonresident.certificate',
       'nonresident.payee',
       'obligation.filed',
@@ -72,6 +74,70 @@ describe('question kinds', () => {
     const prompt = kind.prompt({ kind: 'entry', id: 'e' }, params);
     expect(prompt).toMatch(/^Pentru contabil: /);
     expect(prompt).toContain('2026-Q1, 2026');
+  });
+
+  test('a confirmed determination records one fact a day: the value in force on it', () => {
+    const { facts } = questionKinds['determination.confirm'];
+    const params = {
+      axis: 'income_tax',
+      year: 2026,
+      value: 'micro',
+      effectiveFrom: '2026-01-01',
+      summary: 'Pentru 2026: micro, apoi profit.',
+      lines: [],
+      clauses: [],
+      fingerprint: 'a'.repeat(64),
+    };
+    const change = (effectiveFrom: string) => ({
+      value: 'profit',
+      effectiveFrom,
+      reason: 'plafon',
+    });
+    // Left in the first quarter: profit from 1 January, and micro never in force.
+    expect(facts!({ ...params, changes: [change('2026-01-01')] }, { confirm: true })).toEqual([
+      { axis: 'income_tax', value: 'profit', effectiveFrom: '2026-01-01' },
+    ]);
+    expect(facts!({ ...params, changes: [change('2026-07-01')] }, { confirm: true })).toEqual([
+      { axis: 'income_tax', value: 'micro', effectiveFrom: '2026-01-01' },
+      { axis: 'income_tax', value: 'profit', effectiveFrom: '2026-07-01' },
+    ]);
+  });
+
+  test('the day micro was left is in the quarter it runs from, or the one before', () => {
+    const kind = questionKinds['micro.exitDay'];
+    const params = kind.params.parse({ year: 2026, from: '2026-07-01' });
+    const evidenceId = '0b6f8f0e-2b1a-4f7e-9a51-1d2c3b4a5e6f';
+    const given = (date: string) => kind.answer(params).safeParse({ date, evidenceId }).success;
+    expect(['2026-04-01', '2026-06-09', '2026-07-01', '2026-09-30'].map(given)).toEqual([
+      true,
+      true,
+      true,
+      true,
+    ]);
+    expect(['2026-03-31', '2026-10-01'].map(given)).toEqual([false, false]);
+  });
+
+  test('each D700 of a year is recorded as filed on its own; an earlier D700/<year> still reads', () => {
+    const kind = questionKinds['obligation.filed'];
+    for (const id of ['D700', 'D700.micro_entry', 'D700.micro_exit', 'D700.vat_quarterly'])
+      expect(kind.params.safeParse({ kind: id, period: '2026' }).success).toBe(true);
+    expect(kind.params.safeParse({ kind: 'D700.other', period: '2026' }).success).toBe(false);
+    // The plain one reads, and is no longer asked: the refusal names what to ask instead.
+    const refusal = kind.retired!({ kind: 'D700', period: '2026' })!;
+    for (const id of d700Kinds) {
+      expect(refusal).toContain(`${id} (`);
+      expect(kind.params.safeParse({ kind: id, period: '2026' }).success).toBe(true);
+      expect(kind.retired!({ kind: id, period: '2026' })).toBeNull();
+    }
+    expect(
+      kind.prompt(
+        { kind: 'obligation', id: 'D700.micro_exit/2026' },
+        {
+          kind: 'D700.micro_exit',
+          period: '2026',
+        },
+      ),
+    ).toContain('Declarația de mențiuni D700 (ieșirea din sistemul micro) pentru 2026');
   });
 
   test('the closing lines of a note are among its lines, none of them, or left for the accountant', () => {

@@ -5,6 +5,7 @@ import { provisionsReview, receivableCollectibility, untakenLeave } from '../ro/
 import { supplierItem } from '../ro/stock/questions';
 import { etransportUit, goodsProof } from '../ro/trade/questions';
 import { zGoods } from '../ro/retail/questions';
+import { d700Declares } from '../ro/return-names';
 import { productionExcess } from '../ro/production/questions';
 import {
   pitAsset,
@@ -57,6 +58,11 @@ export interface QuestionKind<Params = Record<string, unknown>, Answer = unknown
    */
   normalize?(id: string): string;
   params: ZodType<Params>;
+  /**
+   * Why a question with these parameters is no longer asked or answered, in Romanian, naming what
+   * to ask instead; null when it is. Answers given to it before still read.
+   */
+  retired?(params: Params): string | null;
   /** A valid answer to it; a choice's depends on its options. */
   answer(params: Params): ZodType<Answer>;
   /** The question as the person reads it. */
@@ -413,14 +419,18 @@ const determinationConfirm = define({
   evidence: (answer) => ('evidenceId' in answer ? [answer.evidenceId] : []),
   facts: (params, answer) =>
     'confirm' in answer
-      ? [
-          { axis: params.axis, value: params.value, effectiveFrom: params.effectiveFrom },
-          ...params.changes.map((change) => ({
+      ? // One fact a day: a value changed on the day it starts (an exit from micro in the first
+        // quarter, from 1 January) was never in force.
+        [{ value: params.value, effectiveFrom: params.effectiveFrom }, ...params.changes]
+          .filter(
+            (item, index, all) =>
+              !all.slice(index + 1).some((later) => later.effectiveFrom === item.effectiveFrom),
+          )
+          .map((item) => ({
             axis: params.axis,
-            value: change.value,
-            effectiveFrom: change.effectiveFrom,
-          })),
-        ]
+            value: item.value,
+            effectiveFrom: item.effectiveFrom,
+          }))
       : [{ axis: params.axis, value: answer.value, effectiveFrom: answer.effectiveFrom }],
 });
 
@@ -572,6 +582,7 @@ export const microConditionsAnswer = z
     evidenceIds: z.array(z.uuid()).min(1).max(20),
   })
   .strict();
+
 export type MicroConditionsAnswer = z.infer<typeof microConditionsAnswer>;
 
 const microConditions = define({
@@ -717,6 +728,11 @@ const profitLosses = define({
 });
 export type ProfitLossesAnswer = z.infer<ReturnType<typeof profitLosses.answer>>;
 
+/** What each D700 declares, as the question names it. */
+const mentions: Readonly<Record<string, string>> = Object.fromEntries(
+  Object.entries(d700Declares).map(([kind, declares]) => [kind, `de mențiuni D700 (${declares})`]),
+);
+
 /**
  * A return filed outside the engine: one it does not prepare (D700, the declaration of the fiscal
  * vector's changes; INS's Intrastat), or any other the calendar lists that the company filed
@@ -732,9 +748,17 @@ const obligationFiled = define({
   subjects: ['obligation'],
   params: z
     .object({
-      // Any return of the calendar: ANAF's (D100, D112, D406, S1005, D700, D710…), the half-year
+      // Any return of the calendar: ANAF's (D100, D112, D406, S1005, D710…), a D700 by what it
+      // declares (`D700` alone is an answer from before they were told apart), the half-year
       // report (SF.halfyear) or INS's Intrastat declaration.
-      kind: z.string().regex(/^(D\d{3}|S\d{4}|SF\.halfyear|Intrastat\.(arrivals|dispatches))$/),
+      kind: z
+        .string()
+        .refine(
+          (kind) =>
+            kind in d700Declares ||
+            /^(D\d{3}|S\d{4}|SF\.halfyear|Intrastat\.(arrivals|dispatches))$/.test(kind),
+          'Declarație necunoscută.',
+        ),
       period: z.string().regex(/^\d{4}(-(0[1-9]|1[0-2]|Q[1-4]))?$/),
     })
     .strict(),
@@ -748,8 +772,16 @@ const obligationFiled = define({
       })
       .strict(),
   prompt: (_subject, params) =>
-    `Declarația ${params.kind} pentru ${params.period} se depune sau a fost depusă în afara aplicației (portalul ANAF, ori INS pentru Intrastat). Indicați numărul de înregistrare, data depunerii și atașați recipisa.`,
+    `Declarația ${mentions[params.kind] ?? params.kind} pentru ${params.period} se depune sau a fost depusă în afara aplicației (portalul ANAF, ori INS pentru Intrastat). Indicați numărul de înregistrare, data depunerii și atașați recipisa.`,
   evidence: (value) => [value.evidenceId],
+  retired: (params) =>
+    params.kind === 'D700'
+      ? `Un an poate cere mai multe declarații de mențiuni (D700), fiecare cu termenul ei. Numiți-o pe cea depusă: ${Object.entries(
+          d700Declares,
+        )
+          .map(([kind, declares]) => `${kind} (${declares})`)
+          .join(', ')}.`
+      : null,
 });
 export type ObligationFiledAnswer = z.infer<ReturnType<typeof obligationFiled.answer>>;
 
@@ -1072,6 +1104,52 @@ const supplyDate = define({
 });
 export type SupplyDateAnswer = z.infer<ReturnType<typeof supplyDate.answer>>;
 
+/** The first day of a day's quarter, moved by a number of quarters. */
+const quarterFrom = (date: string, quarters = 0) =>
+  new Date(
+    Date.UTC(
+      Number(date.slice(0, 4)),
+      (Math.ceil(Number(date.slice(5, 7)) / 3) - 1 + quarters) * 3,
+      1,
+    ),
+  )
+    .toISOString()
+    .slice(0, 10);
+
+/**
+ * The day the micro-enterprise regime was left, when the books do not give it (the linked
+ * enterprises' revenue is known by quarter; an exit recorded without its computation): the D700's
+ * 15 days count from it.
+ */
+const microExitDay = define({
+  id: 'micro.exitDay',
+  summary:
+    'The day the company left the micro-enterprise regime (Codul fiscal art. 52), when the books do not give it: its D700 is due 15 days after it (art. 55 alin. (1); procedure code art. 88 alin. (1)).',
+  holds: 'once',
+  subjects: ['year'],
+  params: z
+    .object({
+      year,
+      /** The day the profit tax runs from: the start of the exit's quarter. */
+      from: day,
+    })
+    .strict(),
+  // In the quarter it runs from, or in the one before (an employee not replaced in 30 days).
+  answer: (params) =>
+    z
+      .object({
+        date: day.refine(
+          (value) => value >= quarterFrom(params.from, -1) && value < quarterFrom(params.from, 1),
+          'Data ieșirii este din trimestrul de la care se datorează impozitul pe profit sau din cel dinainte.',
+        ),
+        evidenceId: z.uuid(),
+      })
+      .strict(),
+  prompt: (_subject, params) =>
+    `La ce dată a ieșit firma din sistemul de impunere pe veniturile microîntreprinderilor, pentru impozitul pe profit datorat de la ${params.from}? De exemplu, ziua în care cifra de afaceri, cumulată cu a întreprinderilor legate, a depășit plafonul (Codul fiscal, art. 52). Declarația de mențiuni (D700) se depune în 15 zile de la această dată. Atașați documentul din care rezultă.`,
+  evidence: (answer) => [answer.evidenceId],
+});
+
 /** Every kind of question, by id. */
 export const questionKinds = {
   'vehicle.use': vehicleUse,
@@ -1084,6 +1162,7 @@ export const questionKinds = {
   'determination.confirm': determinationConfirm,
   'year.figures': yearFigures,
   'micro.conditions': microConditions,
+  'micro.exitDay': microExitDay,
   'profit.account': profitAccount,
   'profit.losses': profitLosses,
   'obligation.filed': obligationFiled,

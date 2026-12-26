@@ -360,6 +360,18 @@ export const clauseAnchors: Readonly<Record<string, readonly Anchor[]>> = {
       to: 'nu au reîntregit activul net la valoarea minimă prevăzută de lege."',
     },
   ],
+  'LJR/Cod-fiscal-2025:art.322(2)-(8)': [
+    {
+      from: 'Persoana impozabilă care potrivit alin. (7) este obligată să își schimbe perioada fiscală',
+      to: 'va trebui să depună declarația de mențiuni prevăzută la alin. (6)',
+    },
+  ],
+  'ANAF/formulare-010-020-070-700:D700.rd.1.16-1.17': [
+    {
+      from: 'Rândul 1.16. Se completează dacă în urma calculării cifrei de afaceri realizate în anul precedent',
+      to: 'Declarația se depune în termenul prevăzut la art.88 alin.(1) din Legea nr.207/2015',
+    },
+  ],
   'LJR/Cod-fiscal-2025:art.69(3)': [
     {
       from: '(3) Norma de venit pentru fiecare activitate desfășurată de contribuabil nu poate fi mai mică decât salariul',
@@ -386,6 +398,38 @@ export const clauseAnchors: Readonly<Record<string, readonly Anchor[]>> = {
     {
       from: '(1) Persoanele prevăzute la art. 1 alin. (1) - (3) depun un exemplar al situaţiilor financiare anuale',
       to: 'în termen de 150 de zile de la încheierea exerciţiului financiar;',
+    },
+  ],
+  'OUG138/2024:art.X.pct.3-4': [
+    {
+      from: '3. La articolul 36, alineatul (1) se modifică și va avea următorul cuprins:',
+      to: '5. La articolul 36, după alineatul (10)',
+    },
+  ],
+  'OUG153/2020:art.I(13)(b),art.VI': [
+    {
+      from: 'b) pentru contribuabilii plătitori de impozit pe veniturile microîntreprinderilor, prin derogare',
+      to: 'c) pentru plătitorii de impozit specific unor activități',
+    },
+    {
+      from: 'Prevederile art. I intră în vigoare începând cu data de 1 ianuarie 2021',
+      to: 'perioada 2021-2025.',
+    },
+  ],
+  'OPANAF1857/2023:art.I.pct.2(b)': [
+    {
+      from: 'b)la subpunctul 1.3 „Alte termene:“, litera e) se modifică şi va avea următorul cuprins:',
+      to: 'veniturile din lichidarea unei persoane juridice;',
+    },
+  ],
+  'OPANAF705/2020:anexa4.pct.1.1': [
+    {
+      from: 'Formularul prevăzut la art. 1 se completează şi se depune începând cu operaţiunile',
+      to: 'desfăşurate în luna februarie 2020.',
+    },
+    {
+      from: '1.1. Declaraţia recapitulativă se depune lunar, până la data de 25 inclusiv a lunii',
+      to: '1.2. Persoanele impozabile înregistrate în scopuri de TVA depun declaraţia',
     },
   ],
   'OMF2036/2025:anexa1.pct.3.1(1)(a)': [

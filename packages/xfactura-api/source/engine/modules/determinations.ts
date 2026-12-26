@@ -10,7 +10,9 @@ import {
   evaluateClosure,
   figuresQuestion,
   microQuestion,
+  hiddenFacts,
   monthlyHeadcount,
+  ordinaryChange,
   recordedAt,
   recordedInYear,
   thresholdWatches,
@@ -19,6 +21,7 @@ import {
   type ClosureBooks,
   type Contract,
   type Determination,
+  type DeterminationAxis,
   type DeterminationContext,
   type Known,
   type ThresholdWatch,
@@ -53,7 +56,6 @@ import {
   payrollLines,
   payrollRunEvents,
   payrollRuns,
-  profileFacts,
   proposals,
   proposalVersions,
   questionAnswers,
@@ -65,7 +67,8 @@ import {
 import { holderOf } from '../kernel/pit-marks';
 import type { Actor, Commands } from '../kernel/commands';
 import { entryStands } from '../kernel/ledger';
-import { beforeClosing, mixedClosings } from '../kernel/state';
+import { beforeClosing, mixedClosings, profileRows } from '../kernel/state';
+import { recordFact, type WorkStep } from '../kernel/work';
 import {
   amountLabel,
   axisName,
@@ -75,6 +78,7 @@ import {
   cleanIdentifierText,
   countLabel,
   dedupeCauses,
+  hiddenFactMessage,
   periodLabel,
   textLabel,
   type DetailLabels,
@@ -119,6 +123,8 @@ export const determinationView = z.object({
   value: z.string().nullable(),
   effectiveFrom: z.string(),
   changes: z.array(z.object({ value: z.string(), effectiveFrom: z.string(), reason: z.string() })),
+  /** The day the micro regime was left, its D700's 15 days counting from it; null when unknown. */
+  exitDay: z.string().nullable().optional(),
   summary: z.string(),
   lines: z.array(z.string()),
   inputs: z.record(z.string(), z.unknown()),
@@ -237,17 +243,8 @@ const unknown = <T>(reason: string, question: QuestionRequest | null): Known<T> 
   question,
 });
 
-/** The recorded facts, superseded ones left out, with their ids and evidence. */
-async function factRows(tx: Transaction, companyId: string) {
-  const rows = await tx
-    .select()
-    .from(profileFacts)
-    .where(eq(profileFacts.companyId, companyId))
-    .orderBy(asc(profileFacts.effectiveFrom), asc(profileFacts.createdAt), asc(profileFacts.id));
-  const superseded = new Set(rows.map((row) => row.supersedesId).filter(Boolean));
-  return rows.filter((row) => !superseded.has(row.id));
-}
-const asFacts = (rows: Awaited<ReturnType<typeof factRows>>): ProfileFact[] =>
+type FactRows = Awaited<ReturnType<typeof profileRows>>;
+const asFacts = (rows: FactRows): ProfileFact[] =>
   rows.map((row) => ({
     axis: row.axis,
     value: row.value,
@@ -257,17 +254,14 @@ const asFacts = (rows: Awaited<ReturnType<typeof factRows>>): ProfileFact[] =>
 /**
  * The fingerprint each yearly fact was confirmed against: a fact recorded by an answer to a
  * `determination.confirm` question cites the answer as evidence, and the question holds the
- * fingerprint of the computation shown.
+ * fingerprint of the computation shown. `asComputed` names the ones confirmed as shown, not
+ * corrected to another value.
  */
-async function confirmations(
-  tx: Transaction,
-  companyId: string,
-  rows: Awaited<ReturnType<typeof factRows>>,
-) {
+async function confirmations(tx: Transaction, companyId: string, rows: FactRows) {
   const evidenceIds = [...new Set(rows.map((row) => row.evidenceId))];
-  if (!evidenceIds.length) return {};
+  if (!evidenceIds.length) return { fingerprints: {}, asComputed: new Set<string>() };
   const answered = await tx
-    .select({ params: questions.params })
+    .select({ params: questions.params, value: questionAnswers.value })
     .from(questionAnswers)
     .innerJoin(
       questions,
@@ -285,12 +279,16 @@ async function confirmations(
     )
     // In the engine's time of the answers, never the database's: the latest confirmation holds.
     .orderBy(sql`coalesce(${questionAnswers.engineAt}, 0)`, asc(questionAnswers.id));
-  const result: Record<string, string> = {};
+  const fingerprints: Record<string, string> = {};
+  const asComputed = new Set<string>();
   for (const row of answered) {
     const params = JSON.parse(row.params) as { axis: string; year: number; fingerprint: string };
-    result[`${params.axis}/${params.year}`] = params.fingerprint;
+    const key = `${params.axis}/${params.year}`;
+    fingerprints[key] = params.fingerprint;
+    if ('confirm' in (JSON.parse(row.value) as object)) asComputed.add(key);
+    else asComputed.delete(key);
   }
-  return result;
+  return { fingerprints, asComputed };
 }
 
 /** Each employment contract's latest terms. An administrator's mandate is not an employment
@@ -316,7 +314,11 @@ async function contractsOf(tx: Transaction, companyId: string): Promise<Contract
 async function latestAnswers(tx: Transaction, companyId: string, kind: string, subjectId: string) {
   return (
     tx
-      .select({ value: questionAnswers.value, evidenceId: questionAnswers.evidenceId })
+      .select({
+        value: questionAnswers.value,
+        evidenceId: questionAnswers.evidenceId,
+        params: questions.params,
+      })
       .from(questionAnswers)
       .innerJoin(
         questions,
@@ -394,7 +396,8 @@ const netCredit = (
 ) => rows.filter((row) => test(row.account)).reduce((sum, row) => sum + row.credit - row.debit, 0n);
 
 /**
- * Each day's supplies in the two VAT bases:
+ * Each day's supplies in the two VAT bases and its turnover:
+ * - art. 47 alin. (1) lit. c), the micro-enterprise limit: the revenue booked on 70x (net of 709);
  * - art. 310 alin. (2), the small-enterprise threshold: the revenue booked on 70x (net of 709)
  *   on the day, less the supplies with the place abroad (EXP-… tax entries). A non-payer's sales
  *   carry no VAT tax entries, so the revenue is the measure; selling fixed or intangible assets
@@ -434,13 +437,24 @@ async function outputBases(tx: Transaction, companyId: string, from: string, to:
       ),
     )
     .groupBy(entries.date);
-  const days = new Map<string, { date: LocalDate; exemption: bigint; vat: bigint }>();
+  const days = new Map<
+    string,
+    { date: LocalDate; exemption: bigint; vat: bigint; turnover: bigint }
+  >();
   const day = (date: string) => {
-    const found = days.get(date) ?? { date: date as LocalDate, exemption: 0n, vat: 0n };
+    const found = days.get(date) ?? {
+      date: date as LocalDate,
+      exemption: 0n,
+      vat: 0n,
+      turnover: 0n,
+    };
     days.set(date, found);
     return found;
   };
-  for (const row of revenue) day(row.date).exemption += row.credit - row.debit;
+  for (const row of revenue) {
+    day(row.date).exemption += row.credit - row.debit;
+    day(row.date).turnover += row.credit - row.debit;
+  }
   for (const row of taxed) {
     if (row.code.startsWith('EXP-')) day(row.date).exemption -= row.base;
     if (
@@ -916,11 +930,11 @@ export function contextOf(
   today: LocalDate,
 ): Promise<{
   context: DeterminationContext;
-  confirmed: Record<string, string>;
-  rows: Awaited<ReturnType<typeof factRows>>;
+  confirmations: Awaited<ReturnType<typeof confirmations>>;
+  rows: FactRows;
 }> {
   return memo(tx, `context|${companyId}|${year}|${today}`, async () => {
-    const rows = await factRows(tx, companyId);
+    const rows = await profileRows(tx, companyId);
     const contracts = await contractsOf(tx, companyId);
     const previous = await figuresOf(tx, companyId, year - 1, contracts, today);
     const activity = await activityOf(tx, companyId, year);
@@ -932,7 +946,7 @@ export function contextOf(
       Object.assign(previous, await intrastatPreviousOf(tx, companyId, previous));
     return {
       rows,
-      confirmed: await confirmations(tx, companyId, rows),
+      confirmations: await confirmations(tx, companyId, rows),
       context: {
         year,
         facts: asFacts(rows),
@@ -955,11 +969,51 @@ export async function determinationsOf(
   rules: RuleContext,
   today: LocalDate,
 ) {
-  const { context, confirmed } = await contextOf(tx, companyId, year, today);
+  const { context, rows, confirmations: given } = await contextOf(tx, companyId, year, today);
   const determinations = determineYear(context, rules);
   const watches = thresholdWatches(context, rules);
-  return { context, confirmed, determinations, watches };
+  // A computation confirmed as shown whose facts do not read back as it (two values recorded for
+  // one day, of which the wrong one is read) is not confirmed: it is asked again, and the new
+  // answer records its values after them. A value corrected on purpose stays as it was answered.
+  // Only this year's: a caller joins the years it reads.
+  const confirmed = Object.fromEntries(
+    Object.entries(given.fingerprints).filter(([key]) => key.endsWith(`/${year}`)),
+  );
+  const lapsed = new Set<string>();
+  for (const determination of determinations) {
+    const key = `${determination.axis}/${determination.year}`;
+    if (
+      determination.status === 'proposed' &&
+      confirmed[key] === determination.fingerprint &&
+      given.asComputed.has(key) &&
+      !readsBack(determination, context.facts)
+    ) {
+      delete confirmed[key];
+      lapsed.add(key);
+    }
+  }
+  return { context, rows, confirmed, lapsed, determinations, watches };
 }
+
+/** A determination's values, each from its day. A value changed on the day it starts (micro left
+ * in the first quarter) is never recorded. */
+const computedValues = (determination: Determination) =>
+  [
+    { value: determination.value, effectiveFrom: determination.effectiveFrom },
+    ...determination.changes,
+  ].filter(
+    (item, index, all) =>
+      !all.slice(index + 1).some((later) => later.effectiveFrom === item.effectiveFrom),
+  );
+
+/** Whether the recorded facts give a determination's values on the days they start. */
+const readsBack = (determination: Determination, facts: readonly ProfileFact[]) =>
+  computedValues(determination).every(
+    (item) =>
+      (yearlyAxes.includes(determination.axis)
+        ? recordedInYear(facts, determination.axis, determination.year, item.effectiveFrom)
+        : recordedAt(facts, determination.axis, item.effectiveFrom)) === item.value,
+  );
 
 const view = (
   determination: Determination,
@@ -985,10 +1039,6 @@ const view = (
   const atStart = yearly
     ? recordedInYear(facts, determination.axis, determination.year, from)
     : recordedAt(facts, determination.axis, from);
-  const computed = [
-    { value: determination.value, effectiveFrom: determination.effectiveFrom },
-    ...determination.changes,
-  ];
   // A recorded change within the year the computation does not make (a cancellation the law
   // does not allow) disagrees too, for the axes that hold until changed.
   const computedAt = (date: string) =>
@@ -997,12 +1047,7 @@ const view = (
   const agrees =
     determination.status !== 'proposed'
       ? null
-      : computed.every(
-          (item) =>
-            (yearly
-              ? recordedInYear(facts, determination.axis, determination.year, item.effectiveFrom)
-              : recordedAt(facts, determination.axis, item.effectiveFrom)) === item.value,
-        ) &&
+      : readsBack(determination, facts) &&
         atStart !== null &&
         (yearly ||
           values.every((item) => {
@@ -1030,6 +1075,31 @@ async function firstBooksDay(tx: Transaction, companyId: string): Promise<string
     .orderBy(asc(fiscalYears.from))
     .limit(1);
   return first?.from ?? null;
+}
+
+/** The months the VAT of intra-community acquisitions of goods became chargeable in (AIC-…), an
+ * acquisition reversed in its month left out: what moves a quarterly VAT payer to the month (art.
+ * 322 alin. (7)). */
+async function euGoodsMonths(tx: Transaction, companyId: string, from: string, to: string) {
+  const month = sql<string>`substr(${taxEntries.taxPoint}, 1, 7)`;
+  const rows = await tx
+    .select({ month, base: sql<bigint>`sum(${taxEntries.baseBani})`.mapWith(BigInt) })
+    .from(taxEntries)
+    .where(
+      and(
+        eq(taxEntries.companyId, companyId),
+        eq(taxEntries.tax, 'VAT'),
+        eq(taxEntries.direction, 'output'),
+        sql`${taxEntries.code} GLOB 'AIC-[0-9]*'`,
+        gte(taxEntries.taxPoint, from),
+        lte(taxEntries.taxPoint, to),
+      ),
+    )
+    .groupBy(month);
+  return rows
+    .filter((row) => row.base > 0n)
+    .map((row) => row.month)
+    .sort();
 }
 
 /** What the books show over a range of months, for the closure. */
@@ -1282,6 +1352,14 @@ async function booksOf(
     )
       .map((row) => row.month)
       .sort(),
+    // From two years before: an acquisition keeps the month for the year it falls in and the next
+    // (art. 322 alin. (8)).
+    euGoodsMonths: await euGoodsMonths(
+      tx,
+      companyId,
+      `${Number(range.from.slice(0, 4)) - 2}-01-01`,
+      to,
+    ),
     dividendMonths: dividends.map((row) => row.month).sort(),
     withholdings: [
       ...new Map(
@@ -1427,6 +1505,7 @@ async function booksOf(
         ),
       };
     }),
+    activityStart: bySource.map((versions) => versions.at(-1)!.startedOn).sort()[0] ?? null,
     assetYears,
   };
 }
@@ -1488,7 +1567,15 @@ export function closureOf(
             },
       );
     }
+    // The day an exit from the micro regime happened, given by a person, by the day it runs from.
+    const microExitDays: Record<string, string> = {};
+    for (const year of years)
+      for (const row of await latestAnswers(tx, companyId, 'micro.exitDay', String(year)))
+        microExitDays[(JSON.parse(row.params) as { from: string }).from] = (
+          JSON.parse(row.value) as { date: string }
+        ).date;
     return evaluateClosure({
+      microExitDays,
       interval: range,
       facts,
       determinations,
@@ -1581,7 +1668,10 @@ export class Determinations {
         if (seen.has(identity)) continue;
         seen.add(identity);
         let found = await standing(tx, actor.companyId, request);
-        if (found.answered) {
+        // An earlier confirmation its own facts do not read back is no answer to it.
+        const again =
+          request.kind === 'determination.confirm' && result.lapsed.has(request.subject.id);
+        if (found.answered && !again) {
           asked.push({
             ...request,
             questionId: found.answered.row.id,
@@ -1640,6 +1730,8 @@ export interface DeterminationItem {
   details: { [key: string]: string | number | boolean | null };
   labels: DetailLabels;
   causes?: WorkCause[];
+  /** The steps, when they are not the determination's. */
+  next?: WorkStep[];
 }
 
 /** Company-level facts owned by `closure.need`, never duplicated as `determination.missing`. */
@@ -1735,6 +1827,46 @@ export async function determinationItems(
           fingerprint: textLabel('Amprentă'),
         },
         causes,
+      });
+    }
+    // A fact recorded for the year that another one keeps from applying, from a later day or at
+    // all: said on the axis's own item, or on one of its own.
+    for (const hidden of hiddenFacts(result.rows)) {
+      const { axis, effectiveFrom } = hidden.fact;
+      if (
+        !yearlyAxes.includes(axis as DeterminationAxis) ||
+        !effectiveFrom.startsWith(`${current}-`) ||
+        ordinaryChange(hidden)
+      )
+        continue;
+      const message = hiddenFactMessage(hidden);
+      const cause = causeFromFact(`${axis}/${current}`, message);
+      const known = items.find((item) => item.subjectId === `${axis}/${current}`);
+      if (known) {
+        known.message = `${known.message} ${message}`;
+        known.causes = [...(known.causes ?? []), cause];
+        continue;
+      }
+      items.push({
+        kind: 'determination.missing',
+        subjectId: `${axis}/${current}`,
+        severity: 'block',
+        year: current,
+        message,
+        details: {
+          axis,
+          year: current,
+          value: hidden.fact.value,
+          from: effectiveFrom > hidden.by.effectiveFrom ? effectiveFrom : hidden.by.effectiveFrom,
+        },
+        labels: {
+          axis: textLabel('Încadrare'),
+          year: periodLabel('An'),
+          value: textLabel('Valoarea înregistrată ultima'),
+          from: textLabel('Nu se aplică din'),
+        },
+        causes: [cause],
+        next: [recordFact(axis, hidden.by.effectiveFrom)],
       });
     }
     for (const watch of result.watches)

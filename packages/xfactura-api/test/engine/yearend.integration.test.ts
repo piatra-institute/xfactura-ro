@@ -193,17 +193,22 @@ async function company() {
     'payroll.employees.record',
     { lastName: 'Ionescu', firstName: 'Dan', cnp: cnp('190010112345'), healthFund: 'RO-GL' },
   );
-  await s.invoke(s.owner, 'payroll.contracts.record', {
+  const terms = {
     employeeId: employee.id,
     number: 'CIM-1',
-    startDate: '2026-01-05',
-    effectiveFrom: '2026-01-05',
+    startDate: '2026-01-01',
     dailyHours: 8,
     mainJob: true,
     occupation: '251201',
     baseSalary: '6000',
-  });
-  return { s, fact, file, customer, laptop, employee };
+  };
+  const { contractId } = await s.invoke<{ contractId: string }>(
+    s.owner,
+    'payroll.contracts.record',
+    { ...terms, effectiveFrom: '2026-01-01' },
+  );
+  const contract = { ...terms, contractId };
+  return { s, fact, file, customer, laptop, employee, contract };
 }
 
 /** Asks a question and answers it as the owner; returns the question's id. */
@@ -587,15 +592,60 @@ test('year-end inventory values and impairment use the takeover depreciation anc
 
 describe('the FY2026 close of a services SRL', () => {
   test('inventory, impairment, provisions, cut-off, the closing journal, the year lock and the 2027 opening', async () => {
-    const { s, fact, file, customer, employee, laptop } = await company();
+    const { s, fact, file, customer, employee, laptop, contract } = await company();
     // Before anything: the review lists what the year's end waits on.
     const before = await review(s);
     expect(before.closed).toBe(false);
     expect(new Set(before.items.map((item) => item.check))).toEqual(
-      new Set(['inventory.lists', 'impairment.receivables', 'provisions', 'cutoff', 'result']),
+      new Set([
+        'inventory.lists',
+        'impairment.receivables',
+        'provisions',
+        'cutoff',
+        // The payrolls, quarterly taxes and depreciation of the months behind.
+        'work.missing',
+        'result',
+      ]),
     );
     const work = await s.work(s.owner, { kinds: ['yearend.review'] });
     expect(work.length).toBeGreaterThan(0);
+
+    // The months' payrolls, the VAT of the two invoices and the first quarter's micro tax.
+    const anaf = await s.invoke<{ id: string }>(s.owner, 'parties.create', {
+      kind: 'ro_public_institution',
+      country: 'RO',
+      name: 'ANAF',
+    });
+    for (let number = 1; number <= 12; number++) {
+      const month = `2026-${String(number).padStart(2, '0')}`;
+      const run = await s.invoke<{ id: string }>(s.owner, 'payroll.runs.prepare', {
+        month,
+        entries: [],
+      });
+      await s.book('payroll.recognize', { runId: run.id, month, round: 1, authorityId: anaf.id });
+    }
+    for (const [period, date] of [
+      ['2026-03', '2026-03-31'],
+      ['2026-10', '2026-10-31'],
+    ])
+      await s.book('vat.settle', {
+        period,
+        date,
+        authorityId: anaf.id,
+        evidenceId: (await s.evidence('decont.pdf')).id,
+      });
+    const micro = await s.propose('tax.micro', {
+      quarter: '2026-Q1',
+      date: '2026-03-31',
+      authorityId: anaf.id,
+    });
+    await s.post(
+      await s.approve(
+        micro,
+        s.reviewer,
+        micro.issues.filter((issue) => issue.severity === 'ack').map((issue) => issue.code),
+      ),
+    );
 
     // The year's depreciation and releases, month by month.
     for (const month of ['2026-07', '2026-08', '2026-09', '2026-10', '2026-11', '2026-12'])
@@ -755,9 +805,10 @@ describe('the FY2026 close of a services SRL', () => {
     });
     expect(lines(closing)?.filter((line) => line.includes(' 121 '))).toEqual([
       'C 121 10020.00',
-      'D 121 12582.50',
+      'D 121 86302.50',
     ]);
-    // 10,000.00 + 20.00 revenue, against 300.00 + 1,000.00 + 1,022.50 + 3,000.00 + 7,260.00.
+    // 10,000.00 + 20.00 revenue, against 300.00 + 1,000.00 + 1,022.50 + 3,000.00 + 7,260.00, twelve
+    // payrolls of 6,000.00 with 135.00 CAM, and 100.00 micro tax.
     const remaining = await review(s);
     expect(remaining.items.filter((item) => item.severity === 'block')).toEqual([]);
     expect(remaining.items.map((item) => item.check)).toEqual(['inventory.partners']);
@@ -776,8 +827,10 @@ describe('the FY2026 close of a services SRL', () => {
     ]);
 
     // Every month closes; December shows no year-end warning any more, then the year closes.
-    for (let month = 1; month <= 12; month++) {
-      const closed = await s.closeApproved(`2026-${String(month).padStart(2, '0')}`);
+    for (let number = 1; number <= 12; number++) {
+      const month = `2026-${String(number).padStart(2, '0')}`;
+      await s.confirm(month, 'STATEMENT_MISSING', 'Contul în euro nu a avut mișcări.');
+      const closed = await s.closeApproved(month);
       expect(closed.status).toBe('executed');
     }
     const request = await s.invoke<ActionView>(s.owner, 'years.close.request', {
@@ -886,6 +939,14 @@ describe('the FY2026 close of a services SRL', () => {
       differences: [],
       openings: [],
     });
+    // The contract ended with 2026: January 2027 has no payroll to run.
+    await s.invoke(s.owner, 'payroll.contracts.record', {
+      ...contract,
+      effectiveFrom: '2026-12-31',
+      endDate: '2026-12-31',
+    });
+    await s.book('assets.depreciate', { month: '2027-01' });
+    await s.confirm('2027-01', 'STATEMENT_MISSING', 'Contul în euro nu a avut mișcări.');
     const january = await s.closeApproved('2027-01');
     expect(january.status).toBe('executed');
 

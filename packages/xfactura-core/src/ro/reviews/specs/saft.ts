@@ -48,26 +48,15 @@ function deadlineCase(title: string, facts: string, reportingYear: number): Revi
     run(register) {
       try {
         const due = obligationDue('D406.assets', year(reportingYear), rules(register));
-        const readings = due.conflict ?? [{ nominal: due.nominal, due: due.due, clauses: [] }];
-        const order = readings.find((reading) =>
-          reading.clauses.some((clause) => clause.startsWith('OMF')),
-        );
+        const lines = [`31 mai al anului următor: ${due.nominal} → ${due.due}`];
         return {
           engine: {
             summary: `Termen: ${due.due}, după toate D406 lunare sau trimestriale ale exercițiului`,
-            lines: readings.map(
-              (reading) =>
-                `${reading.clauses.filter((clause) => !clause.startsWith('ANAF/') && !clause.startsWith('OPANAF')).join(', ') || 'Legea 82/1991'}: ${reading.nominal} → ${reading.due}`,
-            ),
+            lines,
           },
           alternative: {
-            summary: `Termen: ${(order ?? readings[0]!).due}, oricând până atunci`,
-            lines: [
-              order
-                ? `Ordinul anual prevalează: ${order.nominal} → ${order.due}.`
-                : 'Niciun ordin pentru an: doar legea.',
-              'Ordinea față de declarațiile periodice nu condiționează depunerea.',
-            ],
+            summary: `Termen: ${due.due}, oricând până atunci`,
+            lines: [...lines, 'Ordinea față de declarațiile periodice nu condiționează depunerea.'],
           },
         };
       } catch (error) {
@@ -85,13 +74,13 @@ export const d406AssetsDeadlineSpec: ReviewSpec = {
   minutes: 15,
   readings: {
     engine:
-      'Declarația D406 pentru active urmează termenul situațiilor financiare (cu cele două lecturi pentru 2025, cea mai devreme fiind termenul) și se autorizează după declarațiile D406 periodice ale exercițiului, cum cere clarificarea ANAF din 14.11.2022.',
+      'Declarația D406 pentru active se depune până la termenul situațiilor financiare (31 mai) și se autorizează după declarațiile D406 periodice ale exercițiului, cum cere clarificarea ANAF din 14.11.2022.',
     alternative:
-      'Termenul este cel din ordinul anual al situațiilor financiare (31 mai), iar ordinea față de declarațiile periodice este o recomandare, nu o condiție a depunerii.',
+      'Termenul este același, 31 mai, iar ordinea față de declarațiile periodice este o recomandare, nu o condiție a depunerii.',
   },
   question:
-    'Declarația D406 pentru active a exercițiului 2025 se depune până la a 150-a zi de la închiderea exercițiului sau până la 31 mai (OMF nr. 2.036/2025)? Trebuie depusă numai după ce toate declarațiile D406 lunare sau trimestriale ale exercițiului au fost depuse?',
-  context: ['L82/1991:art.36(1)(a)', 'OMF2036/2025:anexa1.pct.3.1(1)(a)'],
+    'Declarația D406 pentru active a unui exercițiu, cu termenul la 31 mai, trebuie depusă numai după ce toate declarațiile D406 lunare sau trimestriale ale exercițiului au fost depuse?',
+  context: ['OMF2036/2025:anexa1.pct.3.1(1)(a)'],
   cases: [
     deadlineCase(
       'Exercițiul 2025',
@@ -100,7 +89,7 @@ export const d406AssetsDeadlineSpec: ReviewSpec = {
     ),
     deadlineCase(
       'Exercițiul 2026, fără ordin publicat',
-      'Aceeași SRL, exercițiul încheiat la 31.12.2026, înainte de publicarea ordinului pentru 2026.',
+      'Aceeași SRL, exercițiul încheiat la 31.12.2026; termenul este cel din Legea contabilității.',
       2026,
     ),
     deadlineCase(

@@ -695,12 +695,26 @@ const namesPersonnel = (finding: { code?: unknown; message?: unknown }) =>
   /\b42\d*\b/.test(finding.message) &&
   !finding.message.includes('ai personalului');
 
+/** A month close's preview for a reader who may not read pay: a finding that names employment
+ * contracts, whose numbers may name a person, says only what it is about (`Finding.withheld`). */
+function closeWithoutPersons(preview: unknown) {
+  const value = preview as { findings?: { withheld?: unknown }[] } | null;
+  if (!Array.isArray(value?.findings)) return preview;
+  return {
+    ...value,
+    findings: value.findings.map(({ withheld, ...finding }) =>
+      typeof withheld === 'string' ? { ...finding, message: withheld } : finding,
+    ),
+  };
+}
+
 /**
  * A reviewed action's preview as a reader who may not read pay sees it: the year close's closing
  * snapshot (`years.close`) holds each open item at the year's end, an employee's unpaid pay among
  * them, and its findings an employee's balance that did not confirm.
  */
 export function previewWithoutPersons(operation: string, preview: unknown) {
+  if (operation === 'periods.close') return closeWithoutPersons(preview);
   if (operation !== 'years.close' || !preview || typeof preview !== 'object') return preview;
   const value = preview as {
     closing?: { items?: StoredItem[] };

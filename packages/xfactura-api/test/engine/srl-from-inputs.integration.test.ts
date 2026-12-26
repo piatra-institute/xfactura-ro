@@ -217,7 +217,7 @@ type Artifact = {
   state: string;
   steps: { state: string; detail: string | null }[];
 };
-type Finding = { code: string; severity: string; message: string };
+type Finding = { code: string; severity: string; message: string; acknowledge?: boolean };
 
 const issues = (proposal: ProposalView, severity?: string) =>
   proposal.issues.filter((item) => !severity || item.severity === severity).map((i) => i.code);
@@ -436,6 +436,12 @@ async function company(facts: Record<string, string> = {}) {
       { account: '1171', side: 'C', amount: '48800.00' },
     ],
   });
+  const findings = async (month: string) =>
+    (
+      (await agent<ActionView>('periods.close.request', { month })).preview as {
+        findings: Finding[];
+      }
+    ).findings;
   let synced = Date.parse('2025-12-31T00:00:00Z');
   let ron = '50000.00';
   return Object.assign(c, {
@@ -479,6 +485,24 @@ async function company(facts: Record<string, string> = {}) {
       return list<Movement>('bank.movements', { from: `${month}-01`, to: lastDay(month) });
     },
     balance: () => ron,
+    /** What the close would answer now: its findings, before anybody approves it. */
+    findings,
+    /** A person answers for one finding of the month, in the worklist. */
+    async confirm(month: string, code: string, reason: string) {
+      const items = (await c.work({ kinds: ['close.finding'] })).filter(
+        (item) => item.period === month && item.details.code === code,
+      );
+      expect(
+        items.map((item) => item.period),
+        `${code} ${month}`,
+      ).toEqual([month]);
+      await person('work.dispose', {
+        id: items[0]!.id,
+        fingerprint: items[0]!.fingerprint,
+        disposition: 'dealt_with',
+        reason,
+      });
+    },
     async close(month: string) {
       await agent('parties.checkStatus', { month });
       const request = await c.action('periods.close.request', { month });
@@ -654,7 +678,7 @@ describe('the two inputs alone', () => {
     expect(debt).toMatchObject({ balance: '-1210.00', dueDate: null });
   }, 60_000);
 
-  test('today: a month closes with invoices unbooked, no payroll, no VAT settlement', async () => {
+  test('a month with invoices unbooked, no payroll and no VAT settlement is refused, each named', async () => {
     const c = await company();
     const month = '2026-01';
     const employee = await c.person<{ id: string }>('payroll.employees.record', {
@@ -692,23 +716,40 @@ describe('the two inputs alone', () => {
       commissionedOn: '2026-01-10',
       evidenceId: await c.paper('pv.pdf'),
     });
+    await c.agent('parties.checkStatus', { month });
+    const premature = await c.findings(month);
+    report.push(`findings of the premature close: ${JSON.stringify(premature)}`);
+    // The first three are work to do; the days without a statement may also be answered for by a
+    // person, as no entry moved the account in them.
+    expect(premature.map((f) => [f.code, f.severity, f.acknowledge ?? false])).toEqual([
+      ['EFACTURA_UNBOOKED', 'block', false],
+      ['STATEMENT_MISSING', 'block', true],
+      ['PAYROLL_MISSING', 'block', false],
+      ['VAT_UNSETTLED', 'block', false],
+    ]);
+    const named = (code: string, found: Finding[]) => found.find((f) => f.code === code)!.message;
+    for (const number of ['H-01', 'C-01', 'G-01', 'SM-012'])
+      expect(named('EFACTURA_UNBOOKED', premature)).toContain(` ${number} `);
+    expect(named('PAYROLL_MISSING', premature)).toContain('nr. CIM-1');
+    expect((await c.refused(c.close(month)))?.code).toBe('BLOCKING_ISSUES');
+    // The worklist says the same, before anybody asks for the close.
     const items = await c.work({});
-    report.push(
-      `before a premature close: ${items.map((i) => `${i.severity} ${i.kind}${i.kind === 'close.finding' ? ` ${i.details.code}` : ''}`).join(' | ')}`,
-    );
-    const findings = await c.close(month);
-    report.push(`findings of the premature close: ${JSON.stringify(findings.map((f) => f.code))}`);
-    // Neither a block nor a warning, though the worklist lists the four documents.
-    expect(findings).toEqual([]);
     expect(items.filter((item) => item.kind === 'document.unproposed')).toHaveLength(4);
-    expect(items.filter((item) => item.kind === 'payroll.due')).toEqual([]);
-    // Afterwards the forgotten purchase cannot be booked in its month: the close is reopened.
+    expect(
+      items
+        .filter((item) => item.kind === 'close.finding' && item.period === month)
+        .map((item) => item.details.code),
+    ).toEqual(expect.arrayContaining(premature.map((f) => f.code)));
+    // The month stayed open, so the forgotten purchase is booked in it and leaves the finding.
     const [late] = (await c.list<Doc>('documents.list')).filter((d) => d.number === 'H-01');
-    const refused = await c.propose('invoices.recognize', { documentId: late!.id, account: '628' });
-    expect([refused.status, issues(refused)]).toEqual(['blocked', ['PERIOD_CLOSED']]);
-    await c.agent('proposals.withdraw', { proposalId: refused.id, reason: 'Luna este inchisa' });
+    const booked = await c.book('invoices.recognize', { documentId: late!.id, account: '628' });
+    expect([booked.status, booked.effect!.date]).toEqual(['posted', '2026-01-03']);
+    const left = named('EFACTURA_UNBOOKED', await c.findings(month));
+    expect(left).not.toContain(' H-01 ');
+    expect(left).toContain(' C-01 ');
 
-    // February, with January's depreciation due from it, closes as silently.
+    // February is refused too: January is open before it, January's asset depreciates from it, and
+    // the bank account was moved by an entry no statement shows.
     const [second] = (await c.list<Doc>('documents.list')).filter((d) => d.number === 'SM-012');
     expect(second).toBeDefined();
     await c.book('ledger.general', {
@@ -724,19 +765,35 @@ describe('the two inputs alone', () => {
     });
     await c.at('2026-03-05');
     await c.sync();
-    const february = await c.close('2026-02');
-    report.push(`findings of February: ${JSON.stringify(february.map((f) => f.code))}`);
+    const february = await c.findings('2026-02');
+    report.push(`findings of February: ${JSON.stringify(february)}`);
+    expect(february.map((f) => [f.code, f.severity, f.acknowledge ?? false])).toEqual([
+      ['EARLIER_OPEN', 'block', false],
+      ['STATEMENT_MISSING', 'block', false],
+      ['PAYROLL_MISSING', 'block', false],
+      ['DEPRECIATION_MISSING', 'block', false],
+    ]);
+    expect((await c.refused(c.close('2026-02')))?.code).toBe('BLOCKING_ISSUES');
 
-    // Only the year's end notices, and only part of it.
+    // The year's end names all of it, by month and quarter.
     await c.at('2027-01-05');
     const review = await c.agent<{ items: { id: string; severity: string; message: string }[] }>(
       'yearend.review',
       { financialYearId: c.s.year.id },
     );
-    // The invoices are named; the salaries, the VAT, the micro tax and the depreciation are not.
     const noticed = review.items.map((item) => item.id);
-    expect(noticed).toContain('cutoff|spv');
-    expect(noticed.filter((id) => /depreciation|payroll|vat|micro/i.test(id))).toEqual([]);
+    expect(noticed).toEqual(
+      expect.arrayContaining([
+        'cutoff|spv',
+        'work.missing|PAYROLL_MISSING|2026-01',
+        'work.missing|PAYROLL_MISSING|2026-12',
+        'work.missing|VAT_UNSETTLED|2026-01',
+        'work.missing|MICRO_TAX_MISSING|2026-Q1',
+        'work.missing|DEPRECIATION_MISSING|2026-02',
+        'work.missing|DEPRECIATION_MISSING|2026-12',
+      ]),
+    );
+    expect(noticed).not.toContain('work.missing|DEPRECIATION_MISSING|2026-01');
     report.push(
       `the year's end notices: ${review.items.map((i) => `${i.severity} ${i.id}: ${i.message}`).join(' | ')}`,
     );
@@ -1164,6 +1221,8 @@ describe('a quarter, January to March 2026', () => {
       'questions.answer': 6,
       'payroll.runs.prepare': 3,
     });
+    // Both inputs cover every day and all the work is booked: the closes ask nobody to confirm.
+    expect(c.tally.of('person')).not.toHaveProperty('work.dispose');
     const agent = c.tally.of('agent');
     expect(Object.keys(agent).filter((name) => name.startsWith('propose '))).toEqual([
       'propose invoices.recognize',
@@ -1741,7 +1800,14 @@ describe('the year’s end', () => {
     expect((await review()).filter((item) => item.severity === 'block')).toEqual([]);
 
     // December's close needs January's first; empty months are covered by it.
-    for (const month of ['2026-01', '2026-12']) await c.close(month);
+    // The only statement is December's, so the owner answers twice for the days before it.
+    for (const month of ['2026-01', '2026-12']) {
+      const asked = await c.findings(month);
+      expect(asked.map((f) => [f.code, f.acknowledge])).toEqual([['STATEMENT_MISSING', true]]);
+      await c.confirm(month, 'STATEMENT_MISSING', 'Contul nu a avut mișcări în aceste zile.');
+      await c.close(month);
+    }
+    expect(c.tally.of('person')).toMatchObject({ 'work.dispose': 2 });
     await c.action('years.close.request', { financialYearId: c.s.year.id });
     const next = await c.person<{ id: string }>('years.create', {
       kind: 'financial',

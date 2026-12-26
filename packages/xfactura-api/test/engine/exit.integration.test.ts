@@ -951,6 +951,7 @@ describe('Phase 1 exit: an MCP agent keeps four months of books, people approve'
   /** What people did, beyond dropping files in. */
   const people = { answers: 0, decisions: [] as string[], approvals: [] as string[][] };
   let s: Scenario;
+  let anaf = '';
   let app: ReturnType<typeof createApp>['app'];
   let operations: Map<string, OperationInfo>;
 
@@ -1005,11 +1006,46 @@ describe('Phase 1 exit: an MCP agent keeps four months of books, people approve'
     grants.push(grant.id);
   };
 
+  /** What a month's close asks of the owner: that its e-Factura invoices were checked (the company
+   * is not connected to the SPV here), that an account without a statement was quiet and, once nothing else holds the month, the settlement of its
+   * VAT, which the agent's grant does not cover (the tax toolset). */
+  const closeWork = async () => {
+    const findings = await ownerWork(['close.finding']);
+    let count = 0;
+    for (const item of findings) {
+      const others = findings.filter(
+        (other) =>
+          other !== item &&
+          other.severity === 'block' &&
+          other.details.month === item.details.month,
+      );
+      if (item.details.code === 'SPV_NEVER_SYNCED') {
+        await s.confirm(String(item.details.month), 'SPV_NEVER_SYNCED', 'Verificate în SPV.');
+        count += 1;
+      } else if (item.details.code === 'STATEMENT_MISSING') {
+        // April, whose statement is not in the scenario: nothing was paid or received.
+        expect(item.details.month).toBe('2026-04');
+        await s.confirm('2026-04', 'STATEMENT_MISSING', 'Contul nu a avut mișcări în aprilie.');
+        count += 1;
+      } else if (item.details.code === 'VAT_UNSETTLED' && !others.length) {
+        const period = String(item.details.period);
+        await s.book('vat.settle', {
+          period,
+          date: monthEnd(period),
+          authorityId: anaf,
+          evidenceId: (await s.evidence(`decont-${period}.pdf`)).id,
+        });
+        count += 1;
+      }
+    }
+    return count;
+  };
+
   /** People, where the engine needs one: the owner answers what only the owner knows; the
    * reviewer decides reviewed actions on their previews and approves alone each proposal whose
    * warning a person must acknowledge, after comparing it with the original. */
   const persons = async () => {
-    let count = 0;
+    let count = await closeWork();
     for (const question of await s.list<QuestionView>(s.owner, 'questions.list', {
       status: 'open',
       limit: 200,
@@ -1025,12 +1061,19 @@ describe('Phase 1 exit: an MCP agent keeps four months of books, people approve'
       limit: 200,
     })) {
       const preview = action.preview as {
-        findings?: unknown[];
+        findings?: { code: string; acknowledgement?: unknown }[];
         report?: { met: boolean };
         backtest?: { differing: number };
       };
-      // Every finding was resolved through the worklist before anyone was asked to decide.
-      expect(preview.findings ?? [], `${action.operation} ${action.id}`).toEqual([]);
+      // Every finding was resolved through the worklist, or confirmed there by the owner, before
+      // anyone was asked to decide. The company's income tax regime is not recorded in this
+      // scenario, which the close says without waiting for it.
+      expect(
+        (preview.findings ?? []).filter(
+          (finding) => !finding.acknowledgement && finding.code !== 'INCOME_TAX_UNKNOWN',
+        ),
+        `${action.operation} ${action.id}`,
+      ).toEqual([]);
       if (preview.report) expect(preview.report.met).toBe(true);
       if (preview.backtest) expect(preview.backtest.differing).toBe(0);
       await s.invoke(s.reviewer, 'actions.approve', {
@@ -1143,6 +1186,13 @@ describe('Phase 1 exit: an MCP agent keeps four months of books, people approve'
         { account: '1012', side: 'C', amount: '10000.00' },
       ],
     });
+    anaf = (
+      await s.invoke<{ id: string }>(s.owner, 'parties.create', {
+        kind: 'ro_public_institution',
+        country: 'RO',
+        name: 'ANAF',
+      })
+    ).id;
     await connect();
     // A grant this wide lists its intake and review core as tools; the rest goes through
     // capabilities.invoke, under the same checks.
@@ -1517,8 +1567,12 @@ describe('Phase 1 exit: an MCP agent keeps four months of books, people approve'
             'profile.record',
             'treasury.createAccount',
             'evidence.record',
+            'parties.create',
             'ledger.general.propose',
             'ledger.reverse.propose',
+            // What the closes ask of the owner.
+            'vat.settle.propose',
+            'work.dispose',
             'proposals.approve',
             'ledger.post',
             'agents.issue',

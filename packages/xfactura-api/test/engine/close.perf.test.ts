@@ -15,7 +15,8 @@ let s: Scenario;
 afterAll(async () => s?.dispose());
 
 test('closes each month of a 100,000-line year in under a second', async () => {
-  s = await scenario();
+  // Past the year: a month's findings are confirmed once it has ended.
+  s = await scenario({ clock: () => Date.parse('2027-01-05T09:00:00Z') });
   const { id: evidenceId } = await s.evidence();
   const expense = (month: number, index: number, size: number) =>
     journal(
@@ -53,7 +54,7 @@ test('closes each month of a 100,000-line year in under a second', async () => {
     rulesHashes: [sample.rulesHash],
     preconditions: [],
     validFrom: '2026-01-01',
-    expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
+    expiresAt: s.expiresIn(1),
   });
 
   // The stock register: 84 items in one warehouse, at the weighted average.
@@ -109,7 +110,7 @@ test('closes each month of a 100,000-line year in under a second', async () => {
     rulesHashes: [stockSample.rulesHash],
     preconditions: [],
     validFrom: '2026-01-01',
-    expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
+    expiresAt: s.expiresIn(1),
   });
 
   const started = performance.now();
@@ -135,9 +136,17 @@ test('closes each month of a 100,000-line year in under a second', async () => {
   expect(moves).toBeGreaterThanOrEqual(10_000);
 
   const timings: number[] = [];
-  for (let month = 1; month <= 12; month++) {
+  for (let number = 1; number <= 12; number++) {
+    const month = `2026-${String(number).padStart(2, '0')}`;
+    // The owner's word on the SPV comes before the close and is not part of its time.
+    await s.confirm(month, 'SPV_NEVER_SYNCED', 'Facturile lunii au fost verificate în SPV.');
     const monthStarted = performance.now();
-    const closed = await s.closeApproved(`2026-${String(month).padStart(2, '0')}`);
+    const request = await s.invoke<ActionView>(s.owner, 'periods.close.request', { month });
+    await s.invoke(s.reviewer, 'actions.approve', {
+      id: request.id,
+      previewHash: request.previewHash,
+    });
+    const closed = await s.invoke<ActionView>(s.reviewer, 'actions.execute', { id: request.id });
     timings.push(performance.now() - monthStarted);
     expect(closed.status).toBe('executed' satisfies ActionView['status']);
   }

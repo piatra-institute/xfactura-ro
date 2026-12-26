@@ -7,6 +7,7 @@ import { formatDate, formatDateTime } from './format';
 import { ActorName, RecordNames } from './record-names';
 import { useAccountingData } from './use-data';
 import { Button, Chip, ComboBox, DateField, IconButton, Select, icons } from './ui';
+import { recordedNotice } from './work-model';
 import { useWorkspace, type Evidence, type Year } from './workspace';
 
 export type ProfileValue = { value: string; label: string };
@@ -186,7 +187,7 @@ function ProfileRow({
                         value: current.value,
                         effectiveFrom: `${year}-01-01`,
                       }),
-                    `Faptul a fost confirmat pentru ${year}.`,
+                    (result) => recordedNotice(`Faptul a fost confirmat pentru ${year}.`, result),
                   )
                 }
               >
@@ -256,7 +257,7 @@ function FactEditor({
     const saved = await act(
       async () => {
         const evidenceId = file ? (await upload(file)).id : documentId;
-        await invoke('profile.record', {
+        return invoke('profile.record', {
           axis: item.axis,
           value,
           effectiveFrom: date,
@@ -264,7 +265,8 @@ function FactEditor({
           ...(current ? { supersedesId: current.factId } : {}),
         });
       },
-      current ? 'Faptul a fost corectat.' : 'Faptul a fost înregistrat.',
+      (result) =>
+        recordedNotice(current ? 'Faptul a fost corectat.' : 'Faptul a fost înregistrat.', result),
       // A refusal is shown in the form it concerns, not at the top of a long page.
       (reason) =>
         setProblem(reason instanceof Error ? reason.message : 'Faptul nu a putut fi înregistrat.'),

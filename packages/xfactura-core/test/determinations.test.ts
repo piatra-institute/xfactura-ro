@@ -13,7 +13,11 @@ import {
   determineYear,
   evaluateClosure,
   evaluateRules,
+  hiddenFacts,
+  inEffectOrder,
   nextCategory,
+  ordinaryChange,
+  standingFacts,
   thresholdWatches,
   type ClosureBooks,
   type ClosureInput,
@@ -208,6 +212,203 @@ describe('micro-enterprise or profit tax', () => {
     expect(result.value).toBe('micro');
     expect(result.changes).toEqual([
       expect.objectContaining({ value: 'profit', effectiveFrom: '2026-07-01' }),
+    ]);
+  });
+
+  test('the day the micro regime is left: what the 15 days of its D700 count from', () => {
+    const quarterTurnover = [lei('150000'), lei('150000'), lei('250000'), 0n] as const;
+    const day = (date: string, turnover: string) => ({
+      date: date as LocalDate,
+      exemption: 0n,
+      vat: 0n,
+      turnover: lei(turnover),
+    });
+    const exit = (days: DeterminationContext['activity']['days']) =>
+      determineIncomeTax(
+        context({ activity: { year: 2026, kept: true, quarterTurnover, days } }),
+        rules(),
+      );
+    // 300,000 by June; 200,000 on 4 August stays under 508,000; 50,000 on 20 August crosses it.
+    const crossed = exit([
+      day('2026-02-10', '150000'),
+      day('2026-05-10', '150000'),
+      day('2026-08-04', '200000'),
+      day('2026-08-20', '50000'),
+    ]);
+    expect(String(crossed.exitDay)).toBe('2026-08-20');
+    expect(crossed.lines.at(-1)).toContain('2026-08-20');
+    expect(crossed.clauses).toContain('L207/2015:art.88(1)');
+    // Without the days' turnover the day is not known, and the line asks for it.
+    const unknown = exit([]);
+    expect(unknown.exitDay).toBeNull();
+    expect(unknown.lines.at(-1)).toContain('nu rezultă din evidență');
+    // What a person confirms does not depend on the day: a confirmation given stands.
+    expect(crossed.fingerprint).toBe(unknown.fingerprint);
+    // The employee: the 30 days to replace them end on 9 June, the exit runs from July.
+    const left = determineIncomeTax(
+      context({ contracts: [{ ...employee, end: '2026-05-10' as LocalDate }] }),
+      rules(),
+    );
+    expect(left.changes[0]).toMatchObject({ effectiveFrom: '2026-07-01' });
+    expect(String(left.exitDay)).toBe('2026-06-09');
+    // An excluded activity: the day it started; two exits in a quarter, the earlier day.
+    const started = determineIncomeTax(
+      context({
+        micro: books(
+          conditions({
+            excludedActivityFrom: '2026-08-15' as LocalDate,
+            shareholdersExitFrom: '2026-07-20' as LocalDate,
+          }),
+        ),
+      }),
+      rules(),
+    );
+    expect(String(started.exitDay)).toBe('2026-07-20');
+    // The owner's conditions not answered: the books still give the day the limit was crossed.
+    const unanswered = determineIncomeTax(
+      context({
+        micro: { known: false, reason: 'necunoscut', question: null },
+        activity: {
+          year: 2026,
+          kept: true,
+          quarterTurnover,
+          days: [
+            day('2026-02-10', '150000'),
+            day('2026-05-10', '150000'),
+            day('2026-08-20', '250000'),
+          ],
+        },
+      }),
+      rules(),
+    );
+    expect(unanswered.status).toBe('needs_evidence');
+    expect(String(unanswered.exitDay)).toBe('2026-08-20');
+    // No exit, no day.
+    expect(determineIncomeTax(context(), rules()).exitDay).toBeUndefined();
+  });
+
+  test('a new company that hired nobody, and a contract ended around OUG nr. 8/2026: the last of the days', () => {
+    const micro = (from: string) => [
+      fact('entity.form', 'srl', from),
+      fact('income_tax', 'micro', from),
+    ];
+    const founded = (
+      registered: string,
+      today: string,
+      overrides: Partial<DeterminationContext> = {},
+    ) => {
+      const year = Number(today.slice(0, 4));
+      return determineIncomeTax(
+        context({
+          year,
+          facts: micro(registered),
+          previous: figures(year - 1),
+          current: figures(year),
+          activity: { year, kept: true, quarterTurnover: [0n, 0n, 0n, 0n], days: [] },
+          micro: books(conditions({ established: registered, statementsOnTime: 'not_required' })),
+          today: today as LocalDate,
+          contracts: [],
+          ...overrides,
+        }),
+        rules(),
+      );
+    };
+    /** The D700s of the micro regime, with the day each one's 15 days count from. */
+    const d700 = (result: ReturnType<typeof determineIncomeTax>, facts: ProfileFact[]) =>
+      closure({
+        interval: { from: '2026-01', to: '2026-12' },
+        facts: [...known.filter((item) => item.axis !== 'income_tax'), ...facts],
+        determinations: [result],
+      })
+        .obligations.filter((item) => item.kind.startsWith('D700.micro'))
+        .map((item) => `${item.kind} ${item.deadlinePeriod}`);
+
+    // Registered on 25 February 2026, 90 days: the regime is left on 26 May, the tax runs from July.
+    const lapsed = founded('2026-02-25', '2026-10-30');
+    expect(String(lapsed.changes[0]?.effectiveFrom)).toBe('2026-07-01');
+    expect(String(lapsed.exitDay)).toBe('2026-05-26');
+    expect(
+      d700(lapsed, [
+        fact('income_tax', 'micro', '2026-02-25'),
+        fact('income_tax', 'profit', '2026-07-01'),
+      ]),
+    ).toEqual(['D700.micro_exit 2026-05-26']);
+    // Registered in December 2026, the days past the year's end.
+    const next = founded('2026-12-01', '2027-04-10');
+    expect(String(next.changes[0]?.effectiveFrom)).toBe('2027-04-01');
+    expect(String(next.exitDay)).toBe('2027-03-01');
+    // Its days over in the quarter they began in: profit tax from January, an exit all the same.
+    const expired = founded('2025-12-15', '2026-01-20');
+    expect([expired.value, expired.changes, String(expired.exitDay)]).toEqual([
+      'profit',
+      [],
+      '2026-01-14',
+    ]);
+    expect(
+      d700(expired, [
+        fact('income_tax', 'micro', '2025-12-15'),
+        fact('income_tax', 'profit', '2026-01-01'),
+      ]),
+    ).toEqual(['D700.micro_exit 2026-01-14']);
+    // Over the limit on 1 January too, it left at the year's end (art. 55 alin. (5)); a company
+    // that never chose micro leaves nothing; from the next 1 January, the exit is that year's.
+    expect(
+      founded('2025-12-15', '2026-01-20', {
+        previous: figures(2025, { turnover: books(lei('600000.00')) }),
+      }).exitDay,
+    ).toBeUndefined();
+    expect(
+      founded('2026-02-24', '2026-10-30', { facts: [fact('entity.form', 'srl', '2026-02-24')] })
+        .exitDay,
+    ).toBeUndefined();
+    const autumn = founded('2026-08-01', '2026-11-30');
+    expect([String(autumn.changes[0]?.effectiveFrom), autumn.exitDay]).toEqual([
+      '2027-01-01',
+      undefined,
+    ]);
+
+    // The contract ended on 10 February 2026, its 30 days on 12 March: which quarter counts waits
+    // for a person, the day does not, and stays the same whichever is recorded.
+    const left = (facts: ProfileFact[] = []) =>
+      determineIncomeTax(
+        context({
+          contracts: [{ ...employee, end: '2026-02-10' as LocalDate }],
+          facts: [...context().facts, ...facts],
+        }),
+        rules(),
+      );
+    expect([left().status, String(left().exitDay)]).toEqual(['needs_evidence', '2026-03-12']);
+    for (const day of ['2026-01-01', '2026-04-01']) {
+      const facts = [fact('income_tax', 'profit', day)];
+      expect(String(left(facts).exitDay)).toBe('2026-03-12');
+      expect(d700(left(facts), [fact('income_tax', 'micro', '2025-01-01'), ...facts])).toEqual([
+        'D700.micro_exit 2026-03-12',
+      ]);
+    }
+    // Ended on 31 December, nobody by 30 January.
+    const yearEnd = determineIncomeTax(
+      context({ contracts: [{ ...employee, end: '2025-12-31' as LocalDate }] }),
+      rules(),
+    );
+    expect([String(yearEnd.changes[0]?.effectiveFrom), String(yearEnd.exitDay)]).toEqual([
+      '2026-01-01',
+      '2026-01-30',
+    ]);
+    // Only the hiring term undecided: the day the turnover crossed the limit is given meanwhile.
+    const waiting = founded('2026-12-01', '2027-02-10', {
+      activity: {
+        year: 2027,
+        kept: true,
+        quarterTurnover: [lei('600000'), 0n, 0n, 0n],
+        days: [
+          { date: '2027-02-05' as LocalDate, exemption: 0n, vat: 0n, turnover: lei('600000') },
+        ],
+      },
+    });
+    expect([waiting.status, waiting.questions, String(waiting.exitDay)]).toEqual([
+      'needs_evidence',
+      [],
+      '2027-02-05',
     ]);
   });
 
@@ -1255,18 +1456,544 @@ describe('obligation closure', () => {
   });
 
   test('leaving micro in the year: micro D100 before, D101 for the rest, and the D700 that declares it', () => {
-    const exit = closure({ facts: [...known, fact('income_tax', 'profit', '2026-10-01')] });
+    const exit = closure({
+      facts: [...known, fact('income_tax', 'profit', '2026-10-01')],
+      microExitDays: { '2026-10-01': '2026-10-20' },
+    });
     expect(exit.status).toBe('ELIGIBLE');
     expect(lines(exit)).toEqual(
-      expect.arrayContaining(['D100 2026-09 applies', 'D101 2026 applies', 'D700 2026 applies']),
+      expect.arrayContaining([
+        'D100 2026-09 applies',
+        'D101 2026 applies',
+        'D700.micro_exit 2026 applies',
+      ]),
     );
     expect(exit.obligations.find((item) => item.kind === 'D100')?.deadline).toBe('D100.micro');
-    expect(exit.obligations.find((item) => item.kind === 'D700')).toMatchObject({
+    expect(exit.obligations.find((item) => item.kind === 'D700.micro_exit')).toMatchObject({
       deadline: 'D700.micro_exit',
-      deadlinePeriod: null,
+      // No computation of the exit: counted from the day a person gave.
+      deadlinePeriod: '2026-10-20',
       rule: 'scope.income_tax.transition@2026',
     });
+    // Nobody gave it: asked, without a deadline, never counted from the quarter's first day.
+    const undated = closure({ facts: [...known, fact('income_tax', 'profit', '2026-10-01')] });
+    expect(undated.obligations.find((item) => item.kind === 'D700.micro_exit')).toMatchObject({
+      deadline: null,
+      deadlinePeriod: null,
+      state: 'needs_evidence',
+      blockers: ['micro.exitDay|year:2026'],
+    });
+    expect(undated.needs.find((need) => need.id === 'micro.exitDay|year:2026')?.question).toEqual({
+      kind: 'micro.exitDay',
+      subject: { kind: 'year', id: '2026' },
+      params: { year: 2026, from: '2026-10-01' },
+    });
+    const computed = determineIncomeTax(
+      context({
+        activity: {
+          year: 2026,
+          kept: true,
+          quarterTurnover: [0n, 0n, 0n, lei('600000')],
+          days: [
+            {
+              date: '2026-10-12' as LocalDate,
+              exemption: 0n,
+              vat: 0n,
+              turnover: lei('600000'),
+            },
+          ],
+        },
+      }),
+      rules(),
+    );
+    const dated = closure({
+      facts: [...known, fact('income_tax', 'profit', '2026-10-01')],
+      determinations: [computed],
+    }).obligations.find((item) => item.kind === 'D700.micro_exit');
+    expect(dated?.deadlinePeriod).toBe('2026-10-12');
+    expect(dated?.facts.at(-1)).toContain('2026-10-12');
+    // The day the books give for the recorded quarter serves while the computation waits.
+    const waiting = closure({
+      facts: [...known, fact('income_tax', 'profit', '2026-10-01')],
+      determinations: [{ ...computed, status: 'needs_evidence', value: null, changes: [] }],
+    }).obligations.find((item) => item.kind === 'D700.micro_exit');
+    expect(waiting?.deadlinePeriod).toBe('2026-10-12');
+    // Another quarter's day is not this exit's.
+    const other = closure({
+      interval: { from: '2026-04', to: '2026-12' },
+      facts: [...known, fact('income_tax', 'profit', '2026-07-01')],
+      determinations: [{ ...computed, status: 'needs_evidence', value: null, changes: [] }],
+    }).obligations.find((item) => item.kind === 'D700.micro_exit');
+    expect(other).toMatchObject({ deadlinePeriod: null, blockers: ['micro.exitDay|year:2026'] });
     expect(exit.unsupported).toEqual([]);
+  });
+
+  /** A company on the micro regime since 2025 that crosses the limit on a day of 2026. */
+  const crossing = (date: string) => {
+    const quarter = Math.ceil(Number(date.slice(5, 7)) / 3) - 1;
+    return determineIncomeTax(
+      context({
+        activity: {
+          year: 2026,
+          kept: true,
+          quarterTurnover: [0, 1, 2, 3].map((index) =>
+            index === quarter ? lei('600000') : 0n,
+          ) as unknown as DeterminationContext['activity']['quarterTurnover'],
+          days: [{ date: date as LocalDate, exemption: 0n, vat: 0n, turnover: lei('600000') }],
+        },
+      }),
+      rules(),
+    );
+  };
+  const d700s = (result: ReturnType<typeof closure>) =>
+    result.obligations
+      .filter((item) => item.kind.startsWith('D700'))
+      .map((item) => `${item.kind} ${item.period} ${item.deadlinePeriod} ${item.state}`);
+  const withoutTax = known.filter((item) => item.axis !== 'income_tax');
+  const year2026 = { from: '2026-01', to: '2026-12' };
+  // Books kept since 2025: the year before is theirs to know.
+  const since2025 = { ...noBooks, firstDay: '2025-01-01' };
+
+  test('leaving micro in the first quarter: 15 days from the crossing, never 31 March', () => {
+    const computed = crossing('2026-02-10');
+    expect(computed.changes[0]).toMatchObject({ value: 'profit', effectiveFrom: '2026-01-01' });
+    const before = [...withoutTax, fact('income_tax', 'micro', '2025-01-01')];
+    const left = closure({
+      interval: year2026,
+      books: since2025,
+      facts: [...before, fact('income_tax', 'profit', '2026-01-01')],
+      determinations: [computed],
+    });
+    expect(d700s(left)).toEqual(['D700.micro_exit 2026 2026-02-10 applies']);
+    // Left at the previous year's end, by option or for its conditions: art. 55 alin. (5).
+    const option = closure({
+      interval: year2026,
+      books: since2025,
+      facts: [...before, fact('income_tax', 'profit', '2026-01-01')],
+    });
+    expect(d700s(option)).toEqual(['D700.micro_exit_january 2026 2025 applies']);
+    // On profit tax already the year before: nothing changed, nothing to declare.
+    const already = closure({
+      interval: year2026,
+      books: since2025,
+      facts: [
+        ...withoutTax,
+        fact('income_tax', 'profit', '2025-01-01'),
+        fact('income_tax', 'profit', '2026-01-01'),
+      ],
+      determinations: [computed],
+    });
+    expect(d700s(already)).toEqual([]);
+  });
+
+  test('a computed exit nobody confirmed: its D700 waits, with the day it counts from', () => {
+    const facts = [...withoutTax, fact('income_tax', 'micro', '2026-01-01')];
+    for (const day of ['2026-02-10', '2026-08-10']) {
+      const determinations = [crossing(day)];
+      const waiting = closure({ interval: year2026, books: since2025, facts, determinations });
+      expect(d700s(waiting)).toEqual([`D700.micro_exit 2026 ${day} needs_evidence`]);
+      expect(waiting.obligations.find((item) => item.kind === 'D700.micro_exit')?.blockers).toEqual(
+        ['determination.confirm|profile:income_tax/2026'],
+      );
+    }
+  });
+
+  test('an exit is listed whenever its quarter touches the range, one D700 a quarter', () => {
+    const facts = [
+      ...withoutTax,
+      fact('income_tax', 'micro', '2025-01-01'),
+      fact('income_tax', 'micro', '2026-01-01'),
+      fact('income_tax', 'profit', '2026-07-01'),
+    ];
+    const determinations = [crossing('2026-08-10')];
+    const over = (from: string, to = '2026-12', recorded = facts) =>
+      d700s(closure({ interval: { from, to }, books: since2025, facts: recorded, determinations }));
+    for (const from of ['2026-01', '2026-07', '2026-09'])
+      expect(over(from)).toEqual(['D700.micro_exit 2026 2026-08-10 applies']);
+    expect(over('2026-10')).toEqual([]);
+    expect(over('2026-01', '2026-06')).toEqual([]);
+    // Recorded from August where the computation says July: one exit, still to confirm.
+    expect(
+      over('2026-01', '2026-12', [
+        ...facts.slice(0, -1),
+        fact('income_tax', 'profit', '2026-08-01'),
+      ]),
+    ).toEqual(['D700.micro_exit 2026 2026-08-10 needs_evidence']);
+  });
+
+  test("books that begin in the exit's quarter: the D700 of a company set up in it", () => {
+    const setUp = (day: string, tax: ReturnType<typeof fact>[]) =>
+      closure({
+        interval: { from: day.slice(0, 7), to: '2026-12' },
+        books: { ...noBooks, firstDay: day },
+        facts: [
+          ...withoutTax.map((item) => ({ ...item, effectiveFrom: day as LocalDate })),
+          ...tax,
+        ],
+        determinations: [crossing(day.startsWith('2026-08') ? '2026-09-10' : '2026-03-10')],
+      });
+    // Not confirmed yet, in the third quarter and in the first.
+    expect(d700s(setUp('2026-08-05', [fact('income_tax', 'micro', '2026-08-05')]))).toEqual([
+      'D700.micro_exit 2026 2026-09-10 needs_evidence',
+    ]);
+    expect(d700s(setUp('2026-02-05', [fact('income_tax', 'micro', '2026-02-05')]))).toEqual([
+      'D700.micro_exit 2026 2026-03-10 needs_evidence',
+    ]);
+    // Confirmed: no month of the books is on micro.
+    expect(
+      d700s(
+        setUp('2026-08-05', [
+          fact('income_tax', 'micro', '2026-01-01'),
+          fact('income_tax', 'profit', '2026-07-01'),
+        ]),
+      ),
+    ).toEqual(['D700.micro_exit 2026 2026-09-10 applies']);
+    // Only the change was recorded: the computation says what it left.
+    expect(d700s(setUp('2026-08-05', [fact('income_tax', 'profit', '2026-07-01')]))).toEqual([
+      'D700.micro_exit 2026 2026-09-10 applies',
+    ]);
+    // On profit tax since the year before: the exit the computation gives was not one.
+    expect(
+      d700s(
+        setUp('2026-08-05', [
+          fact('income_tax', 'profit', '2025-01-01'),
+          fact('income_tax', 'profit', '2026-07-01'),
+        ]),
+      ),
+    ).toEqual([]);
+    // Both recorded on the day it was set up, and nothing computed: the day is asked.
+    const undated = closure({
+      interval: { from: '2026-08', to: '2026-12' },
+      books: { ...noBooks, firstDay: '2026-08-05' },
+      facts: [
+        ...withoutTax,
+        fact('income_tax', 'micro', '2026-08-05'),
+        fact('income_tax', 'profit', '2026-08-05'),
+      ],
+    });
+    expect(d700s(undated)).toEqual(['D700.micro_exit 2026 null needs_evidence']);
+    // On profit tax from the day it was set up: nothing to declare.
+    expect(d700s(setUp('2026-10-05', [fact('income_tax', 'profit', '2026-10-05')]))).toEqual([]);
+  });
+
+  test("profit tax from the exit's quarter, before the day the company was set up", () => {
+    const left = (
+      setUpOn: string,
+      from: string,
+      determinations: ClosureInput['determinations'] = [],
+    ) =>
+      closure({
+        interval: year2026,
+        books: { ...noBooks, firstDay: '2026-01-01' },
+        // In effect order, as the engine gives them: the profit tax recorded after the micro.
+        facts: [
+          ...withoutTax,
+          fact('income_tax', 'micro', setUpOn),
+          fact('income_tax', 'profit', from),
+        ],
+        determinations,
+      });
+    const september = left('2026-08-05', '2026-07-01');
+    expect(d700s(september)).toEqual(['D700.micro_exit 2026 null needs_evidence']);
+    expect(
+      september.needs.find((need) => need.id === 'micro.exitDay|year:2026')?.question.params,
+    ).toEqual({ year: 2026, from: '2026-07-01' });
+    expect(d700s(left('2026-08-05', '2026-07-01', [crossing('2026-09-10')]))).toEqual([
+      'D700.micro_exit 2026 2026-09-10 applies',
+    ]);
+    // In the first quarter too, whose profit tax runs from 1 January.
+    expect(d700s(left('2026-02-05', '2026-01-01'))).toEqual([
+      'D700.micro_exit 2026 null needs_evidence',
+    ]);
+    // From an earlier quarter: the micro was never the company's, and nothing was left.
+    expect(d700s(left('2026-08-05', '2026-01-01'))).toEqual([]);
+  });
+
+  test('entering micro and leaving it in one year: two D700s, each its own return', () => {
+    const both = closure({
+      interval: year2026,
+      books: since2025,
+      facts: [
+        ...withoutTax,
+        fact('income_tax', 'profit', '2025-01-01'),
+        fact('income_tax', 'micro', '2026-01-01'),
+        fact('income_tax', 'profit', '2026-07-01'),
+      ],
+      determinations: [crossing('2026-08-10')],
+    });
+    expect(d700s(both)).toEqual([
+      'D700.micro_entry 2026 2025 applies',
+      'D700.micro_exit 2026 2026-08-10 applies',
+    ]);
+  });
+
+  describe("the VAT period's D700 (art. 322 alin. (6)-(8))", () => {
+    const vat = (
+      period: string | null,
+      extra: ReturnType<typeof fact>[] = [],
+      since = '2020-01-01',
+    ) => [
+      ...known.filter((item) => item.axis !== 'vat.status'),
+      fact('vat.status', 'normal_vat', since),
+      ...(period ? [fact('vat.period', period, '2026-01-01')] : []),
+      ...extra,
+    ];
+    /** The period recorded for 2025, then this year's. */
+    const after = (last: string, now: string | null) =>
+      vat(now, [fact('vat.period', last, '2025-01-01')]);
+    const vatD700s = (
+      facts: ReturnType<typeof vat>,
+      input: Partial<Parameters<typeof closure>[0]> = {},
+    ) =>
+      d700s(closure({ interval: year2026, facts, ...input })).filter((line) =>
+        line.startsWith('D700.vat_'),
+      );
+    const computed = (turnover: string, facts = vat(null)) =>
+      determineVatPeriod(
+        context({ facts, previous: figures(2025, { vatTurnover: books(lei(turnover)) }) }),
+        rules(),
+      );
+
+    test("a quarterly payer declares last year's turnover, counted from that year", () => {
+      const facts = vat('quarterly', [fact('vat.period', 'quarterly', '2025-01-01')]);
+      const result = closure({
+        interval: year2026,
+        facts,
+        determinations: [computed('300000', facts)],
+      });
+      const row = result.obligations.find((item) => item.kind === 'D700.vat_quarterly');
+      expect(row).toMatchObject({ period: '2026', deadlinePeriod: '2025', state: 'applies' });
+      expect(row?.facts.at(-1)).toContain('300000.00 lei');
+      // Monthly recorded where the books compute the quarter: contradicted, so it waits.
+      expect(vatD700s(vat('monthly'))).toEqual(['D700.vat_quarterly 2026 2025 needs_evidence']);
+      const exempt = vat(null).filter((item) => item.axis !== 'vat.status');
+      expect(vatD700s([...exempt, fact('vat.status', 'small_exempt', '2020-01-01')])).toEqual([]);
+    });
+
+    test('one not confirmed waits, unless it is computed monthly', () => {
+      expect(vatD700s(vat(null), { determinations: [computed('300000')] })).toEqual([
+        'D700.vat_quarterly 2026 2025 needs_evidence',
+      ]);
+      expect(
+        vatD700s([...vat(null), fact('vat.period', 'monthly', '2025-01-01')], {
+          determinations: [computed('600000')],
+        }),
+      ).toEqual([]);
+    });
+
+    test("last year's period nobody recorded: asked once, the return waiting with its deadline", () => {
+      const question = {
+        kind: 'profile.fact' as const,
+        subject: { kind: 'profile', id: 'vat.period/2025' },
+        params: { axis: 'vat.period', from: '2025-01-01' },
+      };
+      const from2026 = { ...noBooks, firstDay: '2026-01-01' };
+      const asked = (
+        facts: ReturnType<typeof vat>,
+        input: Partial<Parameters<typeof closure>[0]> = {},
+      ) => {
+        const result = closure({
+          interval: year2026,
+          books: from2026,
+          facts,
+          determinations: [],
+          ...input,
+        });
+        return {
+          rows: d700s(result).filter((line) => line.startsWith('D700.vat_')),
+          needs: result.needs.filter((need) => need.fact === 'vat.period/2025'),
+        };
+      };
+      const waiting = ['D700.vat_monthly_turnover 2026 2026-01-01 needs_evidence'];
+      const monthly = asked(vat('monthly'));
+      expect(monthly.rows).toEqual(waiting);
+      expect(monthly.needs.map((need) => need.question)).toEqual([question]);
+      expect(monthly.needs[0]!.message).not.toContain('abia din');
+      const quarterly = asked(vat('quarterly'));
+      expect(quarterly.rows).toEqual(['D700.vat_quarterly 2026 2025 needs_evidence']);
+      expect(quarterly.needs).toHaveLength(1);
+      // Everything dated from the books' first day, as the setup records it: nothing says whether
+      // the company was registered before.
+      const setUp = asked(vat('monthly', [], '2026-01-01'));
+      expect(setUp.rows).toEqual(waiting);
+      expect(setUp.needs[0]!.message).toContain('abia din 2026');
+      expect(asked(vat('quarterly', [], '2026-01-01')).rows).toEqual([
+        'D700.vat_quarterly 2026 2025 needs_evidence',
+      ]);
+      // A holder's activity begun this year had no VAT period last year; one begun earlier may
+      // have, and a company, which has no such day, too.
+      const begun = (activityStart: string | null, status = '2026-01-01') =>
+        asked(vat('monthly', [], status), { books: { ...from2026, activityStart } });
+      for (const day of ['2026-01-01', '2026-03-10'])
+        expect(begun(day)).toEqual({ rows: [], needs: [] });
+      expect(begun('2025-12-31')).toEqual(setUp);
+      expect(begun(null)).toEqual(setUp);
+      // Registered since before is said by the VAT status itself.
+      expect(begun('2026-01-01', '2020-01-01').rows).toEqual(waiting);
+      // Leaving VAT for the exemption at the quarterly payer's January request: nothing to ask.
+      expect(asked(vat('quarterly', [fact('vat.status', 'small_exempt', '2026-02-01')]))).toEqual({
+        rows: [],
+        needs: [],
+      });
+      // Answered, either way.
+      const answered = (last: string, now: string) =>
+        asked(vat(now, [fact('vat.period', last, '2025-01-01')], '2026-01-01'));
+      expect(answered('quarterly', 'monthly')).toEqual({
+        rows: ['D700.vat_monthly_turnover 2026 2026-01-01 applies'],
+        needs: [],
+      });
+      expect(answered('monthly', 'monthly')).toEqual({ rows: [], needs: [] });
+      expect(answered('quarterly', 'quarterly').rows).toEqual([
+        'D700.vat_quarterly 2026 2025 applies',
+      ]);
+      expect(answered('monthly', 'quarterly').rows).toEqual([
+        'D700.vat_quarterly_turnover 2026 2026-01-01 applies',
+      ]);
+      // Not asked: registered from this year, set up during it, outside VAT, January outside the
+      // range, or an acquisition of last year that explains the month.
+      const none = { rows: [], needs: [] };
+      const exempt = fact('vat.status', 'small_exempt', '2020-01-01');
+      expect(asked([exempt, ...vat('monthly', [], '2026-01-01')])).toEqual(none);
+      expect(asked(vat('monthly', [], '2026-01-15'))).toEqual(none);
+      expect(
+        asked(vat('monthly', [], '2026-01-10'), { books: { ...noBooks, firstDay: '2026-01-10' } }),
+      ).toEqual(none);
+      expect(asked([...vat('monthly').slice(0, -2), exempt])).toEqual(none);
+      expect(asked(vat('monthly'), { interval: { from: '2026-02', to: '2026-12' } })).toEqual(none);
+      expect(asked(vat('monthly'), { books: { ...from2026, euGoodsMonths: ['2025-12'] } })).toEqual(
+        none,
+      );
+    });
+
+    test('registered this year, or leaving VAT for the exemption of art. 310: none', () => {
+      expect(
+        vatD700s([
+          ...vat('quarterly', [], '2026-01-01').filter((item) => item.axis !== 'vat.status'),
+          fact('vat.status', 'small_exempt', '2020-01-01'),
+          fact('vat.status', 'normal_vat', '2026-01-01'),
+        ]),
+      ).toEqual([]);
+      const leaving = (date: string) =>
+        vatD700s([...after('quarterly', 'quarterly'), fact('vat.status', 'small_exempt', date)]);
+      expect(leaving('2026-01-28')).toEqual([]);
+      expect(leaving('2026-02-03')).toEqual([]);
+      expect(leaving('2026-04-28')).toEqual(['D700.vat_quarterly 2026 2025 applies']);
+    });
+
+    test('an intra-community acquisition of goods moves a quarterly payer to the month', () => {
+      const facts = vat('quarterly');
+      const moved = (months: string[], recorded = facts, determinations = [computed('300000')]) =>
+        closure({
+          interval: year2026,
+          facts: recorded,
+          determinations,
+          books: { ...noBooks, euGoodsMonths: months },
+        }).obligations.find((item) => item.kind === 'D700.vat_monthly');
+      // The first one only, from the month alin. (7) names.
+      expect(moved(['2026-05', '2026-08'])).toMatchObject({ deadlinePeriod: '2026-05' });
+      expect(moved(['2026-05'])?.facts.at(-1)).toContain('2026-06-01');
+      expect(moved(['2026-04'])?.facts.at(-1)).toContain('2026-04-01');
+      expect(moved(['2026-12'])?.facts.at(-1)).toContain('2027-01-01');
+      // Recorded monthly since: still owed for the acquisition that moved it, January's included.
+      expect(
+        moved(['2026-05'], [...facts, fact('vat.period', 'monthly', '2026-06-01')]),
+      ).toMatchObject({ deadlinePeriod: '2026-05' });
+      expect(moved(['2026-01'], vat('monthly'))).toMatchObject({ deadlinePeriod: '2026-01' });
+      // Monthly already, or without acquisitions: nothing changes.
+      expect(moved(['2026-05'], vat('monthly'), [computed('600000')])).toBeUndefined();
+      expect(moved([])).toBeUndefined();
+      // The books cannot compute the period, and the month was recorded over the quarter of
+      // January, from the same day or after last year's.
+      const january = { deadlinePeriod: '2026-01', state: 'applies' };
+      expect(
+        moved(['2026-01'], vat('quarterly', [fact('vat.period', 'monthly', '2026-01-01')]), []),
+      ).toMatchObject(january);
+      expect(
+        moved(['2026-01'], vat('monthly', [fact('vat.period', 'quarterly', '2025-01-01')]), []),
+      ).toMatchObject(january);
+      expect(moved(['2026-01'], vat('monthly'), [])).toBeUndefined();
+    });
+
+    test("last year's turnover moves a quarterly payer to the month: 15 days from 1 January", () => {
+      const determinations = [computed('600000')];
+      expect(vatD700s(after('quarterly', 'monthly'), { determinations })).toEqual([
+        'D700.vat_monthly_turnover 2026 2026-01-01 applies',
+      ]);
+      expect(vatD700s(after('quarterly', null), { determinations })).toEqual([
+        'D700.vat_monthly_turnover 2026 2026-01-01 needs_evidence',
+      ]);
+      // Recorded, where the books cannot compute it.
+      expect(vatD700s(after('quarterly', 'monthly'), { determinations: [] })).toEqual([
+        'D700.vat_monthly_turnover 2026 2026-01-01 applies',
+      ]);
+      // Monthly last year too: no change to declare.
+      expect(vatD700s(after('monthly', 'monthly'), { determinations })).toEqual([]);
+      // Moved by an acquisition of last year, which has its own D700; one in January explains the
+      // month only while the turnover does not.
+      const acquired = (month: string, computation = determinations) =>
+        vatD700s(after('quarterly', 'monthly'), {
+          determinations: computation,
+          books: { ...noBooks, euGoodsMonths: [month] },
+        });
+      expect(acquired('2025-12')).toEqual([]);
+      expect(acquired('2026-01', [])).toEqual(['D700.vat_monthly 2026 2026-01 applies']);
+      expect(acquired('2026-01')).toEqual(['D700.vat_monthly_turnover 2026 2026-01-01 applies']);
+    });
+
+    test('back to the quarter because the turnover fell: one D700, by the earlier of two readings', () => {
+      const determinations = [computed('300000')];
+      const books = (month: string) => ({ ...noBooks, euGoodsMonths: [month] });
+      const facts = after('monthly', 'quarterly');
+      expect(vatD700s(facts, { determinations })).toEqual([
+        'D700.vat_quarterly_turnover 2026 2026-01-01 applies',
+      ]);
+      const row = closure({ interval: year2026, facts, determinations }).obligations.find(
+        (item) => item.kind === 'D700.vat_quarterly_turnover',
+      );
+      expect(row?.facts.at(-2)).toContain('devine trimestrul de la 2026-01-01');
+      expect(row?.facts.at(-1)).toContain('300000.00 lei');
+      // The month kept the year after an acquisition ends as alin. (8) says: 25 January alone.
+      for (const month of ['2024-06', '2025-06'])
+        expect(vatD700s(facts, { determinations, books: books(month) })).toEqual([
+          'D700.vat_quarterly 2026 2025 applies',
+        ]);
+      expect(vatD700s(after('quarterly', 'quarterly'), { determinations })).toEqual([
+        'D700.vat_quarterly 2026 2025 applies',
+      ]);
+    });
+  });
+
+  test('two rules missing from the register each keep their own message', () => {
+    const result = closure({
+      interval: { from: '2026-06', to: '2026-06' },
+      d406Start: {},
+      books: {
+        ...noBooks,
+        halfYear: [
+          { year: '2026', status: 'gap', due: null, message: 'Lipsește ordinul.', missing: [] },
+        ],
+      },
+    });
+    expect(result.unsupported.map((item) => item.trigger).sort()).toEqual([
+      'RULE_GAP:ro.d406.start',
+      'RULE_GAP:ro.halfyear.report',
+    ]);
+    const report = result.obligations.find((item) => item.kind === 'SF.halfyear');
+    expect(report?.blockers).toEqual(['RULE_GAP:ro.halfyear.report']);
+    expect(
+      result.unsupported.find((item) => item.trigger === 'RULE_GAP:ro.halfyear.report')?.message,
+    ).toBe('Lipsește ordinul.');
+  });
+
+  test('a fact missing in one month and contradicted in another is contradicted', () => {
+    const result = closure({
+      interval: year2026,
+      facts: [...withoutTax, fact('income_tax', 'profit', '2026-03-01')],
+      determinations: [determineIncomeTax(context(), rules())],
+    });
+    expect(result.needs.find((need) => need.fact === 'income_tax/2026')?.code).toBe(
+      'DETERMINATION_CONFLICT',
+    );
   });
 
   test("entering micro on 1 January: the previous year's D101 and the D700 by 31 March", () => {
@@ -1288,9 +2015,13 @@ describe('obligation closure', () => {
       },
     });
     expect(lines(entry)).toEqual(
-      expect.arrayContaining(['D101 2025 applies', 'D100 2026-03 applies', 'D700 2026 applies']),
+      expect.arrayContaining([
+        'D101 2025 applies',
+        'D100 2026-03 applies',
+        'D700.micro_entry 2026 applies',
+      ]),
     );
-    expect(entry.obligations.find((item) => item.kind === 'D700')).toMatchObject({
+    expect(entry.obligations.find((item) => item.kind === 'D700.micro_entry')).toMatchObject({
       deadline: 'D700.micro_entry',
       deadlinePeriod: '2025',
     });
@@ -1508,6 +2239,7 @@ describe('agent-ready', () => {
     expect(agent.questions.map((item) => item.kind)).toEqual([
       'determination.confirm',
       'micro.conditions',
+      'micro.exitDay',
       'year.figures',
       'profile.fact',
     ]);
@@ -1587,7 +2319,7 @@ describe('D406 by taxpayer category and the annual assets file', () => {
     ]);
     // A month the rule does not reach is a gap, never a guess.
     expect(closure({ d406Start: {} }).unsupported.map((item) => item.trigger)).toContain(
-      'RULE_GAP',
+      'RULE_GAP:ro.d406.start',
     );
   });
 
@@ -1635,7 +2367,291 @@ describe('the half-year report in the closure', () => {
     expect(owed.unsupported.map((item) => item.trigger)).toEqual(['HALFYEAR_REPORT']);
     const unknown = half('unknown', ['cifra de afaceri netă 2025']);
     expect(unknown.needs.map((need) => need.question.kind)).toEqual(['year.figures']);
-    expect(half('gap').unsupported.map((item) => item.trigger)).toEqual(['RULE_GAP']);
+    expect(half('gap').unsupported.map((item) => item.trigger)).toEqual([
+      'RULE_GAP:ro.halfyear.report',
+    ]);
     expect(half('none').obligations.map((item) => item.kind)).not.toContain('SF.halfyear');
+  });
+});
+
+describe('the order recorded facts take effect in', () => {
+  /** Facts in the order they were recorded, sorted by date as the engine reads them. */
+  const recorded = (...facts: [string, string, string][]) =>
+    facts
+      .map(([axis, value, effectiveFrom], seq) => ({ axis, value, effectiveFrom, seq }))
+      .sort((a, b) => (a.effectiveFrom < b.effectiveFrom ? -1 : 1) || a.seq - b.seq);
+  const order = (...facts: [string, string, string][]) =>
+    inEffectOrder(recorded(...facts)).map((item) => `${item.value} ${item.effectiveFrom}`);
+  const hidden = (...facts: [string, string, string][]) =>
+    hiddenFacts(inEffectOrder(recorded(...facts))).map(
+      (pair) =>
+        `${pair.fact.value} ${pair.fact.effectiveFrom} until ${pair.by.effectiveFrom}${ordinaryChange(pair) ? ' (ordinary)' : ''}`,
+    );
+
+  test('profit tax recorded after a later micro of its year stands over it', () => {
+    expect(
+      order(['income_tax', 'micro', '2026-08-05'], ['income_tax', 'profit', '2026-07-01']),
+    ).toEqual(['micro 2026-08-05', 'profit 2026-07-01']);
+    // Next year's regime is its own, and a micro recorded after the profit tax is read by date.
+    expect(
+      order(['income_tax', 'micro', '2027-01-01'], ['income_tax', 'profit', '2026-07-01']),
+    ).toEqual(['profit 2026-07-01', 'micro 2027-01-01']);
+    expect(
+      order(['income_tax', 'profit', '2026-07-01'], ['income_tax', 'micro', '2026-08-05']),
+    ).toEqual(['profit 2026-07-01', 'micro 2026-08-05']);
+    expect(
+      order(['vat.period', 'quarterly', '2026-08-05'], ['vat.period', 'monthly', '2026-07-01']),
+    ).toEqual(['monthly 2026-07-01', 'quarterly 2026-08-05']);
+  });
+
+  test('a fact a later-dated one recorded before it stops is told', () => {
+    expect(
+      hidden(['vat.period', 'quarterly', '2026-05-10'], ['vat.period', 'monthly', '2026-03-01']),
+    ).toEqual(['monthly 2026-03-01 until 2026-05-10']);
+    expect(
+      hidden(['income_tax', 'profit', '2026-08-05'], ['income_tax', 'micro', '2026-01-01']),
+    ).toEqual(['micro 2026-01-01 until 2026-08-05']);
+    // The year's history recorded backwards.
+    expect(
+      hidden(['income_tax', 'profit', '2026-07-01'], ['income_tax', 'micro', '2026-01-01']),
+    ).toEqual(['micro 2026-01-01 until 2026-07-01 (ordinary)']);
+    expect(
+      hidden(['vat.period', 'monthly', '2026-06-01'], ['vat.period', 'quarterly', '2026-01-01']),
+    ).toEqual(['quarterly 2026-01-01 until 2026-06-01 (ordinary)']);
+    // Recorded in order, the same value, another year, or made to hold from that day too.
+    const month: [string, string, string] = ['vat.period', 'monthly', '2026-03-01'];
+    expect(hidden(month, ['vat.period', 'quarterly', '2026-05-10'])).toEqual([]);
+    expect(hidden(['vat.period', 'monthly', '2026-05-10'], month)).toEqual([]);
+    expect(hidden(['vat.period', 'quarterly', '2027-01-01'], month)).toEqual([]);
+    expect(
+      hidden(['vat.period', 'quarterly', '2026-05-10'], month, [
+        'vat.period',
+        'monthly',
+        '2026-05-10',
+      ]),
+    ).toEqual([]);
+    // The micro that gives way to the profit tax never applies; from its own quarter, as the law
+    // has it.
+    expect(
+      hidden(['income_tax', 'micro', '2026-08-05'], ['income_tax', 'profit', '2026-07-01']),
+    ).toEqual(['micro 2026-08-05 until 2026-07-01 (ordinary)']);
+    const early: [string, string, string] = ['income_tax', 'profit', '2026-01-01'];
+    expect(hidden(['income_tax', 'micro', '2026-08-05'], early)).toEqual([
+      'micro 2026-08-05 until 2026-01-01',
+    ]);
+    // Either value recorded again from its own day settles it.
+    expect(hidden(['income_tax', 'micro', '2026-08-05'], early, early)).toEqual([]);
+    expect(
+      hidden(['income_tax', 'micro', '2026-08-05'], early, ['income_tax', 'micro', '2026-08-05']),
+    ).toEqual([]);
+  });
+
+  /** A recorded row; `replaces` is the index of the one it corrects. */
+  type Row = [value: string, effectiveFrom: string, replaces?: number];
+  const rowsOf = (rows: Row[], axis = 'income_tax') =>
+    rows.map(([value, effectiveFrom, replaces], seq) => ({
+      id: String(seq),
+      axis,
+      value,
+      effectiveFrom,
+      seq,
+      supersedesId: replaces === undefined ? null : String(replaces),
+    }));
+  const valueOn = (rows: ReturnType<typeof rowsOf>, day: string) =>
+    inEffectOrder(standingFacts(rows))
+      .filter((item) => item.effectiveFrom <= day)
+      .at(-1)?.value ?? null;
+  const days = ['2026-07-01', '2026-07-31', '2026-08-01', '2026-08-05', '2026-08-06', '2026-12-31'];
+  const values = (...rows: Row[]) => days.map((day) => valueOn(rowsOf(rows), day));
+  const micro: Row = ['micro', '2026-08-05'];
+  const profit: Row = ['profit', '2026-07-01'];
+  const all = (value: string) => days.map(() => value);
+
+  test('a micro recorded after the profit tax undoes it', () => {
+    expect(values(micro, profit)).toEqual(all('profit'));
+    expect(values(profit, micro)).toEqual([
+      'profit',
+      'profit',
+      'profit',
+      'micro',
+      'micro',
+      'micro',
+    ]);
+    expect(values(micro, profit, ['micro', '2026-07-01'])).toEqual(all('micro'));
+    expect(values(micro, profit, ['micro', '2026-08-01'])).toEqual([
+      'profit',
+      'profit',
+      ...all('micro').slice(2),
+    ]);
+    expect(values(micro, profit, micro)).toEqual([
+      'profit',
+      'profit',
+      'profit',
+      ...all('micro').slice(3),
+    ]);
+    // Of several profit facts it gives way to, the last by day holds, then the last recorded.
+    const holder = (...rows: Row[]) => inEffectOrder(standingFacts(rowsOf(rows))).at(-1)!.id;
+    expect(holder(micro, profit, ['profit', '2026-08-01'])).toBe('2');
+    expect(holder(micro, ['profit', '2026-08-01'], profit)).toBe('1');
+    expect(holder(micro, profit, profit)).toBe('2');
+    // And the profit tax recorded once more passes them all.
+    expect(values(micro, profit, ['micro', '2026-07-01'], profit)).toEqual(all('profit'));
+  });
+
+  test('a correction keeps the place of the fact it replaces', () => {
+    // The micro's day corrected, or a document added to it; then the correction corrected.
+    expect(values(micro, profit, ['micro', '2026-08-06', 0])).toEqual(all('profit'));
+    expect(values(micro, profit, ['micro', '2026-08-05', 0])).toEqual(all('profit'));
+    expect(values(micro, profit, ['micro', '2026-08-06', 0], ['micro', '2026-08-01', 2])).toEqual(
+      all('profit'),
+    );
+    // The profit tax corrected to micro, and back.
+    expect(values(micro, profit, ['micro', '2026-07-01', 1])).toEqual(all('micro'));
+    expect(values(micro, profit, ['micro', '2026-07-01', 1], ['profit', '2026-07-01', 2])).toEqual(
+      all('profit'),
+    );
+    // The correction that gives way is named, with the profit tax it gives way to.
+    const named = hiddenFacts(
+      inEffectOrder(standingFacts(rowsOf([micro, profit, ['micro', '2026-08-06', 0]]))),
+    );
+    expect(named.map(({ fact, by }) => [fact.id, by.id])).toEqual([['2', '1']]);
+    // Another axis: a correction of what a later fact of its day had replaced stays behind it.
+    const corrected = rowsOf(
+      [
+        ['monthly', '2026-01-01'],
+        ['quarterly', '2026-01-01'],
+        ['monthly', '2026-01-01', 0],
+      ],
+      'vat.period',
+    );
+    expect(valueOn(corrected, '2026-12-31')).toBe('quarterly');
+    expect(
+      hiddenFacts(inEffectOrder(standingFacts(corrected))).map(({ fact, by }) => [fact.id, by.id]),
+    ).toEqual([['2', '1']]);
+  });
+
+  test('random histories follow the rule as facts.ts states it, in whatever order they arrive', () => {
+    let seed = 20261226;
+    const random = (below: number) => {
+      seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff;
+      return (seed >> 8) % below;
+    };
+    const dates = [
+      '2025-07-01',
+      '2025-08-05',
+      '2026-01-01',
+      '2026-02-05',
+      '2026-07-01',
+      '2026-08-01',
+      '2026-08-05',
+      '2026-09-10',
+      '2026-10-01',
+      '2027-01-01',
+    ];
+    const probes = [...dates, '2025-12-31', '2026-07-15', '2026-12-31', '2027-06-30'];
+    let gaveWay = 0;
+    let undone = 0;
+    for (let round = 0; round < 20_000; round++) {
+      const axis = random(5) ? 'income_tax' : 'vat.period';
+      const options = axis === 'income_tax' ? ['micro', 'profit'] : ['monthly', 'quarterly'];
+      const history: Row[] = [];
+      for (let index = 0, length = 2 + random(6); index < length; index++)
+        history.push([
+          options[random(2)]!,
+          dates[random(dates.length)]!,
+          ...(index && random(3) === 0 ? [random(index)] : []),
+        ] as Row);
+      const rows = rowsOf(history, axis);
+      const text = JSON.stringify(history);
+
+      // The rule, day by day, from the statement alone.
+      const place = (index: number): number =>
+        history[index]![2] === undefined ? index : place(history[index]![2]!);
+      const standing = history
+        .map(([value, day], index) => ({ value, day, index, place: place(index) }))
+        .filter(({ index }) => !history.some((row) => row[2] === index));
+      const after = (a: { place: number; index: number }, b: { place: number; index: number }) =>
+        a.place > b.place || (a.place === b.place && a.index > b.index);
+      const ruled = (day: string) => {
+        let last: (typeof standing)[number] | undefined;
+        for (const fact of standing)
+          if (
+            fact.day <= day &&
+            (!last || fact.day > last.day || (fact.day === last.day && after(fact, last)))
+          )
+            last = fact;
+        if (last?.value !== 'micro') return { last, value: last?.value ?? null };
+        const found = last;
+        const later = standing.filter(
+          (fact) => after(fact, found) && fact.day.slice(0, 4) === found.day.slice(0, 4),
+        );
+        const passing = later.filter((fact) => fact.value === 'profit' && fact.day < found.day);
+        const stands = passing.some(
+          (fact) =>
+            !later.some(
+              (undo) =>
+                undo.value === 'micro' &&
+                after(undo, fact) &&
+                undo.day >= fact.day &&
+                undo.day <= found.day,
+            ),
+        );
+        if (stands) gaveWay++;
+        else if (passing.length) undone++;
+        return { last, value: stands ? 'profit' : 'micro' };
+      };
+
+      const order = inEffectOrder(standingFacts(rows));
+      for (const day of probes) {
+        const holds = order.filter((item) => item.effectiveFrom <= day).at(-1);
+        expect(holds?.value ?? null, `${text} on ${day}`).toBe(ruled(day).value);
+      }
+      // The same list whatever order the rows arrive in.
+      const shuffled = [...rows];
+      for (let index = shuffled.length - 1; index > 0; index--) {
+        const other = random(index + 1);
+        [shuffled[index], shuffled[other]] = [shuffled[other]!, shuffled[index]!];
+      }
+      const ids = (list: { id: string }[]) => list.map((item) => item.id);
+      expect(ids(inEffectOrder(standingFacts(shuffled))), text).toEqual(ids(order));
+      expect(ids(inEffectOrder([...order].reverse())), text).toEqual(ids(order));
+
+      // Every fact its rule keeps from applying on its own day is named, unless the profit tax was
+      // recorded twice from its day.
+      const named = new Set(hiddenFacts(order).map(({ fact }) => fact.id));
+      for (const fact of standing) {
+        const { last, value } = ruled(fact.day);
+        const passed = last === fact && value !== fact.value;
+        const behind = last !== fact && last!.value !== fact.value && last!.index < fact.index;
+        const twice = standing.some(
+          (one) =>
+            one.value === 'profit' &&
+            standing.some((two) => two !== one && two.value === 'profit' && two.day === one.day),
+        );
+        if ((passed || (behind && value !== fact.value)) && !twice)
+          expect(named.has(String(fact.index)), `${text} names ${fact.index}`).toBe(true);
+      }
+      // Recorded again as the warning says, or from the worklist's day, either value settles it.
+      for (const settle of ['fact', 'by', 'step'] as const) {
+        const recorded = [...rows];
+        const list = () => hiddenFacts(inEffectOrder(standingFacts(recorded)));
+        for (let left = 12, open = list(); open.length && left > 0; left--, open = list()) {
+          const { fact, by } = open[0]!;
+          const again = settle === 'by' ? by : fact;
+          const stops = by.effectiveFrom > fact.effectiveFrom;
+          recorded.push({
+            id: `again-${left}`,
+            axis,
+            value: again.value,
+            effectiveFrom: settle === 'fact' && !stops ? fact.effectiveFrom : by.effectiveFrom,
+            seq: 1000 - left,
+            supersedesId: null,
+          });
+        }
+        expect(list(), `${text} settled by ${settle}`).toEqual([]);
+      }
+    }
+    expect(gaveWay).toBeGreaterThan(1000);
+    expect(undone).toBeGreaterThan(1000);
   });
 });

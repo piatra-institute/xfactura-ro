@@ -22,37 +22,41 @@ Generated from the [Romanian register](../packages/xfactura-core/src/ro/register
 | ro.d406.conversion | saft | · | BEYOND_HORIZON | covering: ro.d406.conversion/2025-07-01 | reviewedThrough=2026-12-31 | extracted | ANAF/D406:S.AM.1-4; ANAF/D406:S.TI.4; ANAF/SAFT_FAQ_2022:MF.C.6 |
 | ro.d406.late_purchases | saft | · | BEYOND_HORIZON | covering: ro.d406.late_purchases/2025-07-01 | reviewedThrough=2026-12-31 | extracted | ANAF/SAFT_FAQ_2022:R3.primite-tarziu; ANAF/SAFT_FAQ_2022:R1.registru-jurnal |
 | ro.d406.oss | saft | · | BEYOND_HORIZON | covering: ro.d406.oss/2025-07-01 | reviewedThrough=2026-12-31 | extracted | ANAF/D406:Livrari.310340-310346; ANAF/D406:MF.TT.9-12; ANAF/SAFT_Ghid_2021:2.5; ANAF/SAFT_FAQ_2022:MF.TT.12 |
-| ro.d406.start | saft | · | BEYOND_HORIZON | covering: ro.d406.start/2022-01-01 | reviewedThrough=2026-12-31 | extracted | OPANAF407/2025:anexa5.pct.1-2 |
-| ro.deadline.D100.dividends | obligations | · | BEYOND_HORIZON | covering: ro.deadline.D100.dividends/2016-01-01 | reviewedThrough=2026-12-31 | extracted | ANAF/Cod-fiscal-consolidat:art.43(2); ANAF/Cod-fiscal-consolidat:art.97(7) |
-| ro.deadline.D100.micro | obligations | · | BEYOND_HORIZON | covering: ro.deadline.D100.micro/2016-01-01 | reviewedThrough=2026-12-31 | extracted | ANAF/Cod-fiscal-consolidat:art.56(1)-(2) |
-| ro.deadline.D100.profit | obligations | · | BEYOND_HORIZON | covering: ro.deadline.D100.profit/2026-01-01 | reviewedThrough=2026-12-31 | extracted | ANAF/Cod-fiscal-consolidat:art.41(1) |
-| ro.deadline.D100.withholding | obligations | · | BEYOND_HORIZON | covering: ro.deadline.D100.withholding/2026-01-01 | reviewedThrough=2026-12-31 | extracted | ANAF/Cod-fiscal-consolidat:art.84^1(3)-(6); ANAF/Cod-fiscal-consolidat:art.97(2); ANAF/Cod-fiscal-consolidat:art.224(5) |
-| ro.deadline.D101 | obligations | · | BEYOND_HORIZON | covering: ro.deadline.D101/2026-01-01 | reviewedThrough=2026-12-31 | extracted | ANAF/Cod-fiscal-consolidat:art.42(1); OUG8/2026:art.6.pct.12,14 |
-| ro.deadline.D112 | obligations | · | BEYOND_HORIZON | covering: ro.deadline.D112/2016-01-01 | reviewedThrough=2026-12-31 | extracted | ANAF/Cod-fiscal-consolidat:art.147(1) |
-| ro.deadline.D112.quarterly | obligations | · | BEYOND_HORIZON | covering: ro.deadline.D112.quarterly/2026-01-01 | reviewedThrough=2026-12-31 | extracted | ANAF/Cod-fiscal-consolidat:art.147(4)-(10) |
-| ro.deadline.D204 | obligations | · | BEYOND_HORIZON | covering: ro.deadline.D204/2025-01-01 | reviewedThrough=2026-12-31 | extracted | ANAF/Cod-fiscal-consolidat:art.125(4); OPANAF470/2021:anexa2.pct.3.1; ANAF/Cod-fiscal-consolidat:norme.art.125.pct.41(4) |
-| ro.deadline.D205 | obligations | · | BEYOND_HORIZON | covering: ro.deadline.D205/2016-01-01 | reviewedThrough=2026-12-31 | extracted | ANAF/Cod-fiscal-consolidat:art.132(2) |
-| ro.deadline.D207 | obligations | · | BEYOND_HORIZON | covering: ro.deadline.D207/2026-01-01 | reviewedThrough=2026-12-31 | extracted | ANAF/Cod-fiscal-consolidat:art.231(1) |
-| ro.deadline.D212 | obligations | · | BEYOND_HORIZON | covering: ro.deadline.D212/2025-01-01 | reviewedThrough=2026-12-31 | extracted | ANAF/Cod-fiscal-consolidat:art.122(3); OPANAF2736/2025:instr.I.1 |
-| ro.deadline.D300 | obligations | · | BEYOND_HORIZON | covering: ro.deadline.D300/2016-01-01 | reviewedThrough=2026-12-31 | extracted | ANAF/Cod-fiscal-consolidat:art.323(1) |
-| ro.deadline.D301 | obligations | · | BEYOND_HORIZON | covering: ro.deadline.D301/2026-01-01 | reviewedThrough=2026-12-31 | extracted | ANAF/Cod-fiscal-consolidat:art.324(1)-(2); OPANAF592/2016:anexa2.pct.II |
-| ro.deadline.D390 | obligations | · | BEYOND_HORIZON | covering: ro.deadline.D390/2016-01-01 | reviewedThrough=2026-12-31 | extracted | OPANAF591/2016:anexa4.pct.1.1 |
-| ro.deadline.D394 | obligations | · | BEYOND_HORIZON | covering: ro.deadline.D394/2016-07-01 | reviewedThrough=2026-12-31 | extracted | OPANAF2328/2016:art.I; OPANAF3769/2015-A:art.8; ANAF/AJFP-Ialomita-394-2026:termen |
-| ro.deadline.D398 | obligations | · | BEYOND_HORIZON | covering: ro.deadline.D398/2026-01-01 | reviewedThrough=2026-12-31 | extracted | ANAF/Cod-fiscal-consolidat:art.315(6)-(6^1) |
-| ro.deadline.D406 | obligations | · | BEYOND_HORIZON | covering: ro.deadline.D406/2022-01-01 | reviewedThrough=2026-12-31 | extracted | OPANAF1783/2021:anexa4.pct.1-4 |
-| ro.deadline.D406.assets | obligations | · | BEYOND_HORIZON | covering: ro.deadline.D406.assets/2026-01-01 | reviewedThrough=2026-12-31 | extracted | OPANAF1783/2021:anexa4.pct.1,7-8; ANAF/D406_Clarificare_2022:precizari; L82/1991:art.36(1)(a) |
-| ro.deadline.D700.micro_entry | obligations | · | BEYOND_HORIZON | covering: ro.deadline.D700.micro_entry/2025-01-01 | reviewedThrough=2026-12-31 | extracted | ANAF/Cod-fiscal-consolidat:art.55(2) |
-| ro.deadline.D700.micro_exit | obligations | · | BEYOND_HORIZON | covering: ro.deadline.D700.micro_exit/2025-01-01 | reviewedThrough=2026-12-31 | extracted | ANAF/Cod-fiscal-consolidat:art.55(1),(5) |
-| ro.deadline.D700.micro_exit_january | obligations | · | BEYOND_HORIZON | covering: ro.deadline.D700.micro_exit_january/2025-01-01 | reviewedThrough=2026-12-31 | extracted | ANAF/Cod-fiscal-consolidat:art.55(1),(5) |
-| ro.deadline.Intrastat | obligations | · | BEYOND_HORIZON | covering: ro.deadline.Intrastat/2025-01-01 | reviewedThrough=2026-12-31 | extracted | INS/Intrastat:termen; INS/Intrastat:norme.obligati |
-| ro.deadline.S1003 | obligations | · | BEYOND_HORIZON | covering: ro.deadline.S1003/2026-01-01 | reviewedThrough=2026-12-31 | extracted | L82/1991:art.36(1)(a) |
-| ro.deadline.S1005 | obligations | · | BEYOND_HORIZON | covering: ro.deadline.S1005/2026-01-01 | reviewedThrough=2026-12-31 | extracted | L82/1991:art.36(1)(a) |
-| ro.deadline.S1046 | obligations | · | BEYOND_HORIZON | covering: ro.deadline.S1046/2026-01-01 | reviewedThrough=2026-12-31 | extracted | L82/1991:art.36(2) |
+| ro.d406.start | saft | · | COVERED | covering: ro.d406.start/2022-01-01 | reviewedThrough=2027-06-30 | extracted | OPANAF407/2025:anexa5.pct.1-2 |
+| ro.deadline.D100.dividends | obligations | · | COVERED | covering: ro.deadline.D100.dividends/2016-01-01 | reviewedThrough=2027-06-30 | extracted | ANAF/Cod-fiscal-consolidat:art.43(2); ANAF/Cod-fiscal-consolidat:art.97(7) |
+| ro.deadline.D100.micro | obligations | · | COVERED | covering: ro.deadline.D100.micro/2026-01-01 | reviewedThrough=2027-06-30 | extracted | ANAF/Cod-fiscal-consolidat:art.56(1)-(2) |
+| ro.deadline.D100.profit | obligations | · | COVERED | covering: ro.deadline.D100.profit/2026-01-01 | reviewedThrough=2027-06-30 | extracted | ANAF/Cod-fiscal-consolidat:art.41(1) |
+| ro.deadline.D100.withholding | obligations | · | COVERED | covering: ro.deadline.D100.withholding/2026-01-01 | reviewedThrough=2027-06-30 | extracted | ANAF/Cod-fiscal-consolidat:art.84^1(3)-(6); ANAF/Cod-fiscal-consolidat:art.97(2); ANAF/Cod-fiscal-consolidat:art.224(5) |
+| ro.deadline.D101 | obligations | · | COVERED | covering: ro.deadline.D101/2026-01-01 | reviewedThrough=2027-06-30 | extracted | ANAF/Cod-fiscal-consolidat:art.42(1); OUG8/2026:art.6.pct.12,14 |
+| ro.deadline.D112 | obligations | · | COVERED | covering: ro.deadline.D112/2016-01-01 | reviewedThrough=2027-06-30 | extracted | ANAF/Cod-fiscal-consolidat:art.147(1) |
+| ro.deadline.D112.quarterly | obligations | · | COVERED | covering: ro.deadline.D112.quarterly/2026-01-01 | reviewedThrough=2027-06-30 | extracted | ANAF/Cod-fiscal-consolidat:art.147(4)-(10) |
+| ro.deadline.D204 | obligations | · | COVERED | covering: ro.deadline.D204/2025-01-01 | reviewedThrough=2027-06-30 | extracted | ANAF/Cod-fiscal-consolidat:art.125(4); OPANAF470/2021:anexa2.pct.3.1; OPANAF138/2026:art.I.pct.1,art.II |
+| ro.deadline.D205 | obligations | · | COVERED | covering: ro.deadline.D205/2016-01-01 | reviewedThrough=2027-06-30 | extracted | ANAF/Cod-fiscal-consolidat:art.132(2) |
+| ro.deadline.D207 | obligations | · | COVERED | covering: ro.deadline.D207/2026-01-01 | reviewedThrough=2027-06-30 | extracted | ANAF/Cod-fiscal-consolidat:art.231(1) |
+| ro.deadline.D212 | obligations | · | COVERED | covering: ro.deadline.D212/2025-01-01 | reviewedThrough=2027-06-30 | extracted | ANAF/Cod-fiscal-consolidat:art.122(3); OPANAF2736/2025:instr.I.1 |
+| ro.deadline.D300 | obligations | · | COVERED | covering: ro.deadline.D300/2016-01-01 | reviewedThrough=2027-06-30 | extracted | ANAF/Cod-fiscal-consolidat:art.323(1) |
+| ro.deadline.D301 | obligations | · | COVERED | covering: ro.deadline.D301/2026-01-01 | reviewedThrough=2027-06-30 | extracted | ANAF/Cod-fiscal-consolidat:art.324(1)-(2); OPANAF592/2016:anexa2.pct.II |
+| ro.deadline.D390 | obligations | · | COVERED | covering: ro.deadline.D390/2020-02-01 | reviewedThrough=2027-06-30 | extracted | ANAF/Cod-fiscal-consolidat:art.325(2); OPANAF705/2020:anexa4.pct.1.1 |
+| ro.deadline.D394 | obligations | · | COVERED | covering: ro.deadline.D394/2016-07-01 | reviewedThrough=2027-06-30 | extracted | OPANAF2328/2016:art.I; OPANAF3769/2015-A:art.8; ANAF/AJFP-Ialomita-394-2026:termen |
+| ro.deadline.D398 | obligations | · | COVERED | covering: ro.deadline.D398/2026-01-01 | reviewedThrough=2027-06-30 | extracted | ANAF/Cod-fiscal-consolidat:art.315(6)-(6^1) |
+| ro.deadline.D406 | obligations | · | COVERED | covering: ro.deadline.D406/2022-01-01 | reviewedThrough=2027-06-30 | extracted | OPANAF1783/2021:anexa4.pct.1-4 |
+| ro.deadline.D406.assets | obligations | · | COVERED | covering: ro.deadline.D406.assets/2026-01-01 | reviewedThrough=2027-06-30 | extracted | OPANAF1783/2021:anexa4.pct.1,7-8; ANAF/D406_Clarificare_2022:precizari; OUG138/2024:art.X.pct.3-4 |
+| ro.deadline.D700.micro_entry | obligations | · | COVERED | covering: ro.deadline.D700.micro_entry/2025-01-01 | reviewedThrough=2027-06-30 | extracted | ANAF/Cod-fiscal-consolidat:art.55(2) |
+| ro.deadline.D700.micro_exit | obligations | · | COVERED | covering: ro.deadline.D700.micro_exit/2025-01-01 | reviewedThrough=2027-06-30 | extracted | ANAF/Cod-fiscal-consolidat:art.55(1),(5); L207/2015:art.88(1) |
+| ro.deadline.D700.micro_exit_january | obligations | · | COVERED | covering: ro.deadline.D700.micro_exit_january/2025-01-01 | reviewedThrough=2027-06-30 | extracted | ANAF/Cod-fiscal-consolidat:art.55(1),(5) |
+| ro.deadline.D700.vat_monthly | obligations | · | COVERED | covering: ro.deadline.D700.vat_monthly/2026-01-01 | reviewedThrough=2027-06-30 | extracted | ANAF/Cod-fiscal-consolidat:art.322(2)-(6) |
+| ro.deadline.D700.vat_monthly_turnover | obligations | · | COVERED | covering: ro.deadline.D700.vat_monthly_turnover/2026-01-01 | reviewedThrough=2027-06-30 | extracted | L207/2015:art.88(1); ANAF/Cod-fiscal-consolidat:art.322(2)-(6); ANAF/formulare-010-020-070-700:D700.rd.1.16-1.17 |
+| ro.deadline.D700.vat_quarterly | obligations | · | COVERED | covering: ro.deadline.D700.vat_quarterly/2025-01-01 | reviewedThrough=2027-06-30 | extracted | ANAF/Cod-fiscal-consolidat:art.322(2)-(6) |
+| ro.deadline.D700.vat_quarterly_turnover | obligations | · | COVERED | covering: ro.deadline.D700.vat_quarterly_turnover/2026-01-01 | reviewedThrough=2027-06-30 | extracted | L207/2015:art.88(1); ANAF/Cod-fiscal-consolidat:art.322(2)-(6); ANAF/formulare-010-020-070-700:D700.rd.1.16-1.17 |
+| ro.deadline.Intrastat | obligations | · | COVERED | covering: ro.deadline.Intrastat/2025-01-01 | reviewedThrough=2027-06-30 | extracted | INS/Intrastat:termen; INS/Intrastat:norme.obligati |
+| ro.deadline.S1003 | obligations | · | COVERED | covering: ro.deadline.S1003/2026-01-01 | reviewedThrough=2027-06-30 | extracted | OUG138/2024:art.X.pct.3-4 |
+| ro.deadline.S1005 | obligations | · | COVERED | covering: ro.deadline.S1005/2026-01-01 | reviewedThrough=2027-06-30 | extracted | OUG138/2024:art.X.pct.3-4 |
+| ro.deadline.S1046 | obligations | · | COVERED | covering: ro.deadline.S1046/2026-01-01 | reviewedThrough=2027-06-30 | extracted | L82/1991:art.36(2) |
 | ro.deadline.efactura | retail | · | COVERED | covering: ro.deadline.efactura/cap/2026-01-01 | reviewedThrough=2027-06-30 | extracted | OUG120/2021-A:art.10(7); OUG120/2021-A:art.10^1(2); ANAF/Cod-fiscal-consolidat:art.319(16) |
 | ro.deadline.reges.change | payroll | · | COVERED | covering: ro.deadline.reges.change/2026-01-01 | reviewedThrough=2027-06-30 | extracted | HG295/2025-A:art.5(2)-(4); HG295/2025-A:art.4(2) |
 | ro.deadline.reges.end | payroll | · | COVERED | covering: ro.deadline.reges.end/2026-01-01 | reviewedThrough=2027-06-30 | extracted | HG295/2025-A:art.5(1); HG295/2025-A:art.4(2) |
 | ro.deadline.reges.start | payroll | · | COVERED | covering: ro.deadline.reges.start/2026-01-01 | reviewedThrough=2027-06-30 | extracted | L53/2003-A:art.16(2); HG295/2025-A:art.5(1); HG295/2025-A:art.15; ITM/REGES-2026:comunicat |
-| ro.deadline.shift | obligations | · | BEYOND_HORIZON | covering: ro.deadline.shift/2016-01-01 | reviewedThrough=2026-12-31 | extracted | ANAF/Cod-procedura-fiscala-2019:art.75; L134/2010-A:art.181(2); ANAF/Cod-procedura-fiscala-2019:art.155(2) |
+| ro.deadline.shift | obligations | · | COVERED | covering: ro.deadline.shift/2016-01-01 | reviewedThrough=2027-06-30 | extracted | L207/2015:art.75; L134/2010-A:art.181(2); L207/2015:art.155(2) |
 | ro.declaration.rounding | procedure | · | COVERED | covering: ro.declaration.rounding/2016-01-01 | reviewedThrough=2027-06-30 | extracted | OUG59/2005:art.1(1) |
 | ro.dividend.tax_rate | dividends | beneficiary=company | COVERED | covering: ro.dividend.tax_rate/company/2026-01-01 | reviewedThrough=2027-06-30 | extracted | ANAF/Cod-fiscal-consolidat:art.43(2) |
 | ro.dividend.tax_rate | dividends | beneficiary=individual | COVERED | covering: ro.dividend.tax_rate/individual/2026-01-01 | reviewedThrough=2027-06-30 | extracted | ANAF/Cod-fiscal-consolidat:art.97(7) |
@@ -234,6 +238,26 @@ A close performed in 2027 can still resolve rules on 31 December 2026; the execu
 Check ANAF's packages for the first 2027 periods of D300, D301, D390, D394, D112, D406, D100 and D398, and the applicable D205/D207 reporting year. A D300 order can change non-payer, capital-goods, pro-rata, margin-scheme and OSS mappings; D112 must be pinned by payroll period, and D406 needs its definitions workbook and dedicated validator as well as its schema. Record packages and hashes in [sources.json](../scripts/validators/sources.json) and bind each format to its reporting period. A period without a pinned format remains `FORMAT_GAP`; pinning a format does not renew its rules.
 
 A return is written only in a layout someone verified for its period. The [format registry](../packages/xfactura-core/src/ro/declarations/formats.ts) holds every return's layouts, each with its first period, the last period it was verified for against ANAF's published package (`through`) and the evidence: the kit pinned in sources.json with its date and SHA-256, or the act or form that introduced the layout. Every return's `format(period)` reads it. A later period has no layout: `declarations.prepare` refuses it with `FORMAT_GAP`, naming the period and the last one verified, and `obligations.calendar` and the worklist's `obligation.due` keep the return with its deadline and that gap, offering to record a filing made outside the engine; it is never written in the last layout. A return already prepared in a format that is no longer the one verified for its period (the registry stopped before it, or verifies another layout for it since) is neither validated, authorized nor exported to PDF: `declarations.validate` and `declarations.pdf` refuse it with `FORMAT_GAP`, its authorization blocks on that finding, and the calendar and the worklist show the gap, the worklist offering the filing outside the engine, or a rectification when the period has a verified layout. A format names the namespace and, where layouts share one (D112's structures, D406's schema and definitions), the layout too, so a later layout in the same namespace still makes the returns written in the earlier one stale. Monthly and quarterly layouts are verified through the last period of 2026, as no kit in `.validators/` is dated for 2027; annual ones through the financial or income year their kit is for, 2025, since the returns for 2026 are filed in 2027 under packages nobody has checked yet.
+
+What ANAF's pages publish, read on 26 December 2026 (under `static.anaf.ro/static/10/Anaf/Declaratii_R/`; "pinned" is the kit of the table below). None names a period of 2027 or, for an annual return, the year 2026, so none extends a layout:
+
+| Return | Published | Missing |
+| --- | --- | --- |
+| D100 | validator and structure of 14.09.2026, pinned; interactive PDF of 27.11.2026 (`100.html`) | a package for 2027 |
+| D101 | validator of 22.09.2026, pinned; structure of 26.01.2026; interactive PDF of 09.10.2026 (`101.html`) | FY2026's form and package |
+| D112 | from 07/2026, `D112_03112026.zip`, pinned; for 01–06/2026, `D112_05082026.zip`, newer than the pinned kit of 22.04.2026, with the schema `d112_06082026.xsd` (`112.html`) | a package for 2027 |
+| D204 | validator of 16.01.2026, pinned; interactive PDF of 03.02.2026 (`204.html`) | a package for the income of 2026 |
+| D205 | `D205_J905.zip`, pinned; structure of 12.02.2026, before OPANAF 303/2026 (`205.html`) | a package for the year 2026 |
+| D207 | validator of 20.02.2025 and structure of 20.02.2026, pinned (`207.html`) | a package for the year 2026 |
+| D212 | the web form for 2026; no validator after 01.08.2025, pinned (`declaratie_unica.html`) | the form and structure for the income of 2026 |
+| D300 | validator of 11.02.2026, pinned (`300.html`) | a package for 2027 |
+| D301 | validator of 22.10.2020, pinned; structure and interactive PDF of 04.12.2026 (`structura_D301_2026_041226.pdf`), not compared with the writer (`301.html`) | the comparison, and a package for 2027 |
+| D390 | validator of 25.06.2025, pinned (`390.html`) | a package for 2027 |
+| D394 | validator of 17.09.2025, pinned (`394.html`) | a package for 2027 |
+| D398 | validator of 29.04.2025, pinned (`398.html`) | a package for 2027 |
+| D406 | validator and definitions of 16.02.2026, pinned; schema 2.4.9 (`406.html`) | a package for 2027, and for the assets of FY2026 |
+| S1003, S1005 | packages for FY2025, pinned (`situatiifinanciare/2025/1002_5_2025.html`) | the order for FY2026 and its page (404) |
+| S1046 | validator of 09.02.2016, pinned; interactive PDF of 05.03.2024 (`situatiifinanciare/2025/1046_2025.html`) | FY2026's page |
 
 Generated from the registry by [formats.ts](../scripts/rules/formats.ts): `bun run docs:formats` prints and replaces the table below; `bun scripts/rules/formats.ts --check docs/ROLLOVER.md` checks it without writing and exits 1 when it differs. Periods are written as each return names them; D406's stock file (C) by its month or quarter with `-C`.
 

@@ -205,6 +205,10 @@ describe('messages cleaned of identifiers', () => {
     expect(cleanIdentifierText('employer: Calitatea de angajator nu este înregistrat.')).toBe(
       'Calitatea de angajator nu este înregistrată.',
     );
+    // A parameter's key goes whole, the return or the axis it names included.
+    expect(
+      cleanIdentifierText('Lipsește ro.deadline.D700.micro_exit, apoi ro.vat.period.limit_eur.'),
+    ).toBe('Lipsește regula fiscală, apoi regula fiscală.');
     // A participle the rule does not concern stays masculine.
     expect(cleanIdentifierText('Nu este înregistrat dacă firma are salariați (employer).')).toBe(
       'Nu este înregistrat dacă firma are salariați.',
@@ -845,6 +849,11 @@ describe('the close and the worklist', () => {
     );
     const period = async () =>
       of(await items(s, s.owner, { kinds: ['period.unclosed'] }), 'period.unclosed');
+    // The SPV was never read: the month waits for a person's word before its close is offered.
+    expect(await period()).toEqual([
+      expect.objectContaining({ details: { month: '2026-09', blocking: 1 }, next: [] }),
+    ]);
+    await s.confirm('2026-09', 'SPV_NEVER_SYNCED', 'Facturile lunii au fost verificate în SPV.');
     expect(await period()).toEqual([
       expect.objectContaining({
         subject: { kind: 'month', id: '2026-09' },
@@ -973,34 +982,90 @@ describe('returns, the closure and the months on the worklist', () => {
     ).toBeDefined();
   });
 
-  test('next year’s returns block no close of this year: information, a warning once begun, blocking once ended', async () => {
+  test('returns past the rules’ horizon wait for them: information, a warning once begun, blocking once ended', async () => {
     const { s, at } = await moving({ ...payer, 'entity.form': 'srl', employer: 'no' });
-    const of2027 = async () =>
+    const of2027 = async (from: string) =>
       (await items(s, s.owner, { kinds: ['obligation.due'] }))
-        .filter((item) => item.subject.id.startsWith('D300|2027'))
-        .map((item) => `${item.subject.id} ${item.severity}`);
-    // From November the worklist reaches January 2027, whose VAT period and deadline wait on the
-    // rules of 2027 (beyond the register's horizon until the rollover): nothing to do yet.
+        .filter((item) => item.subject.id.startsWith('D300|2027') && item.subject.id >= from)
+        .map((item) => `${item.subject.id} ${item.severity} ${item.details.waiting ?? null}`);
+    // January 2027's deadline is known: what it lacks is that year's VAT period, a question.
     const [january] = (await items(s, s.owner, { kinds: ['obligation.due'] })).filter(
       (item) => item.subject.id === 'D300|2027-01',
     );
-    expect(january).toMatchObject({
+    expect(january).toMatchObject({ severity: 'warn', details: { status: 'blocked' } });
+    expect(january!.details.waiting).toBeUndefined();
+    expect(january!.next.length).toBeGreaterThan(0);
+    // The yearly fact is all it lacks: a warning until January ends, blocking from the next day,
+    // so none of 2027's returns blocks December's close.
+    const severity = async (id: string) =>
+      (await items(s, s.owner, { kinds: ['obligation.due'] })).find(
+        (item) => item.subject.id === id,
+      )?.severity;
+    at('2027-01-05');
+    expect(
+      (await items(s, s.owner, { kinds: ['obligation.due'], severity: 'block' })).filter((item) =>
+        item.subject.id.includes('|2027'),
+      ),
+    ).toEqual([]);
+    at('2027-01-31');
+    expect(await severity('D300|2027-01')).toBe('warn');
+    at('2027-02-01');
+    expect(await severity('D300|2027-01')).toBe('block');
+    expect(await severity('D300|2027-02')).toBe('warn');
+    // The deadlines are read through 30 June 2027: July's waits, with nothing to do yet.
+    at('2027-06-05');
+    const [july] = (await items(s, s.owner, { kinds: ['obligation.due'] })).filter(
+      (item) => item.subject.id === 'D300|2027-07',
+    );
+    expect(july).toMatchObject({
       severity: 'info',
       details: { status: 'blocked', waiting: 2027 },
       next: [],
     });
-    expect(january!.message).toContain('așteaptă regulile pentru 2027');
-    // The year's returns ending later wait the same; none of 2027's blocks December's close.
-    at('2027-01-05');
-    expect(await of2027()).toEqual(['D300|2027-01 warn', 'D300|2027-02 info', 'D300|2027-03 info']);
-    expect(
-      (await items(s, s.owner, { severity: 'block' })).filter((item) =>
-        item.subject.id.includes('|2027'),
-      ),
-    ).toEqual([]);
-    // January ended without the rules of 2027: its return blocks January's close.
-    at('2027-02-03');
-    expect((await of2027())[0]).toBe('D300|2027-01 block');
+    expect(july!.message).toContain('așteaptă regulile pentru 2027');
+    // The returns ending later wait the same; none blocks June's close.
+    at('2027-07-05');
+    expect(await of2027('D300|2027-07')).toEqual([
+      'D300|2027-07 warn 2027',
+      'D300|2027-08 info 2027',
+      'D300|2027-09 info 2027',
+    ]);
+    // July ended without its rules: its return blocks July's close.
+    at('2027-08-03');
+    expect((await of2027('D300|2027-07'))[0]).toBe('D300|2027-07 block 2027');
+  });
+
+  test('a return that lacks more than its yearly fact blocks once its period begins', async () => {
+    const { s, at } = await moving({ ...payer, 'entity.form': 'srl' });
+    const d112 = async () =>
+      (await items(s, s.owner, { kinds: ['obligation.due'] })).find(
+        (item) => item.subject.id === 'D112|2027-01',
+      )?.severity;
+    // Nobody recorded whether the company has employees, nor how it files D112 in 2027.
+    at('2026-12-31');
+    expect(await d112()).toBe('warn');
+    at('2027-01-01');
+    expect(await d112()).toBe('block');
+  });
+
+  test('a rule not published yet blocks a return only once its period ended', async () => {
+    const { s, at } = await moving({
+      ...payer,
+      'entity.form': 'srl',
+      employer: 'no',
+      'intrastat.arrivals': 'provider',
+    });
+    // The rules of 2028 are not in the register.
+    const arrivals = async () =>
+      (await items(s, s.owner, { kinds: ['obligation.due'] })).find(
+        (item) => item.subject.id === 'Intrastat.arrivals|2028-01',
+      );
+    at('2028-01-31');
+    const waiting = await arrivals();
+    expect(waiting?.severity).toBe('warn');
+    expect(waiting?.message).toContain('așteaptă regulile pentru 2028');
+    at('2028-02-01');
+    expect((await arrivals())?.severity).toBe('block');
   });
 
   test('the month in progress is checked once it ends, as its close is', async () => {

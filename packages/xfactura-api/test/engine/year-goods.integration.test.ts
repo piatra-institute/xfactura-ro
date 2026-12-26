@@ -370,13 +370,17 @@ async function books(setup: Setup) {
    * approves the exact preview, the agent executes. Returns the preview's warnings. */
   /**
    * What waits on the worklist at each close without blocking it, asserted by the tests: 2027's
-   * returns once the worklist reaches them (from November), waiting for the rules of 2027 (ROLLOVER.md);
+   * returns once the worklist reaches them (from November), waiting for its yearly facts;
    * FY2026's annual statement's answers, information while ANAF has published no format for them;
    * and, never there, REGES-ONLINE's start of a contract begun in 2025 under Revisal and the
    * month in progress's checks, run once it ends (its production costing).
    */
   const waiting: string[] = [];
   const close = async (month: string) => {
+    // The SPV inbox is not read here: the owner says how the invoices were checked.
+    await s.confirm(month, 'SPV_NEVER_SYNCED', 'Facturile lunii au fost verificate în SPV.');
+    // The shop on the retail method takes only cash and cards: its bank account does not move.
+    await s.confirm(month, 'STATEMENT_MISSING', 'Contul nu a avut mișcări în această lună.');
     expect(await blocking(), `the worklist before closing ${month}`).toEqual([]);
     for (const item of await listed('info'))
       if (
@@ -464,11 +468,15 @@ async function books(setup: Setup) {
 
   // The company as the owner configures it.
   const evidenceOf = async (name: string) => pdf(name);
-  for (const [axis, value] of Object.entries(setup.facts))
+  // The monthly VAT of 2025 is asked too: with it, 2026's month changes nothing.
+  for (const [axis, value, effectiveFrom] of [
+    ...Object.entries(setup.facts).map((entry) => [...entry, '2026-01-01'] as const),
+    ['vat.period', 'monthly', '2025-01-01'] as const,
+  ])
     await as.owner('profile.record', {
       axis,
       value,
-      effectiveFrom: '2026-01-01',
+      effectiveFrom,
       evidenceId: await evidenceOf(`${axis}.pdf`),
     });
   await s.importRatesAhead(
@@ -1427,8 +1435,8 @@ describe('FY2026: a shop SRL on FIFO with its cash register (G1, G2)', () => {
     // ANAF's validator, but FY2026's statements, whose format ANAF has not published.
     expect(await b.uncovered({ S1005: statementOptions })).toEqual(['S1005 2026 FORMAT_GAP']);
     // Nothing nobody could act on blocked a close: from the October close on (2 November, two
-    // months ahead) 2027's returns waited for the rules of 2027, information until their period
-    // began; at December's, FY2026's statement's answers, information while ANAF has published
+    // months ahead) 2027's returns waited for its yearly facts, a warning until their period
+    // ends; at December's, FY2026's statement's answers, information while ANAF has published
     // no format for them.
     expect([...new Set(b.waiting.map((item) => item.slice(0, 7)))]).toEqual([
       '2026-10',
@@ -1438,7 +1446,7 @@ describe('FY2026: a shop SRL on FIFO with its cash register (G1, G2)', () => {
     expect(
       b.waiting.filter(
         (item) =>
-          !/ obligation\.due [\w.]+\|2027-0[1-3] (info|warn)$/.test(item) &&
+          !/ obligation\.due [\w.]+\|2027(-0[1-3])? (info|warn)$/.test(item) &&
           item !== '2026-12: annual.input S1005|2026 info',
       ),
     ).toEqual([]);

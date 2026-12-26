@@ -706,14 +706,39 @@ describe('settlement', () => {
 });
 
 describe('month close with bank', () => {
+  /** January holds the opening alone: the owner confirms the account had no movements then. */
+  const january = async (s: Scenario) => {
+    await s.confirm('2026-01', 'STATEMENT_MISSING', 'Contul nu a avut mișcări în ianuarie.');
+    await s.closeApproved('2026-01');
+  };
+  /** October's own work besides the bank: the empty months before it vouched for, the VAT of its
+   * two invoices settled. */
+  const october = async (s: Scenario) => {
+    await s.confirm('2026-10', 'STATEMENT_MISSING', 'Contul nu a avut mișcări până în octombrie.');
+    const anaf = await s.invoke<{ id: string }>(s.owner, 'parties.create', {
+      kind: 'ro_public_institution',
+      country: 'RO',
+      name: 'ANAF',
+    });
+    await s.book('vat.settle', {
+      period: '2026-10',
+      date: '2026-10-31',
+      authorityId: anaf.id,
+      evidenceId: (await s.evidence('decont-octombrie.pdf')).id,
+    });
+  };
   test('every movement must be explained and the ledger must equal the statement', async () => {
     const { s, payable, receivable, payment, fee, receipt } = await books();
-    await s.closeApproved('2026-01');
+    await january(s);
+    await october(s);
     // The supplier's status at ANAF was never checked: a warning, not a block.
     expect(findings(await s.close('2026-10'))).toEqual([
       'UNEXPLAINED_MOVEMENTS',
       'BANK_BALANCE',
       'SUPPLIER_STATUS_UNCHECKED',
+      // Confirmed by the owner: warnings.
+      'SPV_NEVER_SYNCED',
+      'STATEMENT_MISSING',
     ]);
     await s.book('bank.settle', {
       movementId: payment.id,
@@ -733,7 +758,8 @@ describe('month close with bank', () => {
 
   test('a ledger that disagrees with the statement blocks the close', async () => {
     const { s, payable, receivable, payment, fee, receipt } = await books('900.00');
-    await s.closeApproved('2026-01');
+    await january(s);
+    await october(s);
     await s.book('bank.settle', {
       movementId: payment.id,
       allocations: [{ openItem: payable, amount: '100.00' }],
@@ -749,6 +775,8 @@ describe('month close with bank', () => {
     expect(findings(await s.close('2026-10'))).toEqual([
       'BANK_BALANCE',
       'SUPPLIER_STATUS_UNCHECKED',
+      'SPV_NEVER_SYNCED',
+      'STATEMENT_MISSING',
     ]);
   });
 });

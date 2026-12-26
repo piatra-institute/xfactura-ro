@@ -187,6 +187,18 @@ export const detectors: readonly AgentDetector[] = [
   },
   {
     kind: 'yearend.review',
+    check: 'work.missing',
+    summary:
+      "A month's own work still missing at the year's end (`details.code`, as the month close's findings): a bank statement for days the books move the account, a payroll, a VAT settlement, a quarter's income tax, a depreciation. What a person confirmed when closing a month is not asked again, except VAT held in a period that is not the company's own, a warning until it is settled.",
+    rules: ['OMFP1802/2014:pct.238'],
+    next: [
+      { operation: 'proposals.propose', by: 'agent' },
+      { operation: 'payroll.runs.prepare', by: 'agent' },
+      { operation: 'bank.import', by: 'agent' },
+    ],
+  },
+  {
+    kind: 'yearend.review',
     check: 'result',
     summary:
       "The year's result: for a profit payer the year's profit tax, after the impairments and provisions (OMFP 1802/2014 pct. 388 alin. (3)); then the revenue and expenses closed into 121 (`year.closeResult`), the legal reserve set aside (`year.legalReserve`: RESERVE_PROFIT above the profit, LEGAL_RESERVE and LEGAL_RESERVE_CAP confirmed), and on the next year's first day the result carried to 117 (`year.transferResult`: OTHER_RESULT while an earlier year is still on 121).",

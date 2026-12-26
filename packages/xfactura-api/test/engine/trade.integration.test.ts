@@ -282,6 +282,10 @@ describe('EU goods: an intra-community acquisition into stock and a supply out o
       ),
     ).toMatchObject({ status: 'blocked', question: { kind: 'year.figures' } });
 
+    // A quarterly payer would declare the move to the month in 5 working days (art. 322 alin. (8));
+    // this one is monthly already.
+    expect(calendar.items.map((item) => item.kind)).not.toContain('D700.vat_monthly');
+
     // The Intrastat watch: arrivals at 86% of INS's 1.000.000 lei.
     const watched = await s.work(s.owner, { kinds: ['threshold.approaching'] });
     expect(watched.map((item) => [item.subject.id, item.severity])).toContainEqual([
@@ -520,6 +524,22 @@ describe('EU goods: an intra-community acquisition into stock and a supply out o
       'C 4427 1066.80',
       'D 4426 1066.80',
     ]);
+
+    // A quarterly payer: the first intra-community acquisition moves it to the month, declared on
+    // D700 within 5 working days of October's end (art. 322 alin. (7)-(8)): Friday 6 November.
+    await c.post(acquisition);
+    await s.invoke(s.owner, 'profile.record', {
+      axis: 'vat.period',
+      value: 'quarterly',
+      effectiveFrom: '2026-07-01',
+      evidenceId: (await s.evidence('vector-trimestrial.pdf')).id,
+    });
+    const { items } = await s.invoke<{
+      items: { kind: string; due: string | null; basis: { facts: string[] } }[];
+    }>(s.owner, 'obligations.calendar', { from: '2026-10', to: '2026-10' });
+    const moved = items.find((item) => item.kind === 'D700.vat_monthly');
+    expect(moved?.due).toBe('2026-11-06');
+    expect(moved?.basis.facts.at(-1)).toContain('luna de la 2026-10-01');
   });
 
   test('a supply without its transport yet: pending, then the proof answered', async () => {

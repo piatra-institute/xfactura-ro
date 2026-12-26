@@ -9,6 +9,7 @@ import {
 } from '../../source/engine/adapters/anaf-efactura';
 import { evidence, fxRates, jobs, schedules, spvSyncWindows } from '../../source/engine/db/schema';
 import { EFacturaUnavailable } from '../../source/engine/adapters/efactura';
+import type { ActionView } from '../../source/engine/kernel/actions';
 import type { Actor } from '../../source/engine/kernel/commands';
 import { workKinds, type WorkItem } from '../../source/engine/kernel/work';
 import { nextSlot } from '../../source/engine/kernel/jobs';
@@ -17,7 +18,7 @@ import { dueWindows } from '../../source/engine/modules/spv';
 import { FakeBnr } from './fakes/bnr';
 import { FakeEFactura } from './fakes/efactura';
 import { invoiceXml } from './fixtures/invoice';
-import { scenario, type Scenario } from './scenario';
+import { journal, scenario, type Scenario } from './scenario';
 
 /*
  * The daily runs: SPV's messages and BNR's rates, turned on by a person and done by the worker.
@@ -92,13 +93,29 @@ async function setup() {
   };
   const items = (kind: string, actor: Actor = s.owner) =>
     s.work<WorkItem>(actor, { kinds: [kind] });
-  const deliver = (number: string) =>
-    efactura.deliver(cui, invoiceXml({ company: cui, counterparty: '26000020', number }));
+  const deliver = (number: string, date?: string) =>
+    efactura.deliver(
+      cui,
+      invoiceXml({ company: cui, counterparty: '26000020', number, ...(date ? { date } : {}) }),
+    );
   return {
     ...{ s, efactura, bnr, asked, fail, enable, read, work, slot, items, deliver },
     ...{ withheld, downloads, last, cui },
   };
 }
+
+type Finding = { code: string; severity: string; message: string; acknowledge?: boolean };
+const findingsOf = (request: ActionView) => (request.preview as { findings: Finding[] }).findings;
+
+/** An entry of March: a month without any asks a person for nothing. */
+const entered = async (s: Scenario) =>
+  s.book(
+    'ledger.general',
+    journal((await s.evidence('nota.pdf')).id, [
+      { account: '628', side: 'D', amount: '1.00' },
+      { account: '5311', side: 'C', amount: '1.00' },
+    ]),
+  );
 
 /** A file of these rates imported by hand. */
 async function importRates(s: Scenario, bnr: FakeBnr, today = '2026-03-10') {
@@ -291,11 +308,87 @@ describe('the daily reading of SPV', () => {
     efactura.advance(75 * day);
     await slot();
     expect((await read('spv.sync')).lastSuccess!.result).toMatchObject({ gap: { from: reached } });
-    const { preview } = await s.close('2026-03');
-    expect((preview as { findings: { code: string }[] }).findings.map((f) => f.code)).toContain(
+    await entered(s);
+    const gap = async () =>
+      findingsOf(await s.close('2026-03')).find((f) => f.code === 'SPV_COVERAGE_GAP')!;
+    // No reading reaches those days any more, so the close waits for a person's word on them.
+    expect(await gap()).toMatchObject({ severity: 'block', acknowledge: true });
+    expect((await gap()).message).toContain('ANAF nu le mai afișează după 60 de zile');
+    await s.confirm(
+      '2026-03',
       'SPV_COVERAGE_GAP',
+      'Facturile au fost verificate pe portalul ANAF.',
     );
+    expect((await s.closeApproved('2026-03')).status).toBe('executed');
   }, 60_000);
+
+  for (const way of ['set aside', 'imported'] as const)
+    test(`a message ANAF does not deliver holds its month until it is ${way}`, async () => {
+      const {
+        s,
+        efactura,
+        cui: company,
+        enable,
+        work,
+        slot,
+        items,
+        deliver,
+        withheld,
+        last,
+      } = await setup();
+      deliver('F-1', '2026-03-09');
+      const id = await last();
+      const archive = await efactura.download({ cif: company, messageId: id });
+      withheld.set(id, new EFacturaRefused('Fișierul nu poate fi descărcat.'));
+      await enable('spv.sync');
+      await work();
+      efactura.advance(25 * day);
+      await slot();
+      await entered(s);
+      const undelivered = async () =>
+        findingsOf(await s.close('2026-03')).filter((f) => f.message.includes('nu a livrat'));
+      const [held, ...others] = await undelivered();
+      expect(others).toEqual([]);
+      expect(held).toMatchObject({ code: 'SPV_COVERAGE_GAP', severity: 'block' });
+      // The message itself is what a person answers for, not the month's finding.
+      expect(held).not.toHaveProperty('acknowledge');
+      if (way === 'set aside') {
+        const [item] = await items('spv.message');
+        await s.invoke(s.owner, 'work.dispose', {
+          id: item!.id,
+          fingerprint: item!.fingerprint,
+          disposition: 'dealt_with',
+          reason: 'Factura a fost primită pe e-mail',
+        });
+      } else {
+        const { id: evidenceId } = await s.invoke<{ id: string }>(s.owner, 'evidence.record', {
+          filename: 'mesaj.zip',
+          mediaType: 'application/zip',
+          base64: Buffer.from(archive).toString('base64'),
+        });
+        await s.invoke(s.owner, 'spv.importArchive', { evidenceId });
+        // Read, it is an invoice like the others: the month now waits for its booking.
+        expect(findingsOf(await s.close('2026-03')).map((f) => f.code)).toContain(
+          'EFACTURA_UNBOOKED',
+        );
+        await s.invoke(s.owner, 'profile.record', {
+          axis: 'vat.status',
+          value: 'non_vat',
+          effectiveFrom: '2026-01-01',
+          evidenceId,
+        });
+        const [document] = await s.list<{ id: string }>(s.owner, 'documents.list');
+        await s.book('invoices.recognize', {
+          documentId: document!.id,
+          account: '628',
+          deduction: 'none',
+        });
+      }
+      expect(await undelivered()).toEqual([]);
+      // The year's first days, before the first reading, are the owner's to answer for.
+      await s.confirm('2026-03', 'SPV_COVERAGE_GAP', 'Facturile au fost verificate pe portal.');
+      expect((await s.closeApproved('2026-03')).status).toBe('executed');
+    }, 60_000);
 
   test('two runs at once are one: the other is skipped, and a reading by hand meets no key', async () => {
     const { s, efactura, enable, read, deliver, downloads } = await setup();

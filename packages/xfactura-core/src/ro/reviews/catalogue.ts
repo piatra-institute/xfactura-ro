@@ -1065,8 +1065,14 @@ export const obligationCadence: Readonly<
   'D100.profit': ['quarter'],
   D101: ['year'],
   'D700.micro_entry': ['year'],
-  'D700.micro_exit': ['year'],
+  // Counted from the day of the exit: a month's last day stands for it.
+  'D700.micro_exit': ['month'],
   'D700.micro_exit_january': ['year'],
+  'D700.vat_quarterly': ['year'],
+  'D700.vat_monthly': ['month'],
+  // Counted from 1 January: that month stands for it.
+  'D700.vat_quarterly_turnover': ['month'],
+  'D700.vat_monthly_turnover': ['month'],
   D398: ['quarter'],
   Intrastat: ['month'],
 };

@@ -1,13 +1,17 @@
 /// <reference types="bun" />
 import { describe, expect, test } from 'bun:test';
+import { d700Kinds } from 'xfactura-core/ro/return-names';
 import {
   arrangeWork,
   isFactItem,
   itemTitle,
   obligationGap,
   periodCount,
+  recordedNotice,
   refusal,
   returnChips,
+  returnPhrase,
+  returnTitle,
   rowAction,
   type WorkItem,
 } from '../../components/accounting/work-model';
@@ -58,14 +62,40 @@ describe('returns as chips', () => {
       ]),
     ).toEqual(['D112 · ian–mar 2026', 'D300 · ian 2026', 'D406 · trim. I–II 2026', 'S1005 · 2026']);
     expect(returnChips(['not a return'])).toEqual([]);
+    expect(returnChips(['D700.micro_exit|2026', 'Intrastat.arrivals|2026-10'])).toEqual([
+      'Declarația de mențiuni (D700): ieșirea din sistemul micro · 2026',
+      'Declarația Intrastat pentru introduceri de bunuri · oct 2026',
+    ]);
   });
 
   test('a return reads as itself and its period; other items as the engine message', () => {
     expect(itemTitle(obligation('D300|2026-10'))).toBe('D300 · octombrie 2026');
     expect(itemTitle(obligation('D406|2026-Q4'))).toBe('D406 · trimestrul IV 2026');
+    expect(itemTitle(obligation('D700.micro_entry|2026'))).toBe(
+      'Declarația de mențiuni (D700): intrarea în sistemul micro · 2026',
+    );
     expect(itemTitle(item('x', { message: 'Documentul FV-1 nu are o propunere.' }))).toBe(
       'Documentul FV-1 nu are o propunere.',
     );
+  });
+});
+
+describe("a return never shows the engine's code of it", () => {
+  test('a form by its code, a return the code only details by its name', () => {
+    expect(returnTitle('D300')).toBe('D300');
+    expect(returnPhrase('D300')).toBe('Declarația D300');
+    for (const kind of [...d700Kinds, 'SF.halfyear', 'Intrastat.dispatches']) {
+      expect(returnTitle(kind)).toBe(returnPhrase(kind));
+      expect(returnTitle(kind)).not.toMatch(/\w\.\w|_/);
+    }
+  });
+
+  test('no component prints it, but in a key or a property', async () => {
+    const folder = `${import.meta.dir}/../../components/accounting`;
+    const printed =
+      /(?<!\bkind=)\{(?:item|deadline|row)\.(?:kind|form)\}(?!\|)|\{String\(item\.details\.kind\)\}/;
+    for (const file of ['deadlines', 'home', 'questions', 'work-rows'])
+      expect(await Bun.file(`${folder}/${file}.tsx`).text()).not.toMatch(printed);
   });
 });
 
@@ -359,5 +389,36 @@ describe('a calendar row’s gap', () => {
       format: null,
     });
     expect(obligationGap(null)).toEqual({ blocking: null, format: null });
+  });
+});
+
+describe('facts and questions', () => {
+  test("a recorded fact's notice carries the engine's warning", () => {
+    expect(recordedNotice('Faptul a fost înregistrat.', { id: 'f' })).toBe(
+      'Faptul a fost înregistrat.',
+    );
+    expect(
+      recordedNotice('Faptul a fost înregistrat.', { warning: 'Se aplică până în mai.' }),
+    ).toBe('Faptul a fost înregistrat. Se aplică până în mai.');
+    expect(recordedNotice('Gata.', undefined)).toBe('Gata.');
+  });
+
+  test('an open question that takes no answer any more is withdrawn from its row', () => {
+    const open = (...operations: string[]) =>
+      rowAction({
+        kind: 'item',
+        key: 'q',
+        item: item('q', {
+          kind: 'question.open',
+          subject: { kind: 'question', id: 'q' },
+          next: operations.map((operation) => ({
+            ...agentStep,
+            operation,
+            by: operation === 'questions.answer' ? 'human' : 'agent',
+          })),
+        }),
+      } as Parameters<typeof rowAction>[0]);
+    expect(open('questions.answer', 'questions.withdraw')).toMatchObject({ label: 'Răspunde' });
+    expect(open('questions.withdraw')).toMatchObject({ label: 'Retrage', section: 'questions' });
   });
 });

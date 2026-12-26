@@ -91,6 +91,7 @@ import {
   type DetailLabels,
   type WorkCause,
 } from '../kernel/work-names';
+import { missingOverYear } from './missing-work';
 import { standing } from './questions';
 
 /*
@@ -1292,6 +1293,9 @@ export async function yearEndReview(
       details: { count: movements.count },
       next: [propose('bank.settle')],
     });
+
+  // The months' own work still missing: statements, payroll, VAT, quarterly tax, depreciation.
+  items.push(...(await missingOverYear(tx, companyId, year, rules)));
 
   // The result and its tax: the year's profit tax, then the closing journal.
   if (

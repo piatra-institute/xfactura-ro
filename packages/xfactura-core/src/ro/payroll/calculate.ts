@@ -1,5 +1,5 @@
 import { parseScaled } from '../../money';
-import { RuleGapError, type RuleContext } from '../../rules';
+import { RuleGapError, type RuleContext, type RuleGap } from '../../rules';
 import { monthStart, type Month } from '../../time';
 import type {
   DeductionTable,
@@ -227,6 +227,33 @@ export function calculatePay(
   } catch (error) {
     if (!(error instanceof RuleGapError)) throw error;
     return { result: null, issues: [{ code: 'RULE_GAP', message: error.message }] };
+  }
+}
+
+/** The first rule any contract's pay for the month needs and the register does not hold, or null. */
+export function payRuleGap(month: Month, rules: RuleContext): RuleGap | null {
+  try {
+    compute(
+      {
+        month,
+        baseSalary: 0n,
+        dailyHours: 8,
+        mainJob: true,
+        workingDays: 1,
+        activeDays: 1,
+        items: [],
+        dependents: 0,
+        under26: false,
+        childrenInSchool: 0,
+        unionDues: 0n,
+        minimumExemption: null,
+      },
+      rules,
+    );
+    return null;
+  } catch (error) {
+    if (error instanceof RuleGapError) return error.gap;
+    throw error;
   }
 }
 

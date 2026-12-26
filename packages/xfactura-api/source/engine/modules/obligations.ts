@@ -1,7 +1,8 @@
 import { and, asc, eq, inArray } from 'drizzle-orm';
 import { z } from 'zod';
 import { obligationDue, type ObligationKind } from 'xfactura-core/ro/obligations';
-import type { ClosureObligation } from 'xfactura-core/ro/determinations';
+import type { ObligationFiledAnswer } from 'xfactura-core/questions/kinds';
+import { isRuleGap, yearlyAxes, type ClosureObligation } from 'xfactura-core/ro/determinations';
 import { RuleGapError, type RuleContext } from 'xfactura-core/rules';
 import type { LocalDate } from 'xfactura-core/time';
 import type { Transaction } from '../db/database';
@@ -117,13 +118,15 @@ const pad = (value: number) => String(value).padStart(2, '0');
 const lastDay = (year: number, monthNumber: number) =>
   new Date(Date.UTC(year, monthNumber, 0)).toISOString().slice(0, 10) as LocalDate;
 
-/** A VAT period's first and last day ('2026-10' or '2026-Q4'). */
+/** A period's first and last day ('2026-10', '2026-Q4', '2026'), or a single day ('2026-08-10'). */
 function bounds(period: string): { start: LocalDate; end: LocalDate } {
   const quarter = /^(\d{4})-Q([1-4])$/.exec(period);
   if (quarter) {
     const [year, last] = [Number(quarter[1]), Number(quarter[2]) * 3];
     return { start: `${year}-${pad(last - 2)}-01` as LocalDate, end: lastDay(year, last) };
   }
+  if (/^\d{4}-\d{2}-\d{2}$/.test(period))
+    return { start: period as LocalDate, end: period as LocalDate };
   if (/^\d{4}$/.test(period))
     return { start: `${period}-01-01` as LocalDate, end: `${period}-12-31` as LocalDate };
   const [year, number] = [Number(period.slice(0, 4)), Number(period.slice(5, 7))];
@@ -136,11 +139,7 @@ function bounds(period: string): { start: LocalDate; end: LocalDate } {
  * return filed through ANAF's portal (a month whose format the engine does not write, a return
  * filed before the books moved here). Only the subjects asked are read.
  */
-async function filedOutside(
-  tx: Transaction,
-  companyId: string,
-  due: readonly { kind: string; period: string }[],
-) {
+async function filedOutside(tx: Transaction, companyId: string, due: readonly ClosureObligation[]) {
   const asked = new Set(
     (
       await tx
@@ -159,7 +158,60 @@ async function filedOutside(
     });
     if (found.answered) filed.add(`${item.kind}|${item.period}`);
   }
+  // An answer under `D700/<year>`, from before the year's D700s were told apart: it covers one
+  // change of the income tax regime, the latest already begun on the day it was filed (the first,
+  // when none was). An exit whose day nobody gave sorts last and never counts as begun: such an
+  // answer covers it only as the year's one change.
+  const undated = (item: ClosureObligation) =>
+    item.kind === 'D700.micro_exit' && !item.deadlinePeriod;
+  const begun = (item: ClosureObligation) =>
+    undated(item)
+      ? '9999-12-31'
+      : item.kind === 'D700.micro_exit'
+        ? item.deadlinePeriod!
+        : bounds(item.period).start;
+  const changes = due.filter((item) => item.kind.startsWith('D700.micro_'));
+  for (const period of new Set(changes.map((item) => item.period))) {
+    if (!asked.has(`D700/${period}`)) continue;
+    const found = await answered(tx, companyId, {
+      kind: 'obligation.filed',
+      subject: { kind: 'obligation', id: `D700/${period}` },
+      params: { kind: 'D700', period },
+    });
+    if (!found.answered) continue;
+    const { submittedOn } = JSON.parse(found.answered.answer!.value) as ObligationFiledAnswer;
+    const ofYear = changes.filter((item) => item.period === period);
+    const open = ofYear
+      .filter((item) => !filed.has(`${item.kind}|${item.period}`))
+      .sort((a, b) => begun(a).localeCompare(begun(b)));
+    const covered = open.filter((item) => begun(item) <= submittedOn).at(-1) ?? open[0];
+    if (covered && (!undated(covered) || ofYear.length === 1))
+      filed.add(`${covered.kind}|${covered.period}`);
+  }
   return filed;
+}
+
+/** Whether a need's fact (`vat.period/2027`) is one the law decides for each year. */
+const isYearly = (fact: string) => {
+  const axis = /^(.+)\/\d{4}$/.exec(fact)?.[1];
+  return (
+    axis !== undefined &&
+    (axis.startsWith('intrastat.') || yearlyAxes.some((yearly) => yearly === axis))
+  );
+};
+
+/** A deadline, or null without its rule. */
+function deadlineOf(
+  kind: ObligationKind,
+  period: { start: LocalDate; end: LocalDate },
+  rules: RuleContext,
+) {
+  try {
+    return obligationDue(kind, period, rules);
+  } catch (error) {
+    if (error instanceof RuleGapError) return null;
+    throw error;
+  }
 }
 
 /** The year and rule gap a blocked return waits for: its deadline's rule is beyond the
@@ -261,8 +313,10 @@ export type FormatGaps = (kind: string, period: string, written?: string) => str
 /** A calendar row as the worklist reads it: with the causes of a blocked return, and the
  * FORMAT_GAP of one the engine cannot write or file as written; `formatRewrite` when the period
  * has a verified format, only not the one its return was written in, so a rectification is
- * written in it. */
+ * written in it; `awaited` when only a yearly fact not confirmed or a rule not published blocks
+ * it. */
 export type WorkObligation = ObligationView & {
+  awaited?: true;
   causes?: WorkCause[];
   formatGap?: string;
   formatRewrite?: true;
@@ -329,7 +383,7 @@ export async function obligationsCalendar(
   formatGaps?: FormatGaps,
 ): Promise<ObligationView[]> {
   return (await computeObligations(tx, companyId, input, rules, today, formatGaps)).map(
-    ({ causes: _causes, formatGap, formatRewrite: _rewrite, ...view }) =>
+    ({ awaited: _awaited, causes: _causes, formatGap, formatRewrite: _rewrite, ...view }) =>
       formatGap
         ? { ...view, gap: [view.gap, `FORMAT_GAP: ${formatGap}`].filter(Boolean).join(' ') }
         : view,
@@ -384,34 +438,52 @@ async function computeObligations(
 
   return (
     due
-      .map((item): ObligationView & { causes?: WorkCause[] } => {
+      .map((item): WorkObligation => {
         const { start, end } = bounds(item.period);
         const counted = item.deadlinePeriod ? bounds(item.deadlinePeriod) : { start, end };
         const artifact = filed.get(`${item.kind}|${item.period}`);
         const basis = { rule: item.rule, facts: item.facts, clauses: item.clauses };
         const uniqueBlockers = [...new Set(item.blockers)];
         const waitRule = artifact ? null : waitingRuleFor(item, rules);
+        // A need of a yearly determination without a question to ask waits for its rule: the
+        // return has no blocker then.
+        const awaited =
+          item.state !== 'applies' &&
+          (item.deadline !== null || uniqueBlockers.length > 0) &&
+          uniqueBlockers.every((id) => {
+            const need = needs.get(id);
+            return need
+              ? need.code === 'DETERMINATION_MISSING' && isYearly(need.fact)
+              : isRuleGap(unsupported.get(id)?.trigger);
+          });
+        // A D700 waiting for a confirmation keeps its deadline: a few days from the event, they run
+        // whether or not anyone confirms it.
+        const dated =
+          item.state === 'needs_evidence' && item.kind.startsWith('D700.') && item.deadline
+            ? deadlineOf(item.deadline, counted, rules)
+            : null;
         const blocked = (
           gap: string,
           question: ObligationView['question'],
           causes: WorkCause[] = [],
-        ): ObligationView & { causes?: WorkCause[] } => ({
+        ): WorkObligation => ({
           kind: item.kind,
           deadline: item.deadline ?? item.kind,
           period: item.period,
           start,
           end,
-          nominal: null,
-          due: null,
+          nominal: dated?.nominal ?? null,
+          due: dated?.due ?? null,
           status: artifact ? statusOf(artifact.state) : 'blocked',
           artifactId: artifact?.artifactId || null,
-          versions: [],
+          versions: dated?.versions ?? [],
           gap,
           conflict: null,
           basis,
           question,
           blockers: uniqueBlockers,
           waiting: waitRule?.year ?? null,
+          ...(awaited ? { awaited } : {}),
           ...(causes.length ? { causes: dedupeCauses(causes) } : {}),
         });
         if (item.state === 'needs_evidence') {
@@ -424,7 +496,7 @@ async function computeObligations(
               continue;
             }
             const missing = unsupported.get(id);
-            if (missing?.trigger === 'RULE_GAP')
+            if (missing && isRuleGap(missing.trigger))
               causes.push(
                 causeFromRule(
                   missing.missingCapabilities[0] ?? item.deadline ?? 'ro',
@@ -456,7 +528,7 @@ async function computeObligations(
           const causes: WorkCause[] = [];
           for (const id of uniqueBlockers) {
             const missing = unsupported.get(id);
-            if (missing?.trigger === 'RULE_GAP')
+            if (missing && isRuleGap(missing.trigger))
               causes.push(
                 causeFromRule(
                   missing.missingCapabilities[0] ?? item.deadline ?? 'ro',
@@ -504,6 +576,9 @@ async function computeObligations(
               causeFromRule(error.gap.key, error.gap.reason, error.message),
             ]),
             deadline: item.deadline,
+            ...(['NO_VERSION', 'BEYOND_HORIZON'].includes(error.gap.reason)
+              ? { awaited: true }
+              : {}),
           };
         }
       })

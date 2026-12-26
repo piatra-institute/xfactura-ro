@@ -113,7 +113,7 @@ export type Workspace = {
   /** Runs an action, reports its outcome and refreshes every section. */
   act: (
     action: () => Promise<unknown>,
-    success: string,
+    success: string | ((result: unknown) => string),
     onError?: (reason: unknown) => void,
   ) => Promise<boolean>;
   refresh: () => void;
@@ -269,14 +269,14 @@ export default function WorkspaceView({
   const act = useCallback(
     async (
       action: () => Promise<unknown>,
-      success: string,
+      success: string | ((result: unknown) => string),
       onError?: (reason: unknown) => void,
     ) => {
       setError('');
       setNotice('');
       try {
-        await action();
-        setNotice(success);
+        const result = await action();
+        setNotice(typeof success === 'string' ? success : success(result));
         setVersion((value) => value + 1);
         return true;
       } catch (reason) {

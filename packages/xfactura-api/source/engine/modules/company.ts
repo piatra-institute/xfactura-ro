@@ -6,6 +6,7 @@ import { canonical, hashOf } from 'xfactura-core/hash';
 import { accountCodePattern, factInEffect } from 'xfactura-core/kernel';
 import { chartAmendments, controlKindOf, referenceChart } from 'xfactura-core/ro/chart';
 import { impairmentPolicies } from 'xfactura-core/ro/yearend';
+import { hiddenFacts } from 'xfactura-core/ro/determinations';
 import { stockPolicyAxes } from 'xfactura-core/ro/stock';
 import { productionPolicyAxes } from 'xfactura-core/ro/production';
 import {
@@ -52,6 +53,7 @@ import { loadState, profileRows } from '../kernel/state';
 import {
   axisName,
   axisValueName,
+  hiddenFactMessage,
   profileAxisGroups,
   profileGroupNames,
   profileGroups,
@@ -426,7 +428,10 @@ async function insertFact(tx: Transaction, actor: Actor, input: ProfileFactInput
   await tx
     .insert(profileFacts)
     .values({ id, companyId: actor.companyId, ...input, createdBy: actor.actorId });
-  return { id, ...input };
+  const hidden = hiddenFacts(await profileRows(tx, actor.companyId)).find(
+    (item) => item.fact.id === id,
+  );
+  return { id, ...input, ...(hidden ? { warning: hiddenFactMessage(hidden) } : {}) };
 }
 
 /**

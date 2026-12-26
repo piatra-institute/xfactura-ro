@@ -32,7 +32,7 @@ Steps 2 to 8 of [ROADMAP.md](ROADMAP.md) are each partly built and none is compl
 3. For each invoice, a person or agent proposes a recognition with the revenue or expense account. The engine computes the effect from the rule register. Every VAT rate is currently an unreviewed parameter, so the company works in `preview` mode unless it chooses otherwise.
 4. Each bank movement is explained in full, against open invoices or explicit accounts.
 5. A person approves each exact effect and posts it, or a posting policy covers routine treatments.
-6. The month closes when every movement is explained, the ledger equals the statements and nothing is left unposted. Foreign balances raise a warning until revalued.
+6. The month closes when every movement is explained, the ledger equals the statements, nothing is left unposted and no work its records show is due is missing (invoices, statements, payroll, VAT, quarterly tax, depreciation); what a company may legitimately not have, a person confirms with a reason. Foreign balances raise a warning until revalued.
 7. The result is supported bookkeeping with working VAT journals, not a filed return.
 
 ## Capabilities and boundaries

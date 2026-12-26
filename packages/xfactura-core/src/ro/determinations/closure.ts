@@ -31,7 +31,7 @@ import {
  * gap, never a pass. Each item records the rule and the slots, with their basis, it came from.
  */
 
-export const CLOSURE_VERSION = 'ro-closure@9';
+export const CLOSURE_VERSION = 'ro-closure@13';
 
 export type ClosureStatus = 'ELIGIBLE' | 'NEEDS_EVIDENCE' | 'UNSUPPORTED';
 
@@ -54,6 +54,10 @@ export interface ClosureBooks {
   /** Months with supplies exempt without the right of deduction (EX-292): the company is mixed
    * and applies a pro-rata (art. 300). */
   exemptNoDeductionMonths?: readonly string[];
+  /** Months in which the VAT of an intra-community acquisition of goods became chargeable, from two
+   * years before the range's first: they move a quarterly payer to the month, for that year and the
+   * next (art. 322 alin. (7)-(8)). */
+  euGoodsMonths?: readonly string[];
   /** Months with dividend tax withheld. */
   dividendMonths: readonly string[];
   /** The other taxes withheld at source (O1), by month and the return that declares their
@@ -87,6 +91,9 @@ export interface ClosureBooks {
   payrollWithoutContractMonths: readonly string[];
   /** A PFA's, II's or IF's income sources, per year. */
   incomeSources: readonly { year: string; count: number; real: boolean }[];
+  /** The day the earliest of all those sources started, whatever its year; null or absent without
+   * any (a company), when nothing says since when it is in business. */
+  activityStart?: string | null;
   /** Whether the holder of a PFA or II is named (`pit.holder`). */
   holderStated?: boolean;
   /** The years (YYYY) a fixed asset was held: a card of the register, or a balance or movement
@@ -116,6 +123,9 @@ export interface ClosureInput {
   /** `ro.d406.start` for each month of the years the range touches (`d406StartOf`): from when
    * each taxpayer category files D406, or the rule gap. */
   d406Start: Readonly<Record<string, D406StartAt>>;
+  /** The day a person gave for an exit from the micro regime the books do not date
+   * (`micro.exitDay`), by the day the exit runs from. */
+  microExitDays?: Readonly<Record<string, string>>;
 }
 
 export interface Need {
@@ -139,13 +149,15 @@ export interface Unsupported {
 }
 
 export interface ClosureObligation {
-  /** The return: D300, D112, S1005… or a statement the engine does not prepare. */
+  /** The return: D300, D112, S1005… or a statement the engine does not prepare. A D700 is named by
+   * what it declares (`D700.micro_exit`): a year can owe several. */
   kind: string;
-  /** The deadline parameter; null for a return the engine does not cover. */
+  /** The deadline parameter; null for a return the engine does not cover, or one whose day to
+   * count from is unknown. */
   deadline: ObligationKind | null;
   period: string;
   /** The period the deadline counts from, when not the return's own (a quarterly D112's
-   * month is due after the quarter). */
+   * month is due after the quarter; a D700 counts from the day the regime was left). */
   deadlinePeriod: string | null;
   state: 'applies' | 'needs_evidence' | 'unsupported';
   rule: string;
@@ -184,7 +196,10 @@ export type Slot =
 
 export interface Emitter {
   derive(key: string, slot: Slot): void;
-  obligation(item: Omit<ClosureObligation, 'rule' | 'clauses' | 'facts'>): void;
+  /** `facts`: what it rests on besides the slots its rule reads. */
+  obligation(
+    item: Omit<ClosureObligation, 'rule' | 'clauses' | 'facts'> & { facts?: readonly string[] },
+  ): void;
   /** Records a need and returns its id. */
   need(need: Omit<Need, 'id' | 'rules'>): string;
   /** Records an unsupported case and returns its trigger. */
@@ -217,6 +232,14 @@ const show = (key: string, slot: Slot) =>
     : slot.state === 'unknown'
       ? `${key}=?`
       : `${key}=UNSUPPORTED`;
+
+/** Which of the needs that share a question it is shown as. */
+const needRank: Readonly<Record<Need['code'], number>> = {
+  FACT_UNKNOWN: 0,
+  INPUT_UNKNOWN: 0,
+  DETERMINATION_MISSING: 1,
+  DETERMINATION_CONFLICT: 2,
+};
 
 /**
  * Runs rules to a fixed point: each pass fires every rule whose reads are all derived, until a
@@ -252,7 +275,7 @@ export function evaluateRules(rules: readonly ClosureRule[]): Evaluation {
             ...item,
             rule: rule.id,
             clauses: [...rule.clauses],
-            facts: rule.reads.map((key) => show(key, slots.get(key)!)),
+            facts: [...rule.reads.map((key) => show(key, slots.get(key)!)), ...(item.facts ?? [])],
           });
           produced.push(`${item.kind} ${item.period} ${item.state}`);
         },
@@ -261,6 +284,10 @@ export function evaluateRules(rules: readonly ClosureRule[]): Evaluation {
           const existing = needs.get(id);
           if (existing) {
             if (!existing.rules.includes(rule.id)) existing.rules.push(rule.id);
+            // One question can settle several needs: it carries the gravest, a determination the
+            // books contradict, then one nobody recorded (a year's figures asked for both).
+            if (needRank[item.code] > needRank[existing.code])
+              Object.assign(existing, { code: item.code, fact: item.fact, message: item.message });
           } else needs.set(id, { ...item, id, rules: [rule.id] });
           produced.push(`need ${id}`);
           return id;
@@ -443,6 +470,13 @@ function yearlySlot(
   }
   return { state: 'known', value: recorded, basis: `fapt ${axis} ${year}` };
 }
+
+/** The trigger of a case only a parameter not in the register leaves uncovered: one per parameter,
+ * so each keeps its own message. */
+const ruleGap = (parameter: string) => `RULE_GAP:${parameter}`;
+
+/** Whether an unsupported case waits only for a rule nobody registered yet. */
+export const isRuleGap = (trigger: string | undefined) => trigger?.startsWith('RULE_GAP:') === true;
 
 /** Builds the rules for a range of months. */
 export function closureRules(input: ClosureInput): ClosureRule[] {
@@ -800,7 +834,7 @@ export function closureRules(input: ClosureInput): ClosureRule[] {
                     state: 'unsupported',
                     triggers: [
                       emit.unsupported({
-                        trigger: 'RULE_GAP',
+                        trigger: ruleGap('ro.d406.start'),
                         message: `Data de la care se depune D406 nu este în registru pentru ${month}: ${at && 'gap' in at ? at.gap : 'ro.d406.start'}`,
                         missingCapabilities: ['ro.d406.start'],
                         evidenceIds: [],
@@ -895,7 +929,7 @@ export function closureRules(input: ClosureInput): ClosureRule[] {
     if (books.euServiceMonths.includes(month))
       rules.push({
         id: `obligation.d390@${month}`,
-        clauses: ['OPANAF591/2016:anexa4.pct.1.1', `${CODE}:art.325(1)`],
+        clauses: ['OPANAF705/2020:anexa4.pct.1.1', `${CODE}:art.325(1)`],
         reads: [`vat@${month}`, `vatEu@${month}`],
         derives: [],
         run(read, emit) {
@@ -1287,7 +1321,7 @@ export function closureRules(input: ClosureInput): ClosureRule[] {
         rules.push({
           id: `obligation.statements@${year}`,
           clauses: [
-            'L82/1991:art.36(1)(a)',
+            'OUG138/2024:art.X.pct.3-4',
             'L82/1991:art.36(2)',
             'OMF2036/2025:anexa1.pct.2.1-2.3',
             'OMF2036/2025:anexa1.pct.2.2',
@@ -1408,7 +1442,7 @@ export function closureRules(input: ClosureInput): ClosureRule[] {
                 state: 'unsupported',
                 blockers: [
                   emit.unsupported({
-                    trigger: 'RULE_GAP',
+                    trigger: ruleGap('ro.d406.start'),
                     message: `Data de la care se depune D406 nu este în registru pentru ${year}-01: ${at && 'gap' in at ? at.gap : 'ro.d406.start'}`,
                     missingCapabilities: ['ro.d406.start'],
                     evidenceIds: [],
@@ -1490,7 +1524,7 @@ export function closureRules(input: ClosureInput): ClosureRule[] {
               emit.unsupported(
                 half.status === 'gap'
                   ? {
-                      trigger: 'RULE_GAP',
+                      trigger: ruleGap('ro.halfyear.report'),
                       message: half.message,
                       missingCapabilities: ['ro.halfyear.report'],
                       evidenceIds: [],
@@ -1528,6 +1562,7 @@ export function closureRules(input: ClosureInput): ClosureRule[] {
         `${CODE}:art.48(1)-(2^1)`,
         `${CODE}:art.55(2)`,
         `${CODE}:art.55(1),(5)`,
+        'L207/2015:art.88(1)',
       ],
       reads: [...previousRead, ...inYear.map((month) => `incomeTax@${month}`)],
       derives: [],
@@ -1549,24 +1584,138 @@ export function closureRules(input: ClosureInput): ClosureRule[] {
                 basis: 'fapt income_tax',
               } as const);
         const january = known.find((item) => item.month === `${year}-01`);
-        const d700 = (deadline: ObligationKind, counted: string | null) =>
+        // Each D700 of the year is its own return (`D700.micro_entry`, `D700.micro_exit`…): a
+        // company that enters on 1 January and leaves during the year files two. One that waits
+        // for a confirmation keeps its deadline.
+        const d700 = (
+          kind: ObligationKind,
+          counted: string,
+          facts: string[] = [],
+          blockers: string[] = [],
+        ) =>
           emit.obligation({
-            kind: 'D700',
-            deadline,
+            kind,
+            deadline: kind,
             period: String(year),
             deadlinePeriod: counted,
-            state: 'applies',
-            blockers: [],
+            state: blockers.length ? 'needs_evidence' : 'applies',
+            blockers,
+            facts,
           });
-        if (january && previous?.state === 'known') {
+        const determination = input.determinations.find(
+          (item) => item.axis === 'income_tax' && item.year === year,
+        );
+        const quarterStartOf = (date: string) =>
+          `${year}-${pad(Math.ceil(Number(date.slice(5, 7)) / 3) * 3 - 2)}-01`;
+        // The month the computed exit runs from; while the computation waits for an answer, the
+        // quarter of the day the turnover alone crossed the limit.
+        const computedExit = (
+          determination?.changes.find((change) => change.value === 'profit')?.effectiveFrom ??
+          (determination?.exitDay ? quarterStartOf(determination.exitDay) : null)
+        )?.slice(0, 7);
+        // Its 15 days count from the day the computation gives for this exit, else from the day a
+        // person gave (`micro.exitDay`). An unknown day is asked, never assumed.
+        const exit = (month: string, blockers: string[] = []) => {
+          const from = `${month}-01`;
+          const computed =
+            computedExit === month ||
+            (determination?.exitDay &&
+              quarterStartOf(determination.exitDay) === quarterStartOf(from))
+              ? determination?.exitDay
+              : null;
+          const day = computed ?? input.microExitDays?.[from];
+          if (day)
+            return d700(
+              'D700.micro_exit',
+              day,
+              [`ieșirea din sistemul micro: ${day} (${computed ? 'calcul' : 'răspuns'})`],
+              blockers,
+            );
+          emit.obligation({
+            kind: 'D700.micro_exit',
+            deadline: null,
+            period: String(year),
+            deadlinePeriod: null,
+            state: 'needs_evidence',
+            blockers: [
+              ...blockers,
+              emit.need({
+                code: 'INPUT_UNKNOWN',
+                fact: `micro.exitDay/${year}`,
+                message: `Ieșirea din sistemul micro de la ${from} se declară (D700) în 15 zile de la data la care s-a produs, iar această dată nu rezultă din evidență (art. 55 alin. (1); Codul de procedură fiscală, art. 88 alin. (1)).`,
+                question: {
+                  kind: 'micro.exitDay',
+                  subject: { kind: 'year', id: String(year) },
+                  params: { year, from },
+                },
+              }),
+            ],
+          });
+        };
+        // An exit in the first quarter runs from 1 January (art. 52 alin. (1)): the year has no
+        // micro month, yet the regime was left on a day of it, not at the previous year's end.
+        const firstQuarterExit =
+          computedExit === `${year}-01` &&
+          !(previous?.state === 'known' && previous.value === 'profit');
+        const leftInJanuary = january?.value === 'profit' && firstQuarterExit;
+        if (january && !leftInJanuary && previous?.state === 'known') {
           if (previous.value === 'profit' && january.value === 'micro')
             d700('D700.micro_entry', String(year - 1));
           if (previous.value === 'micro' && january.value === 'profit')
             d700('D700.micro_exit_january', String(year - 1));
         }
+        // The exits of the year, as the facts record them and as the computation gives one. The
+        // change is read from the facts, not from two months of the range: a range, or the books
+        // of a company set up during the quarter, may begin after the regime was left.
+        const regimeBefore = (day: string) => recordedAt(facts, 'income_tax', previousDay(day));
+        const recordedExits = facts.flatMap((fact, index) => {
+          if (fact.axis !== 'income_tax' || fact.value !== 'profit') return [];
+          const day = fact.effectiveFrom;
+          if (!day.startsWith(`${year}-`)) return [];
+          // Set up during the quarter: micro from its first day, on which or after which the
+          // profit tax, recorded later, is dated (`inEffectOrder`).
+          const setUp = facts
+            .slice(0, index)
+            .find(
+              (item) =>
+                item.axis === 'income_tax' &&
+                item.value === 'micro' &&
+                item.effectiveFrom >= day &&
+                quarterStartOf(item.effectiveFrom) === quarterStartOf(day),
+            );
+          // From 1 January, unless set up later in the quarter, the change is January's own.
+          if (day < `${year}-02` && !(setUp && setUp.effectiveFrom > day)) return [];
+          const left = regimeBefore(day) ?? setUp?.value;
+          return left === 'micro' ? [day.slice(0, 7)] : [];
+        });
+        // One D700 a quarter, listed when the range touches the exit's quarter.
+        const declared = new Set<string>();
+        for (const month of [
+          ...new Set([...recordedExits, ...(computedExit ? [computedExit] : [])]),
+        ].sort()) {
+          const quarter = quarterLabel(month);
+          const slot = slots.find(
+            (item) => item.month >= month && quarterLabel(item.month) === quarter,
+          )?.slot;
+          if (!slot || declared.has(quarter)) continue;
+          if (slot.state === 'unknown') {
+            // Computed and not confirmed yet: its D700 waits with its deadline.
+            if (month !== computedExit) continue;
+            exit(month, slot.needs);
+          } else if (
+            slot.state === 'known' &&
+            slot.value === 'profit' &&
+            (recordedExits.includes(month) ||
+              (month === `${year}-01`
+                ? firstQuarterExit
+                : regimeBefore(`${month}-01`) !== 'profit'))
+          )
+            exit(month);
+          else continue;
+          declared.add(quarter);
+        }
         for (let index = 1; index < known.length; index++) {
           const [from, to] = [known[index - 1]!, known[index]!];
-          if (from.value === 'micro' && to.value === 'profit') d700('D700.micro_exit', null);
           if (from.value === 'profit' && to.value === 'micro')
             emit.unsupported({
               trigger: 'MICRO_ENTRY_MIDYEAR',
@@ -1578,6 +1727,198 @@ export function closureRules(input: ClosureInput): ClosureRule[] {
         }
       },
     });
+    // The D700s of the VAT period on 1 January: a quarterly payer's by 25 January (art. 322 alin.
+    // (6)), with last year's turnover and the statement that it made no intra-community
+    // acquisitions of goods; and the change of period that turnover brings (alin. (2)), to the
+    // month or back to the quarter.
+    if (months.includes(`${year}-01`))
+      rules.push({
+        id: `obligation.d700.vat_quarterly@${year}`,
+        clauses: [`${CODE}:art.322(2)-(6)`, `${CODE}:art.310(7)`, 'L207/2015:art.88(1)'],
+        reads: [`vatPeriod@${year}-01`],
+        derives: [],
+        run(read, emit) {
+          const slot = read(`vatPeriod@${year}-01`);
+          const periodOf = (of: number) =>
+            input.determinations.find(
+              (item) =>
+                item.axis === 'vat.period' && item.year === of && item.status === 'proposed',
+            );
+          const determination = periodOf(year);
+          const start = `${year}-01-01`;
+          const state =
+            slot.state === 'known'
+              ? ('applies' as const)
+              : slot.state === 'unsupported'
+                ? ('unsupported' as const)
+                : ('needs_evidence' as const);
+          /** Last year's period; null when neither recorded nor computed. */
+          const last =
+            recordedInYear(facts, 'vat.period', year - 1) ?? periodOf(year - 1)?.value ?? null;
+          /** Whether goods were acquired from the Union in a year, from the books or from what the
+           * next year's computation read. */
+          const goodsIn = (of: number) =>
+            (books.euGoodsMonths ?? []).some((month) => month.startsWith(`${of}-`)) ||
+            (
+              periodOf(of + 1)?.inputs.previousEuGoodsAcquisitions as
+                { value?: unknown } | undefined
+            )?.value === true;
+          // Registered from this year on: it declared its turnover when it registered (alin.
+          // (3)-(4)). A company whose facts and books both begin this year has a previous year
+          // when its turnover is known.
+          const turnover = (
+            determination?.inputs.previousVatTurnover as { value?: string } | undefined
+          )?.value;
+          const before = recordedAt(facts, 'vat.status', `${year - 1}-12-31`);
+          // Books and registration both recorded from 1 January, as the setup dates them, say
+          // nothing of the year before, unless a holder's activity is recorded as begun this year.
+          const unsaid =
+            !before &&
+            !(books.activityStart && books.activityStart >= start) &&
+            books.firstDay === start &&
+            recordedAt(facts, 'vat.status', start) === 'normal_vat';
+          const registeredBefore = before
+            ? before === 'normal_vat'
+            : first === null || first < `${year}-01` || typeof turnover === 'string';
+          const now = slot.state === 'known' ? slot.value : determination?.value;
+          // Last year's period decides whether this year's is a change to declare, and by when: it
+          // is asked while nobody recorded it, and the return waits with its deadline. Goods
+          // acquired from the Union explain the month then, or the return to the quarter now.
+          const unknown =
+            last === null &&
+            (registeredBefore || unsaid) &&
+            !goodsIn(year - 1) &&
+            (now === 'monthly' || (now === 'quarterly' && !goodsIn(year - 2)));
+          const askLast = () =>
+            emit.need({
+              code: 'FACT_UNKNOWN',
+              fact: `vat.period/${year - 1}`,
+              message: `Perioada fiscală de TVA din ${year - 1} nu este înregistrată: dacă perioada s-a schimbat la ${start}, schimbarea se declară (D700) în 15 zile (art. 322 alin. (2)).${unsaid ? ` Dacă firma este înregistrată în scopuri de TVA abia din ${year}, înregistrați regimul TVA de dinainte.` : ''}`,
+              question: factQuestion('vat.period', year - 1),
+            });
+          // From the quarter to the month: last year's turnover passed the limit, unless an
+          // acquisition moved it (alin. (7)), which has its own D700. One in January explains the
+          // month too, while the turnover is not known to.
+          if (
+            now === 'monthly' &&
+            (unknown ||
+              (last === 'quarterly' &&
+                !goodsIn(year - 1) &&
+                (determination?.value === 'monthly' ||
+                  !(books.euGoodsMonths ?? []).includes(`${year}-01`))))
+          )
+            emit.obligation({
+              kind: 'D700.vat_monthly_turnover',
+              deadline: 'D700.vat_monthly_turnover',
+              period: String(year),
+              deadlinePeriod: start,
+              state: unknown && state === 'applies' ? 'needs_evidence' : state,
+              blockers: [...blockersOf(slot), ...(unknown ? [askLast()] : [])],
+              facts: [
+                `perioada fiscală devine luna de la ${start}, după cifra de afaceri din ${year - 1} (art. 322 alin. (2)); de înscris pe formular: cifra de afaceri și noua perioadă (rândurile 1.16 și 1.17)`,
+              ],
+            });
+          if (slot.state === 'known' && slot.value !== 'quarterly') return;
+          // Not confirmed yet, but computed monthly and nothing recorded: no such return.
+          if (
+            slot.state !== 'known' &&
+            determination?.value === 'monthly' &&
+            recordedInYear(facts, 'vat.period', year, `${year}-01-31`) !== 'quarterly'
+          )
+            return;
+          if (!registeredBefore && !unsaid) return;
+          // A quarterly payer asks to leave VAT for the small enterprises' scheme by 10 January
+          // and is answered by the month's end (art. 310 alin. (7)): a cancellation recorded by
+          // the end of February comes from that request, which the text excepts.
+          const cancelled = facts.some(
+            (fact) =>
+              fact.axis === 'vat.status' &&
+              fact.value !== 'normal_vat' &&
+              fact.effectiveFrom >= `${year}-01-01` &&
+              fact.effectiveFrom <= lastDay(`${year}-02`),
+          );
+          if (cancelled) return;
+          // Monthly last year because of its turnover, not of an acquisition of that year or the one
+          // before, whose return to the quarter is declared as alin. (6) says (alin. (8)): the same
+          // form, by the earlier of two readings.
+          const fell = last === 'monthly' && !goodsIn(year - 1) && !goodsIn(year - 2);
+          const kind = fell ? 'D700.vat_quarterly_turnover' : 'D700.vat_quarterly';
+          emit.obligation({
+            kind,
+            deadline: kind,
+            period: String(year),
+            deadlinePeriod: fell ? start : String(year - 1),
+            state: unknown && state === 'applies' ? 'needs_evidence' : state,
+            blockers: [...blockersOf(slot), ...(unknown ? [askLast()] : [])],
+            facts: [
+              ...(fell
+                ? [
+                    `perioada fiscală devine trimestrul de la ${start}, după cifra de afaceri din ${year - 1} (art. 322 alin. (2))`,
+                  ]
+                : []),
+              `de înscris: cifra de afaceri din ${year - 1}${typeof turnover === 'string' ? ` (${turnover} lei)` : ''} și mențiunea că nu s-au efectuat achiziții intracomunitare de bunuri în ${year - 1}`,
+            ],
+          });
+        },
+      });
+    // A quarterly VAT payer's first intra-community acquisition of goods moves it to the month
+    // (art. 322 alin. (7)), declared within 5 working days of the end of the month the VAT became
+    // chargeable in (alin. (8)). The recorded `vat.period` does not change by itself.
+    const acquired = [
+      ...new Set((books.euGoodsMonths ?? []).filter((month) => month.startsWith(`${year}-`))),
+    ]
+      .sort()
+      .find((month) => {
+        if (recordedAt(facts, 'vat.status', lastDay(month)) !== 'normal_vat') return false;
+        const start = `${month}-01`;
+        const determination = input.determinations.find(
+          (item) => item.axis === 'vat.period' && item.year === year && item.status === 'proposed',
+        );
+        // The period in force before the acquisition's month; for January, the year's own.
+        const earlier =
+          recordedInYear(facts, 'vat.period', year, previousDay(start)) ?? determination?.value;
+        if (earlier) return earlier === 'quarterly';
+        // Not computed: the quarter recorded from the day the month was too, or last year's.
+        return (
+          recordedInYear(facts, 'vat.period', year, lastDay(month)) === 'quarterly' ||
+          facts.some(
+            (fact) =>
+              fact.axis === 'vat.period' &&
+              fact.value === 'quarterly' &&
+              fact.effectiveFrom === start,
+          ) ||
+          (start === `${year}-01-01` &&
+            recordedInYear(facts, 'vat.period', year - 1) === 'quarterly')
+        );
+      });
+    if (acquired && months.includes(acquired))
+      rules.push({
+        id: `obligation.d700.vat_monthly@${year}`,
+        clauses: [`${CODE}:art.322(2)-(6)`],
+        reads: [`vat@${acquired}`],
+        derives: [],
+        run(read, emit) {
+          const vat = read(`vat@${acquired}`);
+          const number = Number(acquired.slice(5, 7));
+          const start =
+            number % 3 === 1
+              ? acquired
+              : number === 12
+                ? `${year + 1}-01`
+                : `${year}-${pad(number + 1)}`;
+          emit.obligation({
+            kind: 'D700.vat_monthly',
+            deadline: 'D700.vat_monthly',
+            period: String(year),
+            deadlinePeriod: acquired,
+            state: vat.state === 'known' ? 'applies' : 'needs_evidence',
+            blockers: blockersOf(vat),
+            facts: [
+              `achiziție intracomunitară de bunuri cu TVA exigibilă în ${acquired}: perioada fiscală devine luna de la ${start}-01 (art. 322 alin. (7)); noua perioadă se înregistrează în vat.period`,
+            ],
+          });
+        },
+      });
     rules.push({
       id: `scope.determinations@${year}`,
       clauses: [`${CODE}:art.310(1)-(2),(6)`, `${CODE}:art.282(3^1)-(5)`],

@@ -376,15 +376,22 @@ describe('inbox', () => {
       (
         (await s.invoke<ActionView>(s.owner, 'periods.close.request', { month: '2026-03' }))
           .preview as {
-          findings: { code: string }[];
+          findings: { code: string; message: string }[];
         }
-      ).findings.map((finding) => finding.code);
-    expect(await findings()).toContain('SPV_COVERAGE_GAP');
+      ).findings;
+    // The close covers the empty February too, so it asks for the days ANAF still lists of it.
+    const gaps = async () =>
+      (await findings())
+        .filter((finding) => finding.code === 'SPV_COVERAGE_GAP')
+        .map((finding) => /zilele (.*) nu au fost preluate/.exec(finding.message)?.[1]);
+    expect(await gaps()).toEqual(['2026-02-02 – 2026-03-15']);
     await sync('2026-02-28T00:00:00Z');
-    const after = await findings();
-    expect(after).not.toContain('SPV_COVERAGE_GAP');
+    expect(await gaps()).toEqual(['2026-02-02 – 2026-02-28']);
+    fake.now = Date.parse('2026-02-28T08:00:00Z');
+    await sync('2025-12-31T00:00:00Z');
+    expect(await gaps()).toEqual([]);
     // The lost upload was found in the second window.
-    expect(after).not.toContain('SPV_PENDING');
+    expect((await findings()).map((finding) => finding.code)).not.toContain('SPV_PENDING');
   });
 
   test('refuses windows reaching into the future, and works only with a connection', async () => {

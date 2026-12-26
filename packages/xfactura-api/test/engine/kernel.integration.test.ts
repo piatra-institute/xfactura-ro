@@ -628,9 +628,9 @@ describe('approval controls', () => {
       details: { segregation: 'strict' },
     });
     expect((await s.post(await s.approve(drafted, s.owner))).status).toBe('posted');
-    const request = await s.invoke<ActionView>(agent, 'periods.close.request', {
-      month: '2026-03',
-    });
+    // The reviewer confirms how the invoices were checked, so the owner may still approve.
+    await s.confirm('2026-03', 'SPV_NEVER_SYNCED', 'Facturile au fost verificate.', s.reviewer);
+    const request = await s.close('2026-03', agent);
     expect((await s.refused(decide(s, s.reviewer, request)))?.code).toBe('SEGREGATION');
     expect((await decide(s, s.owner, request)).status).toBe('approved');
   });
@@ -722,7 +722,7 @@ describe('periods', () => {
     const blocked = await s.close('2026-03');
     expect(
       (blocked.preview as { findings: { code: string }[] }).findings.map((item) => item.code),
-    ).toEqual(['UNPOSTED']);
+    ).toEqual(['UNPOSTED', 'SPV_NEVER_SYNCED', 'BANK_ACCOUNT_UNREGISTERED']);
     expect(
       (
         await s.refused(
@@ -792,7 +792,7 @@ describe('periods', () => {
     const early = await s.close('2026-03');
     expect(
       (early.preview as { findings: { code: string }[] }).findings.map((item) => item.code),
-    ).toEqual(['EARLIER_OPEN']);
+    ).toEqual(['EARLIER_OPEN', 'SPV_NEVER_SYNCED', 'BANK_ACCOUNT_UNREGISTERED']);
     await s.closeApproved('2026-02');
     await s.closeApproved('2026-03');
     const reopen = await s.invoke<{ preview: { findings: { code: string }[] } }>(

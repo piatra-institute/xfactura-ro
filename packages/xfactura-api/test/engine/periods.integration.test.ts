@@ -6,8 +6,8 @@ import type { ActionView } from '../../source/engine/kernel/actions';
 import { journal, scenario, type Scenario } from './scenario';
 
 const open: Scenario[] = [];
-const fresh = async () => {
-  const s = await scenario();
+const fresh = async (clock?: () => number) => {
+  const s = await scenario(clock ? { clock } : {});
   open.push(s);
   return s;
 };
@@ -203,7 +203,8 @@ describe('a close covers every earlier month', () => {
 
 describe('the year-end entries', () => {
   test('the closing journal goes into a December left open, until a later month closes', async () => {
-    const s = await fresh();
+    // Past the last month closed: a person confirms what a month lacks once it has ended.
+    const s = await fresh(() => Date.parse('2027-02-10T09:00:00Z'));
     await attempt(s, '2026-11-10', '1000.00', ['5121', '704']);
     await attempt(s, '2026-11-12', '400.00', ['628', '5121']);
     await s.closeApproved('2026-11');

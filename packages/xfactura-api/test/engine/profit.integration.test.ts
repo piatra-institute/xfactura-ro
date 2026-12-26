@@ -1164,7 +1164,8 @@ describe('micro ↔ profit (P2)', () => {
     await post(year);
 
     // The calendar: micro D100 for March and June, profit D100 for September, D101 from July,
-    // and the D700 that declares the exit by 31 March 2027 (art. 55 alin. (5)).
+    // and the D700 that declares the exit within 15 days of 10 August, the day the
+    // revenue crossed the limit (art. 55 alin. (1), procedure code art. 88 alin. (1)).
     const calendar = await s.invoke<{
       items: {
         kind: string;
@@ -1175,7 +1176,7 @@ describe('micro ↔ profit (P2)', () => {
       }[];
     }>(s.owner, 'obligations.calendar', { from: '2026-01', to: '2026-12' });
     const returns = calendar.items
-      .filter((item) => ['D100', 'D101', 'D700'].includes(item.kind))
+      .filter((item) => ['D100', 'D101', 'D700.micro_exit'].includes(item.kind))
       .map((item) => `${item.kind} ${item.period} ${item.deadline} ${item.due}`);
     expect(returns).toEqual(
       expect.arrayContaining([
@@ -1183,7 +1184,7 @@ describe('micro ↔ profit (P2)', () => {
         'D100 2026-06 D100.micro 2026-07-27',
         'D100 2026-09 D100.profit 2026-10-26',
         'D101 2026 D101 2027-06-25',
-        'D700 2026 D700.micro_exit 2027-03-31',
+        'D700.micro_exit 2026 D700.micro_exit 2026-08-25',
       ]),
     );
     const closure = await s.invoke<{ unsupported: { trigger: string }[] }>(
@@ -1200,8 +1201,8 @@ describe('micro ↔ profit (P2)', () => {
     // The D700 is filed through ANAF's portal: a person records it, and the calendar shows it.
     const asked = await s.invoke<Question>(s.owner, 'questions.ask', {
       kind: 'obligation.filed',
-      subject: { kind: 'obligation', id: 'D700/2026' },
-      params: { kind: 'D700', period: '2026' },
+      subject: { kind: 'obligation', id: 'D700.micro_exit/2026' },
+      params: { kind: 'D700.micro_exit', period: '2026' },
     });
     await s.invoke(s.owner, 'questions.answer', {
       questionId: asked.id,
@@ -1219,7 +1220,7 @@ describe('micro ↔ profit (P2)', () => {
         to: '2026-12',
       },
     );
-    expect(after.items.find((item) => item.kind === 'D700')?.status).toBe('filed');
+    expect(after.items.find((item) => item.kind === 'D700.micro_exit')?.status).toBe('filed');
 
     if (available) {
       expect((await prepare('D100', '2026-06', {})).state).toBe('validated_official');
@@ -1234,6 +1235,149 @@ describe('micro ↔ profit (P2)', () => {
         period: { from: '2026-07-01', to: '2026-12-31' },
         microExitQuarter: 3,
       });
+    }
+  }, 180_000);
+
+  test('set up on 5 August and past the limit in September: profit tax from 1 July, recorded after the micro', async () => {
+    const { s, anaf, note, post, answerIssue, prepare } = await company(
+      {
+        'entity.form': [['srl', '2026-08-05']],
+        'vat.status': [['non_vat', '2026-08-05']],
+        employer: [['yes', '2026-08-05']],
+        income_tax: [['micro', '2026-08-05']],
+      },
+      formatsThrough2026,
+    );
+    await note('2026-08-20', '704', '100000.00');
+    await note('2026-09-10', '704', '500000.00');
+    // The day art. 52 alin. (1) gives, before the company's own first day.
+    const recorded = await s.invoke<{ warning?: string }>(s.owner, 'profile.record', {
+      axis: 'income_tax',
+      value: 'profit',
+      effectiveFrom: '2026-07-01',
+      evidenceId: (await s.evidence('iesire-micro.pdf')).id,
+    });
+    expect(recorded.warning).toBeUndefined();
+    const current = await s.invoke<{
+      items: { axis: string; current: { value: string; effectiveFrom: string } | null }[];
+    }>(s.owner, 'profile.current', { date: '2026-12-31' });
+    expect(current.items.find((item) => item.axis === 'income_tax')?.current).toMatchObject({
+      value: 'profit',
+      effectiveFrom: '2026-07-01',
+    });
+    const refused = await s.propose('tax.micro', {
+      quarter: '2026-Q3',
+      date: '2026-09-30',
+      authorityId: anaf.id,
+    });
+    expect(codes(refused)).toContain('NOT_MICRO');
+
+    let losses: string | undefined;
+    const profit = async (period: string, date: string) => {
+      const input = { period, date, authorityId: anaf.id };
+      const proposed = await s.propose('tax.profit', input);
+      losses ??= await answerIssue(proposed, 'PROFIT_LOSSES', {
+        vintages: [],
+        evidenceIds: [(await s.evidence('fara-pierderi.pdf')).id],
+      });
+      return post(
+        await s.invoke<ProposalView>(s.owner, 'tax.profit.revise', {
+          proposalId: proposed.id,
+          version: proposed.version,
+          input,
+          basis: { answers: [losses] },
+        }),
+      );
+    };
+    await s.invoke(s.owner, 'profile.record', {
+      axis: 'profit.system',
+      value: 'quarterly',
+      effectiveFrom: '2026-07-01',
+      evidenceId: (await s.evidence('sistem-trimestrial.pdf')).id,
+    });
+    expect(position(await profit('2026-Q3', '2026-09-30'))).toMatchObject({
+      start: '2026-07-01',
+      microExitQuarter: 3,
+    });
+    await profit('2026', '2026-12-31');
+
+    const calendar = await s.invoke<{
+      items: { kind: string; period: string; deadline: string; due: string | null }[];
+    }>(s.owner, 'obligations.calendar', { from: '2026-09', to: '2026-12' });
+    // The D700's 15 days run from the day the limit was crossed, not from the fact's date.
+    expect(
+      calendar.items
+        .filter((item) => /^D(100|101|700)/.test(item.kind))
+        .map((item) => `${item.kind} ${item.period} ${item.deadline} ${item.due}`),
+    ).toEqual([
+      'D700.micro_exit 2026 D700.micro_exit 2026-09-25',
+      'D100 2026-09 D100.profit 2026-10-26',
+      'D101 2026 D101 2027-06-25',
+    ]);
+    if (available) {
+      const d101 = await prepare('D101', '2026', { caen: '6201' });
+      expect(d101.state).toBe('validated_official');
+      expect(JSON.parse(d101.steps[0]!.detail!)).toMatchObject({
+        period: { from: '2026-07-01', to: '2026-12-31' },
+        microExitQuarter: 3,
+      });
+    }
+  }, 180_000);
+
+  test('the exit undone by a later micro, and kept when the micro it left is corrected', async () => {
+    const start = async () => {
+      const { s } = await company({
+        'entity.form': [['srl', '2026-08-05']],
+        'vat.status': [['non_vat', '2026-08-05']],
+        employer: [['no', '2026-08-05']],
+        income_tax: [
+          ['micro', '2026-08-05'],
+          ['profit', '2026-07-01'],
+        ],
+      });
+      const current = async () =>
+        (
+          await s.invoke<{
+            items: {
+              axis: string;
+              current: { value: string; factId: string } | null;
+              history: { value: string; factId: string }[];
+            }[];
+          }>(s.owner, 'profile.current', { date: '2026-12-31' })
+        ).items.find((item) => item.axis === 'income_tax')!;
+      const micro = async (effectiveFrom: string, supersedesId?: string) =>
+        s.invoke<{ id: string; warning?: string }>(s.owner, 'profile.record', {
+          axis: 'income_tax',
+          value: 'micro',
+          effectiveFrom,
+          evidenceId: (await s.evidence(`micro-${effectiveFrom}.pdf`)).id,
+          ...(supersedesId ? { supersedesId } : {}),
+        });
+      const exits = async () =>
+        (
+          await s.invoke<{ items: { kind: string }[] }>(s.owner, 'obligations.calendar', {
+            from: '2026-08',
+            to: '2026-12',
+          })
+        ).items.filter((item) => item.kind === 'D700.micro_exit').length;
+      return { current, micro, exits };
+    };
+    for (const day of ['2026-07-01', '2026-08-01', '2026-08-05']) {
+      const undo = await start();
+      expect((await undo.micro(day)).warning).toBeUndefined();
+      expect((await undo.current()).current?.value).toBe('micro');
+      expect(await undo.exits()).toBe(0);
+    }
+    for (const day of ['2026-08-05', '2026-08-06']) {
+      const kept = await start();
+      const left = (await kept.current()).history.find((item) => item.value === 'micro')!;
+      const first = await kept.micro(day, left.factId);
+      expect(first.warning).toContain(`de la ${day} nu se aplică`);
+      expect(first.warning).toContain(`înregistrați-o din nou de la ${day}`);
+      // The correction corrected.
+      await kept.micro('2026-08-07', first.id);
+      expect((await kept.current()).current?.value).toBe('profit');
+      expect(await kept.exits()).toBe(1);
     }
   }, 180_000);
 
@@ -1263,10 +1407,12 @@ describe('micro ↔ profit (P2)', () => {
         deadlinePeriod: string | null;
       }[];
     }>(s.owner, 'closure.evaluate', { from: '2026-12', to: '2027-03' });
-    expect(closure.obligations.filter((item) => ['D101', 'D700'].includes(item.kind))).toEqual([
+    expect(
+      closure.obligations.filter((item) => ['D101', 'D700.micro_entry'].includes(item.kind)),
+    ).toEqual([
       expect.objectContaining({ kind: 'D101', period: '2026', deadline: 'D101' }),
       expect.objectContaining({
-        kind: 'D700',
+        kind: 'D700.micro_entry',
         period: '2027',
         deadline: 'D700.micro_entry',
         deadlinePeriod: '2026',
@@ -1280,7 +1426,7 @@ describe('micro ↔ profit (P2)', () => {
         to: '2027-03',
       },
     );
-    expect(calendar.items.find((item) => item.kind === 'D700')?.due).toBe('2027-03-31');
+    expect(calendar.items.find((item) => item.kind === 'D700.micro_entry')?.due).toBe('2027-03-31');
   }, 120_000);
 
   test('FP-03: a 2026 error corrected in 2027 on 1174, the year rectified and its D101 too', async () => {

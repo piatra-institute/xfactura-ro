@@ -10,7 +10,7 @@ import { ActorName, RecordNames, StockItemName, useSubjectName, withoutIds } fro
 import { AccountingTime, useOpenedHeading } from './presentation';
 import { readPages, useAccountingData } from './use-data';
 import { DocumentName, EvidenceName, WorkDetails } from './work-details';
-import { treatmentLabels, type WorkItem } from './work-model';
+import { recordedNotice, returnPhrase, treatmentLabels, type WorkItem } from './work-model';
 import { DateField, MonthField } from './ui';
 import { useWorkspace } from './workspace';
 
@@ -201,6 +201,8 @@ function QuestionCard({
   const heading = useOpenedHeading(selected);
   const [busy, setBusy] = useState(false);
   const [answerError, setAnswerError] = useState('');
+  // One its kind no longer takes is only withdrawn.
+  const retired = !!questionKind(question.kind)?.retired?.(question.params as never);
   const [impact, setImpact] = useState<ProposalView[] | null>(null);
   const [impactError, setImpactError] = useState('');
   const variants = answerVariants(question.kind, question.params);
@@ -234,7 +236,7 @@ function QuestionCard({
     setAnswerError('');
     await act(
       async () => {
-        await invoke('questions.answer', { questionId: question.id, value });
+        const answered = await invoke('questions.answer', { questionId: question.id, value });
         filter({ question: question.id, questionStatus: null });
         try {
           const candidates = await readPages<ProposalView>(invoke, 'proposals.list', {
@@ -258,8 +260,9 @@ function QuestionCard({
             reason instanceof Error ? reason.message : 'Propunerile nu au putut fi verificate.',
           );
         }
+        return answered;
       },
-      'Răspunsul a fost păstrat ca document justificativ.',
+      (result) => recordedNotice('Răspunsul a fost păstrat ca document justificativ.', result),
       (reason) => {
         setAnswerError(
           reason instanceof Error ? reason.message : 'Răspunsul nu a putut fi păstrat.',
@@ -329,7 +332,7 @@ function QuestionCard({
                       section="deadlines"
                       filters={{ return: item.subject.id, month: null, declarationStatus: null }}
                     >
-                      Declarația {String(item.details.kind)} · {item.period}
+                      {returnPhrase(String(item.details.kind))} · {item.period}
                     </SectionLink>
                   ) : (
                     withoutIds(item.message)
@@ -382,7 +385,9 @@ function QuestionCard({
             ? 'Vezi răspunsul'
             : question.status === 'withdrawn'
               ? 'Vezi întrebarea retrasă'
-              : 'Răspunde la întrebare'}
+              : retired
+                ? 'Vezi întrebarea'
+                : 'Răspunde la întrebare'}
       </SectionLink>
       {selected ? (
         <div className="acc-question-body">
@@ -410,7 +415,9 @@ function QuestionCard({
           {question.status !== 'withdrawn' &&
           !question.answer?.redacted &&
           can('questions.answer') ? (
-            variants ? (
+            retired ? (
+              <p className="acc-hint">Întrebarea nu mai primește răspuns: retrageți-o.</p>
+            ) : variants ? (
               <>
                 <h4>{question.answer ? 'Înlocuiește răspunsul' : 'Răspunsul persoanei'}</h4>
                 <AnswerForm
@@ -434,7 +441,7 @@ function QuestionCard({
             )
           ) : null}
           {question.status === 'open' && can('questions.withdraw') ? (
-            <details className="acc-disclosure">
+            <details className="acc-disclosure" open={retired || undefined}>
               <summary>Retrage întrebarea</summary>
               <form
                 className="acc-form"

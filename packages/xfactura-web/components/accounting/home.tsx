@@ -10,6 +10,7 @@ import {
   arrangeWork,
   isFactItem,
   returnStatuses,
+  returnTitle,
   returnTones,
   type FactLink,
   type WorkItem,
@@ -404,7 +405,7 @@ function Deadlines({ summary }: { summary: Summary }) {
               </span>
             ) : null}
             <span className="acc-deadline-return">
-              <strong>{deadline.kind}</strong> {formatPeriod(deadline.period)}
+              <strong>{returnTitle(deadline.kind)}</strong> {formatPeriod(deadline.period)}
             </span>
             <span className="acc-deadline-status">
               {returnStatuses[deadline.status] ? (

@@ -297,7 +297,7 @@ EUR limits are converted at **BNR's average rate of the year of payment** (norme
 - **Association rules (art. 125):**
   - written contract with quotas and a designated associate (alin. (2)); registered with the tax office within 30 days;
   - relatives up to the 4th degree must prove they contribute property they own (alin. (3));
-  - **annual return D204 by the last day of February** (alin. (4)), as OPANAF 470/2021 also says (it replaced OPANAF 97/2019's 15 February from the income of 2020; OPANAF 90/2022 replaced only the form). The norms (pct. 41 alin. (4)) say 15 March. **[CONFLICT]**, see §7.8.
+  - **annual return D204 by the last day of February** (alin. (4)), as OPANAF 470/2021 also says (it replaced OPANAF 97/2019's 15 February from the income of 2020; OPANAF 90/2022 replaced only the form). The norms (pct. 41 alin. (4)) say 15 March, text of an older Code that OPANAF 138/2026 does not follow; see §7.8.
   - net income or loss distributed by quota (alin. (5)); each member declares the distributed amount in their own D212, with "asociere fără personalitate juridică" ticked (art. 122 alin. (4)).
 - **Normă:** each member's norm has the 12-wage floor (art. 69 alin. (3)). No distribution and no D204 (art. 125 alin. (1) lit. c), (10); OPANAF 97/2019 instr. pct. 2).
 - **Open:** whether an IF is an "asociere fără personalitate juridică" under art. 125. The Code does not name IF there. OMFP 170 cap. I pct. 1 a.1 and ANAF's D204 practice suggest so.
@@ -510,7 +510,7 @@ See §1.5: an annual table per source.
 
 1. **Double-entry option:** can a PFA, II or IF opt for double entry, given OUG 44/2008 art. 15 ("vor ține contabilitatea în partidă simplă") and OMFP 170 art. 3's carve-out? Or only through L82/1991 art. 1 alin. (5)?
 2. **Fișa pentru operații diverse:** required, or optional since OMFP 170 repealed OMFP 1040/2004? If used, which model?
-3. **IF under art. 125:** is an IF an association for D204 and distribution, even though the Code does not name it? The D204 deadline is the last day of February (Code art. 125 alin. (4), OPANAF 470/2021) versus 15 March (norme pct. 41 alin. (4)).
+3. **IF under art. 125:** is an IF an association for D204 and distribution, even though the Code does not name it?
 4. **VAT-inclusive receipts:** allocating partial receipts and payments of invoices with VAT (pro rata to net and VAT), and rounding.
 5. **Foreign currency:** income in lei at the BNR rate of the previous banking day (OMFP 170 pct. 18). Do exchanges between own currency accounts, or FX differences, create income or expense on a cash basis?
 6. **Withholding at source:** is a PFA "an entity obliged to keep accounting" (art. 72, 84^1), so that it withholds on rent and IP and files D100 and D205?
@@ -758,19 +758,17 @@ Built 30 October 2026. Every value is still `extracted`; nothing is reviewed.
   - **Refused:** a non-member (`PIT_IF_MEMBER`), and members of an IF on a norm (`D212_IF_NORMA`: each member's own norm is not modelled).
   - The integration test checks that the members' D212 add up to the D204's distribution.
 
-**D204 deadline: a conflict shown, not settled.**
+**D204 deadline: the last day of February.**
 
 | Text | Deadline |
 |---|---|
 | Code art. 125 alin. (4) | last day of February |
-| OPANAF 470/2021 anexa 2 pct. 3.1 (in force; 90/2022 did not touch it) | last day of February |
+| OPANAF 470/2021 anexa 2 pct. 3, as OPANAF 138/2026 rewrote it from the income of 2025 | last day of February |
 | Norme metodologice, titlul IV pct. 41 alin. (4) (not updated) | 15 March |
 | OPANAF 97/2019 pct. 3 lit. a) (income 2018–2019) | 15 February |
 
-- `ro.deadline.D204` is a new deadline kind, `conflict`, with two readings and their clauses:
-  - the last day of February: the Code and OPANAF 470/2021;
-  - 15 March: the norms.
-- `obligations.calendar` lists D204 for each income year of an IF in the real system. Its due date is the earliest reading. The `conflict` field gives every reading with its date and clauses.
+- `ro.deadline.D204` is the last day of February: a norm cannot give a later deadline than the Code it applies.
+- `obligations.calendar` lists D204 for each income year of an IF in the real system.
 - §1.15's "15 February" was OPANAF 97/2019's, which OPANAF 470/2021 replaced from the income of 2020.
 
 **Choices to confirm (expert contabil):**

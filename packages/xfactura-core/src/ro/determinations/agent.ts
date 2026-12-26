@@ -80,6 +80,13 @@ export const questions: readonly AgentQuestion[] = [
       "The micro-enterprise conditions only the owner knows, and the linked enterprises' revenues.",
   },
   {
+    kind: 'micro.exitDay',
+    answeredBy: 'owner',
+    evidence: ['the document the day results from (an invoice, a trial balance)'],
+    summary:
+      'The day the micro-enterprise regime was left, when the books do not give it: the D700 is due 15 days after it.',
+  },
+  {
     kind: 'year.figures',
     answeredBy: 'owner',
     evidence: ['annual.statements'],

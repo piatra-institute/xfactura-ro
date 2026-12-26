@@ -37,6 +37,7 @@ import { reverseChargeFlags } from './receipts';
 import { schemeCodes } from 'xfactura-core/ro/schemes';
 import { ossCode, type OssDeclarations } from 'xfactura-core/ro/oss';
 import { distanceInformation } from './d398';
+import { outsideProblem, vatOutsideReturns } from './vat-held';
 import { tradeCodes } from 'xfactura-core/ro/trade';
 
 const vatPeriod = z.string().regex(/^\d{4}-(0[1-9]|1[0-2]|Q[1-4])$/);
@@ -571,18 +572,28 @@ async function inputsOf(tx: Transaction, companyId: string, period: string) {
   const late = await lateCoverage(tx, companyId);
   // Distance sales and TBE services to EU consumers (core ro/oss): the information section.
   const distance = await distanceInformation(tx, companyId, vatPeriodEnd(period));
+  const outside = await vatOutsideReturns(tx, companyId, loaded, vatPeriodEnd(period));
   const inputs: ReadSetEntry[] = [
     ...readSet,
     deferred.read,
     late.read,
     distance.read,
+    ...outside.reads,
     ...(seller ? [{ kind: 'party' as const, id: seller.partyId, version: seller.hash }] : []),
     // The return whose balances this one carries: replacing it makes this one stale.
     ...(previous
       ? [{ kind: 'artifact' as const, id: previous.period, version: previous.artifactId }]
       : []),
   ];
-  return { loaded, seller, inputs, deferred: deferred.entries, late: late.ranges, distance };
+  return {
+    loaded,
+    seller,
+    inputs,
+    deferred: deferred.entries,
+    late: late.ranges,
+    distance,
+    outside,
+  };
 }
 
 /** The return's pro-rata header (art. 300; OPANAF nr. 174/2026, "Pro rata de deducere"). */
@@ -657,7 +668,7 @@ export function d300Declaration(
     async prepare(tx, companyId, period, raw) {
       const options = d300Options.parse(raw);
       const problems: DeclarationProblem[] = [];
-      const { loaded, seller, inputs, deferred, late, distance } = await inputsOf(
+      const { loaded, seller, inputs, deferred, late, distance, outside } = await inputsOf(
         tx,
         companyId,
         period,
@@ -674,6 +685,9 @@ export function d300Declaration(
           code: 'VAT_PERIOD',
           message: `Perioada fiscală a companiei pentru ${end} este ${vatPeriodOf(loaded, end)}, nu ${period}.`,
         });
+      // VAT in periods that are not the company's own is in no return: a person answers for it.
+      const left = await outsideProblem(tx, companyId, outside.outside);
+      if (left) problems.push(left);
       // A registration or a cancellation during the period: the return covers the days of the
       // normal regime, the first one from the registration, the last one up to the cancellation
       // (art. 310 alin. (7), art. 316 alin. (13)).
@@ -878,6 +892,8 @@ export function d300Declaration(
             ]),
           ),
           refundRequested: model.refundRequested,
+          // VAT a person said is declared separately, which the approver reads too.
+          ...(outside.periods.length ? { outside: outside.periods } : {}),
         },
       };
     },

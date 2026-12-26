@@ -168,14 +168,34 @@ function regimeOf(loaded: Loaded, period: Period) {
     .sort()
     .at(-1);
   const start = atStart === 'profit' || !change ? period.yearStart : (change as LocalDate);
+  // Micro before the change: at the year's start, from a later day the company was set up on, or
+  // from a day of the change's own quarter (the profit tax then runs from before that day).
+  const index = loaded.profile
+    .map(
+      (fact) =>
+        fact.axis === 'income_tax' && fact.value === 'profit' && fact.effectiveFrom === change,
+    )
+    .lastIndexOf(true);
+  const wasMicro =
+    atStart === 'micro' ||
+    (atStart === null &&
+      !!change &&
+      loaded.profile
+        .slice(0, index)
+        .some(
+          (fact) =>
+            fact.axis === 'income_tax' &&
+            fact.value === 'micro' &&
+            fact.effectiveFrom > period.yearStart &&
+            (fact.effectiveFrom < change ||
+              (change === quarterStartOf(change) && quarterStartOf(fact.effectiveFrom) === change)),
+        ));
   return {
     atStart,
     atEnd,
     start,
     exitQuarter:
-      atStart === 'micro' && change
-        ? (Math.ceil(Number(change.slice(5, 7)) / 3) as 1 | 2 | 3 | 4)
-        : null,
+      wasMicro && change ? (Math.ceil(Number(change.slice(5, 7)) / 3) as 1 | 2 | 3 | 4) : null,
   };
 }
 
@@ -546,7 +566,7 @@ export const profitTax: Treatment<ProfitTaxInput> = {
           ),
         ],
       };
-    if (regime.atStart === 'micro' && regime.start !== quarterStartOf(regime.start))
+    if (regime.exitQuarter !== null && regime.start !== quarterStartOf(regime.start))
       issues.push(
         block(
           'PROFIT_START',

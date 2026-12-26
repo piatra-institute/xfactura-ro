@@ -569,10 +569,28 @@ test('1. PFA in the real system, not registered for VAT', async () => {
       'documents.record (inventory.list)',
       'the whole signed list; no list is printed to fill in',
     );
-    for (let month = 1; month <= 12; month++) {
-      const closed = await s.closeApproved(`2026-${String(month).padStart(2, '0')}`);
+    // The statement starts in March: a person says the account was quiet before it. Nothing else
+    // stops a close: no depreciation, micro tax or closing to 121, which are a company's.
+    const blocking: string[] = [];
+    for (let number = 1; number <= 12; number++) {
+      const month = `2026-${String(number).padStart(2, '0')}`;
+      const { preview } = (await s.close(month)) as ActionView & {
+        preview: { findings: Issue[] };
+      };
+      const stops = preview.findings.filter((finding) => finding.severity === 'block');
+      blocking.push(...stops.map((finding) => `${month} ${finding.code}`));
+      if (codes({ issues: stops }).includes('STATEMENT_MISSING')) {
+        await s.confirm(
+          month,
+          'STATEMENT_MISSING',
+          'Contul nu a avut mișcări în ianuarie și februarie.',
+        );
+        note('Quiet days without a statement', 'person', 'work.dispose', 'the reason');
+      }
+      const closed = await s.closeApproved(month);
       expect(closed.status).toBe('executed');
     }
+    expect(blocking).toEqual(['2026-03 STATEMENT_MISSING']);
     note('Close twelve months', 'person', 'periods.close.request, actions.approve/execute');
     expect((await review()).items).toEqual([]);
     const year = await s.invoke<ActionView>(s.owner, 'years.close.request', {

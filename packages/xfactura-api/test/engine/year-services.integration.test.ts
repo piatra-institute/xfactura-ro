@@ -513,6 +513,10 @@ class Books {
    */
   async close(month: string, explained: (item: WorkItem) => string | null = () => null) {
     await this.flush();
+    // The SPV is not connected here: the owner says how the invoices were checked.
+    await this.s.confirm(month, 'SPV_NEVER_SYNCED', 'Facturile lunii au fost verificate în SPV.');
+    // Nor does the euro account get a statement in a month without movements.
+    await this.s.confirm(month, 'STATEMENT_MISSING', 'Contul nu a avut mișcări în această lună.');
     const blocking = await this.blocking();
     expect(
       blocking
@@ -799,6 +803,7 @@ describe('profile 1: a micro-enterprise services SRL, monthly VAT, through FY202
       ['regime.excluded', 'none', '2020-01-01'],
       ['vat.status', 'normal_vat', '2020-01-01'],
       ['vat.cash', 'no', '2020-01-01'],
+      ['vat.period', 'monthly', '2025-01-01'],
       ['vat.period', 'monthly', '2026-01-01'],
       ['income_tax', 'micro', '2020-01-01'],
       ['employer', 'yes', '2020-01-01'],
@@ -1399,7 +1404,7 @@ describe('profile 1: a micro-enterprise services SRL, monthly VAT, through FY202
     await p1Returns(month);
     await p1Checks(month);
     // Nothing blocks the close that the books can't clear: the month just begun is checked once
-    // it ends; 2027's returns wait for the rules of 2027 without blocking; FY2026's statements'
+    // it ends; 2027's returns wait for its yearly facts without blocking; FY2026's statements'
     // answers are information while ANAF has no format for them.
     await b.close(month);
   }
@@ -2204,6 +2209,7 @@ describe('profile 2: a profit-tax services SRL, quarterly VAT, through FY2026', 
       ['regime.excluded', 'none', '2020-01-01'],
       ['vat.status', 'normal_vat', '2020-01-01'],
       ['vat.cash', 'no', '2020-01-01'],
+      ['vat.period', 'quarterly', '2025-01-01'],
       ['vat.period', 'quarterly', '2026-01-01'],
       ['income_tax', 'profit', '2020-01-01'],
       ['profit.system', 'quarterly', '2026-01-01'],
@@ -2293,6 +2299,22 @@ describe('profile 2: a profit-tax services SRL, quarterly VAT, through FY2026', 
       income_tax: 'profit',
       'vat.period': 'quarterly',
       'size.category': 'micro',
+    });
+
+    // The D700 of a quarterly VAT payer (art. 322 alin. (6)), filed on ANAF's portal by 25 January
+    // and recorded by a person.
+    const mention = await b.s.invoke<{ id: string }>(b.s.owner, 'questions.ask', {
+      kind: 'obligation.filed',
+      subject: { kind: 'obligation', id: 'D700.vat_quarterly/2026' },
+      params: { kind: 'D700.vat_quarterly', period: '2026' },
+    });
+    await b.s.invoke(b.s.owner, 'questions.answer', {
+      questionId: mention.id,
+      value: {
+        registrationNumber: 'INTERNT-700',
+        submittedOn: '2026-01-20',
+        evidenceId: (await b.s.evidence('recipisa-d700.pdf')).id,
+      },
     });
   });
 
@@ -2700,7 +2722,7 @@ describe('profile 2: a profit-tax services SRL, quarterly VAT, through FY2026', 
     const prepared = new Set(b.returns.map((item) => `${item.kind}|${item.period}`));
     expect(
       owed.map((item) => `${item.kind}|${item.period}`).filter((key) => !prepared.has(key)),
-    ).toEqual(['S1005|2026']);
+    ).toEqual(['D700.vat_quarterly|2026', 'S1005|2026']);
     for (const artifact of b.returns) validated(artifact);
     // 4 D300, 4 D394, 4 D406, 3 D100, D101 and the assets file: 17, each validated.
     expect(b.returns).toHaveLength(17);

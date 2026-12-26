@@ -303,7 +303,23 @@ export async function scenario(
         ...(from ? { from } : {}),
         ...(to ? { to } : {}),
       }),
+    /** Confirms, as the owner, the month's findings of one code that wait for a person's word. A
+     * finding that blocks on its own cannot be confirmed: the disposition is refused. */
+    async confirm(month: string, code: string, reason: string, actor: Actor = owner) {
+      const items = await s.work(owner, { kinds: ['close.finding'], limit: 200 });
+      for (const item of items)
+        if (item.period === month && item.details.code === code)
+          await invoke(actor, 'work.dispose', {
+            id: item.id,
+            fingerprint: item.fingerprint,
+            disposition: 'dealt_with',
+            reason,
+          });
+    },
     async close(month: string, actor: Actor = owner) {
+      // No scenario reads the SPV unless its test is about it, so the owner says how the month's
+      // invoices were checked. Every other finding is the test's to answer.
+      await s.confirm(month, 'SPV_NEVER_SYNCED', 'Facturile lunii au fost verificate în SPV.');
       const request = await invoke<ActionView>(actor, 'periods.close.request', { month });
       return request;
     },

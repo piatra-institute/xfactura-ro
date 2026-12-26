@@ -456,7 +456,7 @@ describe('family enterprise members', () => {
     expect(register.issues.map((issue) => issue.code)).toContain('PIT_IF_MEMBERS');
   });
 
-  test('the obligations calendar lists D204 with both deadlines the texts give, and D212', async () => {
+  test('the obligations calendar lists D204 by the end of February, and D212', async () => {
     const { s } = await enterprise();
     const calendar = await s.list<{
       kind: string;
@@ -466,15 +466,9 @@ describe('family enterprise members', () => {
     }>(s.owner, 'obligations.calendar', { from: '2025-12', to: '2025-12', today: '2025-12-31' });
     expect(calendar.find((item) => item.kind === 'D204')).toMatchObject({
       period: '2025',
-      // 28 February 2026 is a Saturday; 15 March 2026 a Sunday.
+      // 28 February 2026 is a Saturday.
       due: '2026-03-02',
-      conflict: [
-        {
-          due: '2026-03-02',
-          clauses: ['ANAF/Cod-fiscal-consolidat:art.125(4)', 'OPANAF470/2021:anexa2.pct.3.1'],
-        },
-        { due: '2026-03-16', clauses: ['ANAF/Cod-fiscal-consolidat:norme.art.125.pct.41(4)'] },
-      ],
+      conflict: null,
     });
     expect(calendar.find((item) => item.kind === 'D212')).toMatchObject({
       period: '2025',

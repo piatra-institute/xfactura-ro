@@ -173,22 +173,16 @@ describe('S1003, the small entities’ statements, from the books', () => {
     expect(closure.unsupported.map((item) => item.trigger)).not.toContain(
       'SMALL_ENTITY_STATEMENTS',
     );
-    // The calendar: 150 days (Legea 82/1991) against 31 May (OMF nr. 2.036/2025), both moved off
-    // the weekend and 1 June; the earlier is the one to file by.
+    // The calendar: 31 May (a Sunday), moved past 1 June, a public holiday; one reading.
     const rows = await s.list<{
       kind: string;
       period: string;
       due: string | null;
-      conflict: { nominal: string; due: string; clauses: string[] }[] | null;
+      conflict: unknown;
     }>(s.owner, 'obligations.calendar', { from: '2025-12', to: '2025-12' });
     const row = rows.find((item) => item.kind === 'S1003' && item.period === '2025')!;
     expect(row.due).toBe('2026-06-02');
-    expect(row.conflict?.map((reading) => [reading.nominal, reading.due, reading.clauses])).toEqual(
-      [
-        ['2026-05-30', '2026-06-02', ['L82/1991:art.36(1)(a)']],
-        ['2026-05-31', '2026-06-02', ['OMF2036/2025:anexa1.pct.3.1(1)(a)']],
-      ],
-    );
+    expect(row.conflict).toBeNull();
   });
 
   test('F30 from the registers; what they do not hold is asked by chapter, never defaulted', async () => {

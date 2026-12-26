@@ -119,8 +119,9 @@ export interface YearActivity {
   /** Turnover (70x net of 709, with 7411) of each quarter, not cumulative. */
   quarterTurnover: readonly [bigint, bigint, bigint, bigint];
   /** Each day's supplies in the bases of art. 310 alin. (2) and art. 282 alin. (3^1), not
-   * cumulative, in date order. */
-  days: readonly { date: LocalDate; exemption: bigint; vat: bigint }[];
+   * cumulative, in date order; `turnover` is the day's 70x net of 709, for the day the
+   * micro-enterprise limit is crossed. */
+  days: readonly { date: LocalDate; exemption: bigint; vat: bigint; turnover?: bigint }[];
   /** Notes whose closing of classes 6 and 7 to 121 nobody can tell apart (`mixedClosings` of the
    * kernel), by date: from there on the turnover booked on 7 is not known. */
   mixed?: readonly { date: LocalDate; reason: string; question: QuestionRequest }[];
@@ -186,6 +187,12 @@ export interface Determination {
   effectiveFrom: LocalDate;
   /** Changes within the year: an exit from micro or from VAT on collection, a threshold crossed. */
   changes: DeterminationChange[];
+  /** The day the micro-enterprise regime was left (`income_tax`, art. 52), which its D700's 15
+   * days count from; null when an exit is computed and the books do not give its day. Given too
+   * while the determination waits for an answer, when the turnover alone crossed the limit or the
+   * exit is certain and only its quarter is not. Not part of the fingerprint: a person confirms
+   * the regime, not the day. */
+  exitDay?: LocalDate | null;
   /** The computation, in Romanian. */
   summary: string;
   lines: string[];
@@ -334,6 +341,7 @@ export class Draft {
   questions: QuestionRequest[] = [];
   dependsOn: DeterminationAxis[] = [];
   changes: DeterminationChange[] = [];
+  exitDay: LocalDate | null | undefined;
 
   constructor(
     readonly axis: DeterminationAxis,
@@ -396,6 +404,7 @@ export class Draft {
       value: status === 'proposed' ? value : null,
       effectiveFrom: effectiveFrom as LocalDate,
       changes,
+      ...(this.exitDay !== undefined ? { exitDay: this.exitDay } : {}),
       summary,
       lines: this.lines,
       inputs: this.inputs,
@@ -516,6 +525,32 @@ export function linkedThrough(
   return sum;
 }
 
+/**
+ * The day the micro-enterprise regime was left during the year: its D700 is due 15 days after it
+ * (art. 55 alin. (1)). Null when the facts do not give it.
+ */
+function leftOn(draft: Draft, day: LocalDate | null) {
+  draft.exitDay = day;
+  draft.cite(code('art.55(1),(5)'), 'L207/2015:art.88(1)');
+  draft.line(
+    day
+      ? `Declarația de mențiuni (D700) se depune în 15 zile de la ieșirea din sistem, adică de la ${day} (art. 55 alin. (1); Codul de procedură fiscală, art. 88 alin. (1)).`
+      : `Data ieșirii din sistem nu rezultă din evidență: declarația de mențiuni (D700) se depune în 15 zile de la acea dată, care trebuie indicată (art. 55 alin. (1); Codul de procedură fiscală, art. 88 alin. (1)).`,
+  );
+}
+
+/** The first day of a quarter on which the year's cumulative turnover is over the limit; null when
+ * the days carry no turnover. */
+function crossingDay(activity: YearActivity, quarter: number, limit: bigint): LocalDate | null {
+  let total = 0n;
+  for (const day of activity.days) {
+    if (day.turnover === undefined) return null;
+    total += day.turnover;
+    if (total > limit && quarterOf(day.date) === quarter) return day.date;
+  }
+  return null;
+}
+
 export function determineIncomeTax(
   context: DeterminationContext,
   rules: RuleContext,
@@ -634,7 +669,10 @@ export function determineIncomeTax(
       )
       .sort()
       .at(-1);
-    let lapse: { from: string; reason: string } | null = null;
+    let lapse: { from: string; reason: string; day: LocalDate } | null = null;
+    // The last of a new company's days to hire, when they ended with nobody hired and the profit
+    // tax runs from its first day of the year: no micro month, yet a regime left on that day.
+    let expired: LocalDate | null = null;
     // Registered this year, or late in the previous one with its days to hire running past 31
     // December and nobody employed by then: the days decide, not that day's staff. The turnover of
     // the previous year is judged as any other company's.
@@ -662,7 +700,9 @@ export function determineIncomeTax(
           lapse = {
             from,
             reason: `niciun salariat cu normă întreagă nu a fost angajat în ${rule.newCompanyDays} de zile de la înregistrare, până la ${deadline} (art. 48 alin. (3))`,
+            day: deadline,
           };
+        else expired = deadline;
       }
       add({
         id: 'g',
@@ -785,6 +825,17 @@ export function determineIncomeTax(
     const failed = conditions.filter((condition) => condition.state === 'failed');
     if (failed.length) {
       for (const condition of failed) draft.cite(condition.clause);
+      // Failed on 1 January, another condition is declared by 31 March (art. 55 alin. (5)).
+      const chosen = established
+        ? context.facts.some(
+            (fact) =>
+              fact.axis === 'income_tax' &&
+              fact.value === 'micro' &&
+              fact.effectiveFrom >= established,
+          )
+        : recordedAt(context.facts, 'income_tax', before) === 'micro';
+      if (expired && chosen && failed.every((condition) => condition.id === 'g'))
+        leftOn(draft, expired);
       return draft.finish(
         'proposed',
         'profit',
@@ -793,12 +844,22 @@ export function determineIncomeTax(
       );
     }
     const open = conditions.filter((condition) => condition.state === 'unknown');
-    const term = open[0]?.decidedOn;
-    if (term && open.length === 1)
-      return draft.needs(
-        `Pentru ${year}, din condițiile microîntreprinderii a rămas nedecisă doar cea a salariatului (lit. g)): termenul de angajare se încheie la ${term}. Până atunci nu este nevoie de niciun răspuns; dacă nu se angajează nimeni cu normă întreagă, compania va datora impozit pe profit.`,
-      );
     if (open.length) {
+      // The books give the day the company's own turnover crossed the limit whatever is unknown.
+      if (context.previous.eurRate.known) {
+        const limitLei = euroInLei(limit, context.previous.eurRate.value);
+        let own = 0n;
+        for (let quarter = 1; quarter <= 4 && !draft.exitDay; quarter++) {
+          own += context.activity.quarterTurnover[quarter - 1]!;
+          if (own > limitLei)
+            draft.exitDay = crossingDay(context.activity, quarter, limitLei) ?? undefined;
+        }
+      }
+      const term = open[0]?.decidedOn;
+      if (term && open.length === 1)
+        return draft.needs(
+          `Pentru ${year}, din condițiile microîntreprinderii a rămas nedecisă doar cea a salariatului (lit. g)): termenul de angajare se încheie la ${term}. Până atunci nu este nevoie de niciun răspuns; dacă nu se angajează nimeni cu normă întreagă, compania va datora impozit pe profit.`,
+        );
       if (!answer) draft.ask(microQuestion(year));
       return draft.needs(
         `Condițiile microîntreprinderii pentru ${year} nu sunt toate cunoscute: întrebați proprietarul.`,
@@ -814,6 +875,8 @@ export function determineIncomeTax(
         reason: lapse.reason,
       });
       draft.line(`Iese din sistemul micro de la ${lapse.from}: ${lapse.reason}.`);
+      // From the next 1 January, the exit is that year's: declared by 31 March (alin. (5)).
+      if (lapse.from.startsWith(`${year}-`)) leftOn(draft, lapse.day);
       return draft.finish(
         'proposed',
         'micro',
@@ -852,11 +915,13 @@ export function determineIncomeTax(
     // Exits during the year (art. 52): the limit crossed in a quarter, the only employee not
     // replaced in 30 days, the statements not filed in time.
     if (previous === 'micro') {
-      const exits: { quarter: number; reason: string }[] = [];
-      if (lapse) exits.push({ quarter: quarterOf(lapse.from), reason: lapse.reason });
+      /** `day`: when it happened; null when only its quarter is known. */
+      const exits: { quarter: number; reason: string; day: LocalDate | null }[] = [];
+      if (lapse)
+        exits.push({ quarter: quarterOf(lapse.from), reason: lapse.reason, day: lapse.day });
       // A contract that ended under the old exit rule, its replacement days running out under the
       // new one: the act has no transition for it, so a person says which quarter counts.
-      let unclear: { ended: string; deadline: string; quarter: number } | null = null;
+      let unclear: { ended: string; deadline: LocalDate; quarter: number } | null = null;
       const rate = context.previous.eurRate.known ? context.previous.eurRate.value : null;
       if (rate) {
         const limitLei = euroInLei(limit, rate);
@@ -874,6 +939,7 @@ export function determineIncomeTax(
             exits.push({
               quarter,
               reason: `cifra de afaceri cumulată ${lei(own)} lei depășește ${lei(limitLei)} lei în trimestrul ${quarter} (art. 52 alin. (1), (5))`,
+              day: crossingDay(context.activity, quarter, limitLei),
             });
             break;
           }
@@ -889,6 +955,8 @@ export function determineIncomeTax(
             exits.push({
               quarter,
               reason: `veniturile cumulate cu ale întreprinderilor legate, ${lei(own + others)} lei, depășesc ${lei(limitLei)} lei în trimestrul ${quarter} (art. 52 alin. (5^1)–(5^2))`,
+              // The linked enterprises' revenue is known by quarter.
+              day: null,
             });
             break;
           }
@@ -924,6 +992,7 @@ export function determineIncomeTax(
               exits.push({
                 quarter: quarterOf(chosen.effectiveFrom),
                 reason: `raportul de muncă a încetat la ${ended.end} și niciun salariat nu a fost angajat în ${employee.replacementDays} de zile; trimestrul este cel înregistrat de companie`,
+                day: deadline,
               });
             else unclear = { ended: ended.end!, deadline, quarter: ending };
             continue;
@@ -934,6 +1003,8 @@ export function determineIncomeTax(
             exits.push({
               quarter,
               reason: `raportul de muncă a încetat la ${ended.end} și niciun salariat nu a fost angajat în ${employee.replacementDays} de zile (art. 52 alin. (3))`,
+              // Until the last of the days to replace them, the condition may still be met.
+              day: deadline,
             });
         }
       if (answer?.lateStatementsFrom && answer.lateStatementsFrom.startsWith(String(year))) {
@@ -941,6 +1012,7 @@ export function determineIncomeTax(
         exits.push({
           quarter: quarterOf(answer.lateStatementsFrom),
           reason: `situațiile financiare nu au fost depuse în termen (${answer.lateStatementsFrom}, art. 52 alin. (2))`,
+          day: answer.lateStatementsFrom as LocalDate,
         });
       }
       // Alin. (4) and (7): an excluded activity started, or the shareholders' other
@@ -954,11 +1026,17 @@ export function determineIncomeTax(
       ] as const)
         if (from && from.startsWith(String(year))) {
           draft.cite(code('art.52(4),(6)-(7)'));
-          exits.push({ quarter: quarterOf(from), reason: `${text} la ${from}` });
+          exits.push({
+            quarter: quarterOf(from),
+            reason: `${text} la ${from}`,
+            day: from as LocalDate,
+          });
         }
       const first = exits.sort((a, b) => a.quarter - b.quarter)[0];
       if (unclear && !(first && first.quarter <= unclear.quarter)) {
         draft.cite('OUG8/2026:art.6.pct.21', 'LJR/Cod-fiscal-2025:art.48(3),52(2)');
+        // The quarter waits for a person; the day the regime was left is the same in both readings.
+        leftOn(draft, unclear.deadline);
         return draft.needs(
           `Raportul de muncă al singurului salariat a încetat la ${unclear.ended}, iar cele ${employee.replacementDays} de zile pentru înlocuirea lui s-au încheiat la ${unclear.deadline}, după intrarea în vigoare a OUG nr. 8/2026 (25 februarie 2026), care nu are o dispoziție tranzitorie. După textul vechi al art. 52 alin. (2), compania datorează impozit pe profit din ${quarterStart(year, unclear.quarter)} (trimestrul în care condiția nu mai este îndeplinită); după cel nou, art. 52 alin. (3), din ${quarterStart(year, unclear.quarter + 1)} (trimestrul următor celui în care a încetat raportul de muncă). Prudentă este prima dată: stabiliți-o cu contabilul și înregistrați impozitul pe profit de la data aleasă.`,
           factQuestion('income_tax', year),
@@ -972,6 +1050,10 @@ export function determineIncomeTax(
           reason: first.reason,
         });
         draft.line(`Iese din sistemul micro din trimestrul ${first.quarter}: ${first.reason}.`);
+        // Declared within 15 days of the day it happened (art. 55 alin. (1)): the earliest of the
+        // quarter's exits; unknown when one of them has no day.
+        const days = exits.filter((exit) => exit.quarter === first.quarter).map((exit) => exit.day);
+        leftOn(draft, days.includes(null) ? null : [...days].sort()[0]!);
       }
     }
     return draft.finish(

@@ -185,6 +185,24 @@ export const legalSources: readonly LegalSource[] = [
     ],
   },
   {
+    id: 'ANAF/formulare-010-020-070-700',
+    kind: 'official_document',
+    title:
+      'Formularul 700 "Declarație pentru înregistrarea/modificarea în mediu electronic a mențiunilor ulterioare înregistrării fiscale, precum și pentru radierea înregistrării fiscale", cu instrucțiunile de completare (OPANAF nr. 2.420/2025)',
+    issuer: 'ANAF',
+    publication: 'Monitorul Oficial nr. 995 din 29 octombrie 2025',
+    urls: ['https://static.anaf.ro/static/10/Anaf/formulare/D_700_OPANAF_2420_2025.pdf'],
+    fetch: false,
+    snapshots: [
+      {
+        url: 'https://static.anaf.ro/static/10/Anaf/formulare/D_700_OPANAF_2420_2025.pdf',
+        sha256: '0372328931283ea3cf6fbb06f0ff8e56a23b880640fa046cd7a3ea61c8cdbcfe',
+        retrievedOn: '2026-11-04',
+        mediaType: 'application/pdf',
+      },
+    ],
+  },
+  {
     id: 'ANAF/ghid-coduri-facturi-2.9',
     kind: 'official_document',
     title: 'Ghid privind codurile din factura electronică, versiunea 2.9',
@@ -313,6 +331,96 @@ export const legalSources: readonly LegalSource[] = [
         url: 'https://static.anaf.ro/static/10/Anaf/legislatie/Legea_82_1991.pdf',
         sha256: '4ba2780cc74bc427d7b5ec66edb0d83bdb92af1bd8d87e21a97955b7b486c591',
         retrievedOn: '2026-10-30',
+        mediaType: 'application/pdf',
+      },
+    ],
+  },
+  {
+    id: 'OUG138/2024',
+    kind: 'act',
+    title:
+      'Ordonanța de urgență a Guvernului nr. 138/2024 (art. X modifică art. 36 din Legea contabilității nr. 82/1991)',
+    issuer: 'Guvernul României',
+    publication: 'Monitorul Oficial nr. 1222 din 5 decembrie 2024',
+    urls: ['https://static.anaf.ro/static/10/Anaf/legislatie/OUG_138_2024.pdf'],
+    fetch: true,
+    snapshots: [
+      {
+        url: 'https://static.anaf.ro/static/10/Anaf/legislatie/OUG_138_2024.pdf',
+        sha256: '3c2557494e7fe3a2e2dfe9426770015cdbe2b32ef1953831a7cb44d52c04f5df',
+        retrievedOn: '2026-12-26',
+        mediaType: 'application/pdf',
+      },
+    ],
+  },
+  {
+    id: 'OPANAF138/2026',
+    kind: 'act',
+    title:
+      'Ordinul președintelui ANAF nr. 138/2026 pentru modificarea OPANAF nr. 470/2021 (instrucțiunile formularului 204)',
+    issuer: 'ANAF',
+    publication: 'Monitorul Oficial nr. 92 din 5 februarie 2026',
+    urls: ['https://static.anaf.ro/static/10/Anaf/legislatie/OPANAF_138_2026.pdf'],
+    fetch: true,
+    snapshots: [
+      {
+        url: 'https://static.anaf.ro/static/10/Anaf/legislatie/OPANAF_138_2026.pdf',
+        sha256: 'a83fc052cbf49cd22ff632d3b79e3a2e54a398cc16cfe71ab7cbe9d42e4f3d77',
+        retrievedOn: '2026-12-26',
+        mediaType: 'application/pdf',
+      },
+    ],
+  },
+  {
+    id: 'OUG153/2020',
+    kind: 'act',
+    title:
+      'Ordonanța de urgență a Guvernului nr. 153/2020 pentru instituirea unor măsuri fiscale de stimulare a menținerii/creșterii capitalurilor proprii',
+    issuer: 'Guvernul României',
+    publication: 'Monitorul Oficial nr. 817 din 4 septembrie 2020',
+    urls: ['https://static.anaf.ro/static/10/Anaf/legislatie/OUG_153_2020.pdf'],
+    fetch: true,
+    snapshots: [
+      {
+        url: 'https://static.anaf.ro/static/10/Anaf/legislatie/OUG_153_2020.pdf',
+        sha256: '42e6a9954e5a4fb46a4af6e17729f5d0a5107f9ce2e2f1c1595dcd3a043bf0a4',
+        retrievedOn: '2026-12-26',
+        mediaType: 'application/pdf',
+      },
+    ],
+  },
+  {
+    id: 'OPANAF1857/2023',
+    kind: 'act',
+    title:
+      'Ordinul președintelui ANAF nr. 1857/2023 pentru modificarea și completarea OPANAF nr. 587/2016 (formularul 100)',
+    issuer: 'ANAF',
+    publication: 'Monitorul Oficial nr. 1021 din 9 noiembrie 2023',
+    urls: ['https://static.anaf.ro/static/10/Anaf/legislatie/OPANAF_1857_2023.pdf'],
+    fetch: true,
+    snapshots: [
+      {
+        url: 'https://static.anaf.ro/static/10/Anaf/legislatie/OPANAF_1857_2023.pdf',
+        sha256: '832ddefdf75337012c8d79ca72747ab3b9dc459206cf55316081c59da2ade455',
+        retrievedOn: '2026-12-26',
+        mediaType: 'application/pdf',
+      },
+    ],
+  },
+  {
+    id: 'OPANAF705/2020',
+    kind: 'act',
+    title:
+      'Ordinul președintelui ANAF nr. 705/2020 pentru aprobarea modelului și conținutului formularului (390 VIES) "Declarație recapitulativă privind livrările/achizițiile/prestările intracomunitare"',
+    issuer: 'ANAF',
+    publication: 'Monitorul Oficial nr. 217 din 17 martie 2020',
+    urls: ['https://static.anaf.ro/static/10/Anaf/legislatie/OPANAF_705_2020.pdf'],
+    fetch: true,
+    snapshots: [
+      {
+        url: 'https://static.anaf.ro/static/10/Anaf/legislatie/OPANAF_705_2020.pdf',
+        sha256: '33b8a5426059c35f8cdb18e83985c5355e98f21900fcd5d3b03bf5cfd3c3611c',
+        retrievedOn: '2026-12-26',
         mediaType: 'application/pdf',
       },
     ],
@@ -2372,7 +2480,80 @@ export const clauses: readonly Clause[] = [
     locator: 'art. 36 alin. (1) lit. a)',
     status: 'located',
     summary:
-      'Societățile depun situațiile financiare anuale în termen de 150 de zile de la încheierea exercițiului financiar.',
+      'Copia de pe site-ul ANAF, neactualizată: societățile depun situațiile financiare anuale în termen de 150 de zile de la încheierea exercițiului financiar. OUG nr. 138/2024 art. X a înlocuit termenul cu 31 mai.',
+  },
+  {
+    id: 'ANAF/Cod-fiscal-consolidat:art.325(2)',
+    source: 'ANAF/Cod-fiscal-consolidat',
+    locator: 'art. 325 alin. (2)',
+    status: 'located',
+    summary:
+      'Termenul de depunere a declarației recapitulative se stabilește prin ordin al președintelui ANAF; declarația se întocmește pentru fiecare lună în care ia naștere exigibilitatea.',
+  },
+  {
+    id: 'OUG138/2024:art.X.pct.3-4',
+    source: 'OUG138/2024',
+    locator: 'art. X pct. 3 și 4 (art. 36 alin. (1)–(1^4) din Legea nr. 82/1991)',
+    status: 'located',
+    summary:
+      'Societățile reglementate de Legea nr. 31/1990 depun situațiile financiare anuale până la data de 31 mai inclusiv a exercițiului financiar următor celui de raportare, celelalte persoane până la 30 aprilie; un termen care cade într-o zi nelucrătoare se mută în prima zi lucrătoare următoare. Cei cu exercițiu financiar diferit de anul calendaristic au 150, respectiv 120 de zile calendaristice de la încheierea lui.',
+  },
+  {
+    id: 'OUG153/2020:art.I(13)(b),art.VI',
+    source: 'OUG153/2020',
+    locator: 'art. I alin. (13) lit. b) și art. VI',
+    status: 'located',
+    summary:
+      'În anii 2021–2025, microîntreprinderile declară și plătesc impozitul aferent trimestrului IV până la data de 25 iunie inclusiv a anului următor, prin derogare de la art. 56 din Codul fiscal.',
+  },
+  {
+    id: 'OPANAF138/2026:art.I.pct.1,art.II',
+    source: 'OPANAF138/2026',
+    locator: 'art. I pct. 1 (instrucțiunile formularului 204, pct. 3) și art. II',
+    status: 'located',
+    summary:
+      'Începând cu veniturile anului 2025, declarația 204 se depune până în ultima zi a lunii februarie inclusiv a anului următor celui de realizare a venitului.',
+  },
+  {
+    id: 'OPANAF1857/2023:art.I.pct.2(b)',
+    source: 'OPANAF1857/2023',
+    locator:
+      'art. I pct. 2 subpct. 2.1 lit. b) (OPANAF nr. 587/2016, anexa nr. 4 pct. 1.3 lit. e))',
+    status: 'located',
+    summary:
+      'Formularul 100 se depune până la termenul de plată prevăzut de lege pentru impozitul pe dobânzile împrumuturilor acordate pe bază de contracte civile.',
+  },
+  {
+    id: 'OPANAF705/2020:anexa4.pct.1.1',
+    source: 'OPANAF705/2020',
+    locator: 'anexa nr. 2, anexa nr. 4 pct. 1.1 și art. 9',
+    status: 'located',
+    summary:
+      'Începând cu operațiunile lunii februarie 2020, declarația recapitulativă (390) se depune lunar până la data de 25 inclusiv a lunii următoare celei în care a intervenit exigibilitatea.',
+  },
+  {
+    id: 'L207/2015:art.75',
+    source: 'L207/2015',
+    locator: 'art. 75',
+    status: 'located',
+    summary:
+      'Termenele prevăzute de Codul fiscal și de Codul de procedură fiscală se calculează potrivit Codului de procedură civilă, dacă legislația fiscală nu dispune altfel.',
+  },
+  {
+    id: 'L207/2015:art.88(1)',
+    source: 'L207/2015',
+    locator: 'art. 88 alin. (1)',
+    status: 'located',
+    summary:
+      'Modificările ulterioare ale datelor din declarația de înregistrare fiscală se aduc la cunoștința organului fiscal central în 15 zile de la data producerii lor, prin declarația de mențiuni.',
+  },
+  {
+    id: 'L207/2015:art.155(2)',
+    source: 'L207/2015',
+    locator: 'art. 155 alin. (2)',
+    status: 'located',
+    summary:
+      'Creanțele administrate de organul fiscal central scadente sau de declarat la 25 decembrie se plătesc și se declară până la 21 decembrie; dacă 21 decembrie este zi nelucrătoare, până în ultima zi lucrătoare dinaintea ei.',
   },
   {
     id: 'OPANAF591/2016:anexa4.pct.1.1',
@@ -2530,6 +2711,14 @@ export const clauses: readonly Clause[] = [
     status: 'located',
     summary:
       'Amortizarea fiscală: coeficienții regimului degresiv (1,5 între 2 și 5 ani, 2,0 între 6 și 10 ani, 2,5 peste 10 ani), cel mult 50% în primul an la regimul accelerat, 3 ani pentru programele informatice și cel mult 1.500 lei pe lună pentru un autoturism din categoria M1.',
+  },
+  {
+    id: 'LJR/Cod-fiscal-2025:art.55(1)-(2),(5)',
+    source: 'LJR/Cod-fiscal-2025',
+    locator: 'art. 55 alin. (1), (2) și (5), în forma din 2025',
+    status: 'located',
+    summary:
+      'Aplicarea sistemului de impunere pe veniturile microîntreprinderilor se comunică până la 31 martie inclusiv a anului pentru care se plătește impozitul (alin. (2), din 2023); ieșirea, pentru condițiile art. 47 neîndeplinite sau prin opțiune, până la 31 martie inclusiv a anului fiscal următor (alin. (5), din 2024); înființarea în cursul anului și ieșirea potrivit art. 52, după Codul de procedură fiscală (alin. (1)).',
   },
   {
     id: 'LJR/Cod-fiscal-2025:art.69(3)',
@@ -2795,12 +2984,28 @@ export const clauses: readonly Clause[] = [
       'Plătitorii de la art. 80 alin. (2) depun D112 trimestrial, câte una pentru fiecare lună, până la 25 a lunii următoare trimestrului; numărul mediu de salariați este media aritmetică a numărului de salariați din declarațiile depuse pentru fiecare lună a anului anterior, iar venitul total se ia din situațiile financiare; opțiunea pentru depunerea lunară se depune până la 31 ianuarie; în luna unui concediu medical sau a încetării calității de asigurat, declarația se depune lunar.',
   },
   {
+    id: 'LJR/Cod-fiscal-2025:art.322(2)-(8)',
+    source: 'LJR/Cod-fiscal-2025',
+    locator: 'art. 322 alin. (2)–(8), în forma din 2025',
+    status: 'located',
+    summary:
+      'Perioada fiscală este trimestrul pentru o cifră de afaceri din anul precedent de cel mult 100.000 euro, fără achiziții intracomunitare de bunuri (alin. (2)); cine depune deconturi trimestriale depune declarația de mențiuni până la 25 ianuarie inclusiv (alin. (6)); trecerea la luna calendaristică după o achiziție intracomunitară de bunuri se declară în cel mult 5 zile lucrătoare de la finele lunii exigibilității, iar revenirea la trimestru prin declarația de la alin. (6) (alin. (7)–(8)).',
+  },
+  {
+    id: 'ANAF/formulare-010-020-070-700:D700.rd.1.16-1.17',
+    source: 'ANAF/formulare-010-020-070-700',
+    locator: 'instrucțiuni, rândurile 1.16 și 1.17',
+    status: 'located',
+    summary:
+      'Rândul 1.16 (cifra de afaceri din anul precedent) se completează dacă în urma calculării ei se modifică perioada fiscală; rândul 1.17 marchează noua perioadă, lunară peste plafonul de 100.000 euro sau trimestrială sub el, în afara achizițiilor intracomunitare de bunuri. Declarația se depune în termenul de la art. 88 alin. (1) din Codul de procedură fiscală.',
+  },
+  {
     id: 'ANAF/Cod-fiscal-consolidat:art.322(2)-(6)',
     source: 'ANAF/Cod-fiscal-consolidat',
     locator: 'art. 322 alin. (2)–(8)',
     status: 'located',
     summary:
-      'Perioada fiscală este trimestrul pentru persoana impozabilă cu o cifră de afaceri din anul precedent (operațiuni taxabile, scutite cu drept de deducere sau cu locul în străinătate cu drept de deducere) de cel mult 100.000 euro, fără achiziții intracomunitare de bunuri; cine se înregistrează în cursul anului se încadrează după cifra de afaceri estimată; o achiziție intracomunitară de bunuri trece persoana la luna calendaristică.',
+      'Perioada fiscală este trimestrul pentru persoana impozabilă cu o cifră de afaceri din anul precedent (operațiuni taxabile, scutite cu drept de deducere sau cu locul în străinătate cu drept de deducere) de cel mult 100.000 euro, fără achiziții intracomunitare de bunuri; cine se înregistrează în cursul anului se încadrează după cifra de afaceri estimată. Cine depune deconturi trimestriale depune până la 25 ianuarie inclusiv o declarație de mențiuni cu cifra de afaceri din anul precedent și mențiunea că nu a efectuat achiziții intracomunitare de bunuri, cu excepția celui care solicită scoaterea din evidența TVA pentru regimul special de scutire (art. 310) (alin. (6)). O achiziție intracomunitară de bunuri taxabilă în România schimbă perioada fiscală în luna calendaristică: din prima lună a trimestrului dacă exigibilitatea intervine în ea, din a treia dacă intervine în a doua, din trimestrul următor dacă intervine în a treia (alin. (7)); schimbarea se declară în cel mult 5 zile lucrătoare de la finele lunii exigibilității și ține anul curent și anul următor (alin. (8)).',
   },
   {
     id: 'ANAF/Cod-fiscal-consolidat:norme.art.322.pct.103(2)-(3)',

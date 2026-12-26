@@ -269,6 +269,11 @@ export class RuleContext {
     private readonly attestations: readonly Attestation[] = [],
   ) {}
 
+  /** What a parameter is, for a message that names it. */
+  definition(key: string) {
+    return this.register.definition(key);
+  }
+
   param<T>(key: string, axis: DateAxis, date: LocalDate, scope?: Record<string, string>): T {
     const result = this.register.resolve<T>(
       key,

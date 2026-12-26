@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import type { Treatment } from 'xfactura-core/kernel';
-import { yearlyAxes } from 'xfactura-core/ro/determinations';
-import type { ParameterRegister } from 'xfactura-core/rules';
+import { yearlyAxes, type RecordedFact } from 'xfactura-core/ro/determinations';
+import { returnName, returnNames } from 'xfactura-core/ro/return-names';
 import type { Permission } from './commands';
 import type { OperationRegistry } from './operations';
 
@@ -309,6 +309,15 @@ export function axisValueName(axis: string, value: string): string | null {
   return axisValueNames[base]?.[value] ?? null;
 }
 
+/** That another fact keeps this one from applying, from a day of its year or at all (core's
+ * `hiddenFacts`), and what to record when either value is the right one. */
+export function hiddenFactMessage({ fact, by }: { fact: RecordedFact; by: RecordedFact }): string {
+  const value = (item: RecordedFact) => axisValueName(item.axis, item.value) ?? item.value;
+  if (by.effectiveFrom <= fact.effectiveFrom)
+    return `${axisName(fact.axis)}: „${value(fact)}” de la ${fact.effectiveFrom} nu se aplică, pentru că are întâietate „${value(by)}” de la ${by.effectiveFrom}. Dacă „${value(fact)}” este valoarea corectă, înregistrați-o din nou de la ${fact.effectiveFrom}; dacă „${value(by)}” este valoarea corectă, înregistrați-o din nou de la ${by.effectiveFrom}.`;
+  return `${axisName(fact.axis)}: „${value(fact)}” de la ${fact.effectiveFrom} se aplică doar până la ${by.effectiveFrom}, de când este înregistrat dinainte „${value(by)}”. Dacă „${value(fact)}” este valoarea corectă, înregistrați-o și de la ${by.effectiveFrom}; dacă „${value(by)}” este valoarea corectă, înregistrați-o din nou de la ${by.effectiveFrom}.`;
+}
+
 /** Document kinds in Romanian. */
 export const documentKindNames: Record<string, string> = {
   'invoice.received': 'factură primită',
@@ -352,6 +361,7 @@ export const questionKindNames: Record<string, string> = {
   'determination.confirm': 'confirmarea încadrării fiscale',
   'year.figures': 'indicatorii anuali din situațiile depuse',
   'micro.conditions': 'condițiile pentru impozitul microîntreprinderilor',
+  'micro.exitDay': 'data ieșirii din sistemul micro',
   'profit.account': 'clasificarea contului pentru impozitul pe profit',
   'profit.losses': 'pierderile fiscale de recuperat',
   'obligation.filed': 'recipisa declarației depuse în afara aplicației',
@@ -427,33 +437,8 @@ export const subjectKindNames: Record<string, string> = {
 
 export const subjectKindName = (kind: string) => subjectKindNames[kind] ?? kind;
 
-/** Returns and declarations in Romanian. */
-export const returnNames: Record<string, string> = {
-  D300: 'Decontul de TVA (D300)',
-  D394: 'Declarația informativă privind livrările și achizițiile (D394)',
-  D390: 'Declarația recapitulativă privind operațiunile intracomunitare (D390)',
-  D398: 'Decontul special de TVA pentru regimul UE (D398)',
-  D301: 'Decontul special de TVA (D301)',
-  D112: 'Declarația privind contribuțiile și impozitul pe salarii (D112)',
-  D100: 'Declarația privind obligațiile de plată la bugetul de stat (D100)',
-  D101: 'Declarația privind impozitul pe profit (D101)',
-  D204: 'Declarația anuală de venit pentru asocieri (D204)',
-  D205: 'Declarația informativă privind impozitul reținut la sursă (D205)',
-  D207: 'Declarația informativă privind impozitul reținut nerezidenților (D207)',
-  D212: 'Declarația unică (D212)',
-  D406: 'Declarația informativă SAF-T (D406)',
-  D700: 'Declarația de mențiuni (D700)',
-  D710: 'Declarația rectificativă (D710)',
-  S1005: 'Situațiile financiare anuale pentru microentități (S1005)',
-  S1003: 'Situațiile financiare anuale pentru entități mici (S1003)',
-  S1046: 'Declarația de inactivitate (S1046)',
-  'SF.halfyear': 'Raportarea contabilă semestrială (30 iunie)',
-  'SF.large': 'Situațiile financiare anuale pentru entități mijlocii și mari',
-  'Intrastat.arrivals': 'Declarația Intrastat pentru introduceri de bunuri',
-  'Intrastat.dispatches': 'Declarația Intrastat pentru expedieri de bunuri',
-};
-
-export const returnName = (kind: string) => returnNames[kind] ?? kind;
+/** Returns and declarations in Romanian (core `ro/return-names`, which the web reads too). */
+export { returnName, returnNames };
 
 /** Obligation statuses in Romanian. */
 export const obligationStatusNames: Record<string, string> = {
@@ -611,7 +596,10 @@ export function operationName(id: string, operations?: OperationRegistry): strin
   return id;
 }
 
-export function parameterName(key: string, register?: ParameterRegister): string {
+export function parameterName(
+  key: string,
+  register?: { definition(key: string): { description: string } },
+): string {
   try {
     const def = register?.definition(key);
     if (def?.description) {
@@ -644,6 +632,10 @@ export function cleanIdentifierText(text: string): string {
     .replace(/\s{2,}/g, ' ')
     .replace(/\s+([.,;:])/g, '$1');
 
+  // A parameter's key first: it may hold the name of a return or an axis
+  // (`ro.deadline.D700.micro_exit`).
+  result = result.replace(/\bro\.[A-Za-z0-9._]+\b/g, 'regula fiscală');
+
   // Replace remaining known dotted or snake_case identifiers with Romanian names.
   for (const [key, name] of Object.entries(axisNames))
     result = result.replace(new RegExp(`\\b${escapeRegex(key)}\\b`, 'g'), name);
@@ -671,7 +663,6 @@ export function cleanIdentifierText(text: string): string {
     .replace(/\bwork\.dispose\b/g, 'închiderea cu motiv')
     .replace(/\bstock\.opening\b/g, 'preluarea soldului inițial în gestiune')
     .replace(/\bstock\.periodCost\b/g, 'calculul costului mediu ponderat')
-    .replace(/\bro\.[a-z0-9._]+\b/g, 'regula fiscală')
     .replace(/\bUNSUPPORTED:\s*/g, 'Caz neacoperit: ');
 
   // A feminine subject takes the feminine participle: only a whole word gets its "ă", one not

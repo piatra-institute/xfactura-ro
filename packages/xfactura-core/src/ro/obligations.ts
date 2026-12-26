@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import type { ParameterDefinition, ParameterVersion, RuleContext } from '../rules';
 import { addDays, parseLocalDate as date, type LocalDate } from '../time';
+import { d700Kinds } from './return-names';
 import { workingDaysBetween } from './calendar';
 
 /** The returns the engine prepares, by the deadline that applies to them. */
@@ -28,6 +29,10 @@ export const obligationKinds = [
   'D700.micro_entry',
   'D700.micro_exit',
   'D700.micro_exit_january',
+  'D700.vat_quarterly',
+  'D700.vat_quarterly_turnover',
+  'D700.vat_monthly',
+  'D700.vat_monthly_turnover',
   'D398',
   // INS's Intrastat declaration (core ro/trade), filed with INS outside the engine.
   'Intrastat',
@@ -38,7 +43,7 @@ export type ObligationKind = (typeof obligationKinds)[number];
  * Intrastat declarations, by flow): the engine computes when they are due, and a person records
  * the filing (`obligation.filed`). */
 export const externalReturns: readonly string[] = [
-  'D700',
+  ...d700Kinds,
   'Intrastat.arrivals',
   'Intrastat.dispatches',
 ];
@@ -52,6 +57,12 @@ const deadlineKinds = [
       day: z.number().int().min(1).max(31),
       /** Kept even on a non-working day (INS's Intrastat: „întotdeauna data de 15”). */
       fixed: z.literal(true).optional(),
+      /** Another day of the next year for a period ending in December (OUG nr. 153/2020: the micro
+       * tax of quarter IV by 25 June). */
+      afterDecember: z
+        .object({ month: z.number().int().min(1).max(12), day: z.number().int().min(1).max(31) })
+        .strict()
+        .optional(),
     })
     .strict(),
   /** The last calendar day of the month after the period; `fixed` when the text keeps it even
@@ -59,15 +70,21 @@ const deadlineKinds = [
   z.object({ kind: z.literal('next_month_last_day'), fixed: z.literal(true).optional() }).strict(),
   /** The last day of February of the year after the period's. */
   z.object({ kind: z.literal('february_last_day') }).strict(),
-  /** A number of days after the period's last day. */
+  /** A number of days after the period's last day; the period may be a single day, the day an
+   * event happened (D700 on leaving the micro regime). */
   z.object({ kind: z.literal('days_after'), days: z.number().int().min(1).max(366) }).strict(),
-  /** A day of the year after the period's (D212's 25 May), or of a later year (`years`). */
+  /** A number of working days after the period's last day (D700 on the move to monthly VAT). */
+  z
+    .object({ kind: z.literal('working_days_after'), days: z.number().int().min(1).max(30) })
+    .strict(),
+  /** A day of the year after the period's (D212's 25 May), of a later year (`years`), or of the
+   * period's own year (`years: 0`, for a period that is the day of an event). */
   z
     .object({
       kind: z.literal('next_year_date'),
       month: z.number().int().min(1).max(12),
       day: z.number().int().min(1).max(31),
-      years: z.number().int().min(2).max(3).optional(),
+      years: z.number().int().min(0).max(3).optional(),
     })
     .strict(),
 ] as const;
@@ -133,21 +150,39 @@ const version = (
   value: ParameterVersion['value'],
   clauses: string[],
   from: string,
+  to: string | null = null,
 ): ParameterVersion => ({
   id: `${key}/${from}`,
   key,
   scope: {},
   value,
   from: date(from),
-  to: null,
-  reviewedThrough: date('2026-12-31'),
+  to: to === null ? null : date(to),
+  reviewedThrough: date(to === null ? '2027-06-30' : '2026-12-31'),
   knowledgeDate: null,
   status: 'extracted',
   clauses,
 });
 const day25 = { kind: 'next_month_day', day: 25 };
 
-/** The deadlines as the texts read on 30.10.2026 give them. */
+/** The texts of a VAT period changed by last year's turnover, by the year it starts in: the form of
+ * OPANAF nr. 2.420/2025 is in use from its publication, 29 October 2025. */
+const turnoverPeriods: { from: string; to: string | null; code: string; form: string[] }[] = [
+  {
+    from: '2025-01-01',
+    to: '2025-12-31',
+    code: 'LJR/Cod-fiscal-2025:art.322(2)-(8)',
+    form: [],
+  },
+  {
+    from: '2026-01-01',
+    to: null,
+    code: 'ANAF/Cod-fiscal-consolidat:art.322(2)-(6)',
+    form: ['ANAF/formulare-010-020-070-700:D700.rd.1.16-1.17'],
+  },
+];
+
+/** The deadlines as the texts read on 26.12.2026 give them. */
 export const obligationVersions: ParameterVersion[] = [
   version('ro.deadline.D300', day25, ['ANAF/Cod-fiscal-consolidat:art.323(1)'], '2016-01-01'),
   // The special return of a person not registered under art. 316: the 25th of the month after
@@ -158,7 +193,15 @@ export const obligationVersions: ParameterVersion[] = [
     ['ANAF/Cod-fiscal-consolidat:art.324(1)-(2)', 'OPANAF592/2016:anexa2.pct.II'],
     '2026-01-01',
   ),
-  version('ro.deadline.D390', day25, ['OPANAF591/2016:anexa4.pct.1.1'], '2016-01-01'),
+  version('ro.deadline.D390', day25, ['OPANAF591/2016:anexa4.pct.1.1'], '2016-01-01', '2020-01-31'),
+  // The Code leaves the deadline to the order (art. 325 alin. (2)): OPANAF nr. 705/2020, from the
+  // operations of February 2020 (art. 9).
+  version(
+    'ro.deadline.D390',
+    day25,
+    ['ANAF/Cod-fiscal-consolidat:art.325(2)', 'OPANAF705/2020:anexa4.pct.1.1'],
+    '2020-02-01',
+  ),
   // INS's Intrastat declaration: „întotdeauna data de 15 a lunii următoare celei de referință”
   // (www.intrastat.ro), read as not moved off a non-working day.
   version(
@@ -185,11 +228,27 @@ export const obligationVersions: ParameterVersion[] = [
     ['ANAF/Cod-fiscal-consolidat:art.147(4)-(10)'],
     '2026-01-01',
   ),
+  // For the years 2021 to 2025, quarter IV by 25 June of the next year (OUG nr. 153/2020), for
+  // every micro-enterprise, whether or not it earned the ordinance's reduction.
   version(
     'ro.deadline.D100.micro',
     day25,
     ['ANAF/Cod-fiscal-consolidat:art.56(1)-(2)'],
     '2016-01-01',
+    '2020-12-31',
+  ),
+  version(
+    'ro.deadline.D100.micro',
+    { ...day25, afterDecember: { month: 6, day: 25 } },
+    ['ANAF/Cod-fiscal-consolidat:art.56(1)-(2)', 'OUG153/2020:art.I(13)(b),art.VI'],
+    '2021-01-01',
+    '2025-12-31',
+  ),
+  version(
+    'ro.deadline.D100.micro',
+    day25,
+    ['ANAF/Cod-fiscal-consolidat:art.56(1)-(2)'],
+    '2026-01-01',
   ),
   version(
     'ro.deadline.D100.dividends',
@@ -199,7 +258,10 @@ export const obligationVersions: ParameterVersion[] = [
   ),
   // The other taxes withheld at source (O1): rent paid to individuals (art. 84^1 alin. (6)),
   // interest (art. 97 alin. (2)), non-residents' income (art. 224 alin. (5)), each by the 25th of
-  // the month after it was withheld. Read in the text in force in 2026.
+  // the month after it was withheld. Read in the text in force in 2026. For the tax on interest of
+  // civil-contract loans, paid when the interest is paid (art. 97 alin. (2)), the D100
+  // instructions ask the return by that day too (`OPANAF1857/2023:art.I.pct.2(b)`), where ANAF's
+  // D100 structure keeps the 25th: a question for the expert.
   version(
     'ro.deadline.D100.withholding',
     day25,
@@ -229,90 +291,40 @@ export const obligationVersions: ParameterVersion[] = [
     ['OPANAF1783/2021:anexa4.pct.1-4'],
     '2022-01-01',
   ),
-  // The annual assets file (D406 Active): by the annual statements' deadline (anexa nr. 4 pct. 1
-  // and 7), so with their two readings for 2025 and the law's 150 days from 2026 (S1005, S1003).
-  ...(() => {
-    const assets = ['OPANAF1783/2021:anexa4.pct.1,7-8', 'ANAF/D406_Clarificare_2022:precizari'];
-    return [
-      {
-        ...version(
-          'ro.deadline.D406.assets',
-          {
-            kind: 'conflict',
-            readings: [
-              {
-                deadline: { kind: 'days_after', days: 150 },
-                clauses: [...assets, 'L82/1991:art.36(1)(a)'],
-                text: 'OPANAF nr. 1.783/2021, anexa nr. 4 pct. 1 și 7: activele se raportează până la termenul de depunere a situațiilor financiare; Legea contabilității nr. 82/1991, art. 36 alin. (1) lit. a): în termen de 150 de zile de la încheierea exercițiului financiar.',
-              },
-              {
-                deadline: { kind: 'next_year_date', month: 5, day: 31 },
-                clauses: [...assets, 'OMF2036/2025:anexa1.pct.3.1(1)(a)'],
-                text: 'OPANAF nr. 1.783/2021, anexa nr. 4 pct. 1 și 7: activele se raportează până la termenul de depunere a situațiilor financiare; OMF nr. 2.036/2025, anexa nr. 1 pct. 3.1 alin. (1) lit. a): până la 31 mai inclusiv a exercițiului următor.',
-              },
-            ],
-          },
-          [...assets, 'L82/1991:art.36(1)(a)', 'OMF2036/2025:anexa1.pct.3.1(1)(a)'],
-          '2025-01-01',
-        ),
-        to: date('2025-12-31'),
-      },
-      version(
-        'ro.deadline.D406.assets',
-        { kind: 'days_after', days: 150 },
-        [...assets, 'L82/1991:art.36(1)(a)'],
-        '2026-01-01',
-      ),
+  // The annual statements of a company (L31/1990), micro (S1005) or small (S1003), and the annual
+  // assets file (D406 Active), due with them (OPANAF nr. 1.783/2021 anexa nr. 4 pct. 1 and 7): 31
+  // May of the next year (Legea nr. 82/1991 art. 36 alin. (1) lit. a) as OUG nr. 138/2024
+  // rewrote it, and the order of 2025). The 150 days of alin. (1^2) are for a financial year that
+  // is not the calendar one, whose statements the closure does not list.
+  ...(['S1005', 'S1003', 'D406.assets'] as const).flatMap((kind) => {
+    const value = { kind: 'next_year_date', month: 5, day: 31 };
+    const clauses = [
+      ...(kind === 'D406.assets'
+        ? ['OPANAF1783/2021:anexa4.pct.1,7-8', 'ANAF/D406_Clarificare_2022:precizari']
+        : []),
+      'OUG138/2024:art.X.pct.3-4',
     ];
-  })(),
-  // The annual statements of a company (L31/1990), micro (S1005) or small (S1003): Legea
-  // contabilității gives 150 days from the year's end, OMF nr. 2.036/2025 (financial year 2025)
-  // 31 May of the next year. The engine does not settle it: both readings are shown, the earlier
-  // to file by (30 May, or 31 May in a leap year). OMF nr. 2.036/2025 orders the statements of
-  // 2025 only (it repealed OMF nr. 107/2025, which ordered 2024's); no order is published for
-  // 2026's, so from 2026 the law's 150 days stand alone until one is.
-  ...(['S1005', 'S1003'] as const).flatMap((kind) => [
-    version(
-      `ro.deadline.${kind}`,
-      { kind: 'days_after', days: 150 },
-      ['L82/1991:art.36(1)(a)'],
-      '2026-01-01',
-    ),
-    {
-      ...version(
-        `ro.deadline.${kind}`,
-        {
-          kind: 'conflict',
-          readings: [
-            {
-              deadline: { kind: 'days_after', days: 150 },
-              clauses: ['L82/1991:art.36(1)(a)'],
-              text: 'Legea contabilității nr. 82/1991, art. 36 alin. (1) lit. a): societățile depun situațiile financiare anuale în termen de 150 de zile de la încheierea exercițiului financiar.',
-            },
-            {
-              deadline: { kind: 'next_year_date', month: 5, day: 31 },
-              clauses: ['OMF2036/2025:anexa1.pct.3.1(1)(a)'],
-              text: 'OMF nr. 2.036/2025, anexa nr. 1 pct. 3.1 alin. (1) lit. a): societățile reglementate de Legea nr. 31/1990 depun până la data de 31 mai inclusiv a exercițiului financiar următor celui de raportare.',
-            },
-          ],
-        },
-        ['L82/1991:art.36(1)(a)', 'OMF2036/2025:anexa1.pct.3.1(1)(a)'],
+    const key = `ro.deadline.${kind}`;
+    return [
+      version(
+        key,
+        value,
+        [...clauses, 'OMF2036/2025:anexa1.pct.3.1(1)(a)'],
         '2025-01-01',
+        '2025-12-31',
       ),
-      to: date('2025-12-31'),
-    },
-  ]),
+      version(key, value, clauses, '2026-01-01'),
+    ];
+  }),
   // The inactivity declaration: 60 days from the year's end, in the law and, for 2025, in the
   // order.
-  {
-    ...version(
-      'ro.deadline.S1046',
-      { kind: 'days_after', days: 60 },
-      ['L82/1991:art.36(2)', 'OMF2036/2025:anexa1.pct.3.3'],
-      '2025-01-01',
-    ),
-    to: date('2025-12-31'),
-  },
+  version(
+    'ro.deadline.S1046',
+    { kind: 'days_after', days: 60 },
+    ['L82/1991:art.36(2)', 'OMF2036/2025:anexa1.pct.3.3'],
+    '2025-01-01',
+    '2025-12-31',
+  ),
   version(
     'ro.deadline.S1046',
     { kind: 'days_after', days: 60 },
@@ -326,34 +338,87 @@ export const obligationVersions: ParameterVersion[] = [
     ['ANAF/Cod-fiscal-consolidat:art.122(3)', 'OPANAF2736/2025:instr.I.1'],
     '2025-01-01',
   ),
-  // Income of 2025 and 2026. The Code and the form's instructions in force (OPANAF nr.
-  // 470/2021, whose form OPANAF nr. 90/2022 replaced from the income of 2022 without touching the
-  // deadline) give the last day of February; the methodological norms still give 15 March. The
-  // engine does not settle it: both readings are shown, the earlier to file by. (OPANAF nr.
-  // 97/2019's 15 February applied to the income of 2018–2019, before OPANAF nr. 470/2021.)
+  // From the income of 2025, the last day of February in the Code and in the form's instructions
+  // (OPANAF nr. 470/2021 pct. 3, as OPANAF nr. 138/2026 rewrote it). The methodological norms'
+  // 15 March (title IV pct. 41 alin. (4)) is the text of an older Code, which a norm cannot
+  // prevail over.
   version(
     'ro.deadline.D204',
-    {
-      kind: 'conflict',
-      readings: [
-        {
-          deadline: { kind: 'february_last_day' },
-          clauses: ['ANAF/Cod-fiscal-consolidat:art.125(4)', 'OPANAF470/2021:anexa2.pct.3.1'],
-          text: 'Codul fiscal, art. 125 alin. (4), și instrucțiunile formularului 204 (OPANAF nr. 470/2021, anexa nr. 2 pct. 3.1): până în ultima zi a lunii februarie a anului următor celui de realizare a venitului.',
-        },
-        {
-          deadline: { kind: 'next_year_date', month: 3, day: 15 },
-          clauses: ['ANAF/Cod-fiscal-consolidat:norme.art.125.pct.41(4)'],
-          text: 'Normele metodologice ale Codului fiscal, titlul IV pct. 41 alin. (4): până la 15 martie a anului următor (text neactualizat).',
-        },
-      ],
-    },
+    { kind: 'february_last_day' },
     [
       'ANAF/Cod-fiscal-consolidat:art.125(4)',
       'OPANAF470/2021:anexa2.pct.3.1',
-      'ANAF/Cod-fiscal-consolidat:norme.art.125.pct.41(4)',
+      'OPANAF138/2026:art.I.pct.1,art.II',
     ],
     '2025-01-01',
+  ),
+  // A quarterly VAT payer's D700, with last year's turnover and the statement that it made no
+  // intra-community acquisitions of goods: 25 January inclusive (art. 322 alin. (6)). Counted from
+  // the previous year: 2024's by 25 January 2025, as the Code's form of 2025 reads.
+  version(
+    'ro.deadline.D700.vat_quarterly',
+    { kind: 'next_year_date', month: 1, day: 25 },
+    ['LJR/Cod-fiscal-2025:art.322(2)-(8)'],
+    '2024-01-01',
+    '2024-12-31',
+  ),
+  version(
+    'ro.deadline.D700.vat_quarterly',
+    { kind: 'next_year_date', month: 1, day: 25 },
+    ['ANAF/Cod-fiscal-consolidat:art.322(2)-(6)'],
+    '2025-01-01',
+  ),
+  // The move to monthly VAT after an intra-community acquisition of goods: 5 working days from the
+  // end of the month its VAT became chargeable in (art. 322 alin. (8)).
+  version(
+    'ro.deadline.D700.vat_monthly',
+    { kind: 'working_days_after', days: 5 },
+    ['LJR/Cod-fiscal-2025:art.322(2)-(8)'],
+    '2025-01-01',
+    '2025-12-31',
+  ),
+  version(
+    'ro.deadline.D700.vat_monthly',
+    { kind: 'working_days_after', days: 5 },
+    ['ANAF/Cod-fiscal-consolidat:art.322(2)-(6)'],
+    '2026-01-01',
+  ),
+  // The VAT period changed by last year's turnover (art. 322 alin. (2)), rows 1.16 and 1.17 of the
+  // form: within the procedure code's 15 days, counted from 1 January, the day the new period
+  // starts (the texts name no other day: the expert's to confirm). Counted from that day.
+  ...turnoverPeriods.map(({ from, to, code, form }) =>
+    version(
+      'ro.deadline.D700.vat_monthly_turnover',
+      { kind: 'days_after', days: 15 },
+      ['L207/2015:art.88(1)', code, ...form],
+      from,
+      to,
+    ),
+  ),
+  // To the quarter, two texts: the form's 15 days, or alin. (6)'s 25 January for whoever files
+  // quarterly returns. Both readings; the earlier to file by.
+  ...turnoverPeriods.map(({ from, to, code, form }) =>
+    version(
+      'ro.deadline.D700.vat_quarterly_turnover',
+      {
+        kind: 'conflict',
+        readings: [
+          {
+            deadline: { kind: 'days_after', days: 15 },
+            clauses: ['L207/2015:art.88(1)', ...form],
+            text: 'Codul de procedură fiscală, art. 88 alin. (1): schimbarea perioadei fiscale se declară în 15 zile, socotite de la 1 ianuarie, când începe noua perioadă; la acest termen trimit și instrucțiunile formularului 700 (rândul 1.17).',
+          },
+          {
+            deadline: { kind: 'next_year_date', month: 1, day: 25, years: 0 },
+            clauses: [code],
+            text: 'Codul fiscal, art. 322 alin. (6): cine depune deconturi trimestriale depune declarația de mențiuni, cu cifra de afaceri din anul precedent, până la 25 ianuarie inclusiv.',
+          },
+        ],
+      },
+      ['L207/2015:art.88(1)', code, ...form],
+      from,
+      to,
+    ),
   ),
   // The Union scheme's special VAT return (D398): the last calendar day of the month after the
   // quarter, even a non-working one (art. 315 alin. (6^1)).
@@ -366,11 +431,7 @@ export const obligationVersions: ParameterVersion[] = [
   version(
     'ro.deadline.shift',
     { nonWorking: 'next_working_day', december25: 'december_21_or_previous_working_day' },
-    [
-      'ANAF/Cod-procedura-fiscala-2019:art.75',
-      'L134/2010-A:art.181(2)',
-      'ANAF/Cod-procedura-fiscala-2019:art.155(2)',
-    ],
+    ['L207/2015:art.75', 'L134/2010-A:art.181(2)', 'L207/2015:art.155(2)'],
     '2016-01-01',
   ),
 ];
@@ -396,6 +457,9 @@ export type DueDate = {
 function nominalOf(deadline: SingleDeadline, period: { start: LocalDate; end: LocalDate }) {
   const year = Number(period.end.slice(0, 4));
   const month = Number(period.end.slice(5, 7));
+  const special =
+    month === 12 && deadline.kind === 'next_month_day' ? deadline.afterDecember : undefined;
+  if (special) return `${year + 1}-${pad(special.month)}-${pad(special.day)}` as LocalDate;
   const next = month === 12 ? { year: year + 1, month: 1 } : { year, month: month + 1 };
   return deadline.kind === 'next_month_day'
     ? ([
@@ -411,7 +475,19 @@ function nominalOf(deadline: SingleDeadline, period: { start: LocalDate; end: Lo
               lastDayOf(year + (deadline.years ?? 1), deadline.month),
               `${year + (deadline.years ?? 1)}-${pad(deadline.month)}-${pad(deadline.day)}`,
             ].sort()[0]! as LocalDate)
-          : addDays(period.end, deadline.days);
+          : deadline.kind === 'working_days_after'
+            ? workingDayAfter(period.end, deadline.days)
+            : addDays(period.end, deadline.days);
+}
+
+/** The nth working day after a day. */
+function workingDayAfter(from: LocalDate, days: number) {
+  let day = from;
+  for (let left = days; left > 0;) {
+    day = addDays(day, 1);
+    if (isWorkingDay(day)) left--;
+  }
+  return day;
 }
 
 /** A deadline moved off a non-working day, or from 25 December to the 21st. */
@@ -426,7 +502,7 @@ function shifted(nominal: LocalDate, shift: DeadlineShift) {
 
 /**
  * The last day to file a return for a period (its first and last day: a month, a quarter, a
- * year or, for dividends, the month of payment). Throws RuleGapError where the deadline is not
+ * year, for dividends the month of payment, or the single day of an event). Throws RuleGapError where the deadline is not
  * sourced. The move off non-working days applies to every deadline, ANAF's "ultima zi
  * calendaristică" included, as the procedure code's general rule (art. 75) reads (the expert
  * reviews that reading), except a `fixed` one, whose own text keeps the day (D398). Where the texts disagree (`conflict`), every reading is returned and the

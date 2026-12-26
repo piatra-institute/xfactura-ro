@@ -147,7 +147,7 @@ interface QuarterTax {
 
 /** The tax's items with the entries on them, and the period a person said each note is of: the
  * standing answer (`tax.correction`), none for a note nobody could place yet. */
-async function taxBooks(tx: Transaction, companyId: string, tax: RoundsTax) {
+export async function taxBooks(tx: Transaction, companyId: string, tax: RoundsTax) {
   const items = await loadState(tx, companyId, { openItems: [roundsRead(tax)] });
   const { loaded } = mergeStates(
     items,

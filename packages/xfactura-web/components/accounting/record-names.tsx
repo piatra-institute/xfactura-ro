@@ -2,7 +2,7 @@
 
 import { createContext, useContext, type ReactNode } from 'react';
 import { useAccountingData } from './use-data';
-import { treatmentLabels } from './work-model';
+import { returnPhrase, treatmentLabels } from './work-model';
 import { useWorkspace } from './workspace';
 
 const uuid = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
@@ -137,7 +137,10 @@ export function useSubjectName(subject: { kind: string; id: string }) {
   if (subject.kind === 'vehicles') name = `Autoturismele folosite, ${subject.id}`;
   if (subject.kind === 'vatPeriod') name = `Perioada TVA ${subject.id}`;
   if (subject.kind === 'annual') name = 'Situații financiare anuale';
-  if (subject.kind === 'obligation') name = `Declarația ${subject.id.replace(/[|/]/g, ' · ')}`;
+  if (subject.kind === 'obligation') {
+    const [kind, ...rest] = subject.id.split(/[|/]/);
+    name = [returnPhrase(kind ?? ''), ...rest].join(' · ');
+  }
   if (subject.kind === 'supplierItem') name = `Produsul furnizorului: ${subject.id}`;
   return {
     name: withoutIds(

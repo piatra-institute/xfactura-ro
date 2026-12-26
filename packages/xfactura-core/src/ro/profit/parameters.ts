@@ -361,33 +361,68 @@ const profitValues: ParameterVersion[] = [
 ];
 export const profitVersions: ParameterVersion[] = profitValues.map(reviewed);
 
+/** A deadline read again on 26.12.2026: no published act changes it before 30 June 2027. */
+const deadline = (...args: Parameters<typeof version>): ParameterVersion => ({
+  ...version(...args),
+  reviewedThrough: date('2027-06-30'),
+});
+
+/** Art. 55 as the Code read in 2025: alin. (2) in force from 2023, alin. (5) from 2024. */
+const code2025 = 'LJR/Cod-fiscal-2025:art.55(1)-(2),(5)';
+
+/** The two readings of art. 55 alin. (5) for a company that leaves from 1 January. */
+const exitInJanuary = (clause: string): ParameterVersion['value'] => ({
+  kind: 'conflict',
+  readings: [
+    {
+      deadline: { kind: 'next_year_date', month: 3, day: 31 },
+      clauses: [clause],
+      text: 'Codul fiscal, art. 55 alin. (5): ieșirea se comunică până la 31 martie a anului fiscal următor ultimului an de microîntreprindere, adică anul în care se plătește impozit pe profit (ca la intrare, alin. (2)).',
+    },
+    {
+      deadline: { kind: 'next_year_date', month: 3, day: 31, years: 2 },
+      clauses: [clause],
+      text: 'Codul fiscal, art. 55 alin. (5), citit literal: până la 31 martie a anului fiscal următor celui în care microîntreprinderea a devenit plătitoare de impozit pe profit.',
+    },
+  ],
+});
+
 /**
  * The deadlines of the profit tax and of the regime's changes, as `ro.deadline.*` versions (their
  * definitions come with the obligation kinds, `src/ro/obligations.ts`).
  */
 export const profitDeadlineVersions: ParameterVersion[] = [
   // Quarters I–III of the quarterly system: the 25th of the month after the quarter.
-  version('ro.deadline.D100.profit', { kind: 'next_month_day', day: 25 }, [code('art.41(1)')]),
+  deadline('ro.deadline.D100.profit', { kind: 'next_month_day', day: 25 }, [code('art.41(1)')]),
   // The annual return: 25 June of the next year (art. 42 alin. (1) as OUG nr. 8/2026 art. 6 pct.
   // 12 rewrote it), from the return for 2026 (art. 45 alin. (21^4)).
-  version('ro.deadline.D101', { kind: 'next_year_date', month: 6, day: 25 }, [
+  deadline('ro.deadline.D101', { kind: 'next_year_date', month: 6, day: 25 }, [
     code('art.42(1)'),
     'OUG8/2026:art.6.pct.12,14',
   ]),
   // Entering the micro-enterprise regime on 1 January: by 31 March of that year (art. 55
-  // alin. (2)); the calendar counts it from the previous year, so the versions start with the
-  // last year a company could leave or enter from (2025), read in the current consolidation.
+  // alin. (2)); the calendar counts it from the previous year: 2024 for an entry of 2025, read in
+  // the Code's form of 2025.
   version(
+    'ro.deadline.D700.micro_entry',
+    { kind: 'next_year_date', month: 3, day: 31 },
+    [code2025],
+    '2024-01-01',
+    '2024-12-31',
+  ),
+  deadline(
     'ro.deadline.D700.micro_entry',
     { kind: 'next_year_date', month: 3, day: 31 },
     [code('art.55(2)')],
     '2025-01-01',
   ),
-  // Leaving it during the year (art. 52): by 31 March of the next year (art. 55 alin. (5)).
-  version(
+  // Leaving it during the year (art. 52): declared as the procedure code asks (art. 55 alin. (1)),
+  // within 15 days of the day it happened, which the closure passes as the period. The 31 March
+  // of alin. (5) is for the conditions of art. 47 failed at the year's end and for the option.
+  deadline(
     'ro.deadline.D700.micro_exit',
-    { kind: 'next_year_date', month: 3, day: 31 },
-    [code('art.55(1),(5)')],
+    { kind: 'days_after', days: 15 },
+    [code('art.55(1),(5)'), 'L207/2015:art.88(1)'],
     '2025-01-01',
   ),
   // Leaving it from 1 January (conditions failed at the previous year's end, or the option): "by
@@ -395,21 +430,14 @@ export const profitDeadlineVersions: ParameterVersion[] = [
   // readings, counted from the last micro year; the earlier to file by.
   version(
     'ro.deadline.D700.micro_exit_january',
-    {
-      kind: 'conflict',
-      readings: [
-        {
-          deadline: { kind: 'next_year_date', month: 3, day: 31 },
-          clauses: [code('art.55(1),(5)')],
-          text: 'Codul fiscal, art. 55 alin. (5): ieșirea se comunică până la 31 martie a anului fiscal următor ultimului an de microîntreprindere, adică anul în care se plătește impozit pe profit (ca la intrare, alin. (2)).',
-        },
-        {
-          deadline: { kind: 'next_year_date', month: 3, day: 31, years: 2 },
-          clauses: [code('art.55(1),(5)')],
-          text: 'Codul fiscal, art. 55 alin. (5), citit literal: până la 31 martie a anului fiscal următor celui în care microîntreprinderea a devenit plătitoare de impozit pe profit.',
-        },
-      ],
-    },
+    exitInJanuary(code2025),
+    [code2025],
+    '2024-01-01',
+    '2024-12-31',
+  ),
+  deadline(
+    'ro.deadline.D700.micro_exit_january',
+    exitInJanuary(code('art.55(1),(5)')),
     [code('art.55(1),(5)')],
     '2025-01-01',
   ),

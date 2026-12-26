@@ -1682,7 +1682,6 @@ describe('D406 for a finance lease and the annual assets file', () => {
     }>(s.owner, 'obligations.calendar', { from: '2026-12', to: '2026-12', today: '2026-12-15' });
     expect(rows.find((row) => row.kind === 'D406' && row.period === '2026')).toMatchObject({
       deadline: 'D406.assets',
-      // 150 days after 31 December 2026 is Sunday 30 May 2027.
       due: '2027-05-31',
       basis: { rule: 'obligation.d406.assets@2026' },
     });

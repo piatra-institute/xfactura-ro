@@ -14,6 +14,7 @@ import {
   refusal,
   returnChips,
   returnStatuses,
+  returnTitle,
   returnTones,
   rowAction,
   whoActs,
@@ -365,7 +366,7 @@ function ReturnRow({
     >
       <RowLine
         id={panel}
-        title={row.form}
+        title={returnTitle(row.form)}
         open={open}
         onToggle={() => expanded.set(row.key, !open)}
         toggleRef={opening.toggle}

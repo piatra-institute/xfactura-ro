@@ -410,6 +410,8 @@ async function books(options: {
         );
         if (step) await s.invoke(agent, step.operation, step.inputHint);
       }
+      // These companies never connect the SPV: the owner says how the invoices were checked.
+      await s.confirm(month, 'SPV_NEVER_SYNCED', 'Facturile lunii au fost verificate în SPV.');
       expect(
         (await as.work({ severity: 'block' })).map((item) => `${item.kind} ${item.subject.id}`),
         `the worklist before closing ${month}`,
@@ -966,14 +968,14 @@ official('a PFA in the real system, outside VAT, over FY2026', () => {
       ).items,
     ).toEqual([]);
     await b.at('2027-01-03');
-    // 2027's D112s wait for the rules of 2027 (its payroll period, the deadline): on the
-    // worklist, January's begun, never blocking December's close; January's own close check
+    // 2027's D112s wait for its payroll period to be confirmed: on the worklist, a warning
+    // while January runs, never blocking December's close; January's own close check
     // (the natures, `ro.pit.natures` past its horizon) waits for January's end.
     expect(
       (await b.work({ kinds: ['obligation.due'] }))
         .filter((item) => /\|2027-/.test(item.subject.id))
-        .map((item) => `${item.subject.id} ${item.severity} ${item.details.waiting}`),
-    ).toEqual(['D112|2027-01 warn 2027', 'D112|2027-02 info 2027', 'D112|2027-03 info 2027']);
+        .map((item) => `${item.subject.id} ${item.severity}`),
+    ).toEqual(['D112|2027-01 warn', 'D112|2027-02 warn', 'D112|2027-03 warn']);
     expect(
       (await b.work({ kinds: ['close.finding'] })).filter((item) => item.period === '2027-01'),
     ).toEqual([]);
@@ -1712,9 +1714,8 @@ official('a non-payer SRL on micro tax over FY2026', () => {
   }
 
   /**
-   * From November the worklist reaches 2027, whose returns wait for the rules of 2027 (the VAT
-   * period cannot be determined before 2026 ends; ROLLOVER.md: `ro.d406.start` BEYOND_HORIZON):
-   * listed, never blocking a close of 2026.
+   * From November the worklist reaches 2027, whose returns wait for 2027's VAT period, which
+   * cannot be determined before 2026 ends: listed, a warning until their own period ends, never blocking a close of 2026.
    */
   async function close(m: string) {
     await b.at(`${nextMonth(m)}-03`);
@@ -1723,9 +1724,7 @@ official('a non-payer SRL on micro tax over FY2026', () => {
         /\|2027-/.test(item.subject.id),
       );
       expect(next.length, `2027's returns at the close of ${m}`).toBeGreaterThan(0);
-      expect(
-        next.filter((item) => item.severity === 'block' || item.details.waiting !== 2027),
-      ).toEqual([]);
+      expect(next.filter((item) => item.severity === 'block')).toEqual([]);
     }
     expect(
       (await b.work({ severity: 'block' })).map((item) => `${item.kind} ${item.subject.id}`),
@@ -2500,6 +2499,7 @@ official(
         ['employer', 'no', '2020-01-01'],
         ['vat.status', 'normal_vat', '2020-01-01'],
         ['vat.cash', 'no', '2020-01-01'],
+        ['vat.period', 'quarterly', '2025-01-01'],
         ['income_tax', 'micro', '2025-01-01'],
       ] as const)
         await b.fact(axis, value, from);
@@ -2591,6 +2591,22 @@ official(
         status: 'ELIGIBLE',
         needs: [],
         unsupported: [],
+      });
+
+      // The D700 of a quarterly VAT payer (art. 322 alin. (6)), filed on ANAF's portal by 25 January
+      // and recorded by a person.
+      const mention = await b.s.invoke<{ id: string }>(b.s.owner, 'questions.ask', {
+        kind: 'obligation.filed',
+        subject: { kind: 'obligation', id: 'D700.vat_quarterly/2026' },
+        params: { kind: 'D700.vat_quarterly', period: '2026' },
+      });
+      await b.s.invoke(b.s.owner, 'questions.answer', {
+        questionId: mention.id,
+        value: {
+          registrationNumber: 'INTERNT-700',
+          submittedOn: '2026-01-20',
+          evidenceId: (await b.s.evidence('recipisa-d700.pdf')).id,
+        },
       });
     }, 60_000);
 
@@ -2793,7 +2809,7 @@ official(
     /**
      * Every quarter's D406 is prepared, the consumers each a customer of their own (04): below the
      * threshold their sales under 310346, in the Union scheme under 310340 at each consumer
-     * state's rate (`ro.d406.oss`). 2027's returns, from November, wait for the rules of 2027 (see
+     * state's rate (`ro.d406.oss`). 2027's returns, from November, wait for 2027's VAT period (see
      * the non-payer's) and block no close of 2026.
      */
     async function close(m: string) {
@@ -3128,8 +3144,10 @@ official(
       // format the engine does not write yet (FORMAT_GAP): the closure and the writers agree.
       const gaps: Record<string, string> = { 'S1005 2026': 'FORMAT_GAP' };
       const listed = closure.obligations.map((item) => `${item.kind} ${item.period}`);
-      expect(listed.filter((key) => !filed[key])).toEqual([]);
-      for (const key of listed) {
+      // The D700 of a quarterly payer is filed outside the engine.
+      const outside = 'D700.vat_quarterly 2026';
+      expect(listed.filter((key) => !filed[key])).toEqual([outside]);
+      for (const key of listed.filter((item) => item !== outside)) {
         if (gaps[key]) expect(filed[key], key).toStartWith(`${gaps[key]}: `);
         else validated(filed[key] as Artifact);
       }

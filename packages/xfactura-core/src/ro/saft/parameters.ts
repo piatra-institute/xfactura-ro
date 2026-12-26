@@ -120,7 +120,7 @@ export const saftVersions: ParameterVersion[] = [
     },
     from: date('2022-01-01'),
     to: null,
-    reviewedThrough: date('2026-12-31'),
+    reviewedThrough: date('2027-06-30'),
     knowledgeDate: null,
     status: 'extracted',
     clauses: ['OPANAF407/2025:anexa5.pct.1-2'],

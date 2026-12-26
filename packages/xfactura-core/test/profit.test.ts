@@ -503,6 +503,21 @@ describe('the tax bridge', () => {
     expect([q3.position!.start, q3.position!.microExitQuarter]).toEqual(['2026-07-01', 3]);
     const q2 = run({ period: '2026-Q2', date: '2026-06-30', facts, result: [] });
     expect(codes(q2)).toContain('NOT_PROFIT');
+    // Set up on 5 August, the profit tax recorded after the micro and read over it, or in May.
+    const exit = (...recorded: ReturnType<typeof fact>[]) => {
+      const quarter = run({
+        period: '2026-Q3',
+        facts: [fact('profit.system', 'quarterly', '2026-01-01'), ...recorded],
+        result: [row('704', '0', '20000.00')],
+      });
+      return [quarter.position!.start, quarter.position!.microExitQuarter];
+    };
+    const profit = fact('income_tax', 'profit', '2026-07-01');
+    expect(exit(fact('income_tax', 'micro', '2026-08-05'), profit)).toEqual(['2026-07-01', 3]);
+    expect(exit(fact('income_tax', 'micro', '2026-05-10'), profit)).toEqual(['2026-07-01', 3]);
+    expect(exit(profit)).toEqual(['2026-07-01', null]);
+    // A micro of a later quarter was never the company's.
+    expect(exit(fact('income_tax', 'micro', '2026-11-05'), profit)).toEqual(['2026-07-01', null]);
   });
 
   test('the minimum turnover tax: confirmed without the previous year, refused above 50 million euro', () => {

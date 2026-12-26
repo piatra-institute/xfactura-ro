@@ -1,13 +1,13 @@
 import { RuleContext, type ParameterRegister } from '../../../rules';
-import type { LocalDate } from '../../../time';
+import { addDays, type LocalDate } from '../../../time';
 import { halfYearReport } from '../../annual/half-year';
 import { obligationDue } from '../../obligations';
 import type { CaseOutcome, ReviewCase, ReviewSpec } from '../types';
 
 /*
- * Readings of the annual statements the texts leave open (src/ro/annual): which deadline binds
- * a company's statements of 2025 when the accounting law and the order disagree, and who reports
- * at 30 June. Each case runs the engine's code on a fixed year.
+ * Readings of the annual statements the texts leave open (src/ro/annual): a company's
+ * deadline, 31 May or the 150 days the accounting law had before OUG nr. 138/2024, and who
+ * reports at 30 June. Each case runs the engine's code on a fixed year.
  */
 
 const rulesOf = (register: ParameterRegister) => new RuleContext(register, 'preview');
@@ -21,24 +21,17 @@ function deadlineCase(title: string, facts: string, reportingYear: number): Revi
     title,
     facts,
     run(register) {
-      const due = obligationDue('S1003', year(reportingYear), rulesOf(register));
-      const readings = due.conflict ?? [{ nominal: due.nominal, due: due.due, clauses: [] }];
-      const order = readings.find((reading) =>
-        reading.clauses.some((clause) => clause.startsWith('OMF')),
-      );
+      const period = year(reportingYear);
+      const due = obligationDue('S1003', period, rulesOf(register));
       const engine: CaseOutcome = {
         summary: `Termen: ${due.due}`,
-        lines: readings.map(
-          (reading) =>
-            `${reading.clauses.join(', ') || 'Legea 82/1991'}: ${reading.nominal} → ${reading.due}`,
-        ),
+        lines: [`31 mai al anului următor: ${due.nominal} → ${due.due}`],
       };
-      const alternative: CaseOutcome = order
-        ? {
-            summary: `Termen: ${order.due}`,
-            lines: [`Ordinul anual prevalează: ${order.nominal} → ${order.due}.`],
-          }
-        : { summary: `Termen: ${due.due}`, lines: ['Niciun ordin pentru an: doar legea.'] };
+      const days = addDays(period.end, 150);
+      const alternative: CaseOutcome = {
+        summary: `Termen: ${days}, mutat dacă este zi nelucrătoare`,
+        lines: [`A 150-a zi de la încheierea exercițiului: ${days}.`],
+      };
       return { engine, alternative };
     },
   };
@@ -47,17 +40,17 @@ function deadlineCase(title: string, facts: string, reportingYear: number): Revi
 export const statementsDeadlineSpec: ReviewSpec = {
   key: 'ro.deadline.S1003',
   kind: 'interpretation',
-  act: 'OMF2036/2025',
+  act: 'OUG138/2024',
   minutes: 15,
   readings: {
     engine:
-      'Legea contabilității (150 de zile de la încheierea exercițiului) și OMF nr. 2.036/2025 (31 mai) dau termene diferite; aplicația nu alege: le arată pe amândouă și cere depunerea până la cel mai devreme dintre ele.',
+      'O societate reglementată de Legea nr. 31/1990 cu exercițiul egal cu anul calendaristic depune situațiile financiare până la 31 mai inclusiv a anului următor: art. 36 alin. (1) lit. a) din Legea contabilității, modificat prin OUG nr. 138/2024, la fel ca OMF nr. 2.036/2025 pentru exercițiul 2025.',
     alternative:
-      'Ordinul anual, care stabilește data concretă pentru exercițiul respectiv, prevalează asupra numărului de zile din lege: termenul este 31 mai (prima zi lucrătoare după).',
+      'Termenul rămâne de 150 de zile de la încheierea exercițiului, ca în textul Legii contabilității publicat de ANAF, neactualizat după OUG nr. 138/2024.',
   },
   question:
-    'Pentru situațiile financiare ale unei societăți din 2025, termenul de depunere este a 150-a zi de la încheierea exercițiului (30 mai) sau 31 mai, cum spune OMF nr. 2.036/2025? Pentru 2026, cât timp nu este publicat ordinul anual, se aplică doar cele 150 de zile?',
-  context: [],
+    'Pentru o societate cu exercițiul egal cu anul calendaristic, termenul situațiilor financiare anuale este 31 mai, iar cele 150 de zile se aplică doar celor cu exercițiu financiar diferit de anul calendaristic?',
+  context: ['L82/1991:art.36(1)(a)'],
   cases: [
     deadlineCase(
       'Exercițiul 2025',
@@ -66,18 +59,19 @@ export const statementsDeadlineSpec: ReviewSpec = {
     ),
     deadlineCase(
       'Exercițiul 2026, fără ordin publicat',
-      'Situațiile financiare ale unei SRL pentru exercițiul încheiat la 31.12.2026, înainte de publicarea ordinului pentru 2026.',
+      'Situațiile financiare ale unei SRL pentru exercițiul încheiat la 31.12.2026; ordinul ministrului pentru 2026 nu este publicat, termenul este cel din lege.',
       2026,
     ),
     deadlineCase(
-      'Microentitate (S1005), exercițiul 2025',
-      'Aceeași regulă pentru S1005: aplicația folosește aceleași două lecturi pentru micro și pentru entitățile mici.',
-      2025,
+      'Exercițiul 2027, urmat de un an bisect',
+      'Situațiile financiare ale unei SRL pentru exercițiul încheiat la 31.12.2027: a 150-a zi este 29 mai 2028, cu două zile înainte de 31 mai.',
+      2027,
     ),
   ],
   gaps: [
-    'Mutarea termenului dintr-o zi nelucrătoare urmează OMF nr. 2.036/2025 pct. 3.1 alin. (3) și regula generală a procedurii fiscale; zilele libere legale sunt cele din calendarul aplicației.',
-    'Ordinul pentru 2026 nu este publicat; când va fi, termenul lui se adaugă ca o nouă lectură.',
+    'Aceeași regulă se aplică microentităților (S1005) și entităților mici (S1003).',
+    'Mutarea termenului dintr-o zi nelucrătoare urmează art. 36 alin. (1^1) din Legea contabilității; zilele libere legale sunt cele din calendarul aplicației.',
+    'Un exercițiu financiar diferit de anul calendaristic nu este acoperit: aplicația nu listează situațiile lui financiare.',
   ],
 };
 

@@ -3,6 +3,7 @@ import {
   asc,
   desc,
   eq,
+  getTableColumns,
   gte,
   inArray,
   isNotNull,
@@ -64,6 +65,7 @@ import {
   stockRegisterKey,
   turnoverKey,
 } from 'xfactura-core/kernel';
+import { inEffectOrder, standingFacts } from 'xfactura-core/ro/determinations';
 import { bucharestDate, type LocalDate } from 'xfactura-core/time';
 import type { Transaction } from '../db/database';
 import {
@@ -760,17 +762,22 @@ async function loadProduction(tx: Transaction, companyId: string, query: Product
 }
 
 /**
- * The company's profile facts in effect order (effective date, then recording), superseded ones
- * left out: what treatments read as `Loaded.profile`, and what `factInEffect` resolves a value on.
+ * The company's profile facts in effect order (core's `inEffectOrder`, whose rule facts.ts
+ * states), superseded ones left out: what treatments read as `Loaded.profile`, what the
+ * determinations read, and what `factInEffect` resolves a value on.
  */
 export async function profileRows(tx: Pick<Transaction, 'select'>, companyId: string) {
   const rows = await tx
-    .select()
+    .select({
+      ...getTableColumns(profileFacts),
+      /** When it was recorded, among the company's facts. */
+      seq: sql<number>`row_number() over (order by ${profileFacts.createdAt}, rowid)`.mapWith(
+        Number,
+      ),
+    })
     .from(profileFacts)
-    .where(eq(profileFacts.companyId, companyId))
-    .orderBy(asc(profileFacts.effectiveFrom), asc(profileFacts.createdAt), asc(profileFacts.id));
-  const superseded = new Set(rows.map((row) => row.supersedesId).filter(Boolean));
-  return rows.filter((row) => !superseded.has(row.id));
+    .where(eq(profileFacts.companyId, companyId));
+  return inEffectOrder(standingFacts(rows));
 }
 
 /** Open items with their balances, as of everything posted so far; with `asOf`, as of the

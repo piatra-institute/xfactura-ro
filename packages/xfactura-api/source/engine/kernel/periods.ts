@@ -1,8 +1,10 @@
 import { and, desc, eq, gt, lt, lte, max, notExists, sql } from 'drizzle-orm';
 import { z } from 'zod';
+import { requireCondition } from 'xfactura-core/errors';
 import { canonical, hashOf, sha256Hex } from 'xfactura-core/hash';
 import type { JsonValue } from 'xfactura-core/kernel';
 import { formatMoney } from 'xfactura-core/money';
+import { bucharestDate } from 'xfactura-core/time';
 import type { Transaction } from '../db/database';
 import {
   entries,
@@ -13,7 +15,9 @@ import {
   withdrawals,
 } from '../db/schema';
 import type { ActionHandler } from './actions';
+import { previewFinding } from './close-acknowledgement';
 import type { Actor } from './commands';
+import { segregationOn } from './controls';
 
 export type Finding = {
   code: string;
@@ -21,6 +25,41 @@ export type Finding = {
   message: string;
   count?: number;
   items?: string[];
+  /** The period something is missing for, when not the closed month itself: an earlier empty month
+   * the close covers, a quarter (`2026-Q1`). */
+  period?: string;
+  /** A warning the close waits on: a person confirms it with a reason (`work.dispose` of its
+   * worklist item) before the month closes (`close-acknowledgement.ts`). */
+  acknowledge?: true;
+  /** Who confirmed it, set in the close's preview. */
+  acknowledgement?: { by: string; reason: string; at: string };
+  /** What a reader who may not read pay reads instead of `message`. */
+  withheld?: string;
+  /** A hash of what an acknowledgement is about beyond the text (the revenue it calls exempt, the
+   * days without a statement). It enters the fingerprint only: when these change, the finding is
+   * asked again, and nothing shows them. */
+  facts?: string;
+  /** What the finding's next steps name (`missing-work-steps.ts`); not part of the preview. */
+  steps?: FindingSteps;
+};
+
+/** What only the check that raised a finding knows about how to resolve it. */
+export type FindingSteps = {
+  /** The next round of a settlement already made for the period. */
+  round?: number;
+  /** Open proposals that would resolve it, with what each waits for. */
+  proposals?: {
+    id: string;
+    version: number;
+    effectHash: string | null;
+    state: 'waiting' | 'approved' | 'blocked';
+  }[];
+  /** Some of the documents have no proposal yet. */
+  unproposed?: boolean;
+  /** Entries to reverse first, the latest first. */
+  reverse?: string[];
+  /** The month to book again once they are reversed. */
+  again?: string;
 };
 
 /** A check a month must pass before it closes. Modules register their own (bank coverage, …). */
@@ -265,7 +304,10 @@ async function closingBalances(tx: Transaction, companyId: string, month: string
 
 const ron = (bani: bigint) => formatMoney(bani, 'RON');
 
-export function closeHandler(checks: CloseCheck[]): ActionHandler<z.infer<typeof monthInput>> {
+export function closeHandler(
+  checks: CloseCheck[],
+  clock: () => number,
+): ActionHandler<z.infer<typeof monthInput>> {
   return {
     operation: 'periods.close',
     permission: 'write',
@@ -273,7 +315,13 @@ export function closeHandler(checks: CloseCheck[]): ActionHandler<z.infer<typeof
     async preview(tx, companyId, { month }) {
       const findings = (
         await Promise.all(
-          [...kernelChecks, ...checks].map((check) => check.run(tx, companyId, month)),
+          [...kernelChecks, ...checks].map(async (check) =>
+            Promise.all(
+              (await check.run(tx, companyId, month)).map((finding) =>
+                previewFinding(tx, companyId, month, check.id, finding),
+              ),
+            ),
+          ),
         )
       ).flat();
       const [watermark] = await tx
@@ -297,6 +345,20 @@ export function closeHandler(checks: CloseCheck[]): ActionHandler<z.infer<typeof
         })),
       };
       return { blocking: findings.some((finding) => finding.severity === 'block'), preview };
+    },
+    /** Segregation of duties: a confirmation the close relies on is part of what is approved, so
+     * its author leaves the approval to someone else. */
+    async approvable(tx, companyId, decider, _input, preview) {
+      const { findings } = preview as unknown as { findings: Finding[] };
+      if (!findings.some((finding) => finding.acknowledgement?.by === decider)) return;
+      const segregation = await segregationOn(tx, companyId, bucharestDate(clock()));
+      requireCondition(
+        segregation === 'off',
+        'SEGREGATION',
+        'Separarea atribuțiilor: ați confirmat o constatare pe care se bazează închiderea, așa că o aprobă altă persoană.',
+        403,
+        { segregation },
+      );
     },
     async execute(tx, actor, { month }, requestId, preview) {
       const balances = await closingBalances(tx, actor.companyId, month);

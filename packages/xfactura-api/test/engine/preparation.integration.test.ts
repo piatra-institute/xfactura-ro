@@ -836,6 +836,10 @@ describe("the month's end", () => {
     expect(lines((await proposals())[0]!)).toEqual(['C 4426 63.00', 'D 4424 63.00']);
     await s.post(await s.approve((await proposals())[0]!));
 
+    // The company never read the SPV here and has no statement of its account, which no entry
+    // moves: its owner answers for both.
+    await s.confirm('2026-10', 'SPV_NEVER_SYNCED', 'Facturile lunii au fost verificate în SPV.');
+    await s.confirm('2026-10', 'STATEMENT_MISSING', 'Contul nu a avut mișcări în aceste zile.');
     const request = await s.invoke<ActionView>(s.owner, 'periods.close.request', {
       month: '2026-10',
     });

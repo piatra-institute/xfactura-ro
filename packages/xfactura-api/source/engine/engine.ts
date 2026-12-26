@@ -272,6 +272,7 @@ import {
 import type { ViesPort } from './adapters/vies';
 import type { BnrPort } from './adapters/bnr';
 import { scheduleInput, Schedules, scheduleView } from './modules/schedules';
+import { missingWorkChecks } from './modules/missing-work';
 import { registrationInput, Registrations, registrationView } from './modules/nonpayers';
 import {
   capitalRegisterInput,
@@ -854,9 +855,13 @@ export class Engine {
       ...stockChecks,
       ...retailChecks,
       ...productionChecks,
+      ...missingWorkChecks(
+        (tx, companyId) => this.proposals.ruleContext(tx, companyId),
+        this.clock,
+      ),
       ...(options.closeChecks ?? []),
     ];
-    this.actions.add(closeHandler(this.closeChecks));
+    this.actions.add(closeHandler(this.closeChecks, this.clock));
     this.actions.add(reopenHandler);
     this.actions.add(
       yearCloseHandler((tx, companyId) => this.proposals.ruleContext(tx, companyId)),
@@ -4625,6 +4630,8 @@ export class Engine {
           axis: z.string(),
           effectiveFrom: z.string(),
           evidenceId: z.string(),
+          /** That the fact stops applying where a value recorded before it starts. */
+          warning: z.string().optional(),
         }),
         run: (actor, key, input) => this.configuration.recordProfile(actor, key, input),
       }),

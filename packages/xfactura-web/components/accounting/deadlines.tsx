@@ -12,6 +12,7 @@ import { useWorkspace } from './workspace';
 import { AccountingTime, useOpenedHeading } from './presentation';
 import { D300Summary } from './d300-summary';
 import { formatMonth } from './format';
+import { returnTitle } from './work-model';
 import { DateField, MonthField } from './ui';
 import { ObligationGapNote } from './obligation-gap';
 
@@ -215,7 +216,7 @@ function ObligationRow({
           tabIndex={-1}
           className="acc-work-message acc-return-heading acc-opened-heading"
         >
-          {item.kind} · {item.period}
+          {returnTitle(item.kind)} · {item.period}
         </h3>
         <span className="acc-work-meta">
           <span className={item.status === 'overdue' ? 'acc-error' : ''}>
@@ -410,7 +411,7 @@ function ReturnLife({
   return (
     <section
       className="acc-return-life"
-      aria-label={`Parcursul declarației ${item.kind} ${item.period}`}
+      aria-label={`Parcursul declarației: ${returnTitle(item.kind)} · ${item.period}`}
       aria-busy={busy}
     >
       <h4>Parcursul declarației</h4>
@@ -455,8 +456,10 @@ function ReturnLife({
         ))}
       {!preparations.has(item.kind) ? (
         <p className="acc-hint">
-          Pregătirea declarației {item.kind} necesită detalii pe care această interfață nu le
-          colectează.
+          {item.kind.includes('.')
+            ? 'Pregătirea acestei declarații'
+            : `Pregătirea declarației ${returnTitle(item.kind)}`}{' '}
+          necesită detalii pe care această interfață nu le colectează.
         </p>
       ) : null}
       {preparations.has(item.kind) && can('declarations.prepare') && !current ? (

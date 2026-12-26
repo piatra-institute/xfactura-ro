@@ -3,15 +3,7 @@ import { z } from 'zod';
 import { DomainError, requireCondition } from 'xfactura-core/errors';
 import { canonical } from 'xfactura-core/hash';
 import { invoiceKinds } from 'xfactura-core/ro/treatments/invoices';
-import {
-  addDays,
-  bucharestDate,
-  bucharestHour,
-  dayName,
-  monthEnd,
-  type LocalDate,
-  type Month,
-} from 'xfactura-core/time';
+import { bucharestDate, bucharestHour, dayName, type LocalDate } from 'xfactura-core/time';
 import { parseInvoiceXml, type InvoiceDocument } from 'xfactura-core/ubl/invoice-document';
 import type { Transaction } from '../db/database';
 import {
@@ -52,7 +44,8 @@ export const STALE_SUBMITTING_MS = 10 * 60_000;
  * never received. TO-SOURCE: ANAF's processing horizon; three days is a deliberate margin.
  */
 export const ABSENCE_HORIZON_MS = 3 * 86_400_000;
-const MAX_WINDOW_MS = 60 * 86_400_000;
+/** How far back ANAF lists messages, which is also the longest window `spv.sync` asks for. */
+export const MAX_WINDOW_MS = 60 * 86_400_000;
 
 export const submitInput = z.object({ documentId: z.uuid() }).strict();
 export const submissionInput = z.object({ submissionId: z.uuid() }).strict();
@@ -212,7 +205,8 @@ const reasonOf = (error: Error) => {
   return /[.!?]$/.test(text) ? text : `${text}.`;
 };
 
-async function waitingMessages(tx: Transaction, companyId: string) {
+/** The messages ANAF did not deliver, with whether a person set each aside or read it by hand. */
+export async function waitingMessages(tx: Transaction, companyId: string) {
   const rows = await tx
     .select({ payload: outbox.payload })
     .from(outbox)
@@ -1195,37 +1189,9 @@ function compareSale(books: InvoiceDocument, spv: InvoiceDocument) {
   return differences;
 }
 
-/**
- * Once the company reads its inbox through the SPV, a month closes only when every instant of
- * it was synced; uploads still without an answer are reported.
- */
+/** Uploads still without an answer are reported. Whether the month's messages were read is
+ * `spv.coverage` (`missing-work.ts`). */
 export const spvChecks: CloseCheck[] = [
-  {
-    id: 'spv.coverage',
-    async run(tx, companyId, month) {
-      const windows = await tx
-        .select({ from: spvSyncWindows.from, to: spvSyncWindows.to })
-        .from(spvSyncWindows)
-        .where(eq(spvSyncWindows.companyId, companyId));
-      if (!windows.length) return [];
-      const start = bucharestMidnight(`${month}-01` as LocalDate);
-      const end = bucharestMidnight(addDays(monthEnd(month as Month), 1));
-      const gap = (message: string) => ({
-        code: 'SPV_COVERAGE_GAP',
-        severity: 'block' as const,
-        message,
-      });
-      const missing = (await waitingMessages(tx, companyId)).filter(
-        ({ message, aside, read }) =>
-          !aside && !read && message.createdAt >= start && message.createdAt < end,
-      );
-      if (!covered(windows, start, end))
-        return [gap('Mesajele SPV din această lună nu au fost sincronizate complet.')];
-      return missing.length
-        ? [gap('ANAF nu a livrat toate mesajele SPV din această lună: vedeți lista de lucru.')]
-        : [];
-    },
-  },
   {
     id: 'spv.pending',
     async run(tx, companyId, month) {

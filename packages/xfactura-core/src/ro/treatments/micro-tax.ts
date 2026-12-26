@@ -6,11 +6,12 @@ import {
   type AccountTurnover,
   type Effect,
   type Issue,
+  type Loaded,
   type Treatment,
   type TurnoverQuery,
 } from '../../kernel';
 import { divRound, formatMoney, parseMoney, parseScaled } from '../../money';
-import { RuleGapError } from '../../rules';
+import { RuleGapError, type RuleContext } from '../../rules';
 import { addDays, isLocalDate, type LocalDate } from '../../time';
 import { taxDue } from './due';
 import { fxDifference, indexedDifferencesInput } from './indexed-differences';
@@ -56,7 +57,7 @@ const excludedAccounts: [prefix: string, letter: string][] = [
 /** Accounts whose revenues are excluded only in some cases (provision reversals once
  * non-deductible, compensation for damaged assets, FX-indexed financial revenue, dividends from
  * Romanian companies…): each needs a determination when it has revenue in the quarter. */
-const determinedAccounts = ['781', '786', '7581', '7588', '768', '761', '762'];
+export const determinedAccounts = ['781', '786', '7581', '7588', '768', '761', '762'];
 export const microLetters = ['e', 'f', 'g', 'i', 'k', 'l', 'm', 'n', 'o', 'p'] as const;
 /** The account of revenue from selling assets (OMFP 1802/2014): fixed assets and land among them. */
 const ASSET_SALES = '7583';
@@ -273,6 +274,84 @@ function exclusionIssues(input: MicroTaxInput, quarter: readonly AccountTurnover
   return issues;
 }
 
+/** The most the year's exchange difference can add while the part of 768 and 668 settled by a
+ * currency's rate is not stated: all the earlier quarters had on 768, which they may have left out
+ * of their base. The quarter's own 768 already counts whole in it. */
+const unstatedDifference = (
+  year: readonly AccountTurnover[],
+  quarter: readonly AccountTurnover[],
+) => {
+  const earlier = net(year, '768') - net(quarter, '768');
+  return fxDifference(year, undefined).bani + (earlier > 0n ? earlier : 0n);
+};
+
+/**
+ * The quarter's base: its revenues of any source, less those art. 53 alin. (1) excludes by their
+ * nature and those the determinations take out, plus those its alin. (2) adds. Revenue from
+ * selling fixed assets (7583) is not among the exclusions: it stays in the base. `fx` is the year's
+ * exchange difference in the quarter that adds it, zero in the others.
+ */
+function baseOf(input: MicroTaxInput, quarter: readonly AccountTurnover[], fx: bigint) {
+  const revenue = net(quarter, '7');
+  const exclusions = excludedAccounts
+    .map(([prefix, letter]) => ({ letter, account: prefix, bani: net(quarter, prefix) }))
+    .filter((item) => item.bani !== 0n);
+  const decided = input.determinations
+    .filter((item) => item.letter)
+    .map((item) => ({
+      letter: item.letter!,
+      account: item.account,
+      bani: parseMoney(item.excluded, 'RON'),
+    }));
+  const discounts = net(quarter, '609');
+  const additions = [
+    ...(discounts > 0n ? [{ letter: 'a', account: '609', bani: discounts }] : []),
+    ...(fx > 0n
+      ? [
+          {
+            letter: 'b',
+            account: input.indexedDifferences ? '765+768-665-668' : '765-665',
+            bani: fx,
+          },
+        ]
+      : []),
+  ];
+  const base =
+    [...exclusions, ...decided].reduce((sum, item) => sum - item.bani, revenue) +
+    additions.reduce((sum, item) => sum + item.bani, 0n);
+  return { revenue, exclusions, decided, additions, base };
+}
+
+/** The tax is set in whole lei, half up at 50 bani (`half_up_leu`, OUG nr. 59/2005 art. 1
+ * alin. (1)); no text rounds the base, which is taxed in lei and bani. */
+const taxOf = (base: bigint, rate: string) =>
+  base > 0n ? divRound(base * parseScaled(rate, 4), 100_000_000n, 'halfAwayFromZero') * 100n : 0n;
+
+/**
+ * The quarter's tax in bani by its base alone, whatever facts `tax.micro` would still ask for: the
+ * assets the year transferred and the euro's rate do not change it, and revenue nobody determined
+ * counts as taxed. Throws `RuleGapError` when a base is left and its rate is not known.
+ */
+export function microTaxOf(
+  input: MicroTaxInput,
+  loaded: Pick<Loaded, 'turnover'>,
+  rules: RuleContext,
+): bigint {
+  const { range, inQuarter, yearToDate } = queries(input.quarter);
+  const quarter = loaded.turnover.get(turnoverKey(inQuarter)) ?? [];
+  const year = loaded.turnover.get(turnoverKey(yearToDate)) ?? [];
+  const fx =
+    range.index !== 4 && !input.lastQuarter
+      ? 0n
+      : input.indexedDifferences
+        ? fxDifference(year, input.indexedDifferences).bani
+        : unstatedDifference(year, quarter);
+  const { base } = baseOf(input, quarter, fx);
+  return base > 0n
+    ? taxOf(base, rules.param<string>('ro.micro.rate', 'reporting_period_start', range.from))
+    : 0n;
+}
+
 /**
  * The quarterly tax on a micro-enterprise's revenues (Codul fiscal title III): 1% of the
  * quarter's revenues of any source, less those art. 53 alin. (1) excludes and plus those its
@@ -475,40 +554,8 @@ export const microTax: Treatment<MicroTaxInput> = {
     );
     if (issues.some((issue) => issue.severity === 'block')) return { effect: null, issues };
 
-    const revenue = net(quarter, '7');
-    const exclusions = excludedAccounts
-      .map(([prefix, letter]) => ({ letter, account: prefix, bani: net(quarter, prefix) }))
-      .filter((item) => item.bani !== 0n);
-    const decided = input.determinations
-      .filter((item) => item.letter)
-      .map((item) => ({
-        letter: item.letter!,
-        account: item.account,
-        bani: parseMoney(item.excluded, 'RON'),
-      }));
-    const discounts = net(quarter, '609');
-    const additions = [
-      ...(discounts > 0n ? [{ letter: 'a', account: '609', bani: discounts }] : []),
-      ...(fx.bani > 0n
-        ? [
-            {
-              letter: 'b',
-              account: input.indexedDifferences ? '765+768-665-668' : '765-665',
-              bani: fx.bani,
-            },
-          ]
-        : []),
-    ];
-    // Revenue from selling fixed assets (7583) is not among the exclusions: it stays in the base.
-    const base =
-      [...exclusions, ...decided].reduce((sum, item) => sum - item.bani, revenue) +
-      additions.reduce((sum, item) => sum + item.bani, 0n);
-    // The tax is set in whole lei, half up at 50 bani (`half_up_leu`, OUG nr. 59/2005 art. 1
-    // alin. (1)); no text rounds the base, which is taxed in lei and bani.
-    const tax =
-      base > 0n
-        ? divRound(base * parseScaled(rate, 4), 100_000_000n, 'halfAwayFromZero') * 100n
-        : 0n;
+    const { revenue, exclusions, decided, additions, base } = baseOf(input, quarter, fx.bani);
+    const tax = taxOf(base, rate);
     const stated = statedPeriods(loaded, microRoundsTax);
     const { items, booked } = periodTax(loaded, microRoundsTax, input.quarter, stated);
     const difference = tax - booked;

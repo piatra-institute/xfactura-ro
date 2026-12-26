@@ -438,24 +438,19 @@ describe('the half-year report, the inactivity declaration and the deadlines', (
     );
   });
 
-  test('the statements’ deadline: the law’s 150 days against the order’s 31 May, both shown', () => {
+  test('the statements’ deadline: 31 May of the next year, the inactivity declaration’s 60 days', () => {
     const period = (year: number) => ({
       start: `${year}-01-01` as LocalDate,
       end: `${year}-12-31` as LocalDate,
     });
     const due = obligationDue('S1003', period(2025), rules());
-    expect(due).toMatchObject({ nominal: '2026-05-30', due: '2026-06-02' });
-    expect(due.conflict?.map((reading) => [String(reading.nominal), reading.clauses])).toEqual([
-      ['2026-05-30', ['L82/1991:art.36(1)(a)']],
-      ['2026-05-31', ['OMF2036/2025:anexa1.pct.3.1(1)(a)']],
-    ]);
-    expect(obligationDue('S1005', period(2025), rules()).conflict).toHaveLength(2);
-    // 2026: no order yet, the law alone.
+    expect(due).toMatchObject({ nominal: '2026-05-31', due: '2026-06-02' });
+    expect(due.conflict).toBeUndefined();
+    expect(obligationDue('S1005', period(2025), rules()).conflict).toBeUndefined();
     expect(obligationDue('S1003', period(2026), rules())).toMatchObject({
-      nominal: '2027-05-30',
+      nominal: '2027-05-31',
       due: '2027-05-31',
     });
-    expect(obligationDue('S1003', period(2026), rules()).conflict).toBeUndefined();
     // The inactivity declaration: 60 days.
     expect(String(obligationDue('S1046', period(2025), rules()).nominal)).toBe('2026-03-01');
   });

@@ -4,7 +4,14 @@ import { useId, useMemo, useState } from 'react';
 import { ApiError } from './api';
 import { useAccountingData } from './use-data';
 import { Button, DateField, Select } from './ui';
-import { factSteps, refusal, type FactLink, type WorkItem, type WorkStepView } from './work-model';
+import {
+  factSteps,
+  recordedNotice,
+  refusal,
+  type FactLink,
+  type WorkItem,
+  type WorkStepView,
+} from './work-model';
 import { useWorkspace } from './workspace';
 
 /** One axis of `profile.current`, as the card reads it. */
@@ -180,7 +187,7 @@ function FactRowView({ row, fresh }: { row: FactRow; fresh: boolean }) {
     setError('');
     const saved = await act(
       () => invoke('profile.record', { axis: row.axis, value, effectiveFrom: from }),
-      'Faptul a fost înregistrat.',
+      (result) => recordedNotice('Faptul a fost înregistrat.', result),
       (reason) =>
         setError(
           reason instanceof ApiError || reason instanceof Error

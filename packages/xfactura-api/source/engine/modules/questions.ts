@@ -92,6 +92,8 @@ export const questionView = z.object({
   profileFactId: z.string().optional(),
   /** Every profile fact the answer recorded (a confirmed determination with its changes). */
   profileFactIds: z.array(z.string()).optional(),
+  /** That a fact it recorded stops applying where a value recorded before it starts. */
+  warning: z.string().optional(),
 });
 export type QuestionView = z.infer<typeof questionView>;
 export const askView = questionView.extend({
@@ -254,6 +256,13 @@ export async function standing(
   return { answered: answered ?? null, open, params };
 }
 
+/** A question its kind no longer takes with these parameters (`retired`): refused, new or left
+ * open from before, with what to ask instead. */
+function refuseRetired(kind: ReturnType<typeof kindOf>, params: unknown) {
+  const reason = kind.retired?.(params as Record<string, unknown>) ?? null;
+  requireCondition(reason === null, 'QUESTION_RETIRED', reason ?? '', 422);
+}
+
 export class Questions {
   constructor(
     private readonly commands: Commands,
@@ -316,6 +325,7 @@ export class Questions {
         );
         const found = await standing(tx, actor.companyId, { ...input, subject });
         if (found.answered) return { ...view(found.answered), reused: true };
+        refuseRetired(kind, found.params);
         if (found.open) {
           // An answer that holds whatever the parameters is one question per subject: the open one
           // is returned as it was asked.
@@ -365,6 +375,7 @@ export class Questions {
         requireCondition(!asked.withdrawn, 'QUESTION_WITHDRAWN', 'Întrebarea a fost retrasă.', 409);
         const kind = kindOf(asked.row.kind);
         const params = kind.params.parse(JSON.parse(asked.row.params));
+        refuseRetired(kind, params);
         const value = kind.answer(params).parse(input.value);
         // Kinds whose answers record company facts (`profile.fact`, `determination.confirm`).
         const recordsFact = kind.facts !== undefined;
@@ -431,22 +442,27 @@ export class Questions {
           epoch: access.epoch,
           engineAt: this.clock(),
         });
-        const profileFactIds: string[] = [];
+        const recorded = [];
         for (const fact of kind.facts?.(params, value) ?? [])
-          profileFactIds.push(
-            (
-              await writeProfileFact(
-                tx,
-                actor,
-                profileFactInput.parse({ ...fact, evidenceId }),
-                this.commands.ids,
-                this.rules,
-              )
-            ).id,
+          recorded.push(
+            await writeProfileFact(
+              tx,
+              actor,
+              profileFactInput.parse({ ...fact, evidenceId }),
+              this.commands.ids,
+              this.rules,
+            ),
           );
+        const profileFactIds = recorded.map((fact) => fact.id);
+        const warning = recorded.flatMap((fact) => fact.warning ?? []).join(' ');
         const result = view(await this.find(tx, actor.companyId, asked.row.id));
         return profileFactIds.length
-          ? { ...result, profileFactId: profileFactIds[0]!, profileFactIds }
+          ? {
+              ...result,
+              profileFactId: profileFactIds[0]!,
+              profileFactIds,
+              ...(warning ? { warning } : {}),
+            }
           : result;
       },
       this.present(actor),

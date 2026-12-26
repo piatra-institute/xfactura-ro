@@ -60,11 +60,11 @@ describe('obligations calendar', () => {
       'D394 2026-11 2026-12-30 due',
       'D406 2026-11 2026-12-31 due',
     ]);
-    // The deadlines were read through 2026: a later period is blocked, never guessed.
-    expect(await calendar('2027-01', '2027-01')).toContain('D300 2027-01 - blocked');
+    // The deadlines were read through 30 June 2027: a later period is blocked, never guessed.
+    expect(await calendar('2027-07', '2027-07')).toContain('D300 2027-07 - blocked');
   });
 
-  test('a company outside VAT files D406 quarterly, and its statements 150 days after the year', async () => {
+  test('a company outside VAT files D406 quarterly, and its statements by 31 May', async () => {
     const { calendar } = await company({
       'entity.form': 'srl',
       'vat.status': 'non_vat',
@@ -77,7 +77,7 @@ describe('obligations calendar', () => {
       'D100 2026-09 2026-10-26 due',
       'D406 2026-Q3 2026-11-02 due',
       'D100 2026-12 2027-01-25 due',
-      // 31 January 2027 is a Sunday; 30 May 2027 too.
+      // 31 January 2027 is a Sunday; 31 May 2027 a Monday.
       'D406 2026-Q4 2027-02-01 due',
       'S1005 2026 2027-05-31 due',
     ]);
@@ -163,22 +163,23 @@ describe('obligations calendar', () => {
       },
     });
     expect(await calendar('2026-03', '2026-03')).toContain('D112 2026-03 2026-04-27 filed');
-    // January 2027's returns: blocked, their deadlines' rules beyond the register's horizon, so
-    // waiting for the rules of 2027; December's are not.
+    // July 2027's returns: blocked, their deadlines' rules beyond the register's horizon, so
+    // waiting for the rules of 2027; December 2026's and January 2027's are not.
     const rows = await s.list<{
       kind: string;
       period: string;
       status: string;
       waiting: number | null;
-    }>(s.owner, 'obligations.calendar', { from: '2026-12', to: '2027-01', today: '2026-11-10' });
+    }>(s.owner, 'obligations.calendar', { from: '2026-12', to: '2027-07', today: '2026-11-10' });
     const waiting = (period: string) =>
       rows
         .filter((row) => row.period === period)
         .map((row) => `${row.kind} ${row.status} ${row.waiting}`);
-    expect(waiting('2027-01')).toEqual(
+    expect(waiting('2027-07')).toEqual(
       expect.arrayContaining(['D300 blocked 2027', 'D112 blocked 2027', 'D406 blocked 2027']),
     );
-    expect(waiting('2026-12').every((row) => row.endsWith(' null'))).toBe(true);
+    for (const period of ['2026-12', '2027-01'])
+      expect(waiting(period).every((row) => row.endsWith(' null'))).toBe(true);
   });
 
   test('a PFA: D300 and D394 as for any payer; no D406 (exempt), no S1005 nor D101', async () => {

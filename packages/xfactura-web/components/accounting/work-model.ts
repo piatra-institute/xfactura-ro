@@ -1,3 +1,4 @@
+import { returnName } from 'xfactura-core/ro/return-names';
 import type { WorkItem } from '../../../xfactura-api/source/engine/kernel/work';
 import { formatPeriod, formatPeriods } from './format';
 import type { Section } from './navigation';
@@ -101,6 +102,13 @@ export function whoActs(item: WorkItem): Who {
   return item.next.length ? 'access' : 'waiting';
 }
 
+/** The notice after a fact was recorded: what was done, and the engine's warning that a value
+ * recorded before it stops it later in the year. */
+export const recordedNotice = (done: string, result: unknown): string => {
+  const { warning } = (result ?? {}) as { warning?: string };
+  return warning ? `${done} ${warning}` : done;
+};
+
 /** A person's step that records a missing company fact (`profile.record { axis, effectiveFrom }`). */
 export const factSteps = (item: WorkItem) =>
   item.next.filter((step) => step.by === 'human' && step.operation === 'profile.record');
@@ -108,8 +116,19 @@ export const factSteps = (item: WorkItem) =>
 /** Items a person settles by recording a company fact belong to the „Profilul firmei” card. */
 export const isFactItem = (item: WorkItem) => factSteps(item).length > 0;
 
+/**
+ * A return as the interface titles it: by its code (`D300`), which people know it by, or by its
+ * Romanian name when the engine's code says more than the form (`D700.micro_exit`,
+ * `Intrastat.arrivals`).
+ */
+export const returnTitle = (kind: string) => (kind.includes('.') ? returnName(kind) : kind);
+
+/** A return within a sentence or a list of other things: `Declarația D300`, or its name. */
+export const returnPhrase = (kind: string) =>
+  kind.includes('.') ? returnName(kind) : `Declarația ${kind}`;
+
 /** A return of the calendar as the engine names it: `<return>|<period>`. */
-const returnKey = /^([A-Z][A-Za-z0-9.]*)\|(\d{4}(?:-\d{2}|-Q[1-4])?)$/;
+const returnKey = /^([A-Z][A-Za-z0-9._]*)\|(\d{4}(?:-\d{2}|-Q[1-4])?)$/;
 export const isReturnKey = (value: unknown): value is string =>
   typeof value === 'string' && returnKey.test(value);
 
@@ -128,7 +147,7 @@ export function returnChips(keys: readonly string[]) {
     if (!match) continue;
     periods.set(match[1]!, [...(periods.get(match[1]!) ?? []), match[2]!]);
   }
-  return [...periods].map(([kind, list]) => `${kind} · ${formatPeriods(list)}`);
+  return [...periods].map(([kind, list]) => `${returnTitle(kind)} · ${formatPeriods(list)}`);
 }
 
 /** The tone of a return's status: late or refused returns warn most, blocked ones next. */
@@ -159,7 +178,7 @@ export const returnStatuses: Record<string, string> = {
 export function itemTitle(item: WorkItem) {
   if (item.kind === 'obligation.due') {
     const [kind, period] = item.subject.id.split('|');
-    return `${kind} · ${formatPeriod(period ?? item.period ?? '')}`;
+    return `${returnTitle(kind ?? '')} · ${formatPeriod(period ?? item.period ?? '')}`;
   }
   return item.message;
 }
@@ -344,10 +363,15 @@ export function rowAction(row: WorkRowModel): RowAction {
       : mine
           .map((step) => step.inputHint.questionId)
           .find((id): id is string => typeof id === 'string' && id !== '');
-  if (question && mine.some((step) => step.operation === 'questions.answer'))
+  // An open question that takes no answer any more is only withdrawn.
+  const withdrawn =
+    item.kind === 'question.open' &&
+    item.next.every((step) => step.operation === 'questions.withdraw') &&
+    item.next.some((step) => step.allowed);
+  if (question && (withdrawn || mine.some((step) => step.operation === 'questions.answer')))
     return {
       kind: 'link',
-      label: 'Răspunde',
+      label: withdrawn ? 'Retrage' : 'Răspunde',
       section: 'questions',
       filters: { question, questionStatus: null, questionKind: null },
     };

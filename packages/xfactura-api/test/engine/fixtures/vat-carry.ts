@@ -234,8 +234,10 @@ export async function vatBooks(
     });
     await s.invoke(s.owner, 'questions.answer', { questionId: question.id, value: { none: true } });
     await post('year.closeResult', { yearEnd: december, evidenceId });
-    for (let month = 1; month <= 12; month++) {
-      const request = await s.close(`2025-${String(month).padStart(2, '0')}`);
+    for (let number = 1; number <= 12; number++) {
+      const month = `2025-${String(number).padStart(2, '0')}`;
+      await s.confirm(month, 'STATEMENT_MISSING', 'Contul nu a avut mișcări în această lună.');
+      const request = await s.close(month);
       const blocked = (request.preview as { findings: { severity: string }[] }).findings.filter(
         (finding) => finding.severity === 'block',
       );
