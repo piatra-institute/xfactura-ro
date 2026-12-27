@@ -3,6 +3,7 @@ import { formatMoney, isSupportedCurrency, LEDGER_CURRENCY, parseMoney } from '.
 import type { LocalDate } from '../../time';
 import { normalizedTaxId } from '../../documents/schemas';
 import type { InventoryList } from './documents';
+import { roAmount, roDate } from '../texts';
 import { compareStock, type RegisterPosition } from '../stock/count';
 
 /*
@@ -91,6 +92,10 @@ export interface InventoryGap {
     | 'INVENTORY_BANK_UNCONFIRMED'
     | 'INVENTORY_STOCK_UNLISTED';
   message: string;
+  /** The fixed asset the lists leave out, as its card names it. */
+  asset?: { number: string; name: string };
+  /** The cash desk or bank account the lists leave out, one row per currency. */
+  account?: { account: string; currency: string };
 }
 
 export interface InventoryComparison {
@@ -107,7 +112,7 @@ export interface InventoryComparison {
 const amountOf = (text: string, currency: string) =>
   parseMoney(text, isSupportedCurrency(currency) ? currency : LEDGER_CURRENCY);
 const show = (minor: bigint, currency: string) =>
-  `${formatMoney(minor, isSupportedCurrency(currency) ? currency : LEDGER_CURRENCY)} ${currency === LEDGER_CURRENCY ? 'lei' : currency}`;
+  `${roAmount(formatMoney(minor, isSupportedCurrency(currency) ? currency : LEDGER_CURRENCY))} ${currency === LEDGER_CURRENCY ? 'lei' : currency}`;
 
 /** Compares the year's lists with the books on their date. */
 export function compareInventory(
@@ -136,7 +141,8 @@ export function compareInventory(
     if (!row) {
       gaps.push({
         code: 'INVENTORY_UNLISTED',
-        message: `Imobilizarea ${asset.number} ${asset.name} nu apare în listele de inventariere de la ${books.date}.`,
+        message: `Imobilizarea ${asset.number} ${asset.name} nu apare în listele de inventariere de la ${roDate(books.date)}.`,
+        asset: { number: asset.number, name: asset.name },
       });
       continue;
     }
@@ -176,7 +182,8 @@ export function compareInventory(
     if (found === undefined) {
       gaps.push({
         code: 'INVENTORY_CASH_UNCOUNTED',
-        message: `Casieria ${desk.account} (${desk.currency}) nu este inventariată la ${books.date}: soldul din registrul de casă este ${show(desk.minor, desk.currency)}.`,
+        message: `Casieria ${desk.account} (${desk.currency}) nu este inventariată la ${roDate(books.date)}: soldul din registrul de casă este ${show(desk.minor, desk.currency)}.`,
+        account: { account: desk.account, currency: desk.currency },
       });
       continue;
     }
@@ -206,7 +213,8 @@ export function compareInventory(
       if (found === undefined) {
         gaps.push({
           code: 'INVENTORY_BANK_UNCONFIRMED',
-          message: `Contul bancar ${bank.account} (${bank.currency}) nu are extrasul de la ${books.date} în listele de inventariere.`,
+          message: `Contul bancar ${bank.account} (${bank.currency}) nu are în listele de inventariere soldul din extras la ${roDate(books.date)}.`,
+          account: { account: bank.account, currency: bank.currency },
         });
         continue;
       }
@@ -278,7 +286,7 @@ export function compareInventory(
   if (stockHeld.length || lists.some((list) => (list.stock ?? []).length > 0))
     unsupported.push({
       code: 'INVENTORY_STOCK',
-      message: `Stocurile${stockHeld.length ? ` (${stockHeld.map((row) => row.account).join(', ')})` : ''} nu se pot compara cu listele de inventariere: conturile de stocuri țin solduri în afara gestiunii pe articole (G1), care se preiau cu stock.opening; până atunci diferențele lor se înregistrează în afara aplicației.`,
+      message: `Stocurile${stockHeld.length ? ` (${stockHeld.map((row) => row.account).join(', ')})` : ''} nu se pot compara cu listele de inventariere: conturile de stocuri țin solduri în afara gestiunii pe articole. Se preiau întâi stocurile inițiale pe articole; până atunci diferențele lor se înregistrează în afara aplicației.`,
       details: { accounts: stockHeld.map((row) => row.account) },
     });
 

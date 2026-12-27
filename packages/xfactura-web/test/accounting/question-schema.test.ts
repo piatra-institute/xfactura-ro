@@ -99,3 +99,15 @@ test('what a return filed outside carried: yes, no, or a part of the sum', () =>
     false,
   ]);
 });
+
+test('the provisions’ review is answered here when there is nothing to provide for', () => {
+  const kind = questionKind('provisions.review')!;
+  // Obligations are listed each with its document, which this form cannot do.
+  const [variant, ...others] = answerVariants('provisions.review', { year: 2025 })!;
+  expect(others).toEqual([]);
+  expect(variant!.fields.map(({ name }) => name)).toEqual(['none', 'evidenceIds']);
+  const data = new FormData();
+  data.set('none', 'true');
+  const answer = enteredAnswer(variant!.fields, data);
+  expect(kind.answer({ year: 2025 } as never).safeParse(answer).success).toBe(true);
+});

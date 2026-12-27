@@ -22,10 +22,12 @@ import { divRound, formatMoney, LEDGER_CURRENCY, parseMoney } from '../../money'
 import { questionIssue } from '../../questions/kinds';
 import { daysBetween, isLocalDate, type LocalDate } from '../../time';
 import type { ReceivableImpairment } from '../profit/parameters';
+import { lei as ron, roAmount, roDate } from '../texts';
 import { depreciationAt } from '../treatments/assets';
 import { inventoryDocumentKind, inventoryListSchema, type InventoryList } from './documents';
 import { compareInventory, type BookCash } from './inventory';
 import {
+  provisionKindNames,
   provisionKinds,
   type ImpairmentAccounts,
   type InventoryAccounts,
@@ -153,6 +155,7 @@ export type InventoryInput = z.infer<typeof inventoryInput>;
 const inventoryQueries = (date: LocalDate) => ({
   cash: { prefixes: ['531'], from: always, to: date } satisfies TurnoverQuery,
   stock: { prefixes: ['3'], from: always, to: date } satisfies TurnoverQuery,
+  assets: { prefixes: ['2'], from: always, to: date } satisfies TurnoverQuery,
 });
 
 /** The lists among the loaded documents, with their problems. */
@@ -174,7 +177,7 @@ function inventoryLists(loaded: Loaded, ids: readonly string[], date: LocalDate)
       issues.push(
         block(
           'INVENTORY_DATE',
-          `Lista de inventariere este la ${parsed.data.date}, nu la ${date}.`,
+          `Lista de inventariere este la ${roDate(parsed.data.date)}, nu la ${roDate(date)}.`,
           `documentIds.${index}`,
         ),
       );
@@ -216,7 +219,8 @@ export const inventoryDifferences: Treatment<InventoryInput> = {
       evidence: [input.evidenceId],
       assets: true,
       itemLines: { prefixes: ['29'] },
-      turnover: [queries.cash, queries.stock],
+      // What the asset accounts hold, where a surplus is named.
+      turnover: [queries.cash, queries.stock, ...(input.surplus.length ? [queries.assets] : [])],
       foreignBalances: { at: input.date },
       // The stock register on the date: when it explains the stock accounts, the count's stock
       // differences are `inventory.stock`'s.
@@ -269,7 +273,15 @@ export const inventoryDifferences: Treatment<InventoryInput> = {
       lists.map((list) => list.body),
       {
         date: input.date,
-        assets: assetsAt(loaded, input.date).map((asset) => bookAsset(loaded, asset, input.date)),
+        // A surplus asset's card is made on the inventory's date, before its entry: it is still a
+        // difference, which that entry books.
+        assets: assetsAt(loaded, input.date)
+          .filter(
+            (asset) =>
+              asset.commissionedOn !== input.date ||
+              !input.surplus.some((item) => item.assetId === asset.id),
+          )
+          .map((asset) => bookAsset(loaded, asset, input.date)),
         cash,
         stock: stockBalances,
         ...(registerExplainsStock(loaded, stockBalances)
@@ -356,7 +368,7 @@ export const inventoryDifferences: Treatment<InventoryInput> = {
             { account: difference.account, side: 'D', bani: diff, memo: 'Plus de casă' },
             { account: accounts.cash.surplus, side: 'C', bani: diff, memo: 'Plus de casă' },
           );
-          notes.push(`Plus de casă ${lei(diff)} lei la ${difference.account}.`);
+          notes.push(`Plus de casă ${ron(diff)} lei la ${difference.account}.`);
           continue;
         }
         const shortage = -diff;
@@ -367,7 +379,7 @@ export const inventoryDifferences: Treatment<InventoryInput> = {
             issues.push(
               block(
                 'IMPUTATION_AMOUNT',
-                `Lipsa de casă la ${difference.account} este ${lei(shortage)} lei; se impută exact suma lipsă, nu ${lei(imputed)} lei.`,
+                `Lipsa de casă la ${difference.account} este de ${ron(shortage)} lei; se impută exact suma lipsă, nu ${ron(imputed)} lei.`,
                 `imputations.${found.index}.amount`,
               ),
             );
@@ -394,7 +406,7 @@ export const inventoryDifferences: Treatment<InventoryInput> = {
           memo: 'Lipsă de casă',
         });
         notes.push(
-          `Lipsă de casă ${lei(shortage)} lei la ${difference.account}${found ? ', imputată' : ', neimputabilă'}.`,
+          `Lipsă de casă ${ron(shortage)} lei la ${difference.account}${found ? ', imputată' : ', neimputabilă'}.`,
         );
         continue;
       }
@@ -404,7 +416,7 @@ export const inventoryDifferences: Treatment<InventoryInput> = {
           issues.push(
             block(
               'INVENTORY_ASSET_DISPOSAL',
-              `Imobilizarea ${asset.number} lipsește: înregistrați întâi scoaterea ei din funcțiune la data constatării (assets.dispose) și scoaterea din evidență (assets.derecognize), apoi imputarea.`,
+              `Imobilizarea ${asset.number} lipsește: înregistrați întâi scoaterea ei din funcțiune la data constatării și scoaterea din evidență, apoi imputarea.`,
               undefined,
               { assetId: asset.id, number: asset.number },
             ),
@@ -437,14 +449,14 @@ export const inventoryDifferences: Treatment<InventoryInput> = {
               bani: imputed,
               memo: `Imputare ${asset.number} ${asset.name}, la valoarea de înlocuire`,
             });
-          notes.push(`${asset.number} lipsă, imputat la ${lei(imputed)} lei.`);
+          notes.push(`${asset.number} lipsă, imputat la ${ron(imputed)} lei.`);
         } else {
           notes.push(`${asset.number} lipsă, neimputabil.`);
           if (profileAt(loaded, 'income_tax', input.date) === 'profit')
             issues.push(
               ack(
                 'PROFIT_SHORTAGE',
-                `${asset.number} lipsește și nu este imputat: cheltuiala unui mijloc fix lipsă neimputabil nu este deductibilă, cu excepțiile art. 25 alin. (4) lit. c) din Codul fiscal; impozitul pe profit deduce valoarea fiscală rămasă la scoaterea din gestiune, care trebuie stabilită (determinations, nondeductible) pentru anul ${input.date.slice(0, 4)}.`,
+                `${asset.number} lipsește și nu este imputat: cheltuiala unui mijloc fix lipsă neimputabil nu este deductibilă, cu excepțiile art. 25 alin. (4) lit. c) din Codul fiscal; impozitul pe profit deduce valoarea fiscală rămasă la scoaterea din gestiune, care trebuie stabilită ca nedeductibilă pentru anul ${input.date.slice(0, 4)}.`,
                 { assetId: asset.id },
               ),
             );
@@ -453,7 +465,7 @@ export const inventoryDifferences: Treatment<InventoryInput> = {
           issues.push(
             ack(
               'CAPITAL_GOODS_CESSATION',
-              `${asset.number} și-a încetat existența printr-o lipsă: dacă este bun de capital în perioada de ajustare și lipsa nu e o pierdere, distrugere sau un furt dovedite, ajustați taxa dedusă (vat.capitalGoods, event cessation, cause shortage; Codul fiscal art. 305 alin. (4) lit. d), normele pct. 79 alin. (10)). Suma imputată nu este în sfera TVA.`,
+              `${asset.number} lipsește din gestiune: dacă este bun de capital în perioada de ajustare și lipsa nu e o pierdere, distrugere sau un furt dovedite, ajustați taxa dedusă (Codul fiscal art. 305 alin. (4) lit. d), normele pct. 79 alin. (10)). Suma imputată nu este în sfera TVA.`,
               { assetId: asset.id },
             ),
           );
@@ -466,7 +478,7 @@ export const inventoryDifferences: Treatment<InventoryInput> = {
           issues.push(
             block(
               'INVENTORY_SURPLUS',
-              `${difference.number} a fost găsit în plus: înregistrați-i fișa (assets.register) la valoarea stabilită de comisie, punerea în funcțiune la ${input.date}, și indicați-o în surplus.`,
+              `${difference.number} a fost găsit în plus: înregistrați-i fișa la valoarea stabilită de comisie, cu punerea în funcțiune la ${roDate(input.date)}.`,
               'surplus',
               { number: difference.number },
             ),
@@ -477,13 +489,41 @@ export const inventoryDifferences: Treatment<InventoryInput> = {
           issues.push(
             block(
               'INVENTORY_SURPLUS',
-              `Fișa ${asset.number} are valoarea ${lei(asset.value)} lei; lista de inventariere o evaluează la ${lei(difference.value)} lei.`,
+              `Mijlocul fix ${asset.number} are pe fișă valoarea de ${ron(asset.value)} lei; lista de inventariere îl evaluează la ${ron(difference.value)} lei.`,
               'surplus',
             ),
           );
           continue;
         }
-        if (tagged(loaded, ['29'], `surplus:${asset.id}`) !== 0n) continue;
+        // Its account already holds it, as a purchase or as a surplus booked otherwise: with what
+        // is named here, it would hold more than its cards in use are worth.
+        const taken = lines
+          .filter((line) => line.account === asset.account)
+          .reduce((sum, line) => sum + line.bani, 0n);
+        const balance = (loaded.turnover.get(turnoverKey(queries.assets)) ?? [])
+          .filter((row) => row.account === asset.account)
+          .reduce((sum, row) => sum + row.debit - row.credit, taken);
+        const cards = assetsAt(loaded, input.date)
+          .filter((card) => card.account === asset.account && card.disposedOn !== input.date)
+          .reduce((sum, card) => sum + card.value, 0n);
+        if (balance + asset.value > cards) {
+          const disposed = [...loaded.assets.values()].some(
+            (card) =>
+              card.account === asset.account &&
+              card.disposedOn !== null &&
+              card.disposedOn !== undefined &&
+              card.disposedOn <= input.date,
+          );
+          issues.push(
+            block(
+              'INVENTORY_SURPLUS_BOOKED',
+              `Soldul contului ${asset.account} cuprinde deja valoarea mijlocului fix ${asset.number} (${ron(asset.value)} lei): nu se înregistrează și ca plus de inventar.${disposed ? ' Dacă în cont este încă un mijloc fix scos din funcțiune, înregistrați întâi scoaterea lui din evidență.' : ''}`,
+              'surplus',
+              { number: asset.number, account: asset.account },
+            ),
+          );
+          continue;
+        }
         lines.push(
           {
             account: asset.account,
@@ -500,11 +540,11 @@ export const inventoryDifferences: Treatment<InventoryInput> = {
             memo: `${asset.number} ${asset.name}, plus de inventar`,
           },
         );
-        notes.push(`${asset.number} găsit în plus, ${lei(asset.value)} lei.`);
+        notes.push(`${asset.number} găsit în plus, ${ron(asset.value)} lei.`);
         issues.push(
           ack(
             'SURPLUS_RELEASE',
-            `Contul ${accounts.assetSurplus} se reia la venituri pe măsura amortizării lui ${asset.number} (funcțiunea contului 475): reluarea lunară nu este încă automată și se înregistrează prin ledger.general.`,
+            `Contul ${accounts.assetSurplus} se reia la venituri pe măsura amortizării lui ${asset.number} (funcțiunea contului 475): reluarea lunară nu este încă automată și se înregistrează prin notă contabilă.`,
           ),
         );
         continue;
@@ -513,7 +553,7 @@ export const inventoryDifferences: Treatment<InventoryInput> = {
         issues.push(
           info(
             'INVENTORY_IMPAIRED',
-            `${difference.number}: valoarea de inventar ${lei(difference.value)} lei este sub cea contabilă de ${lei(difference.net)} lei; ajustarea se înregistrează cu impairment.assets.`,
+            `${difference.number}: valoarea de inventar, ${ron(difference.value)} lei, este sub cea contabilă, ${ron(difference.net)} lei; ajustarea pentru depreciere se înregistrează separat.`,
             { assetId: difference.assetId },
           ),
         );
@@ -551,7 +591,7 @@ export const inventoryDifferences: Treatment<InventoryInput> = {
       date: input.date,
       journalClass: 'general',
       journalCode: 'DIVERSE',
-      description: `Diferențe constatate la inventarierea din ${input.date}`,
+      description: `Diferențe constatate la inventarierea din ${roDate(input.date)}`,
       lines,
       openItems,
       taxEntries: [],
@@ -778,7 +818,7 @@ export const receivableImpairment: Treatment<ReceivableImpairmentInput> = {
       issues.push(
         ack(
           'RECEIVABLE_REVERSAL',
-          `${who}: se reia o ajustare de ${lei(amount)} lei pentru o creanță ${vintage === 'before' ? `înregistrată înainte de ${deductible.recordedFrom}` : `venită din soldurile de deschidere, care poate fi înregistrată înainte de ${deductible.recordedFrom}`}. Dacă la constituire aplicația nu a propus nicio deducere, la impozitul pe profit toată reluarea trece la venituri neimpozabile, deși numai partea care nu a fost dedusă este neimpozabilă (Codul fiscal art. 23 lit. d)). Verificați dacă ajustarea a fost dedusă, chiar și parțial, după regula veche: expertul contabil stabilește partea impozabilă. Ajustarea dedusă integral pentru un client în faliment se impozitează deja la reluare.`,
+          `${who}: se reia o ajustare de ${ron(amount)} lei pentru o creanță ${vintage === 'before' ? `înregistrată înainte de ${roDate(deductible.recordedFrom)}` : `venită din soldurile de deschidere, care poate fi înregistrată înainte de ${roDate(deductible.recordedFrom)}`}. Dacă la constituire aplicația nu a propus nicio deducere, la impozitul pe profit toată reluarea trece la venituri neimpozabile, deși numai partea care nu a fost dedusă este neimpozabilă (Codul fiscal art. 23 lit. d)). Verificați dacă ajustarea a fost dedusă, chiar și parțial, după regula veche: expertul contabil stabilește partea impozabilă. Ajustarea dedusă integral pentru un client în faliment se impozitează deja la reluare.`,
         ),
       );
     };
@@ -816,7 +856,7 @@ export const receivableImpairment: Treatment<ReceivableImpairmentInput> = {
           issues.push(
             questionIssue(
               'RECEIVABLE_COLLECTIBILITY',
-              `${loaded.parties.get(item.partyId)?.name ?? item.partyId}: creanța de ${lei(balance)} lei are ${overdue} de zile de întârziere la ${input.yearEnd}, peste pragul politicii (${threshold} de zile). Întrebați cât de încasabile sunt creanțele clientului (receivable.collectibility) și revizuiți propunerea citând răspunsul.`,
+              `${loaded.parties.get(item.partyId)?.name ?? item.partyId}: creanța de ${ron(balance)} lei are ${overdue} de zile de întârziere la ${roDate(input.yearEnd)}, peste pragul politicii (${threshold} de zile). Indicați cât de încasabile sunt creanțele clientului.`,
               {
                 kind: 'receivable.collectibility',
                 subject: { kind: 'party', id: item.partyId },
@@ -852,7 +892,7 @@ export const receivableImpairment: Treatment<ReceivableImpairmentInput> = {
         issues.push(
           block(
             'RECEIVABLE_EARLIER',
-            `Numai o creanță testată, venită din soldurile de deschidere, se trece la cele înregistrate înainte de ${deductible.recordedFrom}: data celorlalte se ia din factură.`,
+            `Numai o creanță testată, venită din soldurile de deschidere, se trece la cele înregistrate înainte de ${roDate(deductible.recordedFrom)}: data celorlalte se ia din factură.`,
             `recordedEarlier.${index}`,
           ),
         );
@@ -909,7 +949,7 @@ export const receivableImpairment: Treatment<ReceivableImpairmentInput> = {
           issues.push(
             ack(
               'RECEIVABLE_BEFORE_2024',
-              `${row.party}: creanța de ${lei(row.balance)} lei este înregistrată înainte de ${deductible.recordedFrom}, iar cota de ${deductible.share}% din art. 26 alin. (1) lit. c) privește creanțele înregistrate de la acea dată (alin. (12)). Ajustarea de ${lei(delta)} lei rămâne nedeductibilă în calculul propus: dacă regula veche îi permite o parte, expertul contabil o stabilește la impozitul pe profit.`,
+              `${row.party}: creanța de ${ron(row.balance)} lei este înregistrată înainte de ${roDate(deductible.recordedFrom)}, iar cota de ${deductible.share}% din art. 26 alin. (1) lit. c) privește creanțele înregistrate de la acea dată (alin. (12)). Ajustarea de ${ron(delta)} lei rămâne nedeductibilă în calculul propus: dacă regula veche îi permite o parte, expertul contabil o stabilește la impozitul pe profit.`,
             ),
           );
         else if (eligible && row.overdue > deductible.overdueDays) {
@@ -917,7 +957,7 @@ export const receivableImpairment: Treatment<ReceivableImpairmentInput> = {
             issues.push(
               ack(
                 'RECEIVABLE_VINTAGE',
-                `${row.party}: creanța de ${lei(row.balance)} lei vine din soldurile de deschidere. Confirmați că a fost înregistrată din ${deductible.recordedFrom}: numai atunci ajustarea ei se deduce în limita de ${deductible.share}% (Codul fiscal art. 26 alin. (12)). Dacă este mai veche, nu confirmați: refaceți propunerea cu creanța trecută la cele înregistrate înainte de această dată (recordedEarlier: ${row.item}), iar ajustarea ei rămâne nedeductibilă.`,
+                `${row.party}: creanța de ${ron(row.balance)} lei vine din soldurile de deschidere. Confirmați că a fost înregistrată din ${roDate(deductible.recordedFrom)}: numai atunci ajustarea ei se deduce în limita de ${deductible.share}% (Codul fiscal art. 26 alin. (12)). Dacă este mai veche, nu confirmați: refaceți propunerea cu creanța trecută la cele înregistrate înainte de această dată, iar ajustarea ei rămâne nedeductibilă.`,
               ),
             );
           profit.push({
@@ -1226,7 +1266,7 @@ export const provisionRecord: Treatment<ProvisionInput> = {
             ...issues,
             questionIssue(
               'LEAVE_UNTAKEN',
-              `Concediile de odihnă neefectuate la ${input.date} se stabilesc din evidența concediilor și din statele de salarii: întrebați (leave.untaken) și revizuiți propunerea citând răspunsul.`,
+              `Concediile de odihnă neefectuate la ${roDate(input.date)} se stabilesc din evidența concediilor și din statele de salarii: indicați valoarea lor.`,
               {
                 kind: 'leave.untaken',
                 subject: { kind: 'company', id: 'company' },
@@ -1242,7 +1282,7 @@ export const provisionRecord: Treatment<ProvisionInput> = {
         issues.push(
           block(
             'LEAVE_AMOUNT',
-            `Răspunsul despre concediile neefectuate dă ${lei(stated)} lei (indemnizația și contribuția), nu ${lei(target)} lei.`,
+            `Răspunsul despre concediile neefectuate indică ${ron(stated)} lei (indemnizația și contribuția), nu ${ron(target)} lei.`,
             'amount',
           ),
         );
@@ -1264,7 +1304,7 @@ export const provisionRecord: Treatment<ProvisionInput> = {
         issues.push(
           block(
             'PROVISION_AMOUNT',
-            `Analiza obligațiilor de la ${input.date} estimează ${input.reference} la ${listed.amount} lei, nu ${lei(target)} lei.`,
+            `Analiza obligațiilor de la ${roDate(input.date)} estimează ${input.reference} la ${roAmount(listed.amount)} lei, nu la ${ron(target)} lei.`,
             'amount',
           ),
         );
@@ -1272,7 +1312,7 @@ export const provisionRecord: Treatment<ProvisionInput> = {
         issues.push(
           block(
             'PROVISION_UNLISTED',
-            `Obligația ${input.kind} ${input.reference} nu apare în analiza obligațiilor de la ${input.date} (provisions.review): revizuiți răspunsul.`,
+            `Obligația ${input.reference} (${provisionKindNames[input.kind]}) nu apare în analiza obligațiilor de la ${roDate(input.date)}: corectați răspunsul.`,
           ),
         );
     }
@@ -1320,7 +1360,7 @@ export const provisionRecord: Treatment<ProvisionInput> = {
         effect: null,
         issues: [
           ...issues,
-          block('NOTHING_TO_BOOK', `${input.reference} este deja la ${lei(existing)} lei.`),
+          block('NOTHING_TO_BOOK', `${input.reference} este deja la ${ron(existing)} lei.`),
         ],
       };
     const memo = `${input.kind} ${input.reference}`;

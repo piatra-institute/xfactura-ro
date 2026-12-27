@@ -1,13 +1,15 @@
 'use client';
 
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { ApiError } from './api';
 import type { ProposalView } from 'xfactura-api/contracts';
+import { ApiError } from './api';
 import type { EvidenceChoice } from './evidence-field';
 import { FindingText } from './finding-text';
 import {
   blockingIssues,
   heldProposal,
+  isBooked,
+  madeNotice,
   refusalQuestions,
   type PreviewRead,
   type Refusal,
@@ -85,12 +87,18 @@ export function usePreparation(treatment: string) {
         setRefusals(blockingIssues(preview));
         return false;
       }
+      // The same request again would return the proposal it made, booked since: nothing is prepared.
+      if (isBooked(preview)) {
+        setRefusals([{ message: 'Înregistrarea este deja în registre, cu aceleași date.' }]);
+        return false;
+      }
       return await act(
         async () => {
           const made = await invoke<ProposalView>(`${treatment}.propose`, given);
           onMade?.(made.id);
+          return made;
         },
-        'Propunerea a fost pregătită pentru verificare.',
+        (made) => madeNotice((made as ProposalView).status),
         refused,
       );
     } catch (reason) {

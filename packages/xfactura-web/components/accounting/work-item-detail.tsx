@@ -132,6 +132,7 @@ export function WorkItemDetail({ item }: DetailProps) {
   return (
     <>
       <Detail item={item} />
+      {item.kind === 'yearend.review' ? <YearCloseLink item={item} /> : null}
       {questionIds.map((id, index) => (
         <p key={id}>
           <SectionLink
@@ -144,6 +145,21 @@ export function WorkItemDetail({ item }: DetailProps) {
       ))}
     </>
   );
+}
+
+/** The year's items are resolved where the year is closed. */
+function YearCloseLink({ item }: DetailProps) {
+  const { years } = useWorkspace();
+  const year = years.find(
+    ({ kind, to }) => kind === 'financial' && to.slice(0, 4) === item.period?.slice(0, 4),
+  );
+  return year ? (
+    <p>
+      <SectionLink section="periods" filters={{ year: year.id }}>
+        Închiderea exercițiului {year.label}
+      </SectionLink>
+    </p>
+  ) : null;
 }
 
 function Steps({

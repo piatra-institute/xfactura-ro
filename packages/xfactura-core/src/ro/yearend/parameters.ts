@@ -68,6 +68,18 @@ export const provisionKinds = [
   'other',
 ] as const;
 export type ProvisionKind = (typeof provisionKinds)[number];
+/** What each kind covers, as the year's question asks about it. */
+export const provisionKindNames: Record<ProvisionKind, string> = {
+  litigation: 'procese',
+  warranty: 'garanții acordate clienților',
+  restructuring: 'restructurare',
+  pension: 'pensii',
+  tax: 'impozite',
+  termination: 'încetarea contractelor de muncă',
+  bonus: 'prime din profit',
+  leave: 'concedii neefectuate',
+  other: 'alte obligații',
+};
 
 const provisionAccounts = z
   .object({

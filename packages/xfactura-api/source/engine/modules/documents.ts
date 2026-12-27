@@ -596,6 +596,7 @@ export class Documents {
       rates: ratesFrom(await this.ruleContext(tx, actor.companyId)),
       pages: citablePages(input.layer),
       citations: input.citations,
+      written: !actor.agentId && !Object.keys(input.citations).length,
     });
     const content = canonical(body);
     const cited = canonical({ extractor: input.layer.extractor, items: citations });

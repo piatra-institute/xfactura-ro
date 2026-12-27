@@ -15,7 +15,9 @@ import { booksSystemOf } from 'xfactura-core/ro/entity';
 import { selectRate } from 'xfactura-core/ro/fx';
 import type { ReceivableImpairment } from 'xfactura-core/ro/profit';
 import { invoiceKinds } from 'xfactura-core/ro/treatments/invoices';
+import { lei as ron, roAmount, roCount, roDate } from 'xfactura-core/ro/texts';
 import { monetaryKinds } from 'xfactura-core/ro/treatments/revaluation';
+import { periodName } from 'xfactura-core/ro/vat-periods';
 import {
   canonicalSnapshot,
   compareInventory,
@@ -26,6 +28,7 @@ import {
   inventoryDocumentKind,
   policyDays,
   inventoryListSchema,
+  provisionKindNames,
   provisionReviewAnswer,
   provisionTag,
   snapshotDifferences,
@@ -35,9 +38,11 @@ import {
   type BookPartner,
   type ClosingSnapshot,
   type InventoryComparison,
+  type InventoryBooks,
   type InventoryDifference,
   type InventoryList,
   type ProfitNote,
+  type ProvisionKind,
 } from 'xfactura-core/ro/yearend';
 import { RuleGapError, type RuleContext } from 'xfactura-core/rules';
 import { addDays, daysBetween, type LocalDate } from 'xfactura-core/time';
@@ -77,6 +82,7 @@ import {
   personnelConfirmations,
 } from '../kernel/personal';
 import type { CloseCheck, Finding } from '../kernel/periods';
+import { standingEntries, type StandingEntry } from '../kernel/reversal-order';
 import { beforeClosing, loadState } from '../kernel/state';
 import { hashedClasses } from '../kernel/withheld-hashes';
 import type { WorkStep, Withheld, YearEndWorkItem } from '../kernel/work';
@@ -84,12 +90,9 @@ import {
   axisName,
   causeFromFact,
   causeFromQuestion,
-  cleanIdentifierText,
   countLabel,
   idLabel,
-  operationName,
   textLabel,
-  treatmentName,
   type DetailLabels,
   type WorkCause,
 } from '../kernel/work-names';
@@ -118,6 +121,9 @@ const money = (minor: bigint, currency: string) => {
     return formatMoney(minor, LEDGER_CURRENCY);
   }
 };
+/** An amount with its currency, as a message writes it. */
+const shown = (minor: bigint, currency: string) =>
+  `${roAmount(money(minor, currency))} ${currency === LEDGER_CURRENCY ? 'lei' : currency}`;
 const agent = (operation: string, inputHint: WorkStep['inputHint'] = {}): WorkStep => ({
   operation,
   by: 'agent',
@@ -146,6 +152,12 @@ export const openingInput = z
     financialYearId: z.string().min(1).max(100),
   })
   .strict();
+
+/** A year as a message names it: its number, or its days when it is not a calendar one. */
+const yearName = ({ from, to }: Pick<Year, 'from' | 'to'>) =>
+  from.endsWith('-01-01') && to === `${from.slice(0, 4)}-12-31`
+    ? from.slice(0, 4)
+    : `${roDate(from)} – ${roDate(to)}`;
 
 async function yearsOf(tx: Transaction, companyId: string): Promise<Year[]> {
   return (
@@ -303,6 +315,7 @@ async function assetsAt(tx: Transaction, companyId: string, to: string) {
 
 type Posting = {
   entryId: string;
+  number: number;
   date: string;
   treatmentId: string;
   subject: string;
@@ -320,6 +333,7 @@ async function postingsOf(
   const rows = await tx
     .select({
       entryId: entries.id,
+      number: entries.number,
       date: entries.date,
       treatmentId: proposals.treatmentId,
       subject: proposals.subjectKey,
@@ -351,6 +365,7 @@ async function postingsOf(
     .orderBy(asc(entries.seq));
   return rows.map((row) => ({
     entryId: row.entryId,
+    number: row.number,
     date: row.date,
     treatmentId: row.treatmentId,
     subject: row.subject,
@@ -359,28 +374,76 @@ async function postingsOf(
   }));
 }
 
+/** The round a treatment is proposed in on a date or month, after those that stand. */
+const nextRound = async (
+  tx: Transaction,
+  companyId: string,
+  subject: string,
+): Promise<Record<string, JsonValue>> => {
+  const rounds = (await standingEntries(tx, companyId, `${subject}:`)).map((entry) =>
+    Number(entry.subject.slice(subject.length + 1)),
+  );
+  return rounds.length ? { round: Math.max(...rounds) + 1 } : {};
+};
+
+/** The entries that close a year and stand, in the order they are reversed: each brings what the
+ * one after it books. */
+async function closingEntries(tx: Transaction, companyId: string, yearEnd: string) {
+  const last = async (prefix: string) =>
+    (await standingEntries(tx, companyId, `${prefix}:${yearEnd}`))[0] ?? null;
+  return {
+    transfer: await last('year-transfer'),
+    legalReserve: await last('legal-reserve'),
+    result: await last('year-result'),
+  };
+}
+type Reversed = { id: string; number: number; date: string };
+const noteName = ({ number, date }: Pick<Reversed, 'number' | 'date'>) =>
+  `nota nr. ${number} din ${roDate(date)}`;
+/** Entries to reverse, in this order, as an item's details give them. */
+const toReverse = (entries: readonly Reversed[]) =>
+  entries.map(({ id, number, date }) => ({ entryId: id, number, date }));
+/** The storno of an entry on its own date: dated later, the year's last day would keep it. */
+const reverse = ({ id, date }: Reversed) => propose('ledger.reverse', { entryId: id, date });
+
 // ---------------------------------------------------------------------------------------------
 // The annual inventory against the books
 
 /** The inventory lists of a date: one per group of copies, the corrected extraction standing for
- * the one it superseded. */
+ * the one it superseded. A correction with the date and title of what it corrects is linked as its
+ * copy too, so a group's list is the last correction of its first document. */
 async function listsOf(tx: Transaction, companyId: string, date: string) {
   const rows = await tx
-    .select({ id: documents.id, body: documents.body })
+    .select({
+      id: documents.id,
+      body: documents.body,
+      copyOf: sql<string | null>`(select g.to_id from ${documentLinks} g
+        where g.company_id = ${documents.companyId} and g.from_id = ${documents.id}
+          and g.kind in ('same_as', 'same_as_confirmed'))`,
+      correctedBy: sql<string | null>`(select s.from_id from ${documentLinks} s
+        where s.company_id = ${documents.companyId} and s.to_id = ${documents.id}
+          and s.kind = 'supersedes')`,
+    })
     .from(documents)
     .where(
       and(
         eq(documents.companyId, companyId),
         eq(documents.kind, inventoryDocumentKind),
         eq(documents.docDate, date),
-        sql`not exists (select 1 from ${documentLinks} g where g.company_id = ${documents.companyId}
-          and g.from_id = ${documents.id} and g.kind in ('same_as', 'same_as_confirmed'))`,
-        sql`not exists (select 1 from ${documentLinks} s where s.company_id = ${documents.companyId}
-          and s.to_id = ${documents.id} and s.kind = 'supersedes')`,
       ),
     )
     .orderBy(asc(documents.id));
+  const byId = new Map(rows.map((row) => [row.id, row]));
+  const standing = new Set<string>();
+  for (const first of rows) {
+    if (first.copyOf) continue;
+    let last: typeof first | undefined = first;
+    while (last?.correctedBy) last = byId.get(last.correctedBy);
+    // Corrected into another date, or into a copy of another list, it stands for nothing here.
+    if (last && (!last.copyOf || last.copyOf === first.id)) standing.add(last.id);
+  }
   return rows.flatMap((row) => {
+    if (!standing.has(row.id)) return [];
     const parsed = inventoryListSchema.safeParse(JSON.parse(row.body));
     return parsed.success ? [{ id: row.id, body: parsed.data as InventoryList }] : [];
   });
@@ -515,22 +578,44 @@ async function stockRegisterAt(tx: Transaction, companyId: string, date: LocalDa
   };
 }
 
+/** The assets some lists, corrected since or not, found missing: their inventory numbers. */
+async function missingOn(tx: Transaction, companyId: string, ids: readonly string[]) {
+  if (!ids.length) return new Set<string>();
+  const rows = await tx
+    .select({ body: documents.body })
+    .from(documents)
+    .where(and(eq(documents.companyId, companyId), inArray(documents.id, [...ids])));
+  return new Set(
+    rows.flatMap(({ body }) => {
+      const parsed = inventoryListSchema.safeParse(JSON.parse(body));
+      return (parsed.success ? (parsed.data.assets ?? []) : []).flatMap((row) =>
+        row.found ? [] : [row.number],
+      );
+    }),
+  );
+}
+
 /** The year's lists compared with the books on their date. */
 export async function inventoryComparison(
   tx: Transaction,
   companyId: string,
   date: LocalDate,
   at?: BooksAt,
-): Promise<{ lists: string[]; comparison: InventoryComparison }> {
+): Promise<{
+  lists: string[];
+  bodies: InventoryList[];
+  books: InventoryBooks;
+  comparison: InventoryComparison;
+}> {
   const year = (await yearsOf(tx, companyId)).find((item) => item.from <= date && date <= item.to);
   const lists = await listsOf(tx, companyId, date);
   const books = await inventoryBooks(tx, companyId, date, year?.from ?? date, at);
+  const bodies = lists.map((list) => list.body);
   return {
     lists: lists.map((list) => list.id),
-    comparison: compareInventory(
-      lists.map((list) => list.body),
-      books,
-    ),
+    bodies,
+    books,
+    comparison: compareInventory(bodies, books),
   };
 }
 
@@ -698,9 +783,14 @@ async function answerOf<T>(
 
 /** What a partner's confirmation that is missing or differs asks (pct. 28). */
 function partnerMessage(item: Extract<InventoryDifference, { kind: 'partner' }>) {
-  return item.status === 'no_reply'
-    ? `${item.name} nu a confirmat soldul de ${money(item.book, item.currency)} ${item.currency} din ${item.account} (pct. 28): cereți din nou confirmarea.`
-    : `${item.name} confirmă ${item.confirmed === null ? '—' : money(item.confirmed, item.currency)} ${item.currency} în ${item.account}, registrele arată ${money(item.book, item.currency)}${item.status === 'disputed' ? ' (contestat)' : ''}: diferența se lămurește cu documentele, nu se înregistrează din listă.`;
+  const book = shown(item.book, item.currency);
+  if (item.status === 'no_reply')
+    return `${item.name} nu a confirmat soldul de ${book} din contul ${item.account} (OMF nr. 2.861/2009 pct. 28): cereți din nou confirmarea.`;
+  const confirmed =
+    item.confirmed === null
+      ? `${item.name} nu a indicat soldul contului ${item.account}`
+      : `${item.name} confirmă ${shown(item.confirmed, item.currency)} în contul ${item.account}`;
+  return `${confirmed}, registrele arată ${book}${item.status === 'disputed' ? ' (sold contestat)' : ''}: diferența se lămurește cu documentele, nu se înregistrează din listă.`;
 }
 
 /** Everything the year's last day must hold before the year closes. */
@@ -725,18 +815,17 @@ export async function yearEndReview(
   const all = await itemBalances(tx, companyId, end);
   // The annual inventory (OMF nr. 2.861/2009 pct. 2, 4): its lists, what they leave out, and
   // the differences they found.
-  const { lists, comparison } = await inventoryComparison(tx, companyId, end, {
+  const { lists, bodies, books, comparison } = await inventoryComparison(tx, companyId, end, {
     balances,
     items: all,
   });
+  const day = roDate(end);
   if (!lists.length)
     push({
       check: 'inventory.lists',
       about: 'lists',
       severity: 'block',
-      message: cleanIdentifierText(
-        `Inventarierea anuală la ${end} nu este înregistrată: transcrieți listele de inventariere semnate (documents.record, tipul inventory.list).`,
-      ),
+      message: `Lista de inventariere la ${day}, semnată, nu este înregistrată.`,
       details: { date: end },
       next: [agent('documents.record', { kind: inventoryDocumentKind })],
     });
@@ -746,7 +835,7 @@ export async function yearEndReview(
         check: 'inventory.lists',
         about: gap.message,
         severity: 'block',
-        message: cleanIdentifierText(gap.message),
+        message: gap.message,
         details: { date: end, code: gap.code },
         next: [
           agent('documents.record', { kind: inventoryDocumentKind }),
@@ -758,16 +847,18 @@ export async function yearEndReview(
       check: 'inventory.stock',
       about: problem.code,
       severity: 'block',
-      message: cleanIdentifierText(`UNSUPPORTED: ${problem.message}`),
+      message: problem.message,
       details: { date: end, code: problem.code },
       next: [],
     });
+  const register = single ? [] : await assetsAt(tx, companyId, end);
+  const inUse = new Set(register.flatMap((row) => (row.inUse ? [row.asset.id] : [])));
   const bookable = comparison.differences.filter(
     (item) =>
       item.kind === 'cash' || item.kind === 'asset.missing' || item.kind === 'asset.surplus',
   );
-  if (bookable.length) {
-    if (single)
+  if (single) {
+    if (bookable.length)
       push({
         check: 'inventory.differences',
         about: 'single',
@@ -777,38 +868,179 @@ export async function yearEndReview(
         details: { date: end, differences: bookable.map(differenceView) },
         next: [],
       });
-    else if (!(await postingsOf(tx, companyId, ['inventory.differences'], end, end)).length)
+  } else {
+    // The books are compared with the lists in force, whatever was booked before: a cash desk's
+    // difference leaves the comparison once booked, a surplus asset once it has its card. A
+    // missing asset stays in it, and is out of the books once it was disposed of.
+    const [booked] = (
+      await postingsOf(tx, companyId, ['inventory.differences'], end, end)
+    ).toReversed();
+    const missing = await missingOn(tx, companyId, (booked?.input.documentIds ?? []) as string[]);
+    const gone = bookable.filter(
+      (item) => item.kind === 'asset.missing' && !inUse.has(item.assetId),
+    );
+    const standing = bookable.filter((item) => !gone.includes(item));
+    // Out of use on its card, an asset is still in the accounts until its derecognition stands.
+    const taken = new Set(
+      (await standingEntries(tx, companyId, 'asset-disposal:'))
+        .filter((entry) => entry.date <= end)
+        .map((entry) => entry.subject.split(':')[1]!),
+    );
+    const listed = new Map(
+      bodies.flatMap((list) => (list.assets ?? []).map((row) => [row.number, row] as const)),
+    );
+    const held = register.filter(({ asset }) => !inUse.has(asset.id) && !taken.has(asset.id));
+    const pending = held.filter(({ asset }) => listed.get(asset.number)?.found === false);
+    for (const { asset } of pending)
+      push({
+        check: 'inventory.differences',
+        about: `derecognition:${asset.id}`,
+        severity: 'block',
+        message: `${asset.number} lipsește la inventariere și este scos din funcțiune la ${roDate(asset.disposedOn!)}, dar valoarea lui este încă în contul ${asset.account}: înregistrați scoaterea din evidență.`,
+        details: { date: end, number: asset.number, account: asset.account },
+        next: [propose('assets.derecognize', { assetId: asset.id })],
+      });
+    const unbooked = gone.filter(
+      (item) =>
+        'number' in item &&
+        !missing.has(item.number) &&
+        !pending.some(({ asset }) => asset.number === item.number),
+    );
+    // A card made on the inventory's date for an asset the lists found, which no posting names,
+    // while its account holds less than its cards are worth: a purchase not yet booked, or a
+    // surplus. The books do not tell which: a person does, and no step names it for them.
+    const named = new Set(
+      ((booked?.input.surplus ?? []) as { assetId: string }[]).map(({ assetId }) => assetId),
+    );
+    const short = (account: string) =>
+      register
+        .filter(({ asset }) => asset.account === account && !taken.has(asset.id))
+        .reduce((sum, { asset }) => sum + asset.value, 0n) -
+      balances.filter((row) => row.account === account).reduce((sum, row) => sum + row.bani, 0n);
+    const surplus = register.filter(
+      ({ asset }) =>
+        inUse.has(asset.id) &&
+        asset.commissionedOn === end &&
+        listed.get(asset.number)?.found === true &&
+        !named.has(asset.id) &&
+        asset.value <= short(asset.account),
+    );
+    // Booked as missing from a list corrected since, which finds it.
+    const found = [
+      ...new Set(
+        bodies.flatMap((list) =>
+          (list.assets ?? []).flatMap((row) =>
+            row.found && missing.has(row.number) ? [row.number] : [],
+          ),
+        ),
+      ),
+    ];
+    const parts = [
+      ...[...standing, ...unbooked].map((item) =>
+        item.kind === 'cash'
+          ? `casieria ${item.account}, ${shown(item.book, item.currency)} în registre și ${shown(item.counted, item.currency)} pe listă`
+          : item.kind === 'asset.missing'
+            ? `${item.number} lipsește`
+            : item.kind === 'asset.surplus'
+              ? `${item.number} este în plus`
+              : '',
+      ),
+      ...found.map((number) => `${number} este găsit, dar înregistrat ca lipsă`),
+    ];
+    const summary = `${parts.slice(0, 5).join('; ')}${parts.length > 5 ? `; încă ${parts.length - 5}` : ''}`;
+    const record = propose('inventory.differences', { date: end, documentIds: lists });
+    const differences = [...standing, ...unbooked].map(differenceView);
+    const entry = booked && { id: booked.entryId, number: booked.number, date: booked.date };
+    if (entry && parts.length)
+      push({
+        check: 'inventory.differences',
+        about: 'outdated',
+        severity: 'block',
+        message: `Diferențele de inventariere înregistrate prin ${noteName(entry)} nu mai corespund listei în vigoare: ${summary}. Stornați nota la data ei, apoi înregistrați din nou diferențele.`,
+        details: { date: end, differences, found, reverse: toReverse([entry]) },
+        next: [reverse(entry), record],
+      });
+    else if (standing.length)
       push({
         check: 'inventory.differences',
         about: 'unbooked',
         severity: 'block',
-        message: `Inventarierea de la ${end} a constatat ${bookable.length} diferențe neînregistrate (${bookable
-          .slice(0, 3)
-          .map((item) => ('number' in item ? item.number : `${item.account} ${item.currency}`))
-          .join(
-            ', ',
-          )}): propuneți ${treatmentName('inventory.differences').toLowerCase()} cu decizia administratorului.`,
-        details: { date: end, differences: bookable.map(differenceView) },
-        next: [propose('inventory.differences', { date: end, documentIds: lists })],
+        message: `Inventarierea la ${day} a constatat ${roCount(parts.length, 'diferență neînregistrată', 'diferențe neînregistrate')}: ${summary}.`,
+        details: { date: end, differences },
+        next: [record],
+      });
+    // Taken out of the register, an asset nobody answers for has nothing more to book.
+    else if (unbooked.length)
+      push({
+        check: 'inventory.differences',
+        about: 'imputation',
+        severity: 'warn',
+        message: `${unbooked.map((item) => ('number' in item ? item.number : '')).join(', ')}: ${unbooked.length === 1 ? 'lipsește la inventariere și este scos' : 'lipsesc la inventariere și sunt scoase'} din evidență. Dacă lipsa se impută unei persoane, imputarea nu este înregistrată.`,
+        details: { date: end, differences },
+        next: [record],
+      });
+    if (surplus.length)
+      push({
+        check: 'inventory.differences',
+        about: 'surplus',
+        severity: 'warn',
+        message: `${surplus.map(({ asset }) => `${asset.number} (contul ${asset.account}, ${ron(asset.value)} lei)`).join(', ')}: ${surplus.length === 1 ? 'găsit la inventariere, are fișă' : 'găsite la inventariere, au fișe'} de la ${day}, dar soldul contului este mai mic decât valoarea fișelor. O achiziție recepționată până la această dată se înregistrează în ${periodName(end.slice(0, 7))}, prin contul 408 dacă factura sosește ulterior. Un plus de inventar se înregistrează cu diferențele de inventariere${entry ? `, după stornarea la data ei a notei nr. ${entry.number} din ${roDate(entry.date)}` : ''}.`,
+        details: {
+          date: end,
+          assets: surplus.map(({ asset }) => ({
+            assetId: asset.id,
+            number: asset.number,
+            account: asset.account,
+            value: lei(asset.value),
+          })),
+          ...(entry ? { reverse: toReverse([entry]) } : {}),
+        },
+        next: [...(entry ? [reverse(entry)] : []), record],
+      });
+    // Found, yet its card left use on that day: the register no longer holds it.
+    const back = register.filter(
+      ({ asset }) =>
+        asset.disposedOn === end &&
+        listed.get(asset.number)?.found === true &&
+        !missing.has(asset.number),
+    );
+    if (back.length)
+      push({
+        check: 'inventory.differences',
+        about: 'disposed',
+        severity: 'warn',
+        message: `${back.map(({ asset }) => asset.number).join(', ')}: ${back.length === 1 ? 'găsit la inventariere, dar scos' : 'găsite la inventariere, dar scoase'} din funcțiune la ${day}. Verificați lista de inventariere și procesul-verbal de scoatere din funcțiune.`,
+        details: { date: end, numbers: back.map(({ asset }) => asset.number) },
+        next: [agent('inventory.compare', { date: end })],
       });
   }
-  // The stock register's differences (G1): booked by `inventory.stock` on the count's date.
+  // The stock register's differences (G1): booked by `inventory.stock` on the count's date, which
+  // takes them out of the comparison.
   const counted = comparison.differences.filter((item) => item.kind === 'stock');
-  if (
-    counted.length &&
-    !single &&
-    !(await postingsOf(tx, companyId, ['inventory.stock'], end, end)).length
-  )
+  if (counted.length && !single) {
+    const [booked] = (await postingsOf(tx, companyId, ['inventory.stock'], end, end)).toReversed();
+    const entry = booked && { id: booked.entryId, number: booked.number, date: booked.date };
     push({
       check: 'inventory.differences',
       about: 'stock',
       severity: 'block',
-      message: `Inventarierea de la ${end} a constatat ${counted.length} diferențe de stoc neînregistrate: propuneți ${treatmentName('inventory.stock').toLowerCase()} cu decizia administratorului și cauza fiecărei lipse.`,
-      details: { date: end, differences: counted.map(differenceView) },
-      next: [propose('inventory.stock', { date: end, documentIds: lists })],
+      message: entry
+        ? `Diferențele de stoc înregistrate prin ${noteName(entry)} nu mai corespund listei în vigoare: ${roCount(counted.length, 'articol are', 'articole au')} altă cantitate în registre. Stornați nota la data ei, apoi înregistrați din nou diferențele.`
+        : `Inventarierea la ${day} a constatat ${roCount(counted.length, 'diferență de stoc neînregistrată', 'diferențe de stoc neînregistrate')}. Se înregistrează cu decizia administratorului și cauza fiecărei lipse.`,
+      details: {
+        date: end,
+        differences: counted.map(differenceView),
+        ...(entry ? { reverse: toReverse([entry]) } : {}),
+      },
+      next: [
+        ...(entry ? [reverse(entry)] : []),
+        propose('inventory.stock', { date: end, documentIds: lists }),
+      ],
     });
-  const impaired = comparison.differences.filter((item) => item.kind === 'asset.impaired');
-  if (impaired.length && !single) {
+  }
+  if (!single) {
+    // Booked, an impairment brings the asset to the list's value. One booked from a list corrected
+    // since to a higher value is brought up to it.
     const booked = new Set(
       (await postingsOf(tx, companyId, ['impairment.assets'], end, end)).flatMap((posting) =>
         ((posting.effect.explanation?.details?.assets ?? []) as { asset?: string }[]).map(
@@ -816,30 +1048,45 @@ export async function yearEndReview(
         ),
       ),
     );
-    const missing = impaired.filter((item) => !booked.has(item.number));
-    if (missing.length)
+    const held = new Map(register.map((row) => [row.asset.id, row.impaired]));
+    const off = books.assets.flatMap((asset) => {
+      if (!inUse.has(asset.id)) return [];
+      const row = bodies
+        .flatMap((list) => list.assets ?? [])
+        .findLast(({ number }) => number === asset.number);
+      if (!row?.found || row.value === null) return [];
+      const value = parseMoney(row.value, LEDGER_CURRENCY);
+      const raised = value > asset.net && booked.has(asset.number) && held.get(asset.id)! > 0n;
+      return value < asset.net || raised
+        ? [
+            {
+              kind: 'asset.impaired' as const,
+              assetId: asset.id,
+              number: asset.number,
+              net: asset.net,
+              value,
+            },
+          ]
+        : [];
+    });
+    if (off.length)
       push({
         check: 'inventory.differences',
         about: 'impaired',
         severity: 'block',
-        message: `Listele de inventariere evaluează ${missing.map((item) => item.number).join(', ')} sub valoarea contabilă: înregistrați ajustarea (${treatmentName('impairment.assets').toLowerCase()}).`,
-        details: { date: end, differences: missing.map(differenceView) },
+        message: `Valoarea de inventar diferă de cea contabilă: ${off.map((item) => `${item.number}, ${ron(item.net)} lei în registre și ${ron(item.value)} lei pe listă`).join('; ')}. Înregistrați ajustarea pentru depreciere.`,
+        details: { date: end, differences: off.map(differenceView) },
         next: [
           propose('impairment.assets', {
             date: end,
-            assets: missing.flatMap((item) =>
-              item.kind === 'asset.impaired'
-                ? [{ assetId: item.assetId, value: lei(item.value) }]
-                : [],
-            ),
+            assets: off.map((item) => ({ assetId: item.assetId, value: lei(item.value) })),
+            ...(await nextRound(tx, companyId, `impairment.assets:${end}`)),
           }),
         ],
       });
   }
   // An asset taken off the books with its impairment left on 29x (pct. 95 alin. (3)).
-  const left = single
-    ? []
-    : (await assetsAt(tx, companyId, end)).filter((row) => !row.inUse && row.impaired > 0n);
+  const left = register.filter((row) => !row.inUse && row.impaired > 0n);
   if (left.length)
     push({
       check: 'inventory.differences',
@@ -867,7 +1114,7 @@ export async function yearEndReview(
         check: 'inventory.differences',
         about: `bank:${item.account}/${item.currency}`,
         severity: 'block',
-        message: `Soldul contului ${item.account} (${money(item.book, item.currency)} ${item.currency}) diferă de extrasul de la ${end} (${money(item.confirmed, item.currency)}): registrele urmează extrasele; găsiți mișcarea lipsă.`,
+        message: `Soldul contului ${item.account} din registre (${shown(item.book, item.currency)}) diferă de cel din lista de inventariere la ${day} (${shown(item.confirmed, item.currency)}). Dacă soldul din listă este cel din extras, găsiți mișcarea bancară lipsă; altfel corectați lista.`,
         details: differenceView(item) as { [key: string]: JsonValue },
         next: [agent('bank.import'), agent('bank.recordStatement')],
       });
@@ -950,7 +1197,7 @@ export async function yearEndReview(
     (row) => row.bani !== 0n,
   );
   if (overdue.length && !policy) {
-    const message = `${overdue.length} creanțe sunt restante la ${end}, iar ${axisName('policy.impairment.receivables').toLowerCase()} nu este înregistrată.`;
+    const message = `${roCount(overdue.length, 'creanță este restantă', 'creanțe sunt restante')} la ${day}, iar ${axisName('policy.impairment.receivables').toLowerCase()} nu este înregistrată.`;
     push({
       check: 'impairment.receivables',
       about: 'policy',
@@ -993,7 +1240,7 @@ export async function yearEndReview(
       if (answer.value && answer.value.status !== 'collectible') needed = true;
       if (tested && !answer.value) {
         pending = true;
-        const message = `Creanțele partenerului ${partyId} sunt restante de peste ${days} de zile la ${end}: indicați gradul de încasare.`;
+        const message = `Creanțele partenerului ${partyId} sunt restante de peste ${days} de zile la ${day}: indicați gradul de încasare.`;
         push({
           check: 'impairment.receivables',
           about: `party:${partyId}`,
@@ -1014,7 +1261,7 @@ export async function yearEndReview(
         check: 'impairment.receivables',
         about: 'unbooked',
         severity: 'block',
-        message: `Răspunsurile despre creanțe cer ajustări pentru depreciere la ${end} pe care nicio înregistrare nu le cuprinde: propuneți ${treatmentName('impairment.receivables').toLowerCase()}, citând răspunsurile.`,
+        message: `Răspunsurile despre creanțe cer ajustări pentru depreciere la ${day}, care nu sunt înregistrate.`,
         details: { yearEnd: end },
         next: [propose('impairment.receivables', { yearEnd: end })],
       });
@@ -1037,7 +1284,7 @@ export async function yearEndReview(
     const answer = await answerOf(tx, companyId, request, untakenLeaveAnswer);
     const tag = provisionTag('leave', `concedii-${yearNumber}`);
     if (!answer.value) {
-      const message = `Concediile de odihnă neefectuate la ${end} nu sunt stabilite: indicați valoarea lor.`;
+      const message = `Concediile de odihnă neefectuate la ${day} nu sunt stabilite: indicați valoarea lor.`;
       push({
         check: 'provisions',
         about: 'leave',
@@ -1056,7 +1303,7 @@ export async function yearEndReview(
           check: 'provisions',
           about: 'leave.unbooked',
           severity: 'block',
-          message: `Concediile neefectuate la ${end} sunt ${lei(target)} lei; registrele țin ${lei(held(tag))} lei: propuneți provizionul pentru concedii, citând răspunsul.`,
+          message: `Concediile neefectuate la ${day} sunt de ${ron(target)} lei, iar în registre sunt ${ron(held(tag))} lei: înregistrați diferența.`,
           details: { year: yearNumber, target: lei(target), held: lei(held(tag)) },
           next: [
             propose('provisions.record', {
@@ -1074,7 +1321,7 @@ export async function yearEndReview(
           check: 'provisions',
           about: `stale:${row.item}`,
           severity: 'block',
-          message: `${row.item.slice('provision:leave:'.length)} are încă ${lei(row.bani)} lei la ${end}: concediile unui an anterior se reiau pe măsura efectuării lor (provizion cu suma 0).`,
+          message: `${row.item.slice('provision:leave:'.length)}: în registre sunt încă ${ron(row.bani)} lei la ${day}. Sumele pentru concediile unui an anterior se reiau pe măsura efectuării lor.`,
           details: { item: row.item, held: lei(row.bani) },
           next: [
             propose('provisions.record', {
@@ -1094,7 +1341,7 @@ export async function yearEndReview(
     };
     const answer = await answerOf(tx, companyId, request, provisionReviewAnswer);
     if (!answer.value) {
-      const message = `Obligațiile de la ${end} pentru care se constituie provizioane (procese, garanții, prime, altele) nu sunt analizate: confirmați situația lor.`;
+      const message = `Obligațiile de la ${day} pentru care se constituie provizioane (procese, garanții, prime, altele) nu sunt analizate: confirmați situația lor.`;
       push({
         check: 'provisions',
         about: 'review',
@@ -1114,7 +1361,7 @@ export async function yearEndReview(
             check: 'provisions',
             about: `unbooked:${tag}`,
             severity: 'block',
-            message: `${obligation.kind} ${obligation.reference}: estimarea de la ${end} este ${lei(target)} lei, provizionul ține ${lei(held(tag))} lei: propuneți înregistrarea provizionului.`,
+            message: `${obligation.reference} (${provisionKindNames[obligation.kind]}): estimarea la ${day} este de ${ron(target)} lei, iar provizionul din registre, de ${ron(held(tag))} lei. Înregistrați diferența.`,
             details: { tag, target: lei(target), held: lei(held(tag)) },
             next: [
               propose('provisions.record', {
@@ -1135,7 +1382,7 @@ export async function yearEndReview(
             check: 'provisions',
             about: `unlisted:${row.item}`,
             severity: 'block',
-            message: `Provizionul ${kind} ${reference} (${lei(row.bani)} lei) nu mai apare în analiza obligațiilor de la ${end}: anulați-l (provizion cu suma 0) sau revizuiți analiza.`,
+            message: `Provizionul ${reference} (${provisionKindNames[kind as ProvisionKind] ?? kind}), de ${ron(row.bani)} lei, nu apare în analiza obligațiilor de la ${day}: anulați-l sau corectați răspunsul.`,
             details: { tag: row.item, held: lei(row.bani) },
             next: [propose('provisions.record', { date: end, kind, reference, amount: '0.00' })],
           });
@@ -1153,7 +1400,7 @@ export async function yearEndReview(
       check: 'cutoff',
       about: 'accruals',
       severity: 'warn',
-      message: `${accruals.length} servicii înregistrate pe 408 sau 418 rămân deschise la ${end}: verificați că facturile lor nu au sosit sau nu au fost emise în exercițiu.`,
+      message: `${roCount(accruals.length, 'serviciu înregistrat în contul 408 sau 418 este încă deschis', 'servicii înregistrate în conturile 408 și 418 sunt încă deschise')} la ${day}: verificați că facturile lor nu au sosit sau nu au fost emise în exercițiu.`,
       details: {
         items: accruals.map((item) => ({
           id: item.id,
@@ -1187,9 +1434,14 @@ export async function yearEndReview(
         check: 'cutoff',
         about: 'deferrals',
         severity: 'block',
-        message: `${off.length} sume în avans (471, 472) nu sunt la partea exercițiilor următoare la ${end}: reluați ce privește exercițiul (${treatmentName('deferrals.release').toLowerCase()}).`,
+        message: `${roCount(off.length, 'sumă înregistrată în avans (471, 472) cuprinde', 'sume înregistrate în avans (471, 472) cuprind')} la ${day} și partea exercițiului: reluați-o la cheltuieli sau la venituri.`,
         details: { items: off },
-        next: [propose('deferrals.release', { month: end.slice(0, 7) })],
+        next: [
+          propose('deferrals.release', {
+            month: end.slice(0, 7),
+            ...(await nextRound(tx, companyId, `deferrals-release:${end.slice(0, 7)}`)),
+          }),
+        ],
       });
   }
   // Every foreign-currency monetary item and treasury balance at the closing rate (pct. 94,
@@ -1257,9 +1509,14 @@ export async function yearEndReview(
         check: 'cutoff',
         about: 'fx',
         severity: 'block',
-        message: `${off.length} poziții monetare în valută nu sunt la cursul BNR de la ${end} (OMFP nr. 1.802/2014 pct. 94): reevaluați la sfârșitul exercițiului, după ultima înregistrare a anului.`,
+        message: `${roCount(off.length, 'poziție monetară în valută nu este', 'poziții monetare în valută nu sunt')} la cursul BNR din ${day} (OMFP nr. 1.802/2014 pct. 94): reevaluați la sfârșitul exercițiului, după ultima înregistrare a anului.`,
         details: { items: off },
-        next: [propose('fx.revalue', { date: end })],
+        next: [
+          propose('fx.revalue', {
+            date: end,
+            ...(await nextRound(tx, companyId, `fx.revalue:${end}`)),
+          }),
+        ],
       });
     if (uncovered.length)
       push({
@@ -1295,7 +1552,7 @@ export async function yearEndReview(
       check: 'cutoff',
       about: 'spv',
       severity: 'block',
-      message: `${unbooked.length > 50 ? 'Peste 50' : unbooked.length} facturi din SPV datate în ${yearNumber} nu sunt înregistrate: înregistrați-le în exercițiu (sau, pentru un serviciu al exercițiului facturat ulterior, pe 408/418).`,
+      message: `${unbooked.length > 50 ? 'Peste 50 de facturi din SPV datate' : roCount(unbooked.length, 'factură din SPV datată', 'facturi din SPV datate')} în ${yearNumber} nu ${unbooked.length === 1 ? 'este înregistrată' : 'sunt înregistrate'} în exercițiu.`,
       details: { documents: unbooked.slice(0, 50).map((row) => row.id) },
       next: [propose('invoices.recognize')],
     });
@@ -1316,7 +1573,7 @@ export async function yearEndReview(
       check: 'cutoff',
       about: 'bank',
       severity: 'block',
-      message: `${movements.count} mișcări bancare din ${yearNumber} nu sunt explicate.`,
+      message: `${roCount(movements.count, 'mișcare bancară', 'mișcări bancare')} din ${yearNumber} nu ${movements.count === 1 ? 'este înregistrată' : 'sunt înregistrate'}.`,
       details: { count: movements.count },
       next: [propose('bank.settle')],
     });
@@ -1335,7 +1592,7 @@ export async function yearEndReview(
         check: 'result',
         about: 'profit',
         severity: 'block',
-        message: `Impozitul pe profit al anului ${yearNumber} nu este calculat pentru anul ${yearNumber}, înaintea închiderii conturilor de rezultat; ajustările și provizioanele se stabilesc înaintea lui (OMFP nr. 1.802/2014 pct. 388 alin. (3)).`,
+        message: `Impozitul pe profit al anului ${yearNumber} nu este înregistrat. Se calculează înaintea închiderii conturilor de rezultat; ajustările și provizioanele se stabilesc înaintea lui (OMFP nr. 1.802/2014 pct. 388 alin. (3)).`,
         details: { year: yearNumber },
         next: [
           propose('tax.profit', { period: String(yearNumber), date: end }),
@@ -1352,15 +1609,25 @@ export async function yearEndReview(
   const result = [...moved]
     .filter(([, bani]) => bani !== 0n)
     .map(([account, bani]) => ({ account, bani }));
-  if (result.length)
+  if (result.length) {
+    // An entry of the year booked since its result was closed: the closing holds one entry a year,
+    // so it is reversed, after what was booked from it, and made again.
+    const { transfer, legalReserve, result: closed } = await closingEntries(tx, companyId, end);
+    const again = closed ? [transfer, legalReserve, closed].filter((entry) => entry !== null) : [];
     push({
       check: 'result',
       about: 'close',
       severity: 'block',
-      message: `Conturile de venituri și cheltuieli au sold la ${end} (${result.length}): închideți-le în contul 121 (${treatmentName('year.closeResult').toLowerCase()}).`,
-      details: { accounts: result.map((row) => row.account) },
-      next: [propose('year.closeResult', { yearEnd: end })],
+      message: again.length
+        ? `După închiderea rezultatului s-au mai înregistrat venituri sau cheltuieli cu dată din ${yearNumber}. ${again.length === 1 ? 'Stornați' : 'Stornați, în această ordine:'} ${again.map(noteName).join(', ')}, ${again.length === 1 ? 'la data ei' : 'fiecare la data ei'}, apoi închideți din nou rezultatul.`
+        : `Conturile de venituri și cheltuieli au sold la ${day} (${roCount(result.length, 'cont', 'conturi')}): închideți-le în contul 121.`,
+      details: {
+        accounts: result.map((row) => row.account),
+        ...(again.length ? { reverse: toReverse(again) } : {}),
+      },
+      next: [...again.slice(0, 1).map(reverse), propose('year.closeResult', { yearEnd: end })],
     });
+  }
   return items;
 }
 
@@ -1446,7 +1713,8 @@ export function yearCloseHandler(
           findings.push({
             code: 'EARLIER_YEAR_OPEN',
             severity: 'block',
-            message: `Închideți întâi exercițiul ${earlier.from} – ${earlier.to}.`,
+            message: `Întâi se închide exercițiul ${yearName(earlier)}.`,
+            items: [earlier.id],
           });
       const open = await monthsOpen(tx, companyId, year);
       if (open.length)
@@ -1514,7 +1782,8 @@ export const yearReopenHandler: ActionHandler<z.infer<typeof reopenYearInput>> =
         findings.push({
           code: 'LATER_YEAR_CLOSED',
           severity: 'block',
-          message: `Redeschideți întâi exercițiul ${later.from} – ${later.to}.`,
+          message: `Întâi se redeschide exercițiul ${yearName(later)}.`,
+          items: [later.id],
         });
     const filed = await tx
       .select({ id: artifacts.id })
@@ -1540,7 +1809,7 @@ export const yearReopenHandler: ActionHandler<z.infer<typeof reopenYearInput>> =
         code: 'STATEMENTS_FILED',
         severity: 'block',
         message:
-          'Situațiile financiare ale exercițiului sunt depuse: o eroare se corectează în exercițiul curent, pe rezultatul reportat (correction.priorYear).',
+          'Situațiile financiare ale exercițiului sunt depuse: o eroare se corectează în exercițiul curent, pe seama rezultatului reportat (contul 1174).',
       });
     return {
       blocking: findings.length > 0,
@@ -1665,9 +1934,18 @@ export class YearEnd {
       const disclosable = await this.commands.disclosable(tx, actor, access.role);
       const personal = disclosable(['personal']);
       const names = await this.commands.namesMembers(tx, actor, access.role);
+      const closing = await closingEntries(tx, actor.companyId, year.to);
+      const entry = (standing: StandingEntry | null) =>
+        standing && { entryId: standing.id, number: standing.number, date: standing.date };
       return {
         year,
         closed: !!(await yearLock(tx, actor.companyId, year.id)),
+        /** The entries that close the year and stand. */
+        closing: {
+          result: entry(closing.result),
+          legalReserve: entry(closing.legalReserve),
+          transfer: entry(closing.transfer),
+        },
         items: items.map(({ next: _, withheld, unnamed, ...item }) => {
           if (withheld && !disclosable(withheld.classes))
             return {
@@ -1884,7 +2162,7 @@ export function yearEndChecks(
               {
                 code: 'YEAR_END_REVIEW',
                 severity: 'warn' as const,
-                message: `Sfârșitul exercițiului așteaptă ${blocking.length} elemente (${operationName('yearend.review')}): închiderea exercițiului le cere pe toate.`,
+                message: `Închiderea exercițiului are ${roCount(blocking.length, 'constatare nerezolvată', 'constatări nerezolvate')}.`,
                 count: blocking.length,
                 items: blocking.slice(0, 20).map((item) => item.id),
               },
@@ -1944,7 +2222,7 @@ export function yearEndChecks(
           {
             code: 'RESULT_NOT_TRANSFERRED',
             severity: 'warn' as const,
-            message: `Rezultatul exercițiului încheiat la ${yearEnd} este încă în ${left.map((row) => `contul ${row.account} (${lei(row.bani < 0n ? -row.bani : row.bani)} lei)`).join(' și ')}: preluați-l în 1171 (year.transferResult) înainte de a închide luna. Preluarea poartă data de ${year.from}: după închidere, lunile începând cu ${year.from.slice(0, 7)} trebuie redeschise, iar declarațiile 406 depuse pentru ele, retransmise.`,
+            message: `Rezultatul exercițiului încheiat la ${roDate(yearEnd)} este încă în ${left.map((row) => `contul ${row.account} (${ron(row.bani < 0n ? -row.bani : row.bani)} lei)`).join(' și ')}: preluați-l în contul 1171 înainte de a închide luna. Preluarea se înregistrează la ${roDate(year.from)}: după închidere, lunile începând cu ${periodName(year.from.slice(0, 7))} trebuie redeschise, iar declarațiile 406 depuse pentru ele, retransmise.`,
             count: left.length,
             items: [yearEnd],
           },
@@ -1965,7 +2243,7 @@ export function yearEndChecks(
           findings.push({
             code: 'YEAR_OPENING_DIFFERS',
             severity: 'block',
-            message: `Deschiderea exercițiului diferă de închiderea exercițiului ${check.previous.from} – ${check.previous.to} la ${check.differences.length} poziții.`,
+            message: `Deschiderea exercițiului diferă de închiderea exercițiului ${yearName(check.previous)} la ${roCount(check.differences.length, 'poziție', 'poziții')}.`,
             count: check.differences.length,
             items: check.differences.slice(0, 20).map((item) => `${item.section}:${item.id}`),
           });
@@ -2003,7 +2281,7 @@ export async function yearEndWork(
             subject: { kind: 'yearend', id: `opening|${next.id}` },
             severity: 'block',
             period: next.from.slice(0, 4),
-            message: `Deschiderea exercițiului ${next.from} – ${next.to} nu este închiderea exercițiului precedent (${check.differences.length} poziții, ${check.openings.length} note de deschidere).`,
+            message: `Deschiderea exercițiului ${yearName(next)} diferă de închiderea exercițiului precedent (${roCount(check.differences.length, 'poziție', 'poziții')}, ${roCount(check.openings.length, 'notă de deschidere', 'note de deschidere')}).`,
             details: {
               check: 'year.opening',
               differences: check.differences.length,
@@ -2076,7 +2354,7 @@ export async function yearEndWork(
         subject: { kind: 'yearend', id: `${year.to.slice(0, 4)}|year.close` },
         severity: 'warn',
         period: year.to.slice(0, 4),
-        message: `Lunile exercițiului ${year.from} – ${year.to} sunt închise: cereți ${operationName('years.close')}, care înregistrează închiderea pe conturi, parteneri și imobilizări și blochează exercițiul.`,
+        message: `Lunile exercițiului ${yearName(year)} sunt închise: exercițiul se poate închide.`,
         details: { check: 'year.close', financialYearId: year.id },
         labels: {
           check: textLabel('Verificare'),

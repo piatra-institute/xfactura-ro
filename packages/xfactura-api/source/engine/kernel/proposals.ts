@@ -1474,6 +1474,7 @@ export class Proposals {
           treatment: treatment.id,
           // A holder stored under a former subject previews as proposing returns it: its own.
           subject: existing.subjectKey,
+          held: { id: held!.id, status: held!.status },
           effect: held!.effect && markProvisional(held!.effect),
           issues: held!.issues,
           blocking: latest!.blocking,
@@ -1528,6 +1529,7 @@ export class Proposals {
       return {
         treatment: treatment.id,
         subject: subjectKey,
+        held: null,
         effect: shown!.effect && markProvisional(shown!.effect),
         issues: shown!.issues,
         blocking: evaluated.blocking,

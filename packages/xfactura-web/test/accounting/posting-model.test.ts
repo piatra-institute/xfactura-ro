@@ -4,7 +4,9 @@ import type { ProposalRead } from '../../components/accounting/effect-view';
 import {
   blockingIssues,
   hasVatLeft,
+  isBooked,
   laterRound,
+  madeNotice,
   refusalQuestions,
   settlementDay,
   settlementState,
@@ -139,6 +141,23 @@ describe('a refused request', () => {
   });
 });
 
+describe('a proposal the books already hold', () => {
+  const preview = (held: { id: string; status: string } | null) => ({
+    held,
+    issues: [],
+    blocking: false,
+  });
+  test('only one posted before the request says the entry is booked', () => {
+    expect(isBooked(preview({ id: 'p1', status: 'posted' }))).toBe(true);
+    expect(isBooked(preview({ id: 'p1', status: 'proposed' }))).toBe(false);
+    expect(isBooked(preview(null))).toBe(false);
+  });
+  test('one a policy posts as it is made is told as booked, not as refused', () => {
+    expect(madeNotice('posted')).toContain('contabilizată automat');
+    expect(madeNotice('proposed')).toContain('pregătită pentru verificare');
+  });
+});
+
 describe('where a person starts a treatment', () => {
   const step = (treatment: string, input: Record<string, unknown>) => ({
     operation: 'proposals.propose',
@@ -160,6 +179,12 @@ describe('where a person starts a treatment', () => {
       'registers',
       { registerEntry: 'e1' },
     ]);
+    // On the day the engine asks for.
+    expect(stepFilters(step('ledger.reverse', { entryId: 'e1', date: '2026-12-31' }))).toEqual({
+      registerEntry: 'e1',
+      registerEntryDate: '2026-12-31',
+      reversalOf: 'e1',
+    });
   });
   test('without the period or the entry, or for another treatment, there is no such screen', () => {
     expect(startingScreen('vat.settle', {})).toBeNull();

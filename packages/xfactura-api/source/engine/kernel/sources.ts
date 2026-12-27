@@ -1,9 +1,11 @@
 import { and, asc, eq, inArray, ne, or } from 'drizzle-orm';
 import { hashOf } from 'xfactura-core/hash';
 import type { Issue, ReadSetEntry } from 'xfactura-core/kernel';
-import type { DocumentCheck } from 'xfactura-core/documents/checks';
+import { checkNames, type DocumentCheck } from 'xfactura-core/documents/checks';
+import { roDate } from 'xfactura-core/ro/texts';
 import type { Transaction } from '../db/database';
 import { documentLinks, documents } from '../db/schema';
+import { documentKindName } from './work-names';
 
 /*
  * Where documents come from, and which are copies of one another. The same invoice may arrive as
@@ -206,6 +208,8 @@ export async function sourceReview(
   const rows = await tx
     .select({
       id: documents.id,
+      kind: documents.kind,
+      docDate: documents.docDate,
       number: documents.number,
       authority: documents.authority,
       checks: documents.checks,
@@ -217,12 +221,13 @@ export async function sourceReview(
   for (const row of rows) {
     const place = places.get(row.id)!;
     const extracted = row.authority === 'extracted';
-    const named = row.number ? `${row.number}` : row.id;
+    // Without a number of its own, a document is told by its kind and date.
+    const named = row.number ?? `din ${roDate(row.docDate)} (${documentKindName(row.kind)})`;
     if (place.supersededBy)
       issues.push({
         code: 'DOCUMENT_SUPERSEDED',
         severity: 'block',
-        message: `Documentul ${named} a fost înlocuit de o extragere corectată: revizuiți propunerea pe documentul ${place.supersededBy}.`,
+        message: `Documentul ${named} a fost corectat: revizuiți propunerea pe documentul corectat.`,
         details: { documentId: row.id, supersededBy: place.supersededBy },
       });
     if (extracted) {
@@ -232,20 +237,26 @@ export async function sourceReview(
         issues.push({
           code: 'SOURCE_INCONSISTENT',
           severity: 'block',
-          message: `Sumele documentului extras ${named} nu se reconciliază (${inconsistent.map((check) => check.code).join(', ')}): înlocuiți-l cu o extragere corectă (documents.supersede).`,
+          message: `Sumele documentului extras ${named} nu se reconciliază (${checkNames(inconsistent.map((check) => check.code))}): corectați documentul.`,
           details: { documentId: row.id, failed: inconsistent.map((check) => check.code) },
         });
       const failed = checks.filter((check) => check.status === 'failed').map((check) => check.code);
       const unverified = checks
         .filter((check) => check.status === 'unverified')
         .map((check) => check.code);
+      // A person who wrote a document down cites no line of its file.
+      const written = checks.some(
+        (check) => check.code === 'CITATIONS' && check.status === 'skipped',
+      );
       issues.push({
         code: 'SOURCE_EXTRACTED',
         severity: 'ack',
         message: [
-          `Documentul ${named} a fost citit de un agent dintr-un PDF sau o fotografie: confirmați câmpurile față de original.`,
-          failed.length ? `Verificări nereușite: ${failed.join(', ')}.` : '',
-          unverified.length ? `Verificări nefăcute: ${unverified.join(', ')}.` : '',
+          written
+            ? `Documentul ${named} a fost completat în aplicație de o persoană: confirmați câmpurile față de original.`
+            : `Documentul ${named} a fost citit de un agent dintr-un PDF sau o fotografie: confirmați câmpurile față de original.`,
+          failed.length ? `Verificări nereușite: ${checkNames(failed)}.` : '',
+          unverified.length ? `Verificări nefăcute: ${checkNames(unverified)}.` : '',
         ]
           .filter(Boolean)
           .join(' '),

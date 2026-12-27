@@ -30,7 +30,14 @@ const LinkTo = ({ entry }: { entry: LinkedEntry }) => (
  * „Stornare” on a posted entry's sheet: the entry it reverses or the one that reversed it, the
  * reversal that waits for a person, or the form that prepares one.
  */
-export function EntryReversal({ entryId }: { entryId: string }) {
+export function EntryReversal({
+  entryId,
+  date = null,
+}: {
+  entryId: string;
+  /** The storno's date, where what asks for it says one; today otherwise. */
+  date?: string | null;
+}) {
   const { can } = useWorkspace();
   const mayPropose = can('ledger.reverse.propose') && can('proposals.preview');
   const booked = useAccountingData<BookedEntry>('ledger.entry', { entryId }, can('ledger.entry'));
@@ -94,6 +101,7 @@ export function EntryReversal({ entryId }: { entryId: string }) {
       {!offered ? null : open ? (
         <ReversalForm
           entryId={entryId}
+          day={date}
           onCancel={() => setOpen(false)}
           onPrepared={() => {
             made.current = true;
@@ -112,16 +120,18 @@ export function EntryReversal({ entryId }: { entryId: string }) {
 
 function ReversalForm({
   entryId,
+  day,
   onCancel,
   onPrepared,
 }: {
   entryId: string;
+  day: string | null;
   onCancel: () => void;
   onPrepared: () => void;
 }) {
   const document = useEvidenceChoice();
   const { busy, refusals, clear, changed, prepare } = usePreparation('ledger.reverse');
-  const [date, setDate] = useState<string | null>(todayInRomania);
+  const [date, setDate] = useState<string | null>(() => day ?? todayInRomania());
   const [method, setMethod] = useState<string>('policy');
   const [reason, setReason] = useState('');
   const fields = useFieldProblems<'reason' | 'evidenceId'>();

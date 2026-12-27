@@ -389,7 +389,9 @@ describe('documents read from a PDF', () => {
     });
     expect(codes(proposal)).toEqual(['SOURCE_EXTRACTED/ack']);
     expect(proposal.issues[0]?.details).toMatchObject({ failed: ['CITATIONS'] });
-    expect(proposal.issues[0]?.message).toContain('Verificări nereușite: CITATIONS.');
+    expect(proposal.issues[0]?.message).toContain(
+      'Verificări nereușite: corespondența câmpurilor cu textul fișierului.',
+    );
   });
 
   test('the same invoice from e-Factura joins its group: booked once, from the better source', async () => {

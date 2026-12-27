@@ -1925,6 +1925,9 @@ const findingSteps: Record<string, (month: Month, finding: Finding) => WorkStep[
   UNEXPLAINED_MOVEMENTS: () => [propose('bank.settle')],
   TAX_STATEMENT_DIFFERS: () => [agent('taxaccount.reconcile')],
   YEAR_END_REVIEW: () => [agent('work.list', { kinds: ['yearend.review'] })],
+  RESULT_NOT_TRANSFERRED: (_month, { items }) => [
+    propose('year.transferResult', { ...(items?.[0] ? { yearEnd: items[0] } : {}) }),
+  ],
   STATEMENT_GAP: () => [
     agent('bank.import'),
     agent('bank.importCsv'),

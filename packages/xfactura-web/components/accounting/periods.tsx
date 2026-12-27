@@ -1,12 +1,13 @@
 'use client';
 
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import type { ActionView } from 'xfactura-api/contracts';
 import { formatMoney, formatMonth, formatMonths, formatPeriod } from './format';
 import { SectionLink, followLink, useAccountingNavigation } from './navigation';
 import { useAccountingData } from './use-data';
 import { Button, Cell, Chip, Column, Row, Table, TableBody, TableHeader, type Tone } from './ui';
 import { useWorkspace } from './workspace';
+import { ResultTransfer, YearClose } from './year-close';
 
 type PeriodState = { month: string; state: 'closed' | 'open' };
 type Finding = {
@@ -118,6 +119,7 @@ export default function Periods() {
           <p className="acc-empty">Niciun exercițiu financiar.</p>
         )}
       </section>
+      {year ? <YearClose key={year.id} year={year} lastClosed={lastClosed} /> : null}
       {year ? (
         <section aria-labelledby="periods-months">
           <h2 id="periods-months">Lunile exercițiului {year.label}</h2>
@@ -151,7 +153,12 @@ export default function Periods() {
                     ) : null}
                   </div>
                   {request && preview?.month === month ? (
-                    <ClosePreview request={request} preview={preview} onChange={setRequest} />
+                    <ClosePreview
+                      request={request}
+                      preview={preview}
+                      onChange={setRequest}
+                      onCheck={() => check(month)}
+                    />
                   ) : null}
                 </li>
               );
@@ -168,20 +175,28 @@ function ClosePreview({
   request,
   preview,
   onChange,
+  onCheck,
 }: {
   request: ActionView;
   preview: Preview;
   onChange: (request: ActionView) => void;
+  /** Checks the month again, once what it found was booked. */
+  onCheck: () => Promise<unknown>;
 }) {
   const { can, invoke, act } = useWorkspace();
   const blocking = preview.findings.some((finding) => finding.severity === 'block');
   const state = requestStates[request.status] ?? { label: request.status, tone: 'neutral' };
   const reread = async () => onChange(await invoke<ActionView>('actions.get', { id: request.id }));
+  const heading = useRef<HTMLHeadingElement>(null);
   const balances = preview.balances ?? [];
+  const untransferred = preview.findings.find(({ code }) => code === 'RESULT_NOT_TRANSFERRED')
+    ?.items?.[0];
   return (
     <section className="acc-close" aria-labelledby={`close-${preview.month}`}>
       <div className="acc-close-head">
-        <h3 id={`close-${preview.month}`}>Închiderea lunii {formatMonth(preview.month)}</h3>
+        <h3 id={`close-${preview.month}`} ref={heading} tabIndex={-1}>
+          Închiderea lunii {formatMonth(preview.month)}
+        </h3>
         <Chip tone={state.tone}>{state.label}</Chip>
       </div>
       {preview.findings.length ? (
@@ -234,6 +249,15 @@ function ClosePreview({
       ) : (
         <p className="acc-close-clear">Nicio constatare.</p>
       )}
+      {typeof untransferred === 'string' ? (
+        <ResultTransfer
+          yearEnd={untransferred}
+          onPosted={async () => {
+            await onCheck();
+            heading.current?.focus();
+          }}
+        />
+      ) : null}
       {balances.length ? (
         <Table aria-label="Solduri la închidere" maxHeight="380px">
           <TableHeader>

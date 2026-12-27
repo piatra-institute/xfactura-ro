@@ -74,6 +74,8 @@ export const accountingViews = [
       'registerAccount',
       'registerEntry',
       'registerEntryDate',
+      // The entry whose storno is dated like it: opened from a finding that asks for that.
+      'reversalOf',
       'stockItem',
       'stockWarehouse',
       'registerAsset',

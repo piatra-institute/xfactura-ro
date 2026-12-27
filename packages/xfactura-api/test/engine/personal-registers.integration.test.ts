@@ -874,11 +874,13 @@ describe('the personnel’s balances at the year’s end', () => {
       expect(pay(shown).message).toContain('personalului din 421');
       expect(await holds('Ionescu', shown)).toBe(false);
       expect(await holds('Popescu', shown)).toBe(false);
-      expect(await holds('2500', shown)).toBe(false);
+      // The amount as the engine keeps it, and as a message writes it.
+      for (const amount of ['2500', '2.500', '3000', '3.000'])
+        expect(await holds(amount, shown)).toBe(false);
     }
     const full = partners(await review(s.owner));
     expect(full.map((item) => item.id)).toEqual(ids);
-    expect(pay(full).message).toContain('Ionescu Dan confirmă -2500.00');
+    expect(pay(full).message).toContain('Ionescu Dan confirmă -2.500,00 lei');
     expect(pay(full).details).toMatchObject({
       partners: [{ partyId: dan.id, name: 'Ionescu Dan', book: '-3000.00' }],
     });

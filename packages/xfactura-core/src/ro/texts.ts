@@ -21,6 +21,13 @@ export const roAmount = (amount: string | number) => {
   return fraction === undefined ? grouped : `${grouped},${fraction}`;
 };
 
+/** A count with its noun: «1 diferență», «3 diferențe», «20 de diferențe». Romanian puts «de» after
+ * a number ending in 20 to 99 or 00. */
+export const roCount = (count: number, one: string, many: string) =>
+  count === 1
+    ? `1 ${one}`
+    : `${count} ${count && (count % 100 === 0 || count % 100 >= 20) ? 'de ' : ''}${many}`;
+
 /** Why a storno would take an open item past zero (`OPEN_ITEM_REVERSED`): it takes back what its
  * entry put on the item, and other entries have settled that since, whichever their kind. */
 export const settledSince =

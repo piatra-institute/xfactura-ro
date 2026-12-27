@@ -1618,6 +1618,8 @@ export class Engine {
           treatment: z.string(),
           /** The subject a proposal of this input would hold. */
           subject: z.string(),
+          /** The proposal that already holds it with this input, which proposing returns. */
+          held: z.object({ id: z.string(), status: z.string() }).nullable(),
           effect: previewEffectView.nullable(),
           issues: z.array(proposalIssueView),
           blocking: z.boolean(),

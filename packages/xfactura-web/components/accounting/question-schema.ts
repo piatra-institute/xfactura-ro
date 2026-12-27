@@ -200,6 +200,7 @@ const ownLabels: Record<string, Record<string, string>> = {
   'pit.vehicle': { from: 'Valabil de la' },
   'pit.asset': { until: 'Verificat până la', note: 'Ce s-a cumpărat' },
   'pit.car': { member: 'Membrul care îl folosește' },
+  'provisions.review': { none: 'Nu există astfel de obligații' },
   'vat.filedCarried': {
     unpaid: 'Partea preluată la rd. 38 (lei)',
     negative: 'Partea preluată la rd. 41 (lei)',
@@ -269,6 +270,9 @@ const variantLabels: Record<string, string[]> = {
     'Nu știu, întreb contabilul',
   ],
 };
+/** An answer that lists things, each with its document, has no form: the question's other answer
+ * has one. */
+const listedAnswers: Record<string, string> = { 'provisions.review': 'obligations' };
 const fieldConditions: Record<string, Record<string, string>> = {
   'vehicle.use': {
     logEvidenceId: 'necesară dacă vehiculul este folosit exclusiv pentru activitatea economică',
@@ -328,7 +332,10 @@ export function answerVariants(
     const kind = questionKind(kindId);
     if (!kind) return null;
     const schema = kind.answer(kind.params.parse(params)).toJSONSchema({ io: 'input' }) as Schema;
-    const schemas = schema.anyOf ?? [schema];
+    const listed = listedAnswers[kindId];
+    const schemas = (schema.anyOf ?? [schema]).filter(
+      ({ properties }) => !listed || !properties || !(listed in properties),
+    );
     if (schemas.length > 1 && variantLabels[kindId]?.length !== schemas.length) return null;
     const variants: AnswerVariant[] = [];
     for (const [index, object] of schemas.entries()) {

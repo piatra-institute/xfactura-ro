@@ -311,7 +311,7 @@ describe('the result carried to retained earnings', () => {
     const once = late(['y2026'], left);
     expect(codes(once)).toEqual(['ack:RESULT_LATE']);
     expect(once.effect!.date).toBe('2027-01-01' as LocalDate);
-    expect(once.issues[0]!.message).toContain('se preia la 2027-01-01');
+    expect(once.issues[0]!.message).toContain('se preia la 01.01.2027');
     // The closed year's own 70 stays on 121 for its own transfer.
     expect(lines(once)).toEqual(['D 121 40.00', 'C 1171 40.00']);
     // Already carried by hand in the first open year, on its first day or later: asked.
@@ -339,7 +339,7 @@ describe('the result carried to retained earnings', () => {
       [tagged(TAG, '121', '0', '40')],
     );
     expect(codes(cancelled)).toEqual(['block:NOTHING_TO_TRANSFER']);
-    expect(cancelled.issues[0]!.message).toContain('cel rămas de la 2025-12-31 (-40.00 lei)');
+    expect(cancelled.issues[0]!.message).toContain('cel rămas de la 31.12.2025 (-40,00 lei)');
     expect(transfer([]).issues[0]!.message).toBe('Contul 121 nu are rezultat de preluat.');
   });
 

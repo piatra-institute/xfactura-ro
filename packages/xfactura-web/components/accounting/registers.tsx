@@ -79,6 +79,7 @@ type RegisterId = (typeof registers)[number]['id'];
 export const registerReset = {
   registerEntry: null,
   registerEntryDate: null,
+  reversalOf: null,
   stockItem: null,
   stockWarehouse: null,
   registerAsset: null,
@@ -138,7 +139,11 @@ function RegisterView() {
     <JournalEntryView entry={writing} />
   ) : entryId ? (
     <EntryDetail entryId={entryId} entryDate={params.get('registerEntryDate')} month={month}>
-      <EntryReversal key={entryId} entryId={entryId} />
+      <EntryReversal
+        key={entryId}
+        entryId={entryId}
+        date={params.get('reversalOf') === entryId ? params.get('registerEntryDate') : null}
+      />
     </EntryDetail>
   ) : (
     <>

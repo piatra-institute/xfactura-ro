@@ -538,6 +538,8 @@ export const treatmentLabels: Record<string, string> = {
   'provisions.record': 'Provizioane',
   'accruals.settle': 'Regularizarea estimărilor',
   'year.closeResult': 'Închiderea rezultatului',
+  'year.legalReserve': 'Rezerva legală',
+  'year.transferResult': 'Preluarea rezultatului în rezultatul reportat',
   'production.wipReverse': 'Reluarea producției în curs',
   'production.cost': 'Costul producției',
   'production.differences': 'Diferențe de producție',
@@ -568,11 +570,18 @@ export function startingScreen(
   treatment: unknown,
   input: unknown,
 ): { section: Section; filters: Record<string, string> } | null {
-  const { period, entryId } = (input ?? {}) as { period?: unknown; entryId?: unknown };
+  const { period, entryId, date } = (input ?? {}) as Record<string, unknown>;
   if (treatment === 'vat.settle' && typeof period === 'string')
     return { section: 'deadlines', filters: { return: `D300|${period}` } };
   if (treatment === 'ledger.reverse' && typeof entryId === 'string')
-    return { section: 'registers', filters: { registerEntry: entryId } };
+    return {
+      section: 'registers',
+      filters: {
+        registerEntry: entryId,
+        // The day the engine asks for: the entry's own.
+        ...(typeof date === 'string' ? { registerEntryDate: date, reversalOf: entryId } : {}),
+      },
+    };
   return null;
 }
 const screenOfStep = (step: WorkStepView) =>

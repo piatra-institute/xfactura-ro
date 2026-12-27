@@ -174,7 +174,19 @@ export async function reversalOrderIssues(
         message: `Înregistrarea ține de încheierea exercițiului și se stornează la data ei: ${roDate(entry.date)}.`,
         path: 'date',
       });
-  } else issues.push(...priorYearIssues(entry, date, loaded));
+  } else {
+    const year = kind === 'inventory' ? financialYearOf(loaded, entry.date) : undefined;
+    // The differences of the annual inventory are booked again on its date: a storno dated later
+    // would leave them in the year twice.
+    if (year && !year.closed && entry.date === year.to && date !== entry.date)
+      issues.push({
+        code: 'REVERSAL_YEAR_DATE',
+        severity: 'block',
+        message: `Diferențele de inventariere se stornează la data la care au fost înregistrate: ${roDate(entry.date)}.`,
+        path: 'date',
+      });
+    else issues.push(...priorYearIssues(entry, date, loaded));
+  }
   if (kind === 'year-transfer') {
     // The profit it brought to 1171, once dividends were paid out of it.
     const brought = entry.lines.reduce(

@@ -13,6 +13,7 @@ import {
   type TurnoverQuery,
 } from '../../kernel';
 import { divRound, formatMoney, parseMoney } from '../../money';
+import { lei, roDate } from '../texts';
 import { addDays, isLocalDate, type LocalDate } from '../../time';
 
 const block = (code: string, message: string, path?: string): Issue => ({
@@ -137,7 +138,7 @@ export const resultClosing: Treatment<ResultClosingInput> = {
       taxEntries: [],
       schedules: [],
       explanation: {
-        summary: `${result >= 0n ? 'Profit' : 'Pierdere'} ${formatMoney(result >= 0n ? result : -result, 'RON')} lei din ${rows.length} conturi.`,
+        summary: `${result >= 0n ? 'Profit' : 'Pierdere'} ${lei(result >= 0n ? result : -result)} lei din ${rows.length} conturi.`,
         details: {
           year: year.from.slice(0, 4),
           revenue: formatMoney(net(rows, '7'), 'RON'),
@@ -240,7 +241,7 @@ export const legalReserve: Treatment<LegalReserveInput> = {
       issues.push(
         block(
           'RESERVE_PROFIT',
-          `Rezerva legală (${formatMoney(amount, 'RON')} lei) depășește profitul exercițiului (${formatMoney(profit, 'RON')} lei), din care se constituie.`,
+          `Rezerva legală (${lei(amount)} lei) depășește profitul exercițiului (${lei(profit)} lei), din care se constituie.`,
           'amount',
         ),
       );
@@ -269,7 +270,7 @@ export const legalReserve: Treatment<LegalReserveInput> = {
             {
               code: 'LEGAL_RESERVE',
               severity: 'ack',
-              message: `Rezerva legală se constituie din cel puțin 5% din profit (${formatMoney(minimum, 'RON')} lei din profitul dinaintea impozitului pe profit) până la o cincime din capitalul social (${formatMoney(cap, 'RON')} lei): confirmați suma.${approximate ? ' Minimul este aproximativ: nota de închidere a exercițiului nu arată separat impozitul pe profit, luat aici din rulajul contului 691.' : ''}`,
+              message: `Rezerva legală se constituie din cel puțin 5% din profit (${lei(minimum)} lei din profitul dinaintea impozitului pe profit) până la o cincime din capitalul social (${lei(cap)} lei): confirmați suma.${approximate ? ' Minimul este aproximativ: nota de închidere a exercițiului nu arată separat impozitul pe profit, luat aici din rulajul contului 691.' : ''}`,
             },
           ]
         : [];
@@ -277,7 +278,7 @@ export const legalReserve: Treatment<LegalReserveInput> = {
       acks.push({
         code: 'LEGAL_RESERVE_CAP',
         severity: 'ack',
-        message: `Rezerva legală ajunge la ${formatMoney(reserve + amount, 'RON')} lei și depășește o cincime din capitalul social (${formatMoney(cap, 'RON')} lei). Partea care trece de acest plafon nu este deductibilă (art. 26 alin. (1) lit. a) din Codul fiscal), iar alte rezerve se constituie în 1068, prin hotărârea asociaților: confirmați suma.`,
+        message: `Rezerva legală ajunge la ${lei(reserve + amount)} lei și depășește o cincime din capitalul social (${lei(cap)} lei). Partea care trece de acest plafon nu este deductibilă (art. 26 alin. (1) lit. a) din Codul fiscal), iar alte rezerve se constituie în 1068, prin hotărârea asociaților: confirmați suma.`,
       });
     const effect: Effect = {
       schema: 'effect@1',
@@ -293,7 +294,7 @@ export const legalReserve: Treatment<LegalReserveInput> = {
       taxEntries: [],
       schedules: [],
       explanation: {
-        summary: `Rezervă legală ${formatMoney(amount, 'RON')} lei din profitul de ${formatMoney(profit, 'RON')} lei; rezerva ajunge la ${formatMoney(reserve + amount, 'RON')} lei din plafonul de ${formatMoney(cap, 'RON')} lei.`,
+        summary: `Rezervă legală ${lei(amount)} lei din profitul de ${lei(profit)} lei; rezerva ajunge la ${lei(reserve + amount)} lei din plafonul de ${lei(cap)} lei.`,
         details: {
           profit: formatMoney(profit, 'RON'),
           capital: formatMoney(capital, 'RON'),
@@ -414,7 +415,7 @@ export const resultTransfer: Treatment<ResultTransferInput> = {
       issues.push(
         block(
           'YEAR_END',
-          `Rezultatul se preia în prima zi a ${locked.length ? 'primului exercițiu deschis' : 'exercițiului următor'}, iar ${date} nu este prima zi a unui exercițiu financiar configurat.`,
+          `Rezultatul se preia în prima zi a ${locked.length ? 'primului exercițiu deschis' : 'exercițiului următor'}, iar ${roDate(date)} nu este prima zi a unui exercițiu financiar configurat.`,
           'yearEnd',
         ),
       );
@@ -431,7 +432,7 @@ export const resultTransfer: Treatment<ResultTransferInput> = {
         block(
           'NOTHING_TO_TRANSFER',
           closed.length && earlier !== 0n && earlier === -own
-            ? `Contul 121 are soldul zero la ${first} doar pentru că rezultatul exercițiului (${formatMoney(own, 'RON')} lei) se compensează cu cel rămas de la ${addDays(`${input.yearEnd.slice(0, 4)}-01-01` as LocalDate, -1)} (${formatMoney(earlier, 'RON')} lei). Preluați întâi rezultatul exercițiului anterior, la începutul exercițiului care i-a urmat.`
+            ? `Contul 121 are soldul zero la ${roDate(first)} doar pentru că rezultatul exercițiului (${lei(own)} lei) se compensează cu cel rămas de la ${roDate(addDays(`${input.yearEnd.slice(0, 4)}-01-01` as LocalDate, -1))} (${lei(earlier)} lei). Preluați întâi rezultatul exercițiului anterior, la începutul exercițiului care i-a urmat.`
             : 'Contul 121 nu are rezultat de preluat.',
         ),
       );
@@ -441,7 +442,7 @@ export const resultTransfer: Treatment<ResultTransferInput> = {
       issues.push(
         block(
           'OTHER_RESULT',
-          `Contul 121 are la ${first} soldul de ${formatMoney(result, 'RON')} lei, dar închiderea exercițiului a adus ${formatMoney(own, 'RON')} lei: diferența este rezultatul altui exercițiu. Preluați întâi acel rezultat, la începutul exercițiului care i-a urmat.`,
+          `Contul 121 are la ${roDate(first)} soldul de ${lei(result)} lei, dar închiderea exercițiului a adus ${lei(own)} lei: diferența este rezultatul altui exercițiu. Preluați întâi acel rezultat, la începutul exercițiului care i-a urmat.`,
         ),
       );
     if (issues.length) return { effect: null, issues };
@@ -450,13 +451,13 @@ export const resultTransfer: Treatment<ResultTransferInput> = {
       issues.push({
         code: 'OTHER_RESULT',
         severity: 'ack',
-        message: `Exercițiul a început cu soldul de ${formatMoney(earlier, 'RON')} lei în contul 121, iar rezultatul lui nu a fost închis cu nota de închidere a aplicației: confirmați că soldul de ${formatMoney(result, 'RON')} lei cuprinde doar rezultatul exercițiului încheiat la ${input.yearEnd}.`,
+        message: `Exercițiul a început cu soldul de ${lei(earlier)} lei în contul 121, iar rezultatul lui nu a fost închis cu nota de închidere a aplicației: confirmați că soldul de ${lei(result)} lei cuprinde doar rezultatul exercițiului încheiat la ${roDate(input.yearEnd)}.`,
       });
     if (locked.length)
       issues.push({
         code: 'RESULT_LATE',
         severity: 'ack',
-        message: `Exercițiul următor este închis definitiv (${locked.map((year) => `${year.from} – ${year.to}`).join(', ')}), așa că rezultatul exercițiului încheiat la ${input.yearEnd} se preia la ${date}, în prima zi a primului exercițiu deschis. În situațiile financiare ale exercițiilor închise el a rămas în contul 121: confirmați data preluării.`,
+        message: `Exercițiul următor este închis definitiv (${locked.map((year) => `${roDate(year.from)} – ${roDate(year.to)}`).join(', ')}), așa că rezultatul exercițiului încheiat la ${roDate(input.yearEnd)} se preia la ${roDate(date)}, în prima zi a primului exercițiu deschis. În situațiile financiare ale exercițiilor închise el a rămas în contul 121: confirmați data preluării.`,
       });
     const moved = [later, ...lateQueries(loaded, first)].flatMap(
       (query) => loaded.turnover.get(turnoverKey(query)) ?? [],
@@ -465,7 +466,7 @@ export const resultTransfer: Treatment<ResultTransferInput> = {
       issues.push({
         code: 'RESULT_MOVED',
         severity: 'ack',
-        message: `Conturile 121 și 129 au și alte înregistrări după ${first}: confirmați că rezultatul exercițiului nu a fost deja preluat în 1171.`,
+        message: `Conturile 121 și 129 au și alte înregistrări după ${roDate(first)}: confirmați că rezultatul exercițiului nu a fost deja preluat în 1171.`,
       });
 
     const lines: LineSpec[] = [];
@@ -490,13 +491,13 @@ export const resultTransfer: Treatment<ResultTransferInput> = {
       date,
       journalClass: 'general',
       journalCode: 'DIVERSE',
-      description: `Preluarea rezultatului exercițiului încheiat la ${input.yearEnd}`,
+      description: `Preluarea rezultatului exercițiului încheiat la ${roDate(input.yearEnd)}`,
       lines,
       openItems: [],
       taxEntries: [],
       schedules: [],
       explanation: {
-        summary: `Rezultat ${formatMoney(result, 'RON')} lei: ${formatMoney(allocated, 'RON')} lei repartizați la rezerve în exercițiu, ${formatMoney(remaining, 'RON')} lei în rezultatul reportat.`,
+        summary: `Rezultat ${lei(result)} lei: ${lei(allocated)} lei repartizați la rezerve în exercițiu, ${lei(remaining)} lei în rezultatul reportat.`,
         details: { yearEnd: input.yearEnd, clause: 'OMFP1802/2014:pct.421(2),422(2)' },
       },
     };

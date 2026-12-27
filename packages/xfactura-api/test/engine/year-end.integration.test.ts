@@ -155,8 +155,8 @@ describe('year-end', () => {
     expect(await found('2026-12')).toBeUndefined();
     const warned = await found('2027-01');
     expect(warned?.severity).toBe('warn');
-    expect(warned?.message).toContain('contul 121 (8000.00 lei) și contul 129 (400.00 lei)');
-    expect(warned?.message).toContain('year.transferResult');
+    expect(warned?.message).toContain('contul 121 (8.000,00 lei) și contul 129 (400,00 lei)');
+    expect(warned?.message).toContain('preluați-l în contul 1171');
     expect((await found('2027-03'))?.items).toEqual(['2026-12-31']);
     // The next year's own closing, on its last day, is not the ended year's.
     await s.book(
@@ -171,7 +171,7 @@ describe('year-end', () => {
       ),
     );
     await s.book('year.closeResult', { yearEnd: '2027-12-31', evidenceId: await note() });
-    expect((await found('2027-12'))?.message).toContain('contul 121 (8000.00 lei)');
+    expect((await found('2027-12'))?.message).toContain('contul 121 (8.000,00 lei)');
     await s.book('year.transferResult', { yearEnd: '2026-12-31', evidenceId: await note() });
     expect(await found('2027-01')).toBeUndefined();
     expect(await found('2027-12')).toBeUndefined();
@@ -259,7 +259,7 @@ describe('year-end', () => {
       evidenceId: await note(),
     });
     expect(short.issues.map((issue) => issue.code)).toEqual(['LEGAL_RESERVE']);
-    expect(short.issues[0]!.message).toContain('150.00 lei');
+    expect(short.issues[0]!.message).toContain('150,00 lei');
     const reserve = await s.revise('year.legalReserve', short, {
       yearEnd: '2027-12-31',
       amount: '150.00',
@@ -304,7 +304,7 @@ describe('year-end', () => {
       evidenceId: await note(),
     });
     expect(short.issues.map((issue) => issue.code)).toEqual(['LEGAL_RESERVE']);
-    expect(short.issues[0]!.message).toContain('150.00 lei');
+    expect(short.issues[0]!.message).toContain('150,00 lei');
     const reserve = await s.revise('year.legalReserve', short, {
       yearEnd: '2027-12-31',
       amount: '150.00',
@@ -353,7 +353,7 @@ describe('year-end', () => {
       evidenceId: await note(),
     });
     expect(codes(short)).toEqual(['LEGAL_RESERVE']);
-    expect(short.issues[0]!.message).toContain('450.00 lei');
+    expect(short.issues[0]!.message).toContain('450,00 lei');
 
     for (const label of ['2027', '2028'])
       await s.invoke(s.owner, 'years.create', {
@@ -378,7 +378,7 @@ describe('year-end', () => {
       ['D', '704', '3000.00'],
       ['C', '121', '3000.00'],
     ]);
-    expect(await left('2027-02')).toContain('contul 121 (9000.00 lei)');
+    expect(await left('2027-02')).toContain('contul 121 (9.000,00 lei)');
     await book('2027-03-15', [
       ['D', '121', '9000.00'],
       ['C', '1171', '9000.00'],

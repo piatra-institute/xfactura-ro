@@ -239,6 +239,11 @@ describe('the inventory lists', () => {
       'INVENTORY_UNLISTED',
       'INVENTORY_BANK_UNCONFIRMED',
     ]);
+    // Each names its row of the list, for whoever writes it down.
+    expect(comparison.gaps.map(({ asset, account }) => asset ?? account)).toEqual([
+      { number: 'MF-3', name: 'Scaun' },
+      { account: '5121', currency: 'RON' },
+    ]);
     expect(comparison.unsupported.map((item) => item.code)).toEqual(['INVENTORY_STOCK']);
   });
 });
@@ -318,8 +323,8 @@ describe('the inventory differences', () => {
       },
       { surplus: [{ number: 'MF-9', assetId: ID(11) }] },
     );
-    // MF-9 is in the register now, so the list finds it: nothing differs.
-    expect(codes(surplus)).toEqual(['NOTHING_TO_BOOK']);
+    // Its card, made for this entry, does not hide it.
+    expect(lines(surplus)).toEqual(['D 214 50000', 'C 4754 50000']);
     const found = run(
       {
         list: list({

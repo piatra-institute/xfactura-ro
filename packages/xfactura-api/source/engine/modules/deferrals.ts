@@ -1,4 +1,4 @@
-import { formatMoney, LEDGER_CURRENCY } from 'xfactura-core/money';
+import { lei, roCount, roDate } from 'xfactura-core/ro/texts';
 import { releaseDue } from 'xfactura-core/ro/treatments/deferrals';
 import type { LocalDate } from 'xfactura-core/time';
 import type { CloseCheck } from '../kernel/periods';
@@ -35,7 +35,7 @@ export const deferralChecks: CloseCheck[] = [
             {
               code: 'DEFERRAL_DUE',
               severity: 'block' as const,
-              message: `${count} sume în avans au de reluat ${formatMoney(due, LEDGER_CURRENCY)} lei până la ${monthEnd(month)} (${treatmentName('deferrals.release').toLowerCase()}).`,
+              message: `${roCount(count, 'sumă în avans are', 'sume în avans au')} de reluat ${lei(due)} lei până la ${roDate(monthEnd(month))} (${treatmentName('deferrals.release').toLowerCase()}).`,
               count,
             },
           ]

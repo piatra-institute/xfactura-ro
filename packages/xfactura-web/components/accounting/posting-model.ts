@@ -13,9 +13,19 @@ export type Refusal = { code?: string; message: string; path?: string; details?:
 
 /** The result of `proposals.preview` as these screens read it. */
 export type PreviewRead = {
+  /** The proposal that already holds this input, which proposing it again returns. */
+  held?: { id: string; status: string } | null;
   issues: (Refusal & { severity: 'block' | 'ack' | 'info' })[];
   blocking: boolean;
 };
+
+/** Whether what is asked was already booked: proposing it again would only return that entry. */
+export const isBooked = (preview: PreviewRead) => preview.held?.status === 'posted';
+/** What is said of the proposal just made: a posting policy of the company may book it at once. */
+export const madeNotice = (status: string) =>
+  status === 'posted'
+    ? 'Înregistrarea a fost contabilizată automat, conform politicii aprobate.'
+    : 'Propunerea a fost pregătită pentru verificare.';
 
 /** What stops a proposal: its blocking issues, each message once. */
 export function blockingIssues(preview: PreviewRead): Refusal[] {

@@ -54,7 +54,10 @@ const lines = (proposal: ProposalView) =>
 const codes = (proposal: ProposalView) => proposal.issues.map((issue) => issue.code);
 const at = (date: string) => () => Date.parse(`${date}T10:00:00Z`);
 
-type Review = { closed: boolean; items: { id: string; check: string; severity: string }[] };
+type Review = {
+  closed: boolean;
+  items: { id: string; check: string; severity: string; message: string }[];
+};
 
 /** The FY2026 books of a services SRL, before its year-end entries. */
 async function company() {
@@ -1212,6 +1215,603 @@ describe('the books’ years, their opening and the locked year', () => {
     await s.invoke(s.owner, 'years.create', year('2025', '2025-01-01', '2025-12-31'));
     expect(codes(await s.propose('ledger.general', await opening('2025-01-01')))).toEqual([]);
   });
+});
+
+test('a corrected inventory list stands for the one it corrects, twice over', async () => {
+  const s = await scenario({ clock: at('2027-02-20') });
+  open.push(s);
+  await s.invoke(s.owner, 'profile.record', {
+    axis: 'income_tax',
+    value: 'profit',
+    effectiveFrom: '2026-01-01',
+    evidenceId: (await s.evidence('impozit.pdf')).id,
+  });
+  await s.book(
+    'ledger.general',
+    journal(
+      (await s.evidence('numerar.pdf')).id,
+      [
+        { account: '5311', side: 'D', amount: '1000.00' },
+        { account: '1012', side: 'C', amount: '1000.00' },
+      ],
+      { date: '2026-06-20' },
+    ),
+  );
+  const body = (counted: string) => ({
+    title: 'Lista de inventariere la 31.12.2026',
+    company: { name: 'Pilot SRL', taxId: '12345678' },
+    date: '2026-12-31',
+    commission: { decision: '45', decisionDate: '2026-12-01', members: ['Pop Ion'] },
+    cash: [{ account: '5311', currency: 'RON', counted }],
+  });
+  const compared = () =>
+    s.invoke<{ lists: string[]; differences: { kind: string }[]; gaps: unknown[] }>(
+      s.owner,
+      'inventory.compare',
+      { date: '2026-12-31' },
+    );
+  expect((await compared()).gaps).toMatchObject([
+    { code: 'INVENTORY_CASH_UNCOUNTED', account: { account: '5311', currency: 'RON' } },
+  ]);
+  const evidenceId = (await s.evidence('lista.pdf')).id;
+  const first = await s.invoke<{ id: string }>(s.owner, 'documents.record', {
+    evidenceId,
+    kind: 'inventory.list',
+    body: body('1000.00'),
+  });
+  // The same list photographed again is a copy: the first one stands for both.
+  await s.invoke(s.owner, 'documents.record', {
+    evidenceId: (await s.evidence('lista-foto.pdf')).id,
+    kind: 'inventory.list',
+    body: body('1000.00'),
+  });
+  expect((await compared()).lists).toEqual([first.id]);
+  // Each correction has the date and title of what it corrects, so it joins the same group.
+  let last = first.id;
+  for (const counted of ['850.00', '960.00']) {
+    const corrected = await s.invoke<{ id: string }>(s.owner, 'documents.supersede', {
+      documentId: last,
+      body: body(counted),
+    });
+    last = corrected.id;
+    const now = await compared();
+    expect(now.lists).toEqual([last]);
+    expect(now.gaps).toEqual([]);
+    expect(now.differences.map(({ kind }) => kind)).toEqual(['cash']);
+  }
+  const checks = (await review(s)).items.map((item) => item.check);
+  expect(checks).not.toContain('inventory.lists');
+  expect(checks).toContain('inventory.differences');
+  const proposal = await s.invoke<ProposalView>(s.owner, 'proposals.preview', {
+    treatment: 'inventory.differences',
+    input: { date: '2026-12-31', documentIds: [last], evidenceId },
+  });
+  expect(lines(proposal)).toContain('C 5311 40.00');
+});
+
+/** Books a proposal with every warning acknowledged. */
+async function acknowledged(s: Scenario, treatment: string, input: Record<string, unknown>) {
+  const proposal = await s.propose(treatment, input);
+  return s.post(
+    await s.approve(
+      proposal,
+      s.reviewer,
+      proposal.issues.filter((issue) => issue.severity === 'ack').map((issue) => issue.code),
+    ),
+  );
+}
+
+describe('a list corrected after its differences were booked', () => {
+  /** A company with 900.00 lei in cash, and its list of 31.12.2026. */
+  async function counted(
+    assets?: { number: string; name: string; found: boolean; value?: string }[],
+  ) {
+    const s = await scenario({ clock: at('2027-02-20') });
+    open.push(s);
+    for (const [axis, value] of [
+      ['vat.status', 'non_vat'],
+      ['income_tax', 'micro'],
+      ['employer', 'no'],
+      ['policy.assets.disposal_month', 'excluded'],
+    ])
+      await s.invoke(s.owner, 'profile.record', {
+        axis,
+        value,
+        effectiveFrom: '2026-01-01',
+        evidenceId: (await s.evidence(`${axis}.pdf`)).id,
+      });
+    const evidenceId = (await s.evidence('lista.pdf')).id;
+    await s.book(
+      'ledger.general',
+      journal(
+        evidenceId,
+        [
+          { account: '5311', side: 'D', amount: '900.00' },
+          { account: '1012', side: 'C', amount: '900.00' },
+        ],
+        { date: '2026-06-20' },
+      ),
+    );
+    const body = (amount: string, rows = assets) => ({
+      title: 'Listă de inventariere',
+      company: { name: 'Pilot SRL', taxId: '12345678' },
+      date: '2026-12-31',
+      commission: { decision: '3', decisionDate: '2026-12-15', members: ['Pop Ion'] },
+      assets: rows ?? [],
+      cash: [{ account: '5311', currency: 'RON', counted: amount }],
+    });
+    const record = (amount: string) =>
+      s.invoke<{ id: string }>(s.owner, 'documents.record', {
+        evidenceId,
+        kind: 'inventory.list',
+        body: body(amount),
+      });
+    const correct = (documentId: string, amount: string, rows = assets) =>
+      s.invoke<{ id: string }>(s.owner, 'documents.supersede', {
+        documentId,
+        body: body(amount, rows),
+      });
+    const differences = async () =>
+      (await review(s)).items.filter((item) => item.check === 'inventory.differences');
+    const card = (number: string, name: string, value: string, commissionedOn: string) =>
+      s.invoke<{ id: string }>(s.owner, 'assets.register', {
+        number,
+        name,
+        catalogCode: '2.2.9',
+        account: '214',
+        depreciationAccount: '2814',
+        value,
+        lifeMonths: 36,
+        fiscalLifeMonths: 36,
+        commissionedOn,
+        evidenceId,
+      });
+    const bought = (amount: string, date: string) =>
+      s.book(
+        'ledger.general',
+        journal(
+          evidenceId,
+          [
+            { account: '214', side: 'D', amount },
+            { account: '1012', side: 'C', amount },
+          ],
+          { date },
+        ),
+      );
+    return { s, evidenceId, record, correct, differences, card, bought };
+  }
+
+  test('blocks the year until the booking is reversed and made again from the list in force', async () => {
+    const { s, evidenceId, record, correct, differences } = await counted();
+    const first = await record('850.00');
+    expect((await differences()).map((item) => item.id)).toEqual([
+      'inventory.differences|unbooked',
+    ]);
+    const booking = await acknowledged(s, 'inventory.differences', {
+      date: '2026-12-31',
+      documentIds: [first.id],
+      evidenceId,
+    });
+    expect(await differences()).toEqual([]);
+
+    const second = await correct(first.id, '200.00');
+    const [outdated, ...others] = await differences();
+    expect(others).toEqual([]);
+    expect(outdated).toMatchObject({
+      id: 'inventory.differences|outdated',
+      severity: 'block',
+      details: {
+        differences: [{ kind: 'cash', book: '850.00', found: '200.00' }],
+        reverse: [{ entryId: booking.entry!.id, date: '2026-12-31' }],
+      },
+    });
+    expect(outdated!.message).toContain('850,00 lei în registre și 200,00 lei pe listă');
+    const request = await s.invoke<ActionView>(s.owner, 'years.close.request', {
+      financialYearId: s.year.id,
+    });
+    expect((request.preview as { findings: unknown[] }).findings).toContainEqual(
+      expect.objectContaining({
+        code: 'YEAR_END_INVENTORY_DIFFERENCES',
+        severity: 'block',
+        message: outdated!.message,
+      }),
+    );
+
+    // The step the worklist gives works: the storno, then the differences of the list in force.
+    const [item] = (await s.work(s.owner, { kinds: ['yearend.review'], limit: 200 })).filter(
+      ({ subject }) => subject.id === '2026|inventory.differences|outdated',
+    );
+    const [step, then] = item!.next;
+    expect(step).toMatchObject({
+      operation: 'proposals.propose',
+      inputHint: { treatment: 'ledger.reverse', input: { entryId: booking.entry!.id } },
+    });
+    const storno = {
+      ...(step!.inputHint.input as Record<string, unknown>),
+      method: 'red',
+      reason: 'Lista de inventariere a fost corectată',
+      evidenceId,
+    };
+    // Dated later, it would leave the first booking in the year beside the second.
+    const late = await s.invoke<ProposalView>(s.owner, 'proposals.preview', {
+      treatment: 'ledger.reverse',
+      input: { ...storno, date: '2027-02-20' },
+    });
+    expect(late.issues).toContainEqual(
+      expect.objectContaining({ code: 'REVERSAL_YEAR_DATE', severity: 'block', path: 'date' }),
+    );
+    const input = storno;
+    const before = await s.invoke<{ held: unknown }>(s.owner, 'proposals.preview', {
+      treatment: 'ledger.reverse',
+      input,
+    });
+    expect(before.held).toBeNull();
+    const reversed = await acknowledged(s, 'ledger.reverse', input);
+    // Asked again, the preview says the proposal is the one already booked.
+    expect(
+      await s.invoke<{ held: unknown }>(s.owner, 'proposals.preview', {
+        treatment: 'ledger.reverse',
+        input,
+      }),
+    ).toMatchObject({ held: { id: reversed.id, status: 'posted' } });
+    expect((await differences()).map((left) => left.id)).toEqual([
+      'inventory.differences|unbooked',
+    ]);
+    expect(then!.inputHint).toMatchObject({ input: { documentIds: [second.id] } });
+    const again = await acknowledged(s, 'inventory.differences', {
+      ...(then!.inputHint.input as Record<string, unknown>),
+      evidenceId,
+    });
+    expect(lines(again)).toContain('C 5311 700.00');
+    expect(await differences()).toEqual([]);
+  });
+
+  test('blocks the year when the asset booked as missing is found', async () => {
+    const missing = [{ number: 'MF-7', name: 'Monitor', found: false }];
+    const { s, evidenceId, record, correct, differences, card, bought } = await counted(missing);
+    await bought('3600.00', '2026-12-10');
+    const { id: assetId } = await card('MF-7', 'Monitor', '3600.00', '2026-12-10');
+    const first = await record('850.00');
+    // The register still holds it: nothing covers the difference.
+    expect(await differences()).toMatchObject([
+      { id: 'inventory.differences|unbooked', severity: 'block' },
+    ]);
+    await s.invoke(s.owner, 'assets.dispose', {
+      assetId,
+      date: '2026-12-31',
+      evidenceId,
+    });
+    // Out of use on its card, it is still on 214: its derecognition is the step.
+    expect(await differences()).toContainEqual(
+      expect.objectContaining({
+        id: `inventory.differences|derecognition:${assetId}`,
+        severity: 'block',
+        message: expect.stringContaining('încă în contul 214'),
+      }),
+    );
+    const request = await s.invoke<ActionView>(s.owner, 'years.close.request', {
+      financialYearId: s.year.id,
+    });
+    expect((request.preview as { findings: unknown[] }).findings).toContainEqual(
+      expect.objectContaining({
+        code: 'YEAR_END_INVENTORY_DIFFERENCES',
+        severity: 'block',
+        message: expect.stringContaining('încă în contul 214'),
+      }),
+    );
+    const [item] = (await s.work(s.owner, { kinds: ['yearend.review'], limit: 200 })).filter(
+      ({ subject }) => subject.id === `2026|inventory.differences|derecognition:${assetId}`,
+    );
+    expect(item!.next[0]!.inputHint).toEqual({
+      treatment: 'assets.derecognize',
+      input: { assetId },
+    });
+    await acknowledged(s, 'assets.derecognize', { assetId });
+    expect(await differences()).not.toContainEqual(
+      expect.objectContaining({ id: `inventory.differences|derecognition:${assetId}` }),
+    );
+    await acknowledged(s, 'inventory.differences', {
+      date: '2026-12-31',
+      documentIds: [first.id],
+      evidenceId,
+    });
+    expect(await differences()).toEqual([]);
+    await correct(first.id, '850.00', [{ ...missing[0]!, found: true }]);
+    const [found] = await differences();
+    expect(found).toMatchObject({
+      id: 'inventory.differences|outdated',
+      severity: 'block',
+      details: { found: ['MF-7'] },
+    });
+  });
+
+  test('warns of an asset out of the accounts nobody answers for, and of one found after all', async () => {
+    const missing = [{ number: 'MF-7', name: 'Monitor', found: false }];
+    const { s, evidenceId, record, correct, differences, card, bought } = await counted(missing);
+    await bought('3600.00', '2026-12-10');
+    const { id: assetId } = await card('MF-7', 'Monitor', '3600.00', '2026-12-10');
+    const first = await record('900.00');
+    await s.invoke(s.owner, 'assets.dispose', { assetId, date: '2026-12-31', evidenceId });
+    await acknowledged(s, 'assets.derecognize', { assetId });
+    expect(await differences()).toMatchObject([
+      { id: 'inventory.differences|imputation', severity: 'warn' },
+    ]);
+    await correct(first.id, '900.00', [{ ...missing[0]!, found: true }]);
+    expect(await differences()).toMatchObject([
+      { id: 'inventory.differences|disposed', severity: 'warn', details: { numbers: ['MF-7'] } },
+    ]);
+  });
+
+  test('an asset with only its card may be a purchase: no step names it a surplus', async () => {
+    const found = [
+      { number: 'MF-8', name: 'Birou', found: true },
+      { number: 'MF-9', name: 'Scaun', found: true, value: '500.00' },
+    ];
+    const { s, evidenceId, record, differences, card, bought } = await counted(found);
+    // Received on the last day, its invoice booked in January; the cash desk is 50 lei short.
+    await s.invoke(s.owner, 'years.create', {
+      kind: 'financial',
+      label: '2027',
+      from: '2027-01-01',
+      to: '2027-12-31',
+    });
+    await bought('3000.00', '2027-01-10');
+    const { id: purchase } = await card('MF-8', 'Birou', '3000.00', '2026-12-31');
+    const { id: surplusId } = await card('MF-9', 'Scaun', '500.00', '2026-12-31');
+    await record('850.00');
+    const items = await differences();
+    expect(items).toMatchObject([
+      { id: 'inventory.differences|unbooked', severity: 'block' },
+      { id: 'inventory.differences|surplus', severity: 'warn' },
+    ]);
+    expect(items[1]!.message).toContain('MF-9 (contul 214, 500,00 lei)');
+    expect(items[1]!.message).toContain('achiziție');
+    expect(items[1]!.message).toContain('decembrie 2026, prin contul 408');
+    expect(items[1]!.message).toContain('plus de inventar');
+    const steps = (await s.work(s.owner, { kinds: ['yearend.review'], limit: 200 }))
+      .filter(({ subject }) => subject.id.startsWith('2026|inventory.differences|'))
+      .flatMap(({ next }) => next.map(({ inputHint }) => inputHint.input));
+    expect(steps).toHaveLength(2);
+    for (const input of steps) expect(input).not.toHaveProperty('surplus');
+    // The cash difference is booked as it is given, though the list has no value for MF-8.
+    const preview = (surplus?: { number: string; assetId: string }[]) =>
+      s.invoke<ProposalView>(s.owner, 'proposals.preview', {
+        treatment: 'inventory.differences',
+        input: { ...(steps[0] as object), evidenceId, ...(surplus ? { surplus } : {}) },
+      });
+    const given = await preview();
+    expect(lines(given)).toEqual(['D 6588 50.00', 'C 5311 50.00']);
+
+    // Booked in December, the purchase leaves the finding, and is no surplus even if named.
+    await bought('3000.00', '2026-12-31');
+    expect((await differences())[1]!.message).not.toContain('MF-8');
+    const { blocking } = await preview([{ number: 'MF-8', assetId: purchase }]).then(
+      ({ issues }) => ({ blocking: issues.some(({ severity }) => severity === 'block') }),
+    );
+    expect(blocking).toBe(true);
+    // A person names the surplus.
+    const surplus = [{ number: 'MF-9', assetId: surplusId }];
+    await acknowledged(s, 'inventory.differences', {
+      ...(steps[0] as object),
+      evidenceId,
+      surplus,
+    }).then((booking) =>
+      expect(lines(booking)).toEqual(
+        expect.arrayContaining(['D 214 500.00', 'C 4754 500.00', 'D 6588 50.00']),
+      ),
+    );
+    expect(await differences()).toEqual([]);
+  });
+
+  test('a surplus its account already holds is refused', async () => {
+    const found = [{ number: 'MF-9', name: 'Scaun', found: true, value: '500.00' }];
+    const { s, evidenceId, record, card, bought } = await counted(found);
+    await bought('500.00', '2026-12-31');
+    const { id: assetId } = await card('MF-9', 'Scaun', '500.00', '2026-12-31');
+    const { id } = await record('900.00');
+    const preview = await s.invoke<ProposalView>(s.owner, 'proposals.preview', {
+      treatment: 'inventory.differences',
+      input: {
+        date: '2026-12-31',
+        documentIds: [id],
+        evidenceId,
+        surplus: [{ number: 'MF-9', assetId }],
+      },
+    });
+    expect(preview.issues).toContainEqual(
+      expect.objectContaining({ code: 'INVENTORY_SURPLUS_BOOKED', severity: 'block' }),
+    );
+  });
+});
+
+test('an entry booked after the result was closed names what to reverse, in order', async () => {
+  const s = await scenario({ clock: at('2027-02-20') });
+  open.push(s);
+  const evidenceId = (await s.evidence('nota.pdf')).id;
+  const receipt = (amount: string, date: string) =>
+    s.book(
+      'ledger.general',
+      journal(
+        evidenceId,
+        [
+          { account: '5311', side: 'D', amount },
+          { account: '7588', side: 'C', amount },
+        ],
+        { date },
+      ),
+    );
+  await receipt('900.00', '2026-06-20');
+  type Closing = Record<'result' | 'legalReserve' | 'transfer', { entryId: string } | null>;
+  const read = async () => {
+    const { items, closing } = (await review(s)) as unknown as {
+      items: { id: string; message: string; details: Record<string, unknown> }[];
+      closing: Closing;
+    };
+    return { closing, result: items.find((item) => item.id === 'result|close') };
+  };
+  const before = await read();
+  expect(before.closing).toEqual({ result: null, legalReserve: null, transfer: null });
+  expect(before.result!.details).not.toHaveProperty('reverse');
+  const closing = await acknowledged(s, 'year.closeResult', { yearEnd: '2026-12-31', evidenceId });
+  const reserve = await acknowledged(s, 'year.legalReserve', {
+    yearEnd: '2026-12-31',
+    amount: '45.00',
+    evidenceId,
+  });
+  expect(await read()).toMatchObject({
+    closing: {
+      result: { entryId: closing.entry!.id },
+      legalReserve: { entryId: reserve.entry!.id },
+      transfer: null,
+    },
+  });
+  await receipt('100.00', '2026-12-20');
+  const { result } = await read();
+  expect(result!.details).toMatchObject({
+    reverse: [{ entryId: reserve.entry!.id }, { entryId: closing.entry!.id }],
+  });
+  expect(result!.message).toContain('Stornați, în această ordine:');
+  for (const entryId of [reserve.entry!.id, closing.entry!.id])
+    await acknowledged(s, 'ledger.reverse', {
+      entryId,
+      date: '2026-12-31',
+      method: 'red',
+      reason: 'Rezultatul se închide din nou',
+      evidenceId,
+    });
+  expect((await read()).result!.details).not.toHaveProperty('reverse');
+  const again = await acknowledged(s, 'year.closeResult', { yearEnd: '2026-12-31', evidenceId });
+  expect(lines(again)).toEqual(['D 7588 1000.00', 'C 121 1000.00']);
+  expect((await read()).result).toBeUndefined();
+
+  // January asks for the result to be carried over: its worklist step is that treatment.
+  await s.invoke(s.owner, 'years.create', {
+    kind: 'financial',
+    label: '2027',
+    from: '2027-01-01',
+    to: '2027-12-31',
+  });
+  const transfer = (await s.work(s.owner, { kinds: ['close.finding'], limit: 200 })).find(
+    ({ message }) => message.includes('preluați-l în contul 1171'),
+  );
+  expect(transfer?.next[0]).toMatchObject({
+    operation: 'proposals.propose',
+    inputHint: { treatment: 'year.transferResult', input: { yearEnd: '2026-12-31' } },
+  });
+});
+
+test('a currency entry booked after the revaluation is revalued in the next round', async () => {
+  const s = await scenario({ clock: at('2027-02-20') });
+  open.push(s);
+  const evidenceId = (await s.evidence('nota.pdf')).id;
+  const rates = await s.invoke<{ id: string }>(s.owner, 'evidence.record', {
+    filename: 'bnr.xml',
+    mediaType: 'application/xml',
+    base64: Buffer.from(
+      `<?xml version="1.0" encoding="utf-8"?>
+<DataSet xmlns="http://www.bnr.ro/xsd"><Header><Publisher>National Bank of Romania</Publisher><PublishingDate>2026-12-31</PublishingDate><MessageType>DR</MessageType></Header>
+<Body><Subject>Reference rates</Subject><OrigCurrency>RON</OrigCurrency>
+<Cube date="2025-12-31"><Rate currency="EUR">5.0800</Rate></Cube>
+<Cube date="2026-12-31"><Rate currency="EUR">5.1000</Rate></Cube></Body></DataSet>`,
+    ).toString('base64'),
+  });
+  await s.invoke(s.owner, 'fx.importBnr', { evidenceId: rates.id });
+  await s.invoke(s.owner, 'treasury.createAccount', {
+    kind: 'bank',
+    name: 'Cont în euro',
+    iban: 'RO66BBBB1B31007593840001',
+    currency: 'EUR',
+    ledgerAccount: '5124',
+    openedOn: '2026-01-01',
+  });
+  const paid = (amount: string, eur: string, date: string) =>
+    s.book(
+      'ledger.general',
+      journal(
+        evidenceId,
+        [
+          {
+            account: '5124',
+            side: 'D',
+            amount,
+            currency: { code: 'EUR', amount: eur, rate: '5.0800', rateId: 'BNR/EUR/2025-12-31' },
+          },
+          { account: '1012', side: 'C', amount },
+        ],
+        { date },
+      ),
+    );
+  const hint = async () =>
+    (await s.work(s.owner, { kinds: ['yearend.review'], limit: 200 })).find(
+      ({ subject }) => subject.id === '2026|cutoff|fx',
+    )?.next[0]!.inputHint;
+  await paid('5080.00', '1000.00', '2026-01-02');
+  expect(await hint()).toEqual({ treatment: 'fx.revalue', input: { date: '2026-12-31' } });
+  await s.book('fx.revalue', { date: '2026-12-31' });
+  expect(await hint()).toBeUndefined();
+  await paid('508.00', '100.00', '2026-12-20');
+  const again = await hint();
+  expect(again).toEqual({ treatment: 'fx.revalue', input: { date: '2026-12-31', round: 2 } });
+  expect(lines(await s.book('fx.revalue', again!.input as Record<string, unknown>))).toEqual([
+    'D 5124 2.00',
+    'C 7651 2.00',
+  ]);
+  expect(await hint()).toBeUndefined();
+});
+
+test('the review and the list a person wrote down are told as a person reads them', async () => {
+  const s = await scenario({ clock: at('2027-02-20') });
+  open.push(s);
+  const evidenceId = (await s.evidence('lista.pdf')).id;
+  await s.book(
+    'ledger.general',
+    journal(
+      evidenceId,
+      [
+        { account: '5311', side: 'D', amount: '38400.00' },
+        { account: '7588', side: 'C', amount: '38400.00' },
+      ],
+      { date: '2026-06-20' },
+    ),
+  );
+  // No operation or treatment id, no question kind, no ISO date, no amount of the data, no id.
+  const forAgents =
+    /\b[a-z]+[A-Za-z]*\.[a-z][A-Za-z]+\b|\d{4}-\d{2}(-\d{2})?|\d\.\d{2}\b(?!\.)|UNSUPPORTED|[A-Z]{4,}_|[0-9a-f]{8}-/;
+  const said = async () => (await review(s)).items.map((item) => item.message);
+  for (const message of await said()) expect(message).not.toMatch(forAgents);
+  const list = await s.invoke<{ id: string; checks: { code: string; status: string }[] }>(
+    s.owner,
+    'documents.record',
+    {
+      evidenceId,
+      kind: 'inventory.list',
+      body: {
+        title: 'Listă de inventariere',
+        company: { name: 'Pilot SRL', taxId: '12345678' },
+        date: '2026-12-31',
+        commission: { decision: '3', decisionDate: '2026-12-15', members: ['Pop Ion'] },
+        assets: [],
+        cash: [{ account: '5311', currency: 'RON', counted: '38000.00' }],
+      },
+    },
+  );
+  expect(list.checks.find(({ code }) => code === 'CITATIONS')?.status).toBe('skipped');
+  const messages = await said();
+  for (const message of messages) expect(message).not.toMatch(forAgents);
+  expect(messages).toContain(
+    'Inventarierea la 31.12.2026 a constatat 1 diferență neînregistrată: casieria 5311, 38.400,00 lei în registre și 38.000,00 lei pe listă.',
+  );
+  const proposal = await s.propose('inventory.differences', {
+    date: '2026-12-31',
+    documentIds: [list.id],
+    evidenceId,
+  });
+  const source = proposal.issues.find(({ code }) => code === 'SOURCE_EXTRACTED');
+  expect(source).toMatchObject({ severity: 'ack' });
+  expect(source!.message).toStartWith(
+    'Documentul din 31.12.2026 (listă de inventariere) a fost completat în aplicație de o persoană: confirmați câmpurile față de original.',
+  );
+  for (const { message } of proposal.issues) expect(message).not.toMatch(forAgents);
 });
 
 describe('a PFA year-end', () => {

@@ -69,6 +69,19 @@ export interface DocumentCheck {
   message: string;
   details?: JsonValue;
 }
+/** The checks as a person reads them. */
+const checkLabels: Record<CheckCode, string> = {
+  COMPANY_PARTY: 'compania ca parte a documentului',
+  TOTALS: 'totalurile',
+  VAT_CATEGORIES: 'categoriile de TVA',
+  VAT_RATE: 'cotele de TVA',
+  TAX_IDS: 'codurile fiscale',
+  IBAN: 'conturile IBAN',
+  DATES: 'datele calendaristice',
+  CITATIONS: 'corespondența câmpurilor cu textul fișierului',
+};
+export const checkNames = (codes: readonly CheckCode[]) =>
+  codes.map((code) => checkLabels[code]).join(', ');
 /** The checks whose failure blocks a treatment. */
 export const blockingChecks: readonly CheckCode[] = ['TOTALS', 'VAT_CATEGORIES'];
 
@@ -99,6 +112,8 @@ export interface CheckContext {
    * has none (an image), so that no citation can be verified. */
   pages: string[][] | null;
   citations: Citations;
+  /** Written down by a person, who cites no lines, not read by an agent. */
+  written?: boolean;
 }
 
 const passed = (code: CheckCode, message: string, details?: JsonValue): DocumentCheck => ({
@@ -320,7 +335,11 @@ export function checkDocument(context: CheckContext): {
       ...citation,
       ...verifyCitation(context.pages, citation, valueAt(body, field)),
     }));
-  checks.push(citationCheck(citations, requiredCitations(kind, body)));
+  checks.push(
+    context.written
+      ? skipped('CITATIONS', 'Documentul a fost completat de o persoană, fără citări.')
+      : citationCheck(citations, requiredCitations(kind, body)),
+  );
   return { checks, citations };
 }
 

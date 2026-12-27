@@ -413,6 +413,83 @@
   color: var(--acc-text-muted);
 }
 
+/* A year's close: what the review asks, each item with its step, then the decision. */
+.acc-year-close {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+}
+.accounting .acc-year-close :is(p, .acc-close-head h2) {
+  margin: 0;
+}
+.acc-year-steps {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.acc-year-steps > li {
+  display: grid;
+  grid-template-columns: 96px minmax(0, 1fr);
+  align-items: start;
+  gap: 6px 14px;
+  padding: 12px 0;
+  border-top: 1px solid var(--acc-border);
+}
+.acc-year-steps > li > .acc-chip {
+  justify-self: start;
+}
+.acc-year-step {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+}
+.acc-year-step .acc-activity-form,
+.acc-year-reopen .acc-activity-form {
+  margin-bottom: 0;
+}
+.acc-year-close .acc-close {
+  border: 1px solid var(--acc-border);
+  border-radius: var(--acc-radius-lg);
+}
+.acc-year-snapshot {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 28px;
+  margin: 0;
+}
+.acc-year-snapshot dt {
+  font-size: var(--acc-text-sm);
+  color: var(--acc-text-secondary);
+}
+.acc-year-snapshot dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+.acc-inventory-rows {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: start;
+  gap: 10px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.acc-inventory-rows > legend {
+  margin-bottom: 8px;
+  padding: 0;
+  font-weight: 600;
+}
+.acc-inventory-rows > .acc-activity-fields {
+  width: 100%;
+}
+.acc-inventory-asset {
+  display: grid;
+  gap: 8px;
+  align-self: start;
+}
+
 /* Membri */
 .acc-members {
   display: grid;
@@ -695,6 +772,9 @@
   .acc-month-line {
     flex-wrap: wrap;
     gap: 6px 12px;
+  }
+  .acc-year-steps > li {
+    grid-template-columns: minmax(0, 1fr);
   }
   .accounting .acc-setup-question {
     font-size: var(--acc-text-xl);
