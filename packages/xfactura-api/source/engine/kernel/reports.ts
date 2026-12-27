@@ -138,6 +138,8 @@ const documentTypes: Record<string, string> = {
   'tax.pay': 'Extras de cont',
   'tax.distribute': 'Fișa pe plătitor / notă de distribuire',
   'tax.decision': 'Decizie ANAF',
+  'tax.opening': 'Situația obligațiilor fiscale la preluare',
+  'tax.correctOpening': 'Situația corectată a obligațiilor fiscale',
   'tax.statement': 'Fișa pe plătitor',
 };
 

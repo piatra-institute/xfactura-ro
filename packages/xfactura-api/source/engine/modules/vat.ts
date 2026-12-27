@@ -22,6 +22,9 @@ export const vatJournalView = z.object({
       entry: z.number(),
       date: z.string(),
       taxPeriod: z.string(),
+      /** The period the operation belongs to, when its return was filed without it and
+       * `taxPeriod`'s declares it on the regularization rows; else null. */
+      originalPeriod: z.string().nullable(),
       /** When the VAT became chargeable (deductible); null while deferred (VAT on collection). */
       exigibility: z.string().nullable(),
       document: z.string().nullable(),
@@ -54,6 +57,7 @@ export class VatRegisters {
           seq: entries.seq,
           date: entries.date,
           taxPeriod: taxEntries.taxPeriod,
+          attributes: taxEntries.attributes,
           exigibility: taxEntries.exigibility,
           document: documents.number,
           documentDate: documents.docDate,
@@ -107,6 +111,8 @@ export class VatRegisters {
           entry: row.entry,
           date: row.date,
           taxPeriod: row.taxPeriod ?? '',
+          originalPeriod:
+            (JSON.parse(row.attributes) as { regularizes?: string }).regularizes ?? null,
           exigibility: row.exigibility,
           document: row.document,
           documentDate: row.documentDate,

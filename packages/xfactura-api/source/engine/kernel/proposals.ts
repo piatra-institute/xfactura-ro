@@ -19,6 +19,7 @@ import { questionKind } from 'xfactura-core/questions/kinds';
 import { booksSystemOf, singleEntryExcluded } from 'xfactura-core/ro/entity';
 import type { CreditInput } from 'xfactura-core/ro/treatments/invoices';
 import type { GeneralJournalInput } from 'xfactura-core/ro/treatments/ledger';
+import { regularizeVat, type VatFilings } from 'xfactura-core/ro/vat-regularization';
 import {
   RuleContext,
   RuleGapError,
@@ -78,9 +79,19 @@ import {
   firstOrdinaryEntry,
   holdsSubject,
   standingOpening,
+  standingTaxOpenings,
   writeEntry,
 } from './ledger';
 import { closedMonths } from './periods';
+import {
+  contradictedReturns,
+  filedVatReturnMessage,
+  lockedPeriodMessage,
+  regularizationIssues,
+  filedContents,
+  doubtfulStorno,
+  vatFilings,
+} from './vat-returns';
 import {
   bookedPositionsById,
   createdPositions,
@@ -468,9 +479,16 @@ const block = (code: string, message: string, details?: Issue['details']): Issue
   ...(details === undefined ? {} : { details }),
 });
 
+/** The VAT periods whose return, filed outside, differs from the books, and by how much. */
+export type DifferingPeriods = (
+  tx: Transaction,
+  companyId: string,
+) => Promise<ReadonlyMap<string, bigint>>;
+
 export class Proposals {
   private readonly treatments = new Map<string, Treatment>();
   private templates: TemplateSource | undefined;
+  private differing: DifferingPeriods = async () => new Map();
 
   constructor(
     private readonly commands: Commands,
@@ -482,6 +500,11 @@ export class Proposals {
 
   private today() {
     return bucharestDate(this.clock());
+  }
+
+  /** Reads which returns filed outside differ from the books. */
+  useDifferingPeriods(differing: DifferingPeriods) {
+    this.differing = differing;
   }
 
   /** Lets a basis cite templates. */
@@ -571,8 +594,27 @@ export class Proposals {
     return assurance[fact?.value ?? 'preview'] ?? 'preview';
   }
 
+  /** The subject of the proposal that posted an entry. */
+  private async subjectOf(tx: Transaction, companyId: string, entryId: string) {
+    const [row] = await tx
+      .select({ subject: proposals.subjectKey })
+      .from(entries)
+      .innerJoin(
+        proposals,
+        and(eq(proposals.companyId, entries.companyId), eq(proposals.id, entries.proposalId)),
+      )
+      .where(and(eq(entries.companyId, companyId), eq(entries.id, entryId)));
+    return row!.subject;
+  }
+
   /** Issues about where the entry would land, found before anyone approves it. */
-  private async placement(tx: Transaction, companyId: string, effect: Effect, loaded: Loaded) {
+  private async placement(
+    tx: Transaction,
+    companyId: string,
+    effect: Effect,
+    loaded: Loaded,
+    filings: VatFilings,
+  ) {
     const issues: Issue[] = [];
     if (!financialYearOf(loaded, effect.date))
       issues.push(block('FINANCIAL_YEAR', 'Data nu aparține unui exercițiu financiar configurat.'));
@@ -601,11 +643,17 @@ export class Proposals {
         );
     }
     const periods = [
-      ...new Set(effect.taxEntries.map((entry) => `${entry.tax}/${entry.taxPeriod}`)),
+      // Tax not chargeable yet is in no return: a filed period does not stop it.
+      ...new Set(
+        effect.taxEntries
+          .filter((entry) => entry.exigibility !== null)
+          .map((entry) => `${entry.tax}/${entry.taxPeriod}`),
+      ),
     ];
     for (const key of periods) {
       const [tax, taxPeriod] = key.split('/') as [string, string];
-      if (taxPeriod === 'null') continue;
+      // A return filed outside holds what its operations say it does, whatever was authorized here.
+      if (taxPeriod === 'null' || (tax === 'VAT' && filings.get(taxPeriod) === 'open')) continue;
       const [event] = await tx
         .select({ kind: taxPeriodEvents.kind })
         .from(taxPeriodEvents)
@@ -619,7 +667,9 @@ export class Proposals {
         .orderBy(desc(taxPeriodEvents.seq))
         .limit(1);
       if (event?.kind === 'lock')
-        issues.push(block('TAX_PERIOD_LOCKED', `Perioada fiscală ${taxPeriod} a fost declarată.`));
+        issues.push(
+          block('TAX_PERIOD_LOCKED', lockedPeriodMessage(taxPeriod), { tax, period: taxPeriod }),
+        );
     }
     return issues;
   }
@@ -659,6 +709,29 @@ export class Proposals {
     const carry = await standingOpening(tx, companyId, `${subject}:vat`);
     const ordinary = takeover || carry ? await firstOrdinaryEntry(tx, companyId) : undefined;
     const issues: Issue[] = [];
+    // The tax obligations itemized from this opening's balances: their items would keep what the
+    // storno takes back.
+    const itemized = general ? await standingTaxOpenings(tx, companyId, entry.date) : [];
+    if (itemized.length)
+      issues.push(
+        block(
+          'TAX_OPENING_DEPENDENCY',
+          `Stornați întâi preluarea obligațiilor fiscale: ${itemized.map((item) => `nota nr. ${item.number} din ${item.date}`).join(', ')}.`,
+          { entryIds: itemized.map((item) => item.id) },
+        ),
+      );
+    // An itemization is taken back on the day the books open: dated later, the opening would hold
+    // each of its obligations and the balance again until that day.
+    if (
+      entry.date !== date &&
+      (await standingTaxOpenings(tx, companyId, entry.date)).some((item) => item.id === entry.id)
+    )
+      issues.push(
+        block(
+          'TAX_OPENING_REVERSAL_DATE',
+          `Stornați preluarea obligațiilor fiscale la data deschiderii (${entry.date}).`,
+        ),
+      );
     if (takeover && (general || takeover.id === entry.id)) {
       // On the general opening both late refusals name the same remedy, a correcting entry.
       if (ordinary)
@@ -791,7 +864,17 @@ export class Proposals {
     const cited = await basisAnswers(tx, companyId, basis, this.commands.sealer);
     const followUp = treatment.followUp?.(input, { ...state.loaded, answers: cited.answers });
     if (followUp) state = mergeStates(state, await loadState(tx, companyId, followUp));
-    const loaded: Loaded = { ...state.loaded, answers: cited.answers, today: this.today() };
+    const filings = await vatFilings(tx, companyId, () => this.differing(tx, companyId));
+    const loaded: Loaded = {
+      ...state.loaded,
+      answers: cited.answers,
+      today: this.today(),
+      vatFiled: new Set(
+        [...filings].flatMap(([period, state]) =>
+          state === 'final' || state === 'open' || state === 'differs' ? [period] : [],
+        ),
+      ),
+    };
     let readSet = state.readSet;
     const mode = await this.mode(tx, companyId);
     const rules = new RuleContext(this.register, mode);
@@ -836,6 +919,35 @@ export class Proposals {
       issues.push(...loaded.mixedClosings.map(closingIssue));
       effect = null;
     }
+    if (effect && filings.size) {
+      // What a filed period's return left out, or declared wrong, goes in the first one not filed.
+      const reversed =
+        treatment.id === 'ledger.reverse'
+          ? loaded.entries.get(subject.slice('reverse:'.length))
+          : undefined;
+      const operation = {
+        subject: reversed ? await this.subjectOf(tx, companyId, reversed.id) : subject,
+        description: (reversed ?? effect).description,
+      };
+      const content = await filedContents(
+        tx,
+        companyId,
+        operation.subject,
+        reversed !== undefined,
+        filings,
+      );
+      readSet = [...readSet, ...content.readSet];
+      const placed = regularizeVat(
+        effect,
+        loaded,
+        filings,
+        (period) => content.said.get(period) ?? null,
+      );
+      effect = placed.effect;
+      issues.push(...regularizationIssues(placed, operation));
+      if (reversed && placed.moved.some(({ from }) => filings.get(from) === 'open'))
+        issues.push(...doubtfulStorno(placed.moved, filings, await this.differing(tx, companyId)));
+    }
     // Treatments of a company's double-entry books are refused on single-entry books (a PFA, II
     // or IF): at the entry's date, or under the latest regime when nothing would be posted.
     const excluded = singleEntryExcluded[treatment.id];
@@ -866,8 +978,37 @@ export class Proposals {
           stockItem: (id) => loaded.stockItems.get(id),
           warehouse: (id) => loaded.warehouses.has(id),
         }),
-        ...(await this.placement(tx, companyId, effect, loaded)),
+        ...(await this.placement(tx, companyId, effect, loaded, filings)),
       );
+      // The opening's VAT as an authorized return already declared it, whichever entry about the
+      // itemization changes it: the itemization, its correction or a reversal of either.
+      const declared = await contradictedReturns(tx, companyId, treatment.id, input, effect);
+      const filed = declared.filter((row) => row.filed);
+      const locked = declared.filter((row) => !row.filed && row.locked).map((row) => row.period);
+      const reopened = declared.filter((row) => !row.filed && !row.locked).map((row) => row.period);
+      if (filed.length)
+        issues.push(
+          block(
+            'OPENING_VAT_FILED',
+            `Înregistrarea schimbă soldurile de TVA preluate la deschidere, așa cum au fost cuprinse într-un decont depus. ${filedVatReturnMessage(filed)}`,
+            { periods: filed.map((row) => row.period) },
+          ),
+        );
+      else if (locked.length)
+        issues.push(
+          block(
+            'OPENING_VAT_DECLARED',
+            `Soldurile de TVA preluate la deschidere sunt deja cuprinse, așa cum au fost defalcate, în decontul autorizat pentru ${locked.join(', ')}, iar înregistrarea le schimbă. Dacă decontul nu a fost depus la ANAF, redeschideți întâi perioada lui pentru corectare, faceți înregistrarea, apoi pregătiți și autorizați decontul care îl înlocuiește. Dacă a fost depus, înregistrați întâi depunerea.`,
+            { periods: locked },
+          ),
+        );
+      else if (reopened.length)
+        issues.push({
+          code: 'OPENING_VAT_UNFILED',
+          severity: 'ack',
+          message: `Decontul de TVA pentru ${reopened.join(', ')} nu mai corespunde după această înregistrare și trebuie înlocuit. Confirmați că nu a fost depus la ANAF în afara xFactura sau că ANAF l-a respins: după ce decontul unei perioade a fost depus, nu se mai depune altul pentru ea.`,
+          details: { periods: reopened },
+        });
     }
     // Where the documents read come from: an extraction, a superseded copy, a better copy.
     const sources = await sourceReview(tx, companyId, [...loaded.documents.keys()]);

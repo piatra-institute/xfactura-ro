@@ -345,6 +345,7 @@ export const accountsSpec: ReviewSpec = {
     ),
   ],
   gaps: [
+    'Instrucțiunile decontului de TVA (OPANAF nr. 174/2026) nu spun pe ce rând rămâne în deconturile următoare o diferență de TVA stabilită prin decizie și neachitată, după ce a intrat o dată în soldul TVA de plată: pe rd. 39 (diferențe stabilite prin decizie) sau pe rd. 38 (soldul neachitat din decontul precedent). Motorul o ține pe rd. 39 cât timp este neachitată și nu o adună la rd. 38; totalul de plată este același. De confirmat rândul.',
     'Accesoriile contribuțiilor sociale (BASS, FNUASS) se înregistrează tot pe 4481, cu obligația principală indicată pe rând; reglementările nu dau un cont distinct al bugetelor de asigurări.',
   ],
 };

@@ -161,8 +161,10 @@ export const workKinds = [
   'taxaccount.correction',
   'taxaccount.note',
   'taxaccount.closing',
+  'taxaccount.unitemized',
   'vat.prorata',
   'vat.capitalGoods',
+  'vat.filedOutside',
   'margin.travel',
   'yearend.review',
   'payroll.due',
@@ -1653,7 +1655,8 @@ export type TaxAccountWorkItem = {
     | 'taxaccount.undistributed'
     | 'taxaccount.correction'
     | 'taxaccount.note'
-    | 'taxaccount.closing';
+    | 'taxaccount.closing'
+    | 'taxaccount.unitemized';
   subject: { kind: string; id: string };
   severity: 'block' | 'warn';
   period: string;
@@ -1680,6 +1683,7 @@ function taxAccountDetector(source: TaxAccountWorkOf): Detector {
       'taxaccount.correction',
       'taxaccount.note',
       'taxaccount.closing',
+      'taxaccount.unitemized',
     ],
     async list({ tx, companyId, today }, page) {
       const found = (await source(tx, companyId, today))
@@ -1713,7 +1717,7 @@ function taxAccountDetector(source: TaxAccountWorkOf): Detector {
 
 /** An item of the exempt supplies' module, as the worklist reads it. */
 export type VatAdjustmentWorkItem = {
-  kind: 'vat.prorata' | 'vat.capitalGoods';
+  kind: 'vat.prorata' | 'vat.capitalGoods' | 'vat.filedOutside';
   subject: { kind: string; id: string };
   severity: 'block' | 'warn';
   period: string;
@@ -1734,7 +1738,7 @@ function vatAdjustmentDetector(source: VatAdjustmentWorkOf): Detector {
     `${item.kind}|${item.subject.kind}:${item.subject.id}`;
   return {
     id: 'vatAdjustments',
-    kinds: ['vat.prorata', 'vat.capitalGoods'],
+    kinds: ['vat.prorata', 'vat.capitalGoods', 'vat.filedOutside'],
     async list({ tx, companyId, today }, page) {
       const found = (await source(tx, companyId, today))
         .sort((a, b) => cursorOf(a).localeCompare(cursorOf(b)))
@@ -2099,7 +2103,7 @@ function rulesDetector(register: ParameterRegister): Detector {
       >();
       for (const row of blocked)
         for (const issue of JSON.parse(row.issues) as Issue[]) {
-          if (issue.code !== 'RULE_GAP') continue;
+          if (issue.code !== 'RULE_GAP' || issue.severity !== 'block') continue;
           const gap = (issue.details ?? {}) as { key?: string; reason?: string; date?: string };
           const key = gap.key ?? 'unknown';
           const group = gaps.get(key) ?? { reasons: new Set(), dates: [], proposals: [] };

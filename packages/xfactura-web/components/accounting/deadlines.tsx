@@ -10,6 +10,7 @@ import { useAccountingData } from './use-data';
 import { EvidenceName, WorkDetails } from './work-details';
 import { useWorkspace } from './workspace';
 import { AccountingTime, useOpenedHeading } from './presentation';
+import { d300BalanceNames } from 'xfactura-core/ro/declarations/d300';
 import { D300Summary } from './d300-summary';
 import {
   D212Figures,
@@ -535,6 +536,8 @@ function ReturnLife({
     if (!(file instanceof File) || !file.size) throw new Error('Alege documentul justificativ.');
     return (await upload(file)).id;
   };
+  // The returns ANAF lets nobody rectify: once accepted, neither replaced nor their period reopened.
+  const filedOnce = ['D300', 'D398'].includes(item.kind) && current?.state === 'accepted';
   return (
     <section
       className="acc-return-life"
@@ -625,6 +628,12 @@ function ReturnLife({
           <DeclarationPreparation
             kind={item.kind}
             disabled={disabled}
+            regularizations={regularizationsOf(problem?.details)}
+            differences={outsideDifferencesOf(problem?.details)}
+            unpaid={unpaidAskedOf(problem?.details)}
+            balance={balanceDifferenceOf(problem?.details)}
+            paidAhead={keptAheadAskedOf(problem?.details)}
+            decisionsPaid={decisionsPaidOf(problem?.details)}
             submit={(options) =>
               run(
                 () =>
@@ -826,6 +835,7 @@ function ReturnLife({
       ['authorized', 'exported_for_signing', 'signed_imported', 'accepted', 'rejected'].includes(
         current.state,
       ) &&
+      !filedOnce &&
       can('declarations.reopen.request') ? (
         <details className="acc-disclosure">
           <summary>Redeschide perioada pentru corectare</summary>
@@ -859,20 +869,26 @@ function ReturnLife({
           {actions.error} Cererile de aprobare nu au putut fi încărcate.
         </p>
       ) : null}
-      {preparations.has(item.kind) &&
-      !waiting &&
-      current &&
-      [
-        'prepared',
-        'validation_failed',
-        'validated_official',
-        'authorized',
-        'exported_for_signing',
-        'signed_imported',
-        'accepted',
-        'rejected',
-      ].includes(current.state) &&
-      can('declarations.prepare') ? (
+      {filedOnce ? (
+        <p className="acc-hint">
+          {item.kind === 'D300'
+            ? 'Pentru o perioadă cu decont de TVA depus nu se mai depune altul. Ce lipsește sau este greșit se înregistrează la data operațiunii, iar TVA intră în primul decont nedepus, la rândurile de regularizări; erorile materiale le îndreaptă ANAF, la cerere.'
+            : 'Declarația 398 nu admite declarații rectificative: corecțiile unui trimestru declarat se trec în declarația unui trimestru ulterior.'}
+        </p>
+      ) : preparations.has(item.kind) &&
+        !waiting &&
+        current &&
+        [
+          'prepared',
+          'validation_failed',
+          'validated_official',
+          'authorized',
+          'exported_for_signing',
+          'signed_imported',
+          'accepted',
+          'rejected',
+        ].includes(current.state) &&
+        can('declarations.prepare') ? (
         <details className="acc-disclosure">
           <summary>Pregătește o versiune nouă</summary>
           {item.kind === 'D212' ? (
@@ -904,6 +920,12 @@ function ReturnLife({
                 kind={item.kind}
                 disabled={disabled}
                 replacement
+                regularizations={regularizationsOf(problem?.details)}
+                differences={outsideDifferencesOf(problem?.details)}
+                unpaid={unpaidAskedOf(problem?.details)}
+                balance={balanceDifferenceOf(problem?.details)}
+                paidAhead={keptAheadAskedOf(problem?.details)}
+                decisionsPaid={decisionsPaidOf(problem?.details)}
                 submit={(options) =>
                   run(async () => {
                     await invoke('declarations.prepare', {
@@ -925,16 +947,110 @@ function ReturnLife({
   );
 }
 
+/** The entries of periods already declared that the engine asks the person to confirm before it
+ * prepares the return (`VAT_REGULARIZATIONS`); none for any other problem. */
+export function regularizationsOf(details: unknown): string[] {
+  const problems = (details as { problems?: unknown } | null | undefined)?.problems;
+  if (!Array.isArray(problems)) return [];
+  const found = problems.find(
+    (item): item is { details?: { entries?: string[] } } => item?.code === 'VAT_REGULARIZATIONS',
+  );
+  return found?.details?.entries ?? [];
+}
+
+/** The returns filed outside xFactura that differ from the books, each with its difference as the
+ * engine states it (`OUTSIDE_VAT_DIFFERS`), which the person may confirm with a reason. */
+export function outsideDifferencesOf(details: unknown): { period: string; difference: string }[] {
+  const problems = (details as { problems?: unknown } | null | undefined)?.problems;
+  if (!Array.isArray(problems)) return [];
+  const found = problems.find(
+    (item): item is { details?: { differences?: { period: string; difference: string }[] } } =>
+      item?.code === 'OUTSIDE_VAT_DIFFERS',
+  );
+  return (found?.details?.differences ?? []).map(({ period, difference }) => ({
+    period,
+    difference,
+  }));
+}
+
+/** The previous return whose unpaid balance only a person can state, with its payable
+ * (`PREVIOUS_BY_HAND`); null for any other problem. */
+export function unpaidAskedOf(details: unknown): { period: string; declared: number } | null {
+  const problems = (details as { problems?: unknown } | null | undefined)?.problems;
+  if (!Array.isArray(problems)) return null;
+  const found = problems.find(
+    (item): item is { details?: { period: string; declared: number } } =>
+      item?.code === 'PREVIOUS_BY_HAND',
+  );
+  return found?.details ?? null;
+}
+
+/** How far the return's balance stands from the accounts' VAT, as the engine states it
+ * (`VAT_BALANCE_DIFFERS`), which the person may confirm with a reason; null for any other problem. */
+export function balanceDifferenceOf(details: unknown): string | null {
+  const problems = (details as { problems?: unknown } | null | undefined)?.problems;
+  if (!Array.isArray(problems)) return null;
+  const found = problems.find(
+    (item): item is { details?: { difference?: string } } => item?.code === 'VAT_BALANCE_DIFFERS',
+  );
+  return found?.details?.difference ?? null;
+}
+
+/** The VAT paid ahead beside a debt it may not have paid, as the engine states it
+ * (`VAT_PAYMENT_UNPLACED`), which the person may leave paid ahead with a reason; null for any other
+ * problem. */
+export function keptAheadAskedOf(details: unknown): string | null {
+  const problems = (details as { problems?: unknown } | null | undefined)?.problems;
+  if (!Array.isArray(problems)) return null;
+  const found = problems.find(
+    (item): item is { details?: { amount?: string } } => item?.code === 'VAT_PAYMENT_UNPLACED',
+  );
+  return found?.details?.amount ?? null;
+}
+
+/** The decisions not outstanding that the books put payments on, with the sums, as the engine states
+ * them (`VAT_DECISION_PAID`): the person may confirm that ANAF's records show the same. */
+export function decisionsPaidOf(
+  details: unknown,
+): { documentId: string; amount: string; number: string | null }[] {
+  const problems = (details as { problems?: unknown } | null | undefined)?.problems;
+  if (!Array.isArray(problems)) return [];
+  return problems.flatMap((item) => {
+    const found = item?.code === 'VAT_DECISION_PAID' ? item.details : null;
+    return found
+      ? [
+          {
+            documentId: found.documentId,
+            amount: found.amount,
+            number: found.question?.params?.number ?? null,
+          },
+        ]
+      : [];
+  });
+}
+
 /** Required identity options belong to D300; D398 and D406 accept empty options. */
 function DeclarationPreparation({
   kind,
   disabled,
   replacement = false,
+  regularizations,
+  differences,
+  unpaid,
+  balance,
+  paidAhead,
+  decisionsPaid,
   submit,
 }: {
   kind: string;
   disabled: boolean;
   replacement?: boolean;
+  regularizations: string[];
+  differences: { period: string; difference: string }[];
+  unpaid: { period: string; declared: number } | null;
+  balance: string | null;
+  paidAhead: string | null;
+  decisionsPaid: ReturnType<typeof decisionsPaidOf>;
   submit: (options: Record<string, unknown>) => Promise<unknown>;
 }) {
   if (!preparations.has(kind)) return null;
@@ -955,6 +1071,28 @@ function DeclarationPreparation({
             if (raw(data, field)) options[field] = raw(data, field);
           if (raw(data, 'refundRequested'))
             options.refundRequested = raw(data, 'refundRequested') === 'true';
+          if (regularizations.length && data.get('confirmRegularizations'))
+            options.confirmedRegularizations = regularizations;
+          const confirmedOutside = differences.flatMap((item) => {
+            const reason = raw(data, `outsideReason:${item.period}`);
+            return reason ? [{ ...item, reason }] : [];
+          });
+          if (confirmedOutside.length) options.confirmedOutside = confirmedOutside;
+          if (unpaid && raw(data, 'unpaidReason'))
+            options.statedUnpaid = {
+              period: unpaid.period,
+              unpaid: Number(raw(data, 'unpaidLei')),
+              reason: raw(data, 'unpaidReason'),
+            };
+          if (balance && raw(data, 'balanceReason'))
+            options.confirmedBalance = { difference: balance, reason: raw(data, 'balanceReason') };
+          if (paidAhead && raw(data, 'paidAheadReason'))
+            options.keptAhead = { amount: paidAhead, reason: raw(data, 'paidAheadReason') };
+          const decisionPaid = decisionsPaid.flatMap(({ documentId, amount }) => {
+            const reason = raw(data, `decisionPaidReason:${documentId}`);
+            return reason ? [{ documentId, amount, reason }] : [];
+          });
+          if (decisionPaid.length) options.decisionPaid = decisionPaid;
         }
         void submit(options);
       }}
@@ -1008,6 +1146,63 @@ function DeclarationPreparation({
               </select>
             </label>
           </div>
+          {regularizations.length ? (
+            <label>
+              <input type="checkbox" name="confirmRegularizations" required />
+              <span>
+                Am verificat operațiunile din perioade deja declarate și confirm că se declară în
+                acest decont.
+              </span>
+            </label>
+          ) : null}
+          {differences.map((item) => (
+            <label key={item.period}>
+              Motivul pentru care diferența de {item.difference} lei față de decontul depus pentru{' '}
+              {item.period} este corectă (opțional)
+              <input name={`outsideReason:${item.period}`} minLength={10} maxLength={500} />
+            </label>
+          ))}
+          {balance ? (
+            <label>
+              Motivul pentru care decontul este corect, deși diferă cu {balance} lei de TVA din
+              conturi (opțional)
+              <input name="balanceReason" minLength={10} maxLength={500} />
+            </label>
+          ) : null}
+          {paidAhead ? (
+            <label>
+              Motivul pentru care suma de {paidAhead} lei rămâne plătită în avans, fără să stingă
+              datoria (opțional)
+              <input name="paidAheadReason" minLength={10} maxLength={500} />
+            </label>
+          ) : null}
+          {decisionsPaid.map(({ documentId, amount, number }) => (
+            <label key={documentId}>
+              De unde știți că ANAF a stins {amount} lei din decizia{number ? ` nr. ${number}` : ''}
+              , deși suma nu era restantă (opțional)
+              <input name={`decisionPaidReason:${documentId}`} minLength={10} maxLength={500} />
+            </label>
+          ))}
+          {unpaid ? (
+            <div className="acc-form-grid">
+              <label>
+                Suma rămasă neachitată din {d300BalanceNames(unpaid.period).payable}, decontul
+                pentru {unpaid.period}, în lei
+                <input
+                  name="unpaidLei"
+                  type="number"
+                  step={1}
+                  min={0}
+                  max={unpaid.declared}
+                  required
+                />
+              </label>
+              <label>
+                Cum ați stabilit suma neachitată
+                <input name="unpaidReason" required minLength={10} maxLength={500} />
+              </label>
+            </div>
+          ) : null}
         </fieldset>
       ) : null}
       <button disabled={disabled}>

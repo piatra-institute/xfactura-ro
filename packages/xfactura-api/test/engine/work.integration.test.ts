@@ -945,6 +945,10 @@ describe('returns, the closure and the months on the worklist', () => {
         registrationNumber: 'INTERNT-412345678-2026',
         submittedOn: '2026-02-24',
         evidenceId: (await s.evidence('recipisa-d300-2026-01.pdf')).id,
+        payable: 0,
+        negative: 0,
+        refundRequested: false,
+        booksComplete: true,
       },
     });
     expect((await returns()).map((item) => item.subject.id)).not.toContain('D300|2026-01');

@@ -47,5 +47,9 @@ describe('D390', () => {
     expect(checkD390({ ...model, operations: [] }).map((check) => check.code)).toEqual([
       'D390_EMPTY',
     ]);
+    // A month filed and left with nothing: neither the form nor the validator says how.
+    expect(
+      checkD390({ ...model, rectification: true, operations: [] }).map((check) => check.message),
+    ).toEqual([expect.stringContaining('întrebați organul fiscal')]);
   });
 });

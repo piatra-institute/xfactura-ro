@@ -1,7 +1,8 @@
 import { eq } from 'drizzle-orm';
 import { z } from 'zod';
 import type { Party } from 'xfactura-core/einvoice';
-import { profileAt, vatPeriodOf, type ReadSetEntry } from 'xfactura-core/kernel';
+import { ownEntries, profileAt, vatPeriodOf, type ReadSetEntry } from 'xfactura-core/kernel';
+import { ownTaxPoint } from 'xfactura-core/ro/vat-regularization';
 import {
   checkD390,
   d390Countries,
@@ -19,6 +20,7 @@ import { monthEnd, type LocalDate, type Month } from 'xfactura-core/time';
 import type { Transaction } from '../db/database';
 import { companies } from '../db/schema';
 import { loadState } from '../kernel/state';
+import { rectifiesFiled } from '../kernel/vat-returns';
 import { rounding, sellerDetails } from './d300';
 import { returnFormats, type ReturnFormats } from 'xfactura-core/ro/declarations/formats';
 import { verifiedFormat, type DeclarationKind, type DeclarationProblem } from './declarations';
@@ -57,9 +59,11 @@ async function inputsOf(tx: Transaction, companyId: string, month: string) {
     taxPeriods: [{ tax: 'VAT', period }],
     profile: true,
   });
-  const entries = (loaded.taxLedger.get(`VAT|${period}`)?.entries ?? []).filter(
+  const entries = ownEntries(loaded, period).filter(
     (entry) =>
-      entry.direction === 'output' && entry.code in typeByCode && entry.taxPoint.startsWith(month),
+      entry.direction === 'output' &&
+      entry.code in typeByCode &&
+      ownTaxPoint(entry).startsWith(month),
   );
   const parties = await loadState(tx, companyId, {
     parties: [...new Set(entries.flatMap((entry) => (entry.partyId ? [entry.partyId] : [])))],
@@ -138,7 +142,9 @@ export function d390Declaration(
       const address = details.address;
       const model: D390 = {
         period: { year: Number(month.slice(0, 4)), month: Number(month.slice(5, 7)) },
-        rectification: false,
+        // A statement filed again for its month ticks „Declarație rectificativă” and is filled in
+        // whole, with what is valid now (OPANAF nr. 705/2020, Anexa nr. 2).
+        rectification: await rectifiesFiled(tx, companyId, 'D390', month),
         declarant: options.declarant,
         company: {
           cui: company!.cui,
@@ -153,10 +159,10 @@ export function d390Declaration(
           ...(options.phone ? { phone: options.phone } : {}),
           ...(options.email ? { email: options.email } : {}),
         },
-        operations: [...groups.values()].map(({ operation, bani }) => ({
-          ...operation,
-          base: Number(roundToLeu(bani)),
-        })),
+        // What was cancelled in full is left out: a zero base corrects nothing (same annex).
+        operations: [...groups.values()]
+          .filter(({ bani }) => bani !== 0n)
+          .map(({ operation, bani }) => ({ ...operation, base: Number(roundToLeu(bani)) })),
       };
       problems.push(...checkD390(model).map(({ code, message }) => ({ code, message })));
       return {

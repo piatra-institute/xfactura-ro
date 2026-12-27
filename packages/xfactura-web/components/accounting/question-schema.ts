@@ -1,4 +1,5 @@
 import { questionKind } from 'xfactura-core/questions/kinds';
+import { d300BalanceNames } from 'xfactura-core/ro/declarations/d300';
 
 type Schema = {
   type?: string;
@@ -60,7 +61,9 @@ export const questionLabels: Record<string, string> = {
   'tax.correction': 'Perioada corecției de impozit',
   'closing.lines': 'Liniile de închidere în 121',
   'vat.refund': 'Rambursare TVA',
+  'vat.decision': 'Decizie privind TVA',
   'supply.date': 'Data livrării sau a prestării',
+  'vat.filedContent': 'Operațiune și decont depus',
   'capitalGood.use': 'Folosirea bunului de capital',
   'farmer.register': 'Registrul agricultorilor',
   'nonresident.payee': 'Plata către nerezident',
@@ -116,6 +119,11 @@ const fieldLabels: Record<string, string> = {
   registrationNumber: 'Număr de înregistrare',
   submittedOn: 'Data depunerii',
   date: 'Data',
+  payable: 'TVA de plată (lei)',
+  negative: 'Suma negativă (lei)',
+  refundRequested: 'S-a cerut rambursarea',
+  held: 'Operațiunea este cuprinsă în decontul depus',
+  booksComplete: 'Toate operațiunile din decont sunt deja înregistrate în xFactura',
   choice: 'Alegerea persoanei',
   income: 'Natura venitului',
   beneficiary: 'Beneficiar',
@@ -287,6 +295,13 @@ const dates = new Set([
 ]);
 const decimals = new Set(['amount', 'contributions', 'rate', 'share', 'recoverable', 'factor']);
 
+/** A filed return's balance by its row on the form of the return's own period. */
+function filedBalance(name: string, period: unknown) {
+  if ((name !== 'payable' && name !== 'negative') || typeof period !== 'string') return undefined;
+  const words = d300BalanceNames(period)[name];
+  return `${words[0]!.toUpperCase()}${words.slice(1)}, lei`;
+}
+
 /** Render only shapes whose fields and choices have a Romanian label. Refinements stay with
  * the engine; JSON Schema is used to select native controls, never to parse the answer. */
 export function answerVariants(
@@ -333,7 +348,10 @@ export function answerVariants(
           }
           continue;
         }
-        const label = ownLabels[kindId]?.[name] ?? fieldLabels[name];
+        const label =
+          ownLabels[kindId]?.[name] ??
+          (kindId === 'obligation.filed' ? filedBalance(name, params.period) : undefined) ??
+          fieldLabels[name];
         if (!label) return null;
         const required = object.required?.includes(name) ?? false;
         let type: AnswerField['type'];

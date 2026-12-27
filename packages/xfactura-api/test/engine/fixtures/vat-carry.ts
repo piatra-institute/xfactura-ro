@@ -22,11 +22,12 @@ export async function vatBooks(
   cash = true,
   declarationValidator?: DeclarationValidator,
   taxpayers?: NonNullable<Parameters<typeof scenario>[0]>['taxpayers'],
+  clock = () => Date.UTC(2026, 2, 1),
 ) {
   const s = await scenario({
     year,
     cui,
-    clock: () => Date.UTC(2026, 2, 1),
+    clock,
     declarationValidator,
     taxpayers,
   });
@@ -72,9 +73,14 @@ export async function vatBooks(
       evidenceId: id,
     });
     const vatId = input.counterparty ?? `RO${partner}`;
+    const foreign = input.country !== undefined && input.country !== 'RO';
     await s.invoke(s.owner, 'parties.recordDetails', {
       partyId: imported.partyId,
-      details: { name: 'Partener sintetic SRL', vatId, address },
+      details: {
+        name: 'Partener sintetic SRL',
+        vatId,
+        address: foreign ? { lines: ['1 Main St'], city: 'City', country: input.country } : address,
+      },
     });
     return imported;
   };
@@ -174,9 +180,11 @@ export async function vatBooks(
       allocations: [{ openItem: (await lookup(invoice)).id, amount }],
     });
   };
-  const prepare = (kind: 'D300' | 'D394' | 'D406', period = january) => {
+  /** `unpaid`: what the person states is still unpaid of the previous D300 (rd. 38). */
+  const prepare = (kind: 'D300' | 'D394' | 'D406', period = january, unpaid?: number) => {
     const options = {
       D300: {
+        ...(unpaid === undefined ? {} : { previous: { unpaid } }),
         declarant: { lastName: 'Popescu', firstName: 'Ana', role: 'Administrator' },
         caen: '6201',
         bank: 'Banca Exemplu',

@@ -11,6 +11,7 @@ type VatRow = {
   entry: number;
   date: string;
   taxPeriod: string;
+  originalPeriod: string | null;
   exigibility: string | null;
   document: string | null;
   documentDate: string | null;
@@ -350,6 +351,11 @@ function VatRows({
                 ) : null}
                 <td className="acc-text" data-label="Exigibilitate">
                   {row.exigibility ?? 'Neexigibilă încă (TVA la încasare)'}
+                  {row.originalPeriod ? (
+                    <span className="acc-cell-note">
+                      Regularizare din {periodLabel(row.originalPeriod)}
+                    </span>
+                  ) : null}
                 </td>
               </tr>
             );

@@ -1,5 +1,6 @@
 import { afterAll, describe, expect, test } from 'bun:test';
 import path from 'node:path';
+import { sql } from 'drizzle-orm';
 import * as ossAgent from 'xfactura-core/ro/oss/agent';
 import { questionKindIds } from 'xfactura-core/questions/kinds';
 import { AnafKits, DukIntegrator } from '../../source/engine/adapters/declaration-validator';
@@ -296,6 +297,12 @@ describe('an e-commerce SRL selling to consumers in other Member States', () => 
     expect(q3Rows.R3_1).toBeUndefined();
     expect(q3Rows.R64_1).toBeUndefined();
     expect(q3Rows.total_curent).toBe(45250);
+    // Neither does a quarter with only such sales wait for a return: Q1 and Q2 do.
+    const q4vat = await prepare('D300', '2026-Q4', d300Options);
+    const { uncarried } = JSON.parse(q4vat.steps[0]!.detail!) as {
+      uncarried?: { periods?: { period: string }[] };
+    };
+    expect(uncarried?.periods?.map(({ period }) => period)).toEqual(['2026-Q1', '2026-Q2']);
 
     // 5. The quarter's D398: three states, in euro.
     const q3 = await prepare('D398', '2026-Q3');
@@ -343,6 +350,43 @@ describe('an e-commerce SRL selling to consumers in other Member States', () => 
     // last day.
     expect((summary as unknown as { due: string }).due).toBe('2026-10-31');
     await authorize(q3.id);
+
+    // Filed, it is neither replaced nor followed by another: ANAF's structure takes `d_rec` only 0.
+    const refusal = async () =>
+      s.refused(
+        s.invoke(s.owner, 'declarations.prepare', {
+          kind: 'D398',
+          period: '2026-Q3',
+          supersedesId: q3.id,
+          options: {},
+        }),
+      );
+    const step = (state: string) =>
+      s.db.write((tx) =>
+        tx.run(sql`insert into acc_artifact_events
+          (company_id, artifact_id, seq, state, actor, detail, evidence_id, created_by)
+          select company_id, artifact_id, max(seq) + 1, ${state}, 'INTERNT-1', null,
+            (select evidence_id from acc_artifacts a where a.id = artifact_id), created_by
+          from acc_artifact_events where artifact_id = ${q3.id}`),
+      );
+    for (const state of ['exported_for_signing', 'signed_imported', 'submitted']) await step(state);
+    const waiting = await refusal();
+    expect([waiting?.code, waiting?.message]).toEqual([
+      'OSS_RETURN_FILED',
+      expect.stringContaining('înregistrați întâi răspunsul'),
+    ]);
+    await step('accepted');
+    const final = await refusal();
+    expect([final?.code, final?.message]).toEqual([
+      'OSS_RETURN_FILED',
+      expect.stringContaining('se trec în declarația unui trimestru ulterior'),
+    ]);
+    const beside = await s.invoke<ActionView>(s.owner, 'declarations.authorize.request', {
+      artifactId: (await prepare('D398', '2026-Q3')).id,
+    });
+    expect(
+      (beside.preview as { findings: { code: string }[] }).findings.map(({ code }) => code),
+    ).toEqual(['OSS_RETURN_FILED']);
 
     // The calendar: due on 31 October 2026, a Saturday, not moved (art. 315 alin. (6^1)).
     const calendar = await s.invoke<{

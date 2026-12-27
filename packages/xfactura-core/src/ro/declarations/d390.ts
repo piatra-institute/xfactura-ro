@@ -89,7 +89,11 @@ export function checkD390(model: D390): D390Check[] {
     checks.push({
       code: 'D390_EMPTY',
       path: 'operations',
-      message: 'Declarația D390 se depune doar pentru lunile cu operațiuni intracomunitare.',
+      // OPANAF nr. 705/2020, Anexa nr. 2 rules out a zero base, and ANAF's validator a statement
+      // without operations: no text says how a month left with none is rectified.
+      message: model.rectification
+        ? 'Declarația D390 a lunii este depusă, iar luna nu mai are nicio operațiune intracomunitară. Instrucțiunile nu admit corectarea cu baza 0, iar validatorul ANAF respinge o declarație fără operațiuni: întrebați organul fiscal cum se rectifică.'
+        : 'Declarația D390 se depune doar pentru lunile cu operațiuni intracomunitare.',
     });
   const seen = new Set<string>();
   const names = new Map<string, string>();

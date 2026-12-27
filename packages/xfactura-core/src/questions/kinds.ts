@@ -5,7 +5,9 @@ import { provisionsReview, receivableCollectibility, untakenLeave } from '../ro/
 import { supplierItem } from '../ro/stock/questions';
 import { etransportUit, goodsProof } from '../ro/trade/questions';
 import { zGoods } from '../ro/retail/questions';
+import { d300BalanceNames } from '../ro/declarations/d300';
 import { d700Declares } from '../ro/return-names';
+import { taxOpeningBalance, vatDecision } from '../ro/taxaccount/questions';
 import { productionExcess } from '../ro/production/questions';
 import {
   pitAsset,
@@ -755,10 +757,43 @@ const mentions: Readonly<Record<string, string>> = Object.fromEntries(
  * its books moved here). The person records its registration number and the receipt, and the
  * calendar and the worklist show it filed.
  */
+const filedReturn = {
+  registrationNumber: z.string().trim().min(1).max(60),
+  submittedOn: day,
+  /** ANAF's receipt (recipisa) or the filed form. */
+  evidenceId: z.uuid(),
+};
+/** What a VAT return filed outside carries to the next one: the balance it closed with, and
+ * whether the books already hold every operation it declares. */
+const filedVatReturn = z
+  .object({
+    ...filedReturn,
+    /** The payable and the negative balance the return closed with, in lei: rd. 44 and 45 of the
+     * 2026 form, rd. 45 and 46 of the 2025 one. */
+    payable: z.number().int().min(0).max(999_999_999_999_999),
+    negative: z.number().int().min(0).max(999_999_999_999_999),
+    refundRequested: z.boolean(),
+    /** True: an operation of the period booked from now on was left out of the return, and the
+     * next one carries its VAT. False: the return's own operations are still being booked, and
+     * each one says whether the return held it (`vat.filedContent`). */
+    booksComplete: z.boolean(),
+  })
+  .strict()
+  .refine((value) => value.payable === 0 || value.negative === 0, {
+    message:
+      'Decontul se încheie cu un singur sold: TVA de plată sau suma negativă, celălalt este zero.',
+    path: ['negative'],
+  })
+  .refine((value) => !value.refundRequested || value.negative > 5000, {
+    message: 'Rambursarea se poate cere doar pentru o sumă negativă mai mare de 5.000 lei.',
+    path: ['refundRequested'],
+  });
+export type FiledVatReturn = z.infer<typeof filedVatReturn>;
+
 const obligationFiled = define({
   id: 'obligation.filed',
   summary:
-    "A return filed outside the engine (D700, Intrastat, or any return of the calendar the company filed through ANAF's portal): the registration number, the date and the receipt, which mark it filed on the calendar and take it off the worklist.",
+    "A return filed outside the engine (D700, Intrastat, or any return of the calendar the company filed through ANAF's portal): the registration number, the date and the receipt, which mark it filed on the calendar and take it off the worklist. For a D300 also the balance it closed with, VAT payable or a negative amount (rd. 44 and 45 of the 2026 form, rd. 45 and 46 of the 2025 one), whether the refund was asked and whether the books already hold all it declares: the next return starts from them.",
   holds: 'once',
   subjects: ['obligation'],
   params: z
@@ -779,17 +814,11 @@ const obligationFiled = define({
       partyId: z.uuid().optional(),
     })
     .strict(),
-  answer: () =>
-    z
-      .object({
-        registrationNumber: z.string().trim().min(1).max(60),
-        submittedOn: day,
-        /** ANAF's receipt (recipisa) or the filed form. */
-        evidenceId: z.uuid(),
-      })
-      .strict(),
-  prompt: (_subject, params) =>
-    `Declarația ${mentions[params.kind] ?? params.kind}${params.partyId ? ' a membrului întreprinderii familiale' : ''} pentru ${params.period} se depune sau a fost depusă în afara aplicației (portalul ANAF, ori INS pentru Intrastat). Indicați numărul de înregistrare, data depunerii și atașați recipisa.`,
+  answer: (params) => (params.kind === 'D300' ? filedVatReturn : z.object(filedReturn).strict()),
+  prompt: (_subject, params) => {
+    const { payable, negative } = d300BalanceNames(params.period);
+    return `Declarația ${mentions[params.kind] ?? params.kind}${params.partyId ? ' a membrului întreprinderii familiale' : ''} pentru ${params.period} se depune sau a fost depusă în afara aplicației (portalul ANAF, ori INS pentru Intrastat). Indicați numărul de înregistrare, data depunerii și atașați recipisa.${params.kind === 'D300' ? ` Scrieți și soldurile din decontul depus, ${payable} și ${negative}, dacă s-a cerut rambursarea și dacă toate operațiunile din el sunt deja înregistrate în xFactura: decontul următor pornește de aici.` : ''}`;
+  },
   evidence: (value) => [value.evidenceId],
   retired: (params) =>
     params.kind === 'D700'
@@ -919,7 +948,7 @@ const vatRefund = define({
   subjects: ['vatPeriod'],
   params: z
     .object({
-      /** The negative balance the return shows (rd. 45), in lei. */
+      /** The negative balance the return shows (rd. 45 of the 2026 form), in lei. */
       balance: amount,
     })
     .strict(),
@@ -1166,6 +1195,31 @@ const microExitDay = define({
     `La ce dată a ieșit firma din sistemul de impunere pe veniturile microîntreprinderilor, pentru impozitul pe profit datorat de la ${params.from}? De exemplu, ziua în care cifra de afaceri, cumulată cu a întreprinderilor legate, a depășit plafonul (Codul fiscal, art. 52). Declarația de mențiuni (D700) se depune în 15 zile de la această dată. Atașați documentul din care rezultă.`,
   evidence: (answer) => [answer.evidenceId],
 });
+/**
+ * Whether the D300 filed outside the engine for a period held an operation, while the books do not
+ * hold all that return declared: held, its VAT stays in the period; left out, the first return not
+ * filed declares it. The operation is what a proposal is about, whichever entry books it.
+ */
+const vatFiledContent = define({
+  id: 'vat.filedContent',
+  summary:
+    "Whether the VAT return a person filed outside the engine for a period declared an operation: held, its VAT stays in that period; left out, it goes on the regularisation rows of the first return not filed. Asked of each operation while the return's filing says the books do not hold all it declares.",
+  holds: 'perPeriod',
+  subjects: ['operation'],
+  params: z
+    .object({
+      period: z.string().regex(/^\d{4}-(0[1-9]|1[0-2]|Q[1-4])$/),
+      /** The operation as its entry describes it. */
+      operation: text(300).optional(),
+    })
+    .strict(),
+  answer: () => z.object({ held: z.boolean() }).strict(),
+  prompt: (_subject, params) =>
+    `Decontul de TVA pentru ${params.period}, depus în afara xFactura, cuprinde operațiunea${params.operation ? ` „${params.operation}”` : ''}? Verificați în jurnalele de vânzări și cumpărări din care s-a întocmit decontul. Dacă o cuprinde, TVA rămâne în ${params.period}; dacă a fost omisă, TVA intră în primul decont nedepus.`,
+  evidence: () => [],
+  period: (params) => params.period,
+});
+export type VatFiledContentAnswer = z.infer<ReturnType<typeof vatFiledContent.answer>>;
 
 /** Every kind of question, by id. */
 export const questionKinds = {
@@ -1186,7 +1240,9 @@ export const questionKinds = {
   'tax.correction': taxCorrection,
   'closing.lines': closingLines,
   'vat.refund': vatRefund,
+  'vat.decision': vatDecision,
   'supply.date': supplyDate,
+  'vat.filedContent': vatFiledContent,
   'capitalGood.use': capitalGoodUse,
   'farmer.register': farmerRegister,
   'nonresident.payee': nonresidentPayee,
@@ -1209,6 +1265,7 @@ export const questionKinds = {
   'pit.origin': pitOrigin,
   'pit.holder': pitHolder,
   ...statedKinds,
+  'tax.opening': taxOpeningBalance,
 } as const;
 export type QuestionKindId = keyof typeof questionKinds;
 export const questionKindIds = Object.keys(questionKinds) as [QuestionKindId, ...QuestionKindId[]];

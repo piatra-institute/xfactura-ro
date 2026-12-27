@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import {
+  ownEntries,
   accountCodePattern,
   profileAt,
   vatPeriodOf,
@@ -105,7 +106,7 @@ export function earlierPeriods(period: string): string[] {
 export function documentsCounted(loaded: Loaded, periods: readonly string[]): Map<string, string> {
   const weights = new Map<string, { weight: number; period: string }>();
   for (const period of periods)
-    for (const entry of loaded.taxLedger.get(`VAT|${period}`)?.entries ?? []) {
+    for (const entry of ownEntries(loaded, period)) {
       if (!isTravelMarginCode(entry.code) || !entry.attributes.documents) continue;
       const sign = entry.originTaxEntry ? -1 : 1;
       for (const id of entry.attributes.documents.split(',')) {

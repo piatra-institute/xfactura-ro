@@ -29,6 +29,7 @@ import {
   questions,
   taxEntries,
 } from '../db/schema';
+import { filedPeriods, filedReturns } from '../kernel/vat-returns';
 import { sellerDetails } from './d300';
 import { returnFormats, type ReturnFormats } from 'xfactura-core/ro/declarations/formats';
 import { verifiedFormat, type DeclarationKind, type DeclarationProblem } from './declarations';
@@ -231,6 +232,21 @@ export function d398Declaration(
       verifiedFormat(formats, 'D398', period, () => `D398 ${d398Namespace} (A1.0.10)`),
     options: d398Options,
     inputs: async (tx, companyId, period) => (await inputsOf(tx, companyId, period)).inputs,
+    // ANAF's structure A1.0.10 admits no rectifying return (`d_rec` is only 0, ANAF/D398:structura).
+    async filedOnce(tx, companyId, period) {
+      const { waiting, final } = filedPeriods(await filedReturns(tx, companyId, 'D398', period));
+      if (waiting)
+        return {
+          code: 'OSS_RETURN_FILED',
+          message: `Declarația 398 pentru ${waiting} este depusă, dar răspunsul ANAF nu este înregistrat: înregistrați întâi răspunsul.`,
+        };
+      return final
+        ? {
+            code: 'OSS_RETURN_FILED',
+            message: `Declarația 398 pentru ${final} este depusă, iar formularul nu admite declarații rectificative (structura ANAF A1.0.10, câmpul d_rec are numai valoarea 0). Corecțiile vânzărilor din acel trimestru se trec în declarația unui trimestru ulterior.`,
+          }
+        : null;
+    },
     async prepare(tx, companyId, period, raw) {
       const options = d398Options.parse(raw);
       const problems: DeclarationProblem[] = [];

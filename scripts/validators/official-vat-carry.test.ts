@@ -25,7 +25,8 @@ for (const [kind, kit, id] of [
       try {
         await carriedSales(books);
         await januarySalesPayments(books, books.s.year.id);
-        const artifact = await books.prepare(kind);
+        // December's 83.65 came in unpaid and not itemized: the person states it for rd. 38.
+        const artifact = await books.prepare(kind, undefined, kind === 'D300' ? 84 : undefined);
         expect([artifact.state, artifact.steps.at(-1)?.detail ?? null]).toEqual([
           'validated_official',
           null,

@@ -16,6 +16,7 @@ import { RuleGapError, type RuleContext } from '../../rules';
 import { addDays, parseLocalDate, type LocalDate } from '../../time';
 import { Amount } from '../../values';
 import { workingDaysBetween } from '../calendar';
+import { d300RoundingBani } from '../declarations/d300';
 import {
   distribute,
   distributeSeparate,
@@ -27,7 +28,9 @@ import {
 import { taxDocumentKinds, type TaxDecisionDocument } from './documents';
 import {
   accountOfType,
+  claimPeriod,
   fineTag,
+  isItemizedOpening,
   obligationOf,
   obligationTag,
   obligationTypeOf,
@@ -38,6 +41,8 @@ import {
   type ObligationCatalogue,
   type TaxAccounts,
 } from './obligations';
+import { decisionsNotOutstanding } from './questions';
+import { isUnitemizedOpening } from './opening';
 import type { AccessoryRates, DecisionDue } from './parameters';
 
 /*
@@ -165,6 +170,38 @@ function authorityItems(loaded: Loaded, authorityId: string) {
 const describe = (obligation: Obligation) =>
   `${obligation.type === 'fine' ? 'Amendă' : obligation.type === 'other' ? `Cont ${obligation.account}` : taxTypeLabels[obligation.type]}${obligation.period ? ` ${obligation.period}` : ''}${obligation.category === 'accessory' ? ' (accesorii)' : ''}`;
 
+/**
+ * What a payment holds beyond the opening's VAT it settles in full, when that is no more than the
+ * rounding of the return that declared it: the books carried the exact VAT, the return whole lei.
+ */
+function paidBeyondOpening(loaded: Loaded, distribution: Distribution, total: bigint) {
+  const opening = distribution.allocations.filter((allocation) => {
+    const item = loaded.openItems.get(allocation.obligation.id);
+    return (
+      !!item &&
+      item.controlAccount.startsWith('4423') &&
+      (isItemizedOpening(item) || isUnitemizedOpening(item))
+    );
+  });
+  const day = opening
+    .map((allocation) => loaded.openItems.get(allocation.obligation.id)!.origin!.date)
+    .sort()[0];
+  if (!day || opening.some((allocation) => allocation.bani !== allocation.obligation.owed))
+    return null;
+  const others = distribution.allocations.filter((allocation) => !opening.includes(allocation));
+  if (others.some((allocation) => allocation.obligation.type !== 'vat')) return null;
+  const owed = opening.reduce((sum, allocation) => sum + allocation.bani, 0n);
+  const eve = addDays(day, -1);
+  const rounding = d300RoundingBani({
+    year: Number(eve.slice(0, 4)),
+    month: Number(eve.slice(5, 7)),
+  });
+  const bani = total - owed;
+  return bani > 0n && bani <= (owed < rounding ? owed : rounding)
+    ? { bani, owed, to: others }
+    : null;
+}
+
 /** The distribution as an effect's details show it. */
 function distributionDetails(distribution: Distribution): JsonValue {
   return distribution.allocations.map((allocation) => ({
@@ -263,24 +300,32 @@ export const taxPaymentInput = z
   .strict();
 export type TaxPaymentInput = z.infer<typeof taxPaymentInput>;
 
-/** The obligations the authority's open items stand for, with any due date the input states. */
+/** The obligations the authority's open items stand for on a day, with any due date the input
+ * states. What a decision established takes no money while a cited answer (`vat.decision`) says it is
+ * not outstanding. */
 function obligationsFor(
   loaded: Loaded,
   authorityId: string,
   rules: RuleContext,
   taxes: TaxRules,
+  date: LocalDate,
   dueDates: readonly { openItem: string; dueDate: LocalDate }[] = [],
 ): Obligation[] {
+  const aside = decisionsNotOutstanding(loaded, date);
   const stated = new Map(dueDates.map((item) => [item.openItem, item.dueDate]));
-  return authorityItems(loaded, authorityId).payable.map((item) => {
-    const obligation = obligationOf(item, taxes.catalogue, taxes.accounts, rules);
-    const due = obligation.due ?? stated.get(item.id) ?? null;
-    return {
-      ...obligation,
-      due,
-      age: obligation.age ?? due,
-    };
-  });
+  return authorityItems(loaded, authorityId)
+    .payable.filter(
+      ({ origin }) => !(origin?.treatmentId === 'tax.decision' && aside.has(origin.subject)),
+    )
+    .map((item) => {
+      const obligation = obligationOf(item, taxes.catalogue, taxes.accounts, rules);
+      const due = obligation.due ?? stated.get(item.id) ?? null;
+      return {
+        ...obligation,
+        due,
+        age: obligation.age ?? due,
+      };
+    });
 }
 
 /**
@@ -397,7 +442,14 @@ export const taxPayment: Treatment<TaxPaymentInput> = {
         clauses: ['L207/2015:art.168(1),(8)-(10)', 'OMFP1802/2014:conturi.442'],
       };
     } else {
-      const obligations = obligationsFor(loaded, input.authorityId, rules, taxes, input.dueDates);
+      const obligations = obligationsFor(
+        loaded,
+        input.authorityId,
+        rules,
+        taxes,
+        date,
+        input.dueDates,
+      );
       // Designations: only where the law lets the payer choose.
       const designations = new Map<string, bigint>();
       input.designations.forEach((item, index) => {
@@ -501,6 +553,17 @@ export const taxPayment: Treatment<TaxPaymentInput> = {
         distribution = distributeSeparate(total, date, own, taxes.advance);
       }
       lines.push(...settlementLines(distribution, input.authorityId));
+      const unitemized = distribution.allocations.filter((allocation) => {
+        const item = loaded.openItems.get(allocation.obligation.id);
+        return !!item && isUnitemizedOpening(item);
+      });
+      if (unitemized.length)
+        issues.push(
+          info(
+            'TAX_OPENING_FIRST',
+            `Plata stinge un sold preluat la deschidere care nu este defalcat pe obligații și perioade (${[...new Set(unitemized.map((allocation) => `contul ${allocation.obligation.account}`))].join(', ')}). Dacă puteți, defalcați-l întâi (Preluarea obligațiilor fiscale); altfel, la defalcare plata se stornează și se înregistrează din nou.`,
+          ),
+        );
       if (distribution.undistributed > 0n) {
         openItems.push(undistributedItem(taxes.accounts, input.authorityId));
         lines.push({
@@ -524,11 +587,20 @@ export const taxPayment: Treatment<TaxPaymentInput> = {
           ),
         );
       }
-      if (distribution.allocations.some((allocation) => allocation.stage === 'later'))
+      const later = distribution.allocations.filter((allocation) => allocation.stage === 'later');
+      if (later.length)
         issues.push(
           info(
             'TAX_LATER',
-            'O parte a plății stinge obligații cu scadența după data plății, la scadența fiecăreia.',
+            `O parte a plății stinge obligații cu scadența după data plății, la scadența fiecăreia: ${later.map((allocation) => `${describe(allocation.obligation)}, ${lei(allocation.bani)} lei`).join('; ')}.`,
+          ),
+        );
+      const beyond = paidBeyondOpening(loaded, distribution, total);
+      if (beyond)
+        issues.push(
+          ack(
+            'TAX_ROUNDING_PAID',
+            `Plata depășește cu ${lei(beyond.bani)} lei TVA preluată la deschidere (${lei(beyond.owed)} lei), cât poate fi rotunjirea din decontul plătit. ${beyond.to.length ? `Suma în plus stinge ${beyond.to.map((allocation) => `${describe(allocation.obligation)} (${lei(allocation.bani)} lei)`).join(', ')}` : 'Suma în plus rămâne ca plată nedistribuită'}. Dacă TVA de plată din decontul depus era chiar suma plătită, diferența este TVA datorată pe care soldul preluat nu o cuprinde: verificați fișa pe plătitor înainte de a confirma.`,
           ),
         );
       lines.push({ account: movement.ledgerAccount, side: 'C', bani: total });
@@ -642,7 +714,7 @@ export const taxDistribution: Treatment<TaxDistributionInput> = {
           block('NOTHING_TO_DISTRIBUTE', 'Autoritatea nu are plăți nedistribuite la această dată.'),
         ],
       };
-    const obligations = obligationsFor(loaded, input.authorityId, rules, taxes).filter(
+    const obligations = obligationsFor(loaded, input.authorityId, rules, taxes, input.date).filter(
       (item) => !item.separate,
     );
     let distribution: Distribution;
@@ -1015,8 +1087,8 @@ export const taxDecision: Treatment<TaxDecisionInput> = {
         const claims = receivable.filter(
           (item) =>
             taxes.accounts.refundable.includes(item.controlAccount.split('.')[0]!) &&
-            item.origin?.treatmentId === 'vat.settle' &&
-            item.origin.subject.split(':')[1] === source.period,
+            source.period !== null &&
+            claimPeriod(item) === source.period,
         );
         if (!claims.length)
           issues.push(
@@ -1045,8 +1117,8 @@ export const taxDecision: Treatment<TaxDecisionInput> = {
         .filter((item) =>
           source.kind === 'vat_refund'
             ? taxes.accounts.refundable.includes(item.controlAccount.split('.')[0]!) &&
-              item.origin?.treatmentId === 'vat.settle' &&
-              item.origin.subject.split(':')[1] === source.period
+              source.period !== null &&
+              claimPeriod(item) === source.period
             : item.controlAccount.split('.')[0] === taxes.accounts.undistributed,
         )
         .sort((a, b) => (a.origin?.date ?? '').localeCompare(b.origin?.date ?? ''));

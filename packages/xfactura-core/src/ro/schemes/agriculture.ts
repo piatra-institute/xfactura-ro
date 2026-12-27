@@ -117,7 +117,7 @@ export const flatRateRecognition: Treatment<FlatRateInput> = {
   input: flatRateInput,
   agent: true,
   summary:
-    "An agricultural flat-rate invoice (art. 315^1): a purchase from a registered farmer, its 8% compensation deducted like VAT (D300 rd. 27), or the farmer's own sale.",
+    "An agricultural flat-rate invoice (art. 315^1): a purchase from a registered farmer, its 8% compensation deducted like VAT (D300 rd. 27, 2026 form), or the farmer's own sale.",
   toolset: 'inbox',
   dataClasses: ['books', 'tax'],
   subject: (input) => `document:${input.documentId}`,

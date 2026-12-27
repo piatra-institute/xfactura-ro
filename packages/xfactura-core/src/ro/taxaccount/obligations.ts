@@ -121,15 +121,39 @@ export type TaxAccounts = z.infer<typeof taxAccounts>;
 
 /** The tag a tax-account line carries (`analytics.item`): the obligation an accessory or an
  * assessed difference belongs to, `taxaccount:<type>:<period>:<kind>`, or `taxaccount:fine`. */
-export const obligationTag = (type: TaxType, period: string, kind: string) =>
+export const obligationTag = (type: TaxType | 'other', period: string, kind: string) =>
   `taxaccount:${type}:${period}:${kind}`;
 export function parseTag(tag: string | null) {
   const match = /^taxaccount:([a-z_]+):([^:]*):([a-z_]+)$/.exec(tag ?? '');
-  if (!match || !(taxTypes as readonly string[]).includes(match[1]!)) return null;
-  return { type: match[1] as TaxType, period: match[2]!, kind: match[3]! };
+  if (!match || !(match[1] === 'other' || (taxTypes as readonly string[]).includes(match[1]!)))
+    return null;
+  return { type: match[1] as TaxType | 'other', period: match[2]!, kind: match[3]! };
+}
+/** The treatment that itemizes the opening balances owed to and by the state (`opening.ts`). */
+export const taxOpeningTreatment = 'tax.opening';
+/** The treatment that corrects what such an itemization stated (`opening.ts`). */
+export const taxOpeningCorrection = 'tax.correctOpening';
+/** Whether an item is an opening balance towards the state by obligation and period, as first
+ * itemized or as corrected since. */
+export const isItemizedOpening = (item: Pick<OpenItemState, 'origin'>) =>
+  item.origin?.treatmentId === taxOpeningTreatment ||
+  item.origin?.treatmentId === taxOpeningCorrection;
+/** What a claim for VAT to recover carried into the books is: carried forward into the next
+ * return (rd. 41), or asked back by the return that declared it. */
+export const carriedForward = 'carried_forward';
+export const refundRequested = 'refund_requested';
+/** The VAT period a claim on the state (4424) is for: the settlement's that booked it, or the
+ * one stated when the opening balance was itemized; null when the books do not tell. */
+export function claimPeriod(item: Pick<OpenItemState, 'origin'>): string | null {
+  const origin = item.origin;
+  if (origin?.treatmentId === 'vat.settle') return origin.subject.split(':')[1] ?? null;
+  if (origin && isItemizedOpening(item)) return parseTag(origin.tag)?.period || null;
+  return null;
 }
 export const fineTag = 'taxaccount:fine';
 export const undistributedTag = 'taxaccount:undistributed';
+/** VAT the opening holds as paid ahead, in VAT's own account (4482). */
+export const vatPaidAheadTag = obligationTag('vat', '', 'undistributed');
 
 /** An obligation the books hold, as the distribution reads it. */
 export interface Obligation {
@@ -242,9 +266,12 @@ export function obligationOf(
   };
   const origin = item.origin;
   const tag = parseTag(origin?.tag ?? null);
+  // An itemized opening balance: the day it was communicated is not in the books, so its age is
+  // its due date.
+  const opened = isItemizedOpening(item);
   // Accessories and fines carry their obligation on the line that opened them.
   if (base.account === accounts.accessories) {
-    const of = tag ? obligationTypeOf(tag.type, catalogue) : null;
+    const of = tag && tag.type !== 'other' ? obligationTypeOf(tag.type, catalogue) : null;
     const fine = origin?.tag === fineTag;
     // Accessories follow their principal into the single account, except the non-declaration
     // penalty, a revenue of its own (art. 181 alin. (5)); a fine is paid where it says.
@@ -256,7 +283,7 @@ export function obligationOf(
       budget: of?.budget ?? (fine ? 'state' : null),
       category: fine ? 'principal' : 'accessory',
       due: item.dueDate,
-      age: origin?.date ?? null,
+      age: opened ? item.dueDate : (origin?.date ?? null),
       // Chosen by the payment's record number: a decision's accessories, an inspection, a fine.
       designatable: true,
       separate: !single,
@@ -265,15 +292,17 @@ export function obligationOf(
   }
   const shared = catalogue.byTreatment[base.account];
   const entry =
+    (opened && tag && tag.type !== 'other' ? obligationTypeOf(tag.type, catalogue) : null) ??
     (shared && origin
       ? ((origin.tag ? shared[`${origin.treatmentId}#${origin.tag}`] : undefined) ??
         shared[origin.treatmentId])
-      : undefined) ?? catalogue.principal[base.account];
+      : undefined) ??
+    catalogue.principal[base.account];
   if (!entry)
     return {
       ...base,
       type: 'other',
-      period: null,
+      period: opened ? tag?.period || null : null,
       budget: null,
       category: null,
       due: item.dueDate,
@@ -291,10 +320,24 @@ export function obligationOf(
       category: entry.category,
       period: tag.period || null,
       due: item.dueDate,
-      age: origin?.date ?? null,
+      age: opened ? item.dueDate : (origin?.date ?? null),
       designatable: true,
       separate: !entry.single,
       source: `${origin!.treatmentId} ${origin!.subject}`,
+    };
+  // An itemized opening balance: its period as stated, its due date as the item carries it.
+  if (origin && opened && tag)
+    return {
+      ...base,
+      type: entry.type,
+      budget: entry.budget,
+      category: entry.category,
+      period: tag.period || null,
+      due: item.dueDate,
+      age: item.dueDate,
+      designatable: false,
+      separate: !entry.single,
+      source: `${origin.treatmentId} ${origin.subject}`,
     };
   const known = origin ? declared(origin.treatmentId, origin.subject, entry.deadline) : null;
   let due = item.dueDate;

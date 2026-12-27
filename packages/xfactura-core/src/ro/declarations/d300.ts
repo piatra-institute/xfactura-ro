@@ -799,11 +799,49 @@ function accepts(row: D300Row, period: D300['period']): boolean {
   return !row.until || periodIndex(period.year, period.month) <= periodIndex(2025, 12);
 }
 
+/**
+ * How far the whole-leu balance of a period's return (rd. 44 or 45 of the 2026 form) can stand from the exact VAT
+ * in the books, in bani: it adds rows each rounded to the leu on its own, half a leu at most for
+ * every collected row (rd. 19), every row of rd. 30 whose deduction rd. 31 adds, and rd. 32 to 34.
+ */
+export function d300RoundingBani(period: D300['period']): bigint {
+  const rows = [...sums.R17_2!, ...sums.R27_2!, ...sums.R32_2!.filter((name) => name !== 'R28_2')];
+  return BigInt(rows.filter((name) => accepts(catalogue.get(name)!, period)).length) * 50n;
+}
+
 /** The row number printed on the form of the period. */
 export function d300RowNumber(row: D300Row, period: D300['period']): string | undefined {
   return periodIndex(period.year, period.month) < firstV12Period && row.row2025
     ? row.row2025
     : row.row;
+}
+
+/**
+ * The number a row has on the form of a return's own period (`2026-03`, `2025-Q4`), for every text
+ * that names one: by its XML element or its number on the 2026 form. Null for a period before
+ * 08/2025, whose form is not in the map, or for no VAT period: the text then names the balance in
+ * words.
+ */
+export function d300PrintedRow(name: string, period: string): string | null {
+  const [, year, quarter, month] = /^(\d{4})-(?:Q([1-4])|(0[1-9]|1[0-2]))$/.exec(period) ?? [];
+  if (!year) return null;
+  const end = { year: Number(year), month: quarter ? Number(quarter) * 3 : Number(month) };
+  if (periodIndex(end.year, end.month) < firstPeriod) return null;
+  const row = d300Rows.find((item: D300Row) => item.element === name || item.row === name);
+  return (row && d300RowNumber(row, end)) ?? null;
+}
+
+/** The two balances a return can close with, named with their rows on its period's form where the
+ * map has it: rd. 44 and 45 from 2026, rd. 45 and 46 before. */
+export function d300BalanceNames(period: string) {
+  const named = (words: string, element: D300Element) => {
+    const row = d300PrintedRow(element, period);
+    return row ? `${words} (rd. ${row})` : words;
+  };
+  return {
+    payable: named('TVA de plată', 'R41_2'),
+    negative: named('suma negativă', 'R42_2'),
+  };
 }
 
 const pad = (value: number) => String(value).padStart(2, '0');
@@ -1092,8 +1130,9 @@ export function checkD300(model: D300): D300Check[] {
       );
   }
 
-  // Structure V_6.
-  if (get('R28_2') > get('R27_2'))
+  // Structure V_6. ANAF's validator takes nothing deducted (rd. 31 zero) beside a negative rd. 30:
+  // credit notes on purchases whose VAT was not deducted.
+  if (get('R28_2') > get('R27_2') && !(get('R28_2') === 0n && get('R27_2') < 0n))
     error(
       'D300_DEDUCTED',
       'rows.R28_2',

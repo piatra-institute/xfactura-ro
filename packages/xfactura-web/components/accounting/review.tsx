@@ -377,6 +377,19 @@ export const heldDateRevision = (
       }
     : null;
 
+/** The proposal's input saying the credit note corrects an invoice wrong from the start
+ * (`CREDIT_CAUSE`), for `proposals.revise`; null when this reader is not given the input whole. */
+export const creditErrorRevision = (
+  proposal: ProposalRead,
+): { proposalId: string; version: number; input: Record<string, unknown> } | null =>
+  proposal.input && !proposal.redacted
+    ? {
+        proposalId: proposal.id,
+        version: proposal.version,
+        input: { ...proposal.input, cause: 'error' },
+      }
+    : null;
+
 /** The day the invoice was received, stated where the engine assumed it (`HELD_DATE_ASSUMED`):
  * at most the day its file was added. */
 function HeldDateForm({
@@ -695,6 +708,25 @@ export function ProposalCard({
               );
           }}
         />
+      ) : null}
+      {warnings.some((issue) => issue.code === 'CREDIT_CAUSE') &&
+      proposal.status === 'proposed' &&
+      permitted('proposals.revise') &&
+      creditErrorRevision(proposal) ? (
+        <div className="acc-form-actions">
+          <Button
+            variant="quiet"
+            isDisabled={busy || !available}
+            onPress={() =>
+              void run(
+                () => invoke('proposals.revise', creditErrorRevision(proposal)!),
+                'Nota de credit corectează o eroare: verificați noua versiune.',
+              )
+            }
+          >
+            Factura era greșită: corectează eroarea
+          </Button>
+        </div>
       ) : null}
       {withdrawing ? (
         <form

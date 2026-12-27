@@ -1,4 +1,4 @@
-import { and, eq, gte, like, lt, max, or, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
+import { and, asc, eq, gte, like, lt, max, or, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import { canonical } from 'xfactura-core/hash';
 import type { Effect, OpeningBlocker } from 'xfactura-core/kernel';
 import type { Transaction } from '../db/database';
@@ -73,6 +73,25 @@ export async function standingOpening(tx: Transaction, companyId: string, subjec
     .limit(1);
   return entry;
 }
+
+/** The entries that itemize an opening's balances towards the state and stand (`tax.opening`, a
+ * round each). */
+export const standingTaxOpenings = (tx: Transaction, companyId: string, date: string) =>
+  tx
+    .select({ id: entries.id, number: entries.number, date: entries.date })
+    .from(proposals)
+    .innerJoin(
+      entries,
+      and(eq(entries.companyId, proposals.companyId), eq(entries.proposalId, proposals.id)),
+    )
+    .where(
+      and(
+        eq(proposals.companyId, companyId),
+        sql`${proposals.subjectKey} glob ${`opening:${date}:tax:*`}`,
+        entryStands('"acc_entries"'),
+      ),
+    )
+    .orderBy(asc(entries.seq));
 
 /**
  * The first entry in posting order that is not part of the opening. Entries in `DESCHIDERE`, stock

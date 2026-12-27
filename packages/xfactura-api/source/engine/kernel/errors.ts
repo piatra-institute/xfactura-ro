@@ -15,7 +15,10 @@ const invariants: Record<string, [code: string, message: string]> = {
     'LATER_CLOSED',
     'O lună ulterioară este închisă: înregistrarea se datează după ultima lună închisă.',
   ],
-  tax_period_locked: ['TAX_PERIOD_LOCKED', 'Perioada fiscală a fost declarată și este blocată.'],
+  tax_period_locked: [
+    'TAX_PERIOD_LOCKED',
+    'Declarația perioadei fiscale a fost autorizată între timp. Reîncărcați propunerea: arată ce este de făcut.',
+  ],
   binding: ['APPROVAL_REQUIRED', 'Aprobați versiunea exactă înainte de contabilizare.'],
   stale_version: ['STALE', 'Propunerea s-a schimbat. Reîncărcați datele.'],
   stale_approval: ['STALE', 'Versiunea aprobată nu mai este actuală.'],
@@ -42,6 +45,23 @@ const invariants: Record<string, [code: string, message: string]> = {
   opening_first_year: [
     'OPENING_EARLIER_YEAR',
     'Nota de deschidere se înregistrează doar la începutul primului exercițiu al registrelor.',
+  ],
+  migration_active: [
+    'MIGRATION_ACTIVE',
+    'Registrele au fost activate după preluare: înregistrările de deschidere nu se mai adaugă și nu se mai stornează, iar stocurile nu se mai preiau la data deschiderii. Corectați printr-o înregistrare curentă.',
+  ],
+  migration_once: ['MIGRATION_ACTIVE', 'Registrele sunt deja activate după preluare.'],
+  tax_opening_dependency: [
+    'TAX_OPENING_DEPENDENCY',
+    'Stornați întâi preluarea obligațiilor fiscale de la deschidere.',
+  ],
+  tax_period_sequence: [
+    'TAX_PERIOD_LOCKED',
+    'Perioada fiscală este blocată de o declarație autorizată. Redeschideți întâi perioada pentru corectare, apoi autorizați declarația care o înlocuiește.',
+  ],
+  tax_opening_reversal_date: [
+    'TAX_OPENING_REVERSAL_DATE',
+    'Stornați preluarea obligațiilor fiscale la data deschiderii.',
   ],
   asset_locked_year: [
     'YEAR_CLOSED',

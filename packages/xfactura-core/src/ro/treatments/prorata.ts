@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import {
+  ownEntries,
   profileAt,
   vatPeriodOf,
   type AssetState,
@@ -13,6 +14,7 @@ import {
 } from '../../kernel';
 import { formatMoney, parseMoney } from '../../money';
 import { questionIssue } from '../../questions/kinds';
+import { d300PrintedRow } from '../declarations/d300';
 import { RuleGapError, type RuleContext } from '../../rules';
 import { addDays, isLocalDate, parseLocalDate, type LocalDate } from '../../time';
 import {
@@ -66,7 +68,7 @@ export const yearPeriods = (year: number) => [
   ...[1, 2, 3, 4].map((quarter) => `${year}-Q${quarter}`),
 ];
 const ledgerOf = (loaded: Loaded, periods: readonly string[]) =>
-  periods.flatMap((item) => loaded.taxLedger.get(`VAT|${item}`)?.entries ?? []);
+  periods.flatMap((item) => ownEntries(loaded, item));
 
 function param<T>(
   rules: RuleContext,
@@ -848,7 +850,7 @@ export const prorataAdjustment: Treatment<ProrataInput> = {
       explanation: {
         summary: nothing
           ? `Pro rata definitivă a anului ${input.year} este ${definitive.percent}% (provizorie ${provisional.fact.percent}%): nu este nimic de ajustat; se consemnează pro rata definitivă, fără notă contabilă.`
-          : `Pro rata definitivă ${definitive.percent}% (provizorie ${provisional.fact.percent}%): ajustare ${lei(total < 0n ? -total : total)} lei ${total < 0n ? 'în favoarea bugetului' : 'în favoarea firmei'}, decontul ${taxPeriod}, rd. 34 (art. 300 alin. (14) din Codul fiscal).`,
+          : `Pro rata definitivă ${definitive.percent}% (provizorie ${provisional.fact.percent}%): ajustare ${lei(total < 0n ? -total : total)} lei ${total < 0n ? 'în favoarea bugetului' : 'în favoarea firmei'}, decontul ${taxPeriod}, rd. ${d300PrintedRow('R31_2', taxPeriod) ?? '34'} (art. 300 alin. (14) din Codul fiscal).`,
         details: {
           year: input.year,
           provisional: provisional.fact.percent,

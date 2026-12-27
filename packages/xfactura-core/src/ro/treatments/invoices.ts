@@ -88,6 +88,7 @@ import {
   type StockInvoiceLine,
   type StockResult,
 } from '../stock/invoices';
+import { ownVatPeriod } from '../vat-regularization';
 import {
   isRetailGoodsAccount,
   receiveRetail,
@@ -2586,6 +2587,11 @@ export const creditInput = z
      * the lots its invoice created (or a price corrected on goods still held, quantity 0); or
      * returned by the customer, back at the cost they left at. */
     stock: invoiceStockInput.optional(),
+    /** Why the note was issued: `event`, one of art. 287's (a price reduction, a return, a
+     * cancellation), whose VAT is of the note's own period (art. 282 alin. (9)); `error`, the
+     * invoice was wrong from the start (art. 330 alin. (1) lit. b)), so the note corrects what its
+     * period's return declared. It only matters once that return is filed. */
+    cause: z.enum(['event', 'error']).optional(),
   })
   .strict()
   .refine((input) => (input.account === undefined) !== (input.allocations === undefined), {
@@ -2600,6 +2606,14 @@ export const CREDIT_FX_CLAUSES = {
   books: 'OMFP1802/2014:pct.319',
   difference: 'OMFP1802/2014:pct.322',
 } as const;
+
+/** What decides whether a credit note is its own period's or corrects an earlier one. */
+const CREDIT_CAUSE_CLAUSES = [
+  'ANAF/Cod-fiscal-consolidat:art.282(9)',
+  'ANAF/Cod-fiscal-consolidat:art.287',
+  'ANAF/Cod-fiscal-consolidat:art.323(3)',
+  'ANAF/Cod-fiscal-consolidat:art.330(1),(2)',
+];
 
 /** The credit note's tax point: its own date (art. 282 alin. (9)), or the one it states (BT-7),
  * even if it repeats the original supply's date (BT-72). */
@@ -3452,6 +3466,9 @@ function creditOne(input: CreditInput, loaded: Loaded, rules: RuleContext): Eval
           ...mixedAttributes,
           ...(exempt || outside ? { category: category.category } : {}),
           ...(heldOn ? { heldOn } : {}),
+          ...(input.cause === 'error' && origin?.taxPeriod && origin.exigibility !== null
+            ? { correctsTaxPeriod: ownVatPeriod(origin) ?? origin.taxPeriod }
+            : {}),
           // Capital goods returned, which the pro-rata leaves out as it left out their sale.
           ...(origin?.attributes.assets ? { assets: origin.attributes.assets } : {}),
         },
@@ -3520,6 +3537,22 @@ function creditOne(input: CreditInput, loaded: Loaded, rules: RuleContext): Eval
             ),
       );
   }
+  // The original's VAT is in a filed return: a note for an event of art. 287 is declared as the
+  // note's own period's, one that corrects an error on the regularization rows. The note rarely
+  // says which, so its approver does.
+  const declared = [...originalEntries.values()].find(
+    (entry) =>
+      entry.exigibility !== null && entry.taxPeriod && loaded.vatFiled?.has(entry.taxPeriod),
+  );
+  if (declared && input.cause === undefined && !loaded.vatFiled?.has(ownPeriod))
+    issues.push({
+      ...warn(
+        'CREDIT_CAUSE',
+        `TVA a facturii ${original.body.number} este cuprinsă în decontul depus pentru ${declared.taxPeriod}. Nota de credit este tratată ca o reducere de preț, un retur sau o anulare de după livrare (Codul fiscal, art. 287): TVA se ajustează în perioada notei, la rândurile obișnuite. Confirmați sau, dacă factura era greșită de la început (art. 330 alin. (1) lit. b)), alegeți corectarea unei erori: TVA trece atunci la rândurile de regularizări.`,
+      ),
+      path: 'cause',
+      details: { taxPeriod: declared.taxPeriod, clauses: CREDIT_CAUSE_CLAUSES },
+    });
   if (purchase) lines.push(...partner.lines);
   // The goods it moves in the stock register (G1): back to the supplier, or from the customer.
   // In a currency they move in lei at cost, not at a rate: from the customer at what the sale

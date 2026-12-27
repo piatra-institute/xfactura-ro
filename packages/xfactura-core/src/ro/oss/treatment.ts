@@ -171,7 +171,7 @@ export function distanceSalesBefore(loaded: Loaded, until: LocalDate, except: st
   const seen = new Set<string>();
   let total = 0n;
   for (const ledger of loaded.taxLedger.values())
-    for (const entry of ledger.entries) {
+    for (const entry of ledger.own ?? ledger.entries) {
       const id = `${entry.entryId}|${entry.taxNo}`;
       if (seen.has(id) || entry.direction !== 'output' || !entry.attributes.distance) continue;
       seen.add(id);

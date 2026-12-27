@@ -13,7 +13,7 @@ export const documentTypes: readonly AgentDocumentType[] = [
     title:
       'Facturi fără TVA pentru operațiuni scutite (asigurări, servicii medicale, financiare, chirii)',
     summary:
-      "A purchase whose supply is exempt (category E, or G for goods exported): booked by `invoices.recognize` without VAT, on D300 rd. 29, with the supplier's exemption reason (BT-120/BT-121) carried into the tax entry.",
+      "A purchase whose supply is exempt (category E, or G for goods exported): booked by `invoices.recognize` without VAT, on D300 rd. 29 (2026 form), with the supplier's exemption reason (BT-120/BT-121) carried into the tax entry.",
     evidenceFor: ['invoices.recognize'],
   },
   {
@@ -74,7 +74,7 @@ export const questions: readonly AgentQuestion[] = [
 
 /** A worklist item kind the module raises, and the rule or check it stands for. */
 export interface AgentDetector {
-  kind: 'vat.prorata' | 'vat.capitalGoods';
+  kind: 'vat.prorata' | 'vat.capitalGoods' | 'vat.filedOutside';
   summary: string;
   rules: readonly string[];
   next: readonly { operation: string; by: 'agent' | 'human' }[];
@@ -100,6 +100,17 @@ export const detectors: readonly AgentDetector[] = [
     next: [
       { operation: 'vat.capitalGoods.register', by: 'agent' },
       { operation: 'vat.capitalGoods.propose', by: 'agent' },
+    ],
+  },
+  {
+    kind: 'vat.filedOutside',
+    summary:
+      'A D300 filed outside the engine whose operations the books do not hold yet (the answer to `obligation.filed` says so), or whose balance (VAT payable less the negative amount) differs from the VAT booked in its period beyond rounding: VAT that would otherwise reach no return.',
+    rules: [],
+    next: [
+      { operation: 'questions.ask', by: 'agent' },
+      { operation: 'questions.answer', by: 'human' },
+      { operation: 'declarations.prepare', by: 'agent' },
     ],
   },
 ];

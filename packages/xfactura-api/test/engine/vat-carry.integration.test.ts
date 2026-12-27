@@ -60,8 +60,8 @@ const januaryBalance = async ({ s }: VatBooks, financialYearId: string, accounts
     ]),
   );
 };
-const d300 = async (books: VatBooks) => {
-  const artifact = await books.prepare('D300');
+const d300 = async (books: VatBooks, unpaid?: number) => {
+  const artifact = await books.prepare('D300', undefined, unpaid);
   expect(artifact.state).toBe('prepared');
   return xml(books, artifact);
 };
@@ -786,7 +786,8 @@ test('sales continuation preserves every D300 row, ledger balance and release ac
     '4427': { debit: '0.00', credit: '54.46' },
     '4428': { debit: '0.00', credit: '124.89' },
   });
-  expect(await d300(carried)).toEqual(await d300(native));
+  // December's 83.65 is unpaid in both books.
+  expect(await d300(carried, 84)).toEqual(await d300(native, 84));
   const d394 = await carried.prepare('D394');
   expect(d394.state).toBe('prepared');
   expect(summary(d394)).toMatchObject({
@@ -925,7 +926,8 @@ test.each([
     expect(await januaryBalance(carried, carried.s.year.id, ['4428'])).toEqual(
       await januaryBalance(native, year.id, ['4428']),
     );
-    expect(await d300(carried)).toEqual(await d300(native));
+    const unpaid = Math.round(Number(payableVat));
+    expect(await d300(carried, unpaid)).toEqual(await d300(native, unpaid));
   },
 );
 

@@ -820,7 +820,11 @@ describe('exemptions', () => {
     expect(citationProblems(exemptVersions)).toEqual([]);
     for (const question of agent.questions)
       expect(questionKindIds as readonly string[]).toContain(question.kind);
-    expect(agent.detectors.map((item) => item.kind)).toEqual(['vat.prorata', 'vat.capitalGoods']);
+    expect(agent.detectors.map((item) => item.kind)).toEqual([
+      'vat.prorata',
+      'vat.capitalGoods',
+      'vat.filedOutside',
+    ]);
     expect(agent.templates).toEqual(['invoices.recognize.deduction']);
   });
 });

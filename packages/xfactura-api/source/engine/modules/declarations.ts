@@ -150,6 +150,15 @@ export interface DeclarationKind {
     artifact: { period: string; summary: JsonValue },
   ): Promise<Issue[]>;
   /**
+   * For a return nobody files twice for a period (D300, D398): why one ANAF holds is neither
+   * replaced nor followed by another, nor its period reopened. The others admit a rectifying one.
+   */
+  filedOnce?(
+    tx: Transaction,
+    companyId: string,
+    period: string,
+  ): Promise<DeclarationProblem | null>;
+  /**
    * What authorizing the return needs beyond ANAF's validation, each a blocking finding: the
    * annual statements' signature roles (Legea 82/1991 art. 28 alin. (10)–(13)) and the
    * accompanying documents a person must supply. `summary` is the one `prepare` returned.
@@ -371,6 +380,8 @@ export class Declarations {
             'RECTIFICATION',
             'O declarație rectificativă înlocuiește o declarație de același tip și pentru aceeași perioadă.',
           );
+          const filed = await kind.filedOnce?.(tx, actor.companyId, period);
+          requireCondition(!filed, filed?.code ?? '', filed?.message ?? '');
           const state = (await latestStep(tx, actor.companyId, original.id))?.state;
           requireCondition(
             [
@@ -616,6 +627,10 @@ export class Declarations {
         const required = kind.authorization
           ? await kind.authorization(tx, companyId, { period: row.period, summary })
           : [];
+        // What `prepare` found that stops nothing, but whoever authorizes should know.
+        const found = (summary as { notices?: JsonValue[] } | null)?.notices ?? [];
+        // Prepared beside the filed one, without naming it as replaced.
+        const filed = await kind.filedOnce?.(tx, companyId, row.period);
         const formatGap = this.formatGap(row.kind, row.period, row.format);
         const findings = [
           ...(formatGap ? [{ code: 'FORMAT_GAP', message: formatGap }] : []),
@@ -623,22 +638,24 @@ export class Declarations {
             ? []
             : [{ code: 'NOT_VALIDATED', message: 'Declarația nu a trecut validarea ANAF.' }]),
           ...(stale.length ? [{ code: 'STALE', message: stale.join(' ') }] : []),
+          ...(filed ? [filed] : []),
           ...required,
         ];
         // What a person should know before authorizing, which stops nothing.
-        const notices = kind.notices
+        const unstated = kind.notices
           ? await kind.notices(tx, companyId, { period: row.period, summary })
           : [];
+        const notices = [...found, ...(unstated as unknown as JsonValue[])];
         return {
           blocking: findings.length > 0,
           preview: {
-            ...(notices.length ? { notices: notices as unknown as JsonValue } : {}),
             artifactId,
             kind: row.kind,
             period: row.period,
             xmlHash: row.xmlHash,
             inputHash: current,
             findings,
+            ...(notices.length ? { notices } : {}),
           },
         };
       },
@@ -890,6 +907,7 @@ export class Declarations {
   /**
    * Reopening a filed tax period for correction is a reviewed action in the name of the return
    * that locked it; its rectification is then prepared with `supersedesId`, authorized and filed.
+   * The period of a return filed only once (`filedOnce`) stays locked once ANAF holds it.
    */
   reopenHandler(): ActionHandler<z.infer<typeof reopenInput>> {
     const latestLock = async (tx: Transaction, companyId: string, tax: string, period: string) => {
@@ -914,13 +932,23 @@ export class Declarations {
       preview: async (tx, companyId, { artifactId, reason }) => {
         const row = await this.artifact(tx, companyId, artifactId);
         const lock = row.tax ? await latestLock(tx, companyId, row.tax, row.period) : undefined;
-        const findings =
-          lock?.kind === 'lock'
+        // What is posted in the reopened period would reach no return: none follows the filed one.
+        const filed = await this.kinds.get(row.kind)?.filedOnce?.(tx, companyId, row.period);
+        const findings = [
+          ...(lock?.kind === 'lock'
             ? []
-            : [{ code: 'NOT_LOCKED', message: 'Perioada fiscală a declarației nu este blocată.' }];
+            : [{ code: 'NOT_LOCKED', message: 'Perioada fiscală a declarației nu este blocată.' }]),
+          ...(filed ? [filed] : []),
+        ];
         return {
           blocking: findings.length > 0,
-          preview: { artifactId, tax: row.tax, period: row.period, reason, findings },
+          preview: {
+            artifactId,
+            tax: row.tax,
+            period: row.period,
+            reason,
+            findings,
+          },
         };
       },
       execute: async (tx, actor, { artifactId }) => {

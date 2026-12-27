@@ -1294,7 +1294,11 @@ describe('VAT in periods that are not the company’s', () => {
     account: 'RO49AAAA1B31007593840000',
   };
   type Refused = { code: string; message: string; details?: { question?: unknown } };
-  type Summary = { rows: Record<string, number>; outside?: unknown };
+  type Summary = {
+    rows: Record<string, number>;
+    outside?: unknown;
+    outsideDifferences?: { period: string; difference: string }[];
+  };
 
   /** Sales of 1.000 lei with 210 lei of VAT, and the returns that declare them. */
   async function seller(facts: Record<string, string> = {}) {
@@ -1325,22 +1329,41 @@ describe('VAT in periods that are not the company’s', () => {
         effectiveFrom,
         evidenceId: (await s.evidence('vector.pdf')).id,
       });
-    const prepare = (of: string) =>
+    const prepare = (of: string, more: Record<string, unknown> = {}) =>
       s.invoke<{ id: string; steps: { detail: string }[] }>(s.owner, 'declarations.prepare', {
         kind: 'D300',
         period: of,
-        options,
+        options: { ...options, ...more },
       });
-    const summary = async (of: string) => {
-      const { id, steps } = await prepare(of);
+    const summary = async (of: string, more: Record<string, unknown> = {}) => {
+      const { id, steps } = await prepare(of, more);
       return { id, ...(JSON.parse(steps[0]!.detail) as Summary) };
     };
+    const problems = async (of: string) =>
+      ((await s.refused(prepare(of)))?.details as { problems?: Refused[] } | undefined)?.problems ??
+      [];
     /** The return's refusals about such VAT. */
-    const left = async (of: string) => {
-      const refused = await s.refused(prepare(of));
-      return ((refused?.details as { problems?: Refused[] } | undefined)?.problems ?? []).filter(
-        (problem) => problem.code === 'D300_VAT_OUTSIDE',
-      );
+    const left = async (of: string) =>
+      (await problems(of)).filter((problem) => problem.code === 'D300_VAT_OUTSIDE');
+    /** Records a period's return as filed outside the engine, with its balances. */
+    const filed = async (of: string, payable: number, submittedOn: string) => {
+      const asked = await s.invoke<{ id: string }>(s.owner, 'questions.ask', {
+        kind: 'obligation.filed',
+        subject: { kind: 'obligation', id: `D300/${of}` },
+        params: { kind: 'D300', period: of },
+      });
+      await s.invoke(s.owner, 'questions.answer', {
+        questionId: asked.id,
+        value: {
+          registrationNumber: `INTERNT-${of}`,
+          submittedOn,
+          evidenceId: (await s.evidence('vector.pdf')).id,
+          payable,
+          negative: 0,
+          refundRequested: false,
+          booksComplete: true,
+        },
+      });
     };
     const answer = async (problem: Refused, value: string) => {
       const asked = await s.invoke<{ id: string }>(
@@ -1350,7 +1373,7 @@ describe('VAT in periods that are not the company’s', () => {
       );
       await s.invoke(s.owner, 'questions.answer', { questionId: asked.id, value: { value } });
     };
-    return { ...c, sell, period, summary, left, answer };
+    return { ...c, sell, period, summary, problems, left, answer, filed };
   }
   const warned = async (s: Scenario) =>
     (
@@ -1432,6 +1455,79 @@ describe('VAT in periods that are not the company’s', () => {
       (item) => item.details.code === 'VAT_UNSETTLED' && item.details.period === '2026-Q1',
     );
     expect(listed.map((item) => item.severity)).toEqual(['warn']);
+  });
+
+  test('each leu is asked about once: beside the return filed outside for its day, or as VAT left out', async () => {
+    const { at, sell, period, summary, problems, left, answer, filed } = await seller({
+      'vat.period': 'quarterly',
+    });
+    const codes = async (of: string) =>
+      (await problems(of)).flatMap(({ code }) =>
+        code === 'D300_VAT_OUTSIDE' || code === 'OUTSIDE_VAT_DIFFERS' ? [code] : [],
+      );
+    at('2026-03-20');
+    // Booked on the quarter, before the monthly period was recorded.
+    await sell('V-1', '2026-01-10');
+    await sell('V-2', '2026-02-10');
+    await sell('V-3', '2026-03-10');
+    await period('monthly', '2026-01-01');
+    await sell('V-4', '2026-03-12');
+    at('2026-04-10');
+    expect((await left('2026-03'))[0]!.message).toContain('colectată 630.00 lei');
+    // January's return, filed outside, holds V-1: the others are in no return yet.
+    await filed('2026-01', 210, '2026-02-24');
+    expect(await codes('2026-02')).toEqual(['D300_VAT_OUTSIDE']);
+    expect((await left('2026-03'))[0]!.message).toContain('colectată 420.00 lei');
+    // February's holds V-2 with January's 210 lei unpaid, and 80 lei the books do not have.
+    await filed('2026-02', 500, '2026-03-19');
+    expect((await codes('2026-03')).sort()).toEqual(['D300_VAT_OUTSIDE', 'OUTSIDE_VAT_DIFFERS']);
+    const both = await problems('2026-03');
+    expect(both.find(({ code }) => code === 'OUTSIDE_VAT_DIFFERS')!.details).toMatchObject({
+      differences: [{ period: '2026-02', filed: '500.00', books: '420.00', difference: '80.00' }],
+    });
+    const rest = both.find(({ code }) => code === 'D300_VAT_OUTSIDE')!;
+    expect(rest.message).toContain('trimestrul I 2026 (colectată 210.00 lei');
+    // One answer does not stand for the other, and the summary keeps both.
+    await answer(rest, 'separately');
+    expect(await codes('2026-03')).toEqual(['OUTSIDE_VAT_DIFFERS']);
+    const declared = await summary('2026-03', {
+      confirmedOutside: [{ period: '2026-02', difference: '80.00', reason: 'Factură verificată' }],
+    });
+    expect(declared.rows.R9_2).toBe(210);
+    expect(declared.outside).toEqual([{ period: '2026-Q1', output: '210.00', input: '0.00' }]);
+    expect(declared.outsideDifferences).toMatchObject([{ period: '2026-02', difference: '8000' }]);
+    // March's holds the rest: the quarter's VAT is asked about no more.
+    await filed('2026-03', 920, '2026-04-09');
+    expect(await codes('2026-04')).toEqual(['OUTSIDE_VAT_DIFFERS']);
+  });
+
+  test('a quarter cut short and filed outside is compared by the first month after it, and closes', async () => {
+    const { s, at, sell, period, summary, problems, filed, missing } = await seller({
+      'vat.period': 'quarterly',
+    });
+    at('2026-03-10');
+    await sell('V-1', '2026-01-10');
+    await period('monthly', '2026-02-01');
+    await sell('V-2', '2026-02-10');
+    await filed('2026-Q1', 210, '2026-02-24');
+    expect((await problems('2026-02')).filter(({ code }) => /OUTSIDE/.test(code))).toEqual([]);
+    const declared = await summary('2026-02');
+    expect(declared.rows.R9_2).toBe(210);
+    expect(declared.outside).toBeUndefined();
+    expect((await missing('2026-01')).map((f) => f.code)).toContain('VAT_UNSETTLED');
+    await s.confirm('2026-01', 'VAT_UNSETTLED', 'Regularizată prin notă contabilă.');
+    await s.closeApproved('2026-01');
+  });
+
+  test('a month whose return was filed outside closes once its VAT is settled', async () => {
+    const { s, at, sell, settle, filed, missing } = await seller();
+    at('2026-03-10');
+    await sell('V-1', '2026-01-10');
+    await filed('2026-01', 210, '2026-02-24');
+    expect((await missing('2026-01')).map((f) => f.code)).toContain('VAT_UNSETTLED');
+    await settle('2026-01', '2026-01-31');
+    expect((await missing('2026-01')).map((f) => f.code)).not.toContain('VAT_UNSETTLED');
+    await s.closeApproved('2026-01');
   });
 });
 

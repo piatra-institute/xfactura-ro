@@ -294,6 +294,10 @@ const lockedThrough = (date: string) => `EXISTS (
       SELECT 1 FROM acc_fiscal_years y
       WHERE y.company_id = NEW.company_id AND y.kind = 'financial' AND ${date} <= y.date_to
         AND ${closedYear})`;
+/** The company activated its books after a move (`migration.activate`, a kernel action). */
+const activated = `FROM acc_action_requests r
+          JOIN acc_action_executions x ON x.company_id = r.company_id AND x.request_id = r.id
+          WHERE r.company_id = NEW.company_id AND r.operation = 'migration.activate'`;
 /** A proposal's subject reverses an entry: its entry is a storno, journal and all. */
 const isStorno = (proposal: string) => `(SELECT subject_key FROM acc_proposals
         WHERE company_id = NEW.company_id AND id = ${proposal}) LIKE 'reverse:%'`;
@@ -621,6 +625,56 @@ const entryChecks: Check[] = [
         WHERE y.company_id = NEW.company_id AND y.kind = 'financial' AND y.date_to < NEW.date)`,
   },
   {
+    code: 'tax_opening_neutral',
+    rule: "Itemizing the opening balances towards the state (`tax.opening`), or correcting that itemization (`tax.correctOpening`), changes no account's balance: it moves a balance the opening carried onto one item per obligation, on the same account.",
+    violation: `EXISTS (
+      SELECT 1 FROM acc_proposals p WHERE p.company_id = NEW.company_id AND p.id = NEW.proposal_id
+        AND (p.treatment_id IN ('tax.opening', 'tax.correctOpening')
+          OR p.subject_key GLOB 'opening:*:tax:*' OR p.subject_key GLOB 'tax.correctOpening:*'))
+      AND EXISTS (
+        SELECT 1 FROM acc_lines WHERE ${thisEntry}
+        GROUP BY account HAVING sum(CASE side WHEN 'D' THEN bani ELSE -bani END) <> 0)`,
+  },
+  {
+    code: 'tax_opening_dependency',
+    rule: 'A general opening is not reversed while an itemization of its balances towards the state stands: that one is reversed first.',
+    violation: `EXISTS (
+      SELECT 1 FROM acc_proposals p
+      JOIN acc_entries g ON g.company_id = p.company_id AND g.id = substr(p.subject_key, 9)
+      JOIN acc_proposals gp ON gp.company_id = g.company_id AND gp.id = g.proposal_id
+      JOIN acc_proposals tp ON tp.company_id = g.company_id
+        AND tp.subject_key GLOB gp.subject_key || ':tax:*'
+      JOIN acc_entries te ON te.company_id = tp.company_id AND te.proposal_id = tp.id
+      WHERE p.company_id = NEW.company_id AND p.id = NEW.proposal_id
+        AND p.subject_key LIKE 'reverse:%' AND gp.subject_key LIKE 'opening:%'
+        AND length(gp.subject_key) = 18 AND ${stands('te')})`,
+  },
+  {
+    code: 'tax_opening_reversal_date',
+    rule: 'An itemization of the opening balances towards the state is reversed on the day it is dated, the day the books open: until a later storno the opening would hold each balance twice.',
+    violation: `EXISTS (
+      SELECT 1 FROM acc_proposals p
+      JOIN acc_entries o ON o.company_id = p.company_id AND o.id = substr(p.subject_key, 9)
+      JOIN acc_proposals op ON op.company_id = o.company_id AND op.id = o.proposal_id
+      WHERE p.company_id = NEW.company_id AND p.id = NEW.proposal_id
+        AND p.subject_key LIKE 'reverse:%' AND op.subject_key GLOB 'opening:*:tax:*'
+        AND o.date <> NEW.date)`,
+  },
+  {
+    code: 'migration_active',
+    rule: 'Once the books are activated after a move, the opening stays as its approved manifest proved it: no opening entry is added, no stock or shop goods are taken into the register dated on (or before) the opening day, and none the manifest names is reversed. A correction is an ordinary entry; stock taken in on a later day is one too, since it moves no account and only itemizes what the account holds then.',
+    violation: `(NEW.journal_code = 'DESCHIDERE' AND EXISTS (SELECT 1 ${activated}))
+      OR EXISTS (SELECT 1 FROM acc_proposals p WHERE p.company_id = NEW.company_id
+        AND p.id = NEW.proposal_id
+        AND (p.subject_key GLOB 'stock:opening:*' OR p.subject_key GLOB 'retail.opening:*')
+        AND NEW.date <= (SELECT json_extract(r.preview_json, '$.manifest.date') ${activated}))
+      OR EXISTS (SELECT 1 FROM acc_proposals p WHERE p.company_id = NEW.company_id
+        AND p.id = NEW.proposal_id AND p.subject_key LIKE 'reverse:%'
+        AND substr(p.subject_key, 9) IN (
+          SELECT json_extract(named.value, '$.id') FROM (SELECT r.preview_json ${activated}) approved,
+            json_each(approved.preview_json, '$.manifest.entries') named))`,
+  },
+  {
     code: 'entry_number',
     rule: 'Entries are numbered without gaps within a financial year and journal class.',
     violation: `NEW.number <> 1 + COALESCE((
@@ -746,13 +800,24 @@ const entryChecks: Check[] = [
   },
   {
     code: 'tax_period_locked',
-    rule: 'No tax entry is added to a tax period locked by a filed declaration.',
+    rule: 'No chargeable tax entry is added to a tax period locked by a filed declaration. Tax not chargeable yet (VAT on collection) is in no return, so it may be; so may what a person said a VAT return filed outside the engine held (or its storno), while ANAF holds no return authorized here.',
     violation: `EXISTS (
       SELECT 1 FROM acc_tax_entries t
       WHERE t.company_id = NEW.company_id AND t.entry_id = NEW.id AND t.tax_period IS NOT NULL
+        AND t.exigibility IS NOT NULL
         AND (SELECT kind FROM acc_tax_period_events e
              WHERE e.company_id = t.company_id AND e.tax = t.tax AND e.period = t.tax_period
-             ORDER BY e.seq DESC LIMIT 1) = 'lock')`,
+             ORDER BY e.seq DESC LIMIT 1) = 'lock'
+        AND NOT (t.tax = 'VAT' AND json_extract(t.attributes_json, '$.filedReturn') IS NOT NULL
+          AND EXISTS (SELECT 1 FROM acc_questions q
+            JOIN acc_question_answers r ON r.company_id = q.company_id AND r.question_id = q.id
+            WHERE q.company_id = t.company_id AND q.kind = 'obligation.filed'
+              AND q.subject_kind = 'obligation' AND q.subject_id = 'D300/' || t.tax_period)
+          AND NOT EXISTS (SELECT 1 FROM acc_artifacts a
+            WHERE a.company_id = t.company_id AND a.kind = 'D300' AND a.period = t.tax_period
+              AND (SELECT s.state FROM acc_artifact_events s
+                WHERE s.company_id = a.company_id AND s.artifact_id = a.id
+                ORDER BY s.seq DESC LIMIT 1) IN ('submitted', 'accepted'))))`,
   },
   {
     code: 'schedule_mismatch',
@@ -1739,6 +1804,13 @@ const triggers: Trigger[] = [
           JOIN acc_memberships m ON m.company_id = d.company_id AND m.user_id = d.decided_by
           WHERE d.company_id = NEW.company_id AND d.request_id = NEW.request_id
             AND m.active = 1 AND m.role IN ('owner', 'reviewer') AND m.epoch = d.decided_epoch)`,
+      },
+      {
+        code: 'migration_once',
+        rule: 'A company activates its books after a move once.',
+        violation: `(SELECT operation FROM acc_action_requests
+          WHERE company_id = NEW.company_id AND id = NEW.request_id) = 'migration.activate'
+          AND EXISTS (SELECT 1 ${activated})`,
       },
     ],
   },

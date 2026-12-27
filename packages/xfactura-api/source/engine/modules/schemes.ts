@@ -2,6 +2,7 @@ import { and, asc, eq, inArray, isNull, like, or } from 'drizzle-orm';
 import { z } from 'zod';
 import type { Party } from 'xfactura-core/einvoice';
 import type { JsonValue, TaxLedgerEntry } from 'xfactura-core/kernel';
+import { ownVatPeriod } from 'xfactura-core/ro/vat-regularization';
 import { formatMoney, parseMoney } from 'xfactura-core/money';
 import type { D394Operation, D394Partner } from 'xfactura-core/ro/declarations/d394';
 import { isValidCnp, isValidCui } from 'xfactura-core/ro/identifiers';
@@ -222,9 +223,10 @@ export async function goodsRegister(
     if ((input.from && sale.taxPoint < input.from) || (input.to && sale.taxPoint > input.to))
       continue;
     const rate = sale.code.slice('MS-312-'.length);
-    const key = `${sale.taxPeriod}|${rate}`;
+    const period = ownVatPeriod(sale) ?? '';
+    const key = `${period}|${rate}`;
     const held = periods.get(key) ?? {
-      period: sale.taxPeriod ?? '',
+      period,
       rate,
       supplies: 0,
       sales: 0n,
@@ -264,7 +266,7 @@ export async function travelUncounted(tx: Transaction, companyId: string) {
   for (const row of rows) {
     if (row.code !== schemeCodes.travelSale || !row.documentId || counted.has(row.documentId))
       continue;
-    const period = row.taxPeriod ?? row.taxPoint.slice(0, 7);
+    const period = ownVatPeriod(row) ?? row.taxPoint.slice(0, 7);
     const held = byPeriod.get(period) ?? { documents: [], numbers: [], bani: 0n };
     held.documents.push(row.documentId);
     held.numbers.push(row.attributes.number ?? row.documentId);

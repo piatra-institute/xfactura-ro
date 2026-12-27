@@ -50,6 +50,18 @@ export const documentTypes: readonly AgentDocumentType[] = [
     evidenceFor: ['tax.pay'],
   },
   {
+    id: 'tax.opening.reconciliation',
+    title: 'Situația obligațiilor fiscale la preluare',
+    summary:
+      'The outgoing books reconciled with the returns, decisions, payment orders and the statement of the account at cutover: each balance on 431x, 436, 4411, 4418, 4423, 4424, 444, 446 and 448 by obligation and period, an obligation owed and a sum overpaid apart.',
+    evidenceFor: [
+      'tax.opening.propose',
+      'tax.correctOpening.propose',
+      'migration.reconcile',
+      'migration.activate.request',
+    ],
+  },
+  {
     id: 'd710.receipt',
     title: 'Declarația 710 (rectificativă) depusă și recipisa',
     summary:
@@ -74,6 +86,17 @@ export const questions: readonly AgentQuestion[] = [
       "Whether a period's negative VAT balance of at least 5,000 lei is claimed back on the D300 (a refund, with ANAF's inspection) or carried forward.",
   },
   {
+    kind: 'vat.decision',
+    answeredBy: 'owner',
+    evidence: [
+      "the court's ruling",
+      'the letter of guarantee',
+      'the decision approving a facility',
+    ],
+    summary:
+      'Whether what a decision on VAT established is outstanding (suspended by a court, contested with a guarantee, under a facility): while it is not, rd. 39 of the D300 leaves it out.',
+  },
+  {
     kind: 'evidence.missing',
     answeredBy: 'owner',
     evidence: ['tax.statement', 'tax.decision.accessories'],
@@ -86,6 +109,13 @@ export const questions: readonly AgentQuestion[] = [
     evidence: ['d710.receipt'],
     summary: 'A D710 correcting a filed D100, filed outside the engine.',
   },
+  {
+    kind: 'tax.opening',
+    answeredBy: 'owner',
+    evidence: ['tax.opening.reconciliation', 'tax.statement', 'tax.decision.accessories'],
+    summary:
+      'Which obligations and periods an opening balance towards the state is made of; what nobody can say stays unanswered, and the balance unitemized.',
+  },
 ];
 
 export interface AgentDetector extends Omit<DeterminationDetector, 'kind'> {
@@ -94,7 +124,8 @@ export interface AgentDetector extends Omit<DeterminationDetector, 'kind'> {
     | 'taxaccount.undistributed'
     | 'taxaccount.correction'
     | 'taxaccount.note'
-    | 'taxaccount.closing';
+    | 'taxaccount.closing'
+    | 'taxaccount.unitemized';
 }
 
 export const detectors: readonly AgentDetector[] = [
@@ -141,6 +172,17 @@ export const detectors: readonly AgentDetector[] = [
     summary:
       "A person's own note that closes revenue and expenses to 121 beside other lines and does not add up: the profit and micro taxes, the thresholds on turnover, dividends and the annual statements wait until it is reversed and booked in two, or someone says which lines close (`closing.lines`).",
     rules: ['ro.deadline.D100.micro', 'ro.deadline.D100.profit'],
+    next: [
+      { operation: 'questions.ask', by: 'agent' },
+      { operation: 'questions.answer', by: 'human' },
+      { operation: 'proposals.propose', by: 'agent' },
+    ],
+  },
+  {
+    kind: 'taxaccount.unitemized',
+    summary:
+      'An opening balance owed to or recoverable from the state that no obligation and period explains yet: it is asked, then itemized with tax.opening while the opening month is open; a payment that settled it first is reversed before and booked again after.',
+    rules: ['ro.taxaccount.obligations', 'ro.taxaccount.accounts'],
     next: [
       { operation: 'questions.ask', by: 'agent' },
       { operation: 'questions.answer', by: 'human' },

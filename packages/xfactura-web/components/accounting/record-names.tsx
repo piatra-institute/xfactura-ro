@@ -71,7 +71,11 @@ const yearParts = ({ kind, id }: { kind: string; id: string }) => {
   return {};
 };
 
-export function useSubjectName(subject: { kind: string; id: string }) {
+export function useSubjectName(named: { kind: string; id: string }) {
+  // An operation booked from a document or a bank movement is named as that record.
+  const [, kind, id] =
+    (named.kind === 'operation' && /^(document|movement):(.+)$/.exec(named.id)) || [];
+  const subject = kind && id ? { kind, id } : named;
   const { company, evidence, can } = useWorkspace();
   const of: { year?: string; sourceId?: string; partyId?: string } = yearParts(subject);
   const sources = useAccountingData<{ sourceId: string; versions: { name: string }[] }[]>(
@@ -163,6 +167,7 @@ export function useSubjectName(subject: { kind: string; id: string }) {
   if (subject.kind === 'assetCards') name = `Fișele mijloacelor fixe, ${subject.id}`;
   if (subject.kind === 'vehicles') name = `Autoturismele folosite, ${subject.id}`;
   if (subject.kind === 'vatPeriod') name = `Perioada TVA ${subject.id}`;
+  if (subject.kind === 'operation') name = 'Operațiunea din întrebare';
   if (subject.kind === 'annual') name = 'Situații financiare anuale';
   if (subject.kind === 'obligation') {
     const [kind, ...rest] = subject.id.split(/[|/]/);

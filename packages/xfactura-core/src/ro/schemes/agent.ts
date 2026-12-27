@@ -59,7 +59,7 @@ export const documentTypes: readonly AgentDocumentType[] = [
     title:
       'Factura agricultorului în regim special, cu mențiunea regimului, procentul și compensația în cotă forfetară',
     summary:
-      'A purchase from a farmer applying art. 315^1: the products and the 8% compensation, no VAT. Booked with `invoices.flatRate`; the compensation is deducted like VAT (D300 rd. 27) once a person answers `farmer.register` with the register extract.',
+      'A purchase from a farmer applying art. 315^1: the products and the 8% compensation, no VAT. Booked with `invoices.flatRate`; the compensation is deducted like VAT (D300 rd. 27, 2026 form) once a person answers `farmer.register` with the register extract.',
     evidenceFor: ['invoices.flatRate'],
   },
   {
@@ -128,7 +128,7 @@ export const detectors: readonly AgentDetector[] = [
   {
     kind: 'obligation.due',
     summary:
-      "D300 and D394 of the period: the margins' VAT on rd. 9 (base and VAT), purchases under the schemes on rd. 29, the compensation on rd. 27 and 31; D394's LS and AS operations and the margins' information fields; the farmer's acquisitions as N.",
+      "D300 and D394 of the period: the margins' VAT on rd. 9 (base and VAT), purchases under the schemes on rd. 29, the compensation on rd. 27 and 31 (2026 form); D394's LS and AS operations and the margins' information fields; the farmer's acquisitions as N.",
     rules: ['ro.deadline.D300', 'ro.deadline.D394'],
     next: [{ operation: 'declarations.prepare', by: 'agent' }],
   },

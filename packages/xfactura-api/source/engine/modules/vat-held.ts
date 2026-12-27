@@ -1,13 +1,14 @@
 import { and, eq, inArray, isNotNull, sql } from 'drizzle-orm';
 import { hashOf } from 'xfactura-core/hash';
-import { vatPeriodOf, type Loaded, type ReadSetEntry } from 'xfactura-core/kernel';
+import type { Loaded, ReadSetEntry } from 'xfactura-core/kernel';
 import { formatMoney } from 'xfactura-core/money';
-import { vatPeriodEnd } from 'xfactura-core/ro/treatments/vat-settlement';
-import { addMonths, monthEnd, type LocalDate, type Month } from 'xfactura-core/time';
+import { vatPeriodStanding } from 'xfactura-core/ro/vat-regularization';
+import { addMonths, type LocalDate, type Month } from 'xfactura-core/time';
 import type { Transaction } from '../db/database';
 import { lines, taxEntries } from '../db/schema';
 import type { DeclarationProblem } from './declarations';
 import { standing } from './questions';
+import type { OutsideVat } from '../kernel/outside-vat';
 import { periodName } from '../kernel/work-names';
 
 /*
@@ -86,39 +87,90 @@ export async function heldVat(
   const loaded = await company();
   return held
     .map(([period, sums]): HeldVat => {
-      const last = vatPeriodEnd(period).slice(0, 7) as Month;
-      const months = period.includes('Q')
-        ? [last, addMonths(last, -1), addMonths(last, -2)]
-        : [last];
-      const end = months.find((month) => vatPeriodOf(loaded, monthEnd(month)) === period);
-      return {
-        period,
-        ...sums,
-        standing: end === last ? 'own' : end ? 'cut' : 'never',
-        end: end ?? last,
-      };
+      const { standing, end } = vatPeriodStanding(loaded, period);
+      return { period, ...sums, standing, end: end.slice(0, 7) as Month };
     })
     .sort((a, b) => (a.period < b.period ? -1 : 1));
 }
 
+/**
+ * What of a held period no return filed outside declares: the VAT of the operations outside the
+ * days those returns cover, and never more than what the period still holds. Null when nothing is.
+ */
+async function undeclared(
+  tx: Transaction,
+  companyId: string,
+  item: HeldVat,
+  filed: readonly OutsideVat[],
+): Promise<HeldVat | null> {
+  // One without its figures is compared with nothing here: a person still answers for its VAT.
+  const covered = filed
+    .filter((row) => row.compared)
+    .flatMap((row) => row.declares)
+    .filter((range) => range.period === item.period);
+  if (!covered.length) return item;
+  if (covered.some((range) => range.days === null)) return null;
+  const rest = { output: 0n, input: 0n };
+  for (const row of await tx
+    .select({
+      direction: taxEntries.direction,
+      taxPoint: taxEntries.taxPoint,
+      bani: sql<bigint>`sum(${taxEntries.ledgerBani})`.mapWith(BigInt),
+    })
+    .from(taxEntries)
+    .where(
+      and(
+        eq(taxEntries.companyId, companyId),
+        eq(taxEntries.tax, 'VAT'),
+        eq(taxEntries.taxPeriod, item.period),
+        isNotNull(taxEntries.exigibility),
+      ),
+    )
+    .groupBy(taxEntries.direction, taxEntries.taxPoint))
+    if (!covered.some(({ days }) => row.taxPoint >= days!.from && row.taxPoint <= days!.to))
+      rest[row.direction] += row.bani;
+  const output = item.output === 0n ? 0n : rest.output;
+  const input = item.input === 0n ? 0n : rest.input;
+  return output === 0n && input === 0n ? null : { ...item, output, input };
+}
+
 const lei = (bani: bigint) => `${formatMoney(bani, 'RON')} lei`;
+
+/** What a period holds beyond the part no return declares, never more than it holds. */
+function within(held: bigint, left = 0n) {
+  const rest = held - left;
+  if (held > 0n) return rest < 0n ? 0n : rest > held ? held : rest;
+  return rest > 0n ? 0n : rest < held ? held : rest;
+}
 
 /**
  * The VAT a return leaves out although it became due by the return's end: what the books hold in
- * periods that are not the company's own. A quarter that never was one is due from its first
- * month, whose return already misses it.
+ * periods that are not the company's own and no return filed outside declares (`outsideVat` compares
+ * that one with its return). A quarter that never was one is due from its first month, whose return
+ * already misses it. `declared`: the part of those periods, to pay less to deduct, that the returns
+ * filed outside did declare and the books have not settled.
  */
 export async function vatOutsideReturns(
   tx: Transaction,
   companyId: string,
   loaded: Loaded,
   end: LocalDate,
+  /** The returns filed outside before this one, whose VAT is compared with theirs. */
+  filed: readonly OutsideVat[],
 ) {
-  const outside = (await heldVat(tx, companyId, () => Promise.resolve(loaded))).filter((item) => {
+  const due = (await heldVat(tx, companyId, () => Promise.resolve(loaded))).filter((item) => {
     const from =
       item.standing === 'never' && item.period.includes('Q') ? addMonths(item.end, -2) : item.end;
     return item.standing !== 'own' && from <= end.slice(0, 7);
   });
+  const outside: HeldVat[] = [];
+  const declared: { period: string; bani: bigint }[] = [];
+  for (const item of due) {
+    const left = await undeclared(tx, companyId, item, filed);
+    if (left) outside.push(left);
+    const bani = within(item.output, left?.output) - within(item.input, left?.input);
+    if (bani !== 0n) declared.push({ period: item.period, bani });
+  }
   const periods = outside.map(({ period, output, input }) => ({
     period,
     output: formatMoney(output, 'RON'),
@@ -128,7 +180,7 @@ export async function vatOutsideReturns(
   const reads: ReadSetEntry[] = outside.length
     ? [{ kind: 'taxPeriod', id: 'VAT|outside', version: hashOf(periods) }]
     : [];
-  return { outside, periods, reads };
+  return { outside, declared, periods, reads };
 }
 
 /**

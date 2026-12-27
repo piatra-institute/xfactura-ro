@@ -1,6 +1,6 @@
 import { and, asc, eq, gte, inArray, like, lte, notLike, sql } from 'drizzle-orm';
 import { z } from 'zod';
-import { profileAt, vatPeriodOf, type AssetState } from 'xfactura-core/kernel';
+import { ownEntries, profileAt, vatPeriodOf, type AssetState } from 'xfactura-core/kernel';
 import { formatMoney, parseMoney } from 'xfactura-core/money';
 import { questionKinds } from 'xfactura-core/questions/kinds';
 import {
@@ -15,6 +15,7 @@ import {
   shareOf,
 } from 'xfactura-core/ro/exempt';
 import { immovableAsset, tangibleAsset, type CapitalGoodsRule } from 'xfactura-core/ro/nonpayers';
+import { d300PrintedRow } from 'xfactura-core/ro/declarations/d300';
 import { standingTaxEntries } from 'xfactura-core/ro/treatments/ledger';
 import {
   exclusionsOf,
@@ -198,9 +199,7 @@ export async function prorataOf(
     assets: true,
     taxPeriods: yearPeriods(input.year).map((period) => ({ tax: 'VAT', period })),
   });
-  const yearEntries = yearPeriods(input.year).flatMap(
-    (period) => loaded.taxLedger.get(`VAT|${period}`)?.entries ?? [],
-  );
+  const yearEntries = yearPeriods(input.year).flatMap((period) => ownEntries(loaded, period));
   const year = prorataYear(
     yearEntries,
     input.year,
@@ -267,7 +266,7 @@ export async function prorataOf(
   }
   if (rule && definitive)
     lines.push(
-      `Ajustarea anului: ${money(total)} lei, în decontul ${vatPeriodOf(loaded, end)} (rd. 34), cu vat.proRata; pro rata definitivă devine pro rata provizorie a anului ${input.year + 1}, dacă ponderea operațiunilor nu se schimbă (art. 300 alin. (9)).`,
+      `Ajustarea anului: ${money(total)} lei, în decontul ${vatPeriodOf(loaded, end)} (rd. ${d300PrintedRow('R31_2', vatPeriodOf(loaded, end)) ?? '34'}), cu vat.proRata; pro rata definitivă devine pro rata provizorie a anului ${input.year + 1}, dacă ponderea operațiunilor nu se schimbă (art. 300 alin. (9)).`,
     );
   const nameOf = (id: string) => {
     const asset = loaded.assets.get(id)!;

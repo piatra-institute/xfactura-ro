@@ -1567,6 +1567,33 @@ const bookAssetTakeover = (world: World) =>
     { treatmentId: 'assets.takeover', subjectKey: 'opening:2026-01-01:assets' },
   );
 
+/** Writes an approved itemization of an opening balance straight to the database: 500,000 bani
+ * out of one item of the account, `itemized` onto another; the rest leaks to a second account. */
+const bookTaxOpening = (world: World, itemized = 500000n) =>
+  book(
+    world,
+    effect(
+      [
+        { account: '704', side: 'D', bani: 500000n },
+        {
+          account: '704',
+          side: 'C',
+          bani: itemized,
+          analytics: { item: 'taxaccount:vat:2025-12:principal' },
+        },
+        ...(itemized === 500000n
+          ? []
+          : [{ account: '5121', side: 'C' as const, bani: 500000n - itemized }]),
+      ],
+      {
+        journalCode: 'DESCHIDERE',
+        date: day('2026-01-01'),
+        description: 'Preluarea obligațiilor fiscale',
+      },
+    ),
+    { treatmentId: 'tax.opening', subjectKey: 'opening:2026-01-01:tax:1' },
+  );
+
 async function lockYear(world: World) {
   const id = randomUUID();
   const decidedEpoch = await epoch(world, world.reviewer);
@@ -1593,6 +1620,39 @@ async function lockYear(world: World) {
       requestId: id,
       result: '{}',
       executedBy: world.owner,
+    });
+  });
+}
+
+/** Activates the books on a manifest naming `entries`, straight in the database. */
+async function activateMigration(world: World, entries: string[], date = '2026-01-01') {
+  const id = randomUUID();
+  const decidedEpoch = await epoch(world, world.reviewer);
+  await world.db.write(async (tx) => {
+    await tx.insert(actionRequests).values({
+      id,
+      companyId: world.company,
+      operation: 'migration.activate',
+      input: '{}',
+      preview: JSON.stringify({
+        manifest: { date, entries: entries.map((entry) => ({ id: entry })) },
+      }),
+      previewHash: 'preview',
+      createdBy: world.owner,
+    });
+    await tx.insert(actionDecisions).values({
+      companyId: world.company,
+      requestId: id,
+      decision: 'approve',
+      previewHash: 'preview',
+      decidedBy: world.reviewer,
+      decidedEpoch,
+    });
+    await tx.insert(actionExecutions).values({
+      companyId: world.company,
+      requestId: id,
+      result: '{}',
+      executedBy: world.reviewer,
     });
   });
 }
@@ -2326,6 +2386,85 @@ const attacks: Attack[] = [
     run: async (world) => {
       await addYear(world, '2025-01-01', '2025-12-31');
       return bookAssetTakeover(world);
+    },
+  },
+  {
+    trigger: entry,
+    code: 'tax_opening_neutral',
+    name: 'itemizing an opening tax balance onto another account',
+    run: (world) => bookTaxOpening(world, 400000n),
+  },
+  {
+    trigger: entry,
+    code: 'tax_opening_dependency',
+    name: 'reversing the general opening under its itemized tax balances',
+    run: async (world) => {
+      const opening = await book(world, openingEntry(), {
+        treatmentId: 'ledger.general',
+        subjectKey: 'opening:2026-01-01',
+      });
+      await bookTaxOpening(world);
+      return book(world, openingEntry(), { subjectKey: `reverse:${opening.entry.id}` });
+    },
+  },
+  {
+    trigger: entry,
+    code: 'migration_active',
+    name: 'adding an opening entry after the books were activated',
+    run: async (world) => {
+      await activateMigration(world, []);
+      return book(world, openingEntry());
+    },
+  },
+  {
+    trigger: entry,
+    code: 'tax_opening_neutral',
+    name: 'correcting an itemized opening balance onto another account',
+    run: (world) =>
+      book(
+        world,
+        effect([
+          { account: '704', side: 'D', bani: 500000n },
+          { account: '5121', side: 'C', bani: 500000n },
+        ]),
+        { treatmentId: 'tax.correctOpening', subjectKey: 'tax.correctOpening:2026-07-15:1' },
+      ),
+  },
+  {
+    trigger: entry,
+    code: 'tax_opening_reversal_date',
+    name: 'reversing an itemization of the opening tax balances on a later day',
+    run: async (world) => {
+      const { entry: itemized } = await bookTaxOpening(world);
+      return book(world, sale(world), { subjectKey: `reverse:${itemized.id}` });
+    },
+  },
+  ...(['stock:opening:D1:INV', 'retail.opening:D1'] as const).map((subjectKey) => ({
+    trigger: entry,
+    code: 'migration_active',
+    name: `taking goods in on the opening day after the activation (${subjectKey})`,
+    run: async (world: World) => {
+      await activateMigration(world, [], '2026-07-15');
+      return book(world, sale(world), { subjectKey });
+    },
+  })),
+  {
+    trigger: entry,
+    code: 'migration_active',
+    name: 'reversing an entry the activated manifest names',
+    run: async (world) => {
+      const taken = await book(world, sale(world), { subjectKey: 'stock:opening:D1:INV' });
+      await activateMigration(world, [taken.entry.id]);
+      return book(world, sale(world), { subjectKey: `reverse:${taken.entry.id}` });
+    },
+  },
+  {
+    trigger: 'inv_action_execution_guard',
+    code: 'migration_once',
+    name: 'activating the books twice',
+    run: async (world) => {
+      await activateMigration(world, []);
+      return activateMigration(world, []);
     },
   },
   {

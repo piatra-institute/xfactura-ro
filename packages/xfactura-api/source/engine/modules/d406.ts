@@ -1247,6 +1247,9 @@ export function d406Declaration(
       // (`ro.d406.late_purchases`): the file follows its entry, so another month than the entry's
       // is a problem, never an invoice section apart from the ledger.
       let latePurchases: D406LatePurchaseReading | null | undefined;
+      // Entries whose VAT another return than their period's declares: no text says which tax code
+      // the file gives them.
+      const regularized = new Map<number, string>();
       const latePurchaseListed = async (entry: string, held: string, number: number) => {
         if (latePurchases === undefined) {
           context ??= await rules(tx, companyId);
@@ -1447,6 +1450,8 @@ export function d406Declaration(
             attributes.heldOn !== undefined &&
             attributes.cashVat === undefined &&
             /^S-/.test(tax.code);
+          if (attributes.regularizes && attributes.heldOn === undefined)
+            regularized.set(number, attributes.regularizes);
           if (late && attributes.correctsTaxPeriod === undefined)
             await latePurchaseListed(header.date, attributes.heldOn!, number);
           const code = d406VatTaxCode({
@@ -2334,6 +2339,16 @@ export function d406Declaration(
           // The Member States' rates of the Union scheme's sales (310340), as the TaxTable lists
           // them.
           stateRates: calculation.stateRates,
+          ...(regularized.size
+            ? {
+                notices: [
+                  {
+                    code: 'D406_REGULARIZED',
+                    message: `TVA din ${[...regularized].map(([number, from]) => `nota ${number} (${from})`).join(', ')} se declară în alt decont decât al perioadei ei. Fișierul folosește codurile obișnuite de taxă ale operațiunilor: instrucțiunile D406 (OPANAF nr. 1.783/2021) nu spun dacă se folosesc ele sau cele de regularizare. Verificați cu un consultant fiscal.`,
+                  },
+                ],
+              }
+            : {}),
         },
       };
     },

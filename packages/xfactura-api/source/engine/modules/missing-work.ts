@@ -770,7 +770,7 @@ async function unsettledVat(
       message: `TVA din ${periodName(period)} nu este regularizată (${gap}). ${
         standing === 'cut'
           ? 'Perioada fiscală a companiei s-a schimbat în acest interval, iar aplicația nu poate regulariza o perioadă întreruptă: regularizarea trebuie făcută de o persoană. Confirmați cum a fost făcută.'
-          : `Operațiunile au fost înregistrate pe ${period.includes('Q') ? 'trimestru' : 'lună'} înainte ca perioada fiscală ${period.includes('Q') ? 'lunară' : 'trimestrială'} să fie trecută în aplicație și lipsesc din ${period.includes('Q') ? 'deconturile lunilor din trimestru' : `decontul pentru ${periodName(vatQuarter(end))}`}, iar aplicația nu poate muta TVA dintr-o perioadă în alta: declararea și regularizarea trebuie făcute de o persoană. Confirmați cum au fost făcute.`
+          : `Operațiunile au fost înregistrate pe ${period.includes('Q') ? 'trimestru' : 'lună'} înainte ca perioada fiscală ${period.includes('Q') ? 'lunară' : 'trimestrială'} să fie trecută în aplicație și lipsesc din ${period.includes('Q') ? 'deconturile lunilor din trimestru' : `decontul pentru ${periodName(vatQuarter(end))}`}, iar aplicația nu poate muta TVA dintr-o perioadă în alta: declararea și regularizarea trebuie făcute de o persoană. Confirmați cum au fost făcute; pentru TVA cuprinsă deja într-un decont depus în afara aplicației, doar regularizarea.`
       }`,
     };
     if (

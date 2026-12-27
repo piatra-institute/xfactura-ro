@@ -66,8 +66,10 @@ import {
   turnoverKey,
 } from 'xfactura-core/kernel';
 import { inEffectOrder, standingFacts } from 'xfactura-core/ro/determinations';
+import { listedVatPeriod, ownVatPeriod } from 'xfactura-core/ro/vat-regularization';
 import { bucharestDate, type LocalDate } from 'xfactura-core/time';
 import type { Transaction } from '../db/database';
+import { standingVatReturns } from './vat-returns';
 import {
   documentBookingRows,
   entryStands,
@@ -864,6 +866,15 @@ async function lockedYears(tx: Transaction, companyId: string): Promise<Set<stri
 }
 
 /** Executes a read plan in the caller's transaction and records what was read. */
+/** The period a stored tax entry belongs to, and the one whose informative return lists it. */
+function periodsOf(tax: typeof taxEntries.$inferSelect) {
+  const entry = {
+    taxPeriod: tax.taxPeriod,
+    attributes: JSON.parse(tax.attributes) as Record<string, string>,
+  };
+  return { own: ownVatPeriod(entry), listed: listedVatPeriod(entry) };
+}
+
 export async function loadState(tx: Transaction, companyId: string, plan: ReadPlan) {
   const readSet: ReadSetEntry[] = [];
   const locked = await lockedYears(tx, companyId);
@@ -1138,6 +1149,10 @@ export async function loadState(tx: Transaction, companyId: string, plan: ReadPl
           tag: sql<string | null>`(select l.item from ${lines} l
             where l.company_id = ${openItems.companyId} and l.entry_id = ${openItems.originEntryId}
               and l.open_item_id = ${openItems.id} order by l.line_no limit 1)`,
+          memo: sql<string | null>`(select l.memo from ${lines} l
+            where l.company_id = ${openItems.companyId} and l.entry_id = ${openItems.originEntryId}
+              and l.open_item_id = ${openItems.id} order by l.line_no limit 1)`,
+          stands: sql<number>`${entryStands('"acc_entries"')}`.mapWith(Number),
           documentNumber: documents.number,
         })
         .from(openItems)
@@ -1171,6 +1186,8 @@ export async function loadState(tx: Transaction, companyId: string, plan: ReadPl
             date: date(row.date),
             tag: row.tag,
             ...(row.documentNumber ? { documentNumber: row.documentNumber } : {}),
+            ...(row.memo ? { memo: row.memo } : {}),
+            ...(row.stands ? {} : { reversed: true }),
           };
       }
     }
@@ -1328,6 +1345,25 @@ export async function loadState(tx: Transaction, companyId: string, plan: ReadPl
   }
 
   const taxLedger = new Map<string, TaxPeriodLedger>();
+  // The few entries a later period's return declares, whatever period they belong to.
+  const carriedOver = (plan.taxPeriods ?? []).length
+    ? (
+        await tx
+          .select({ tax: taxEntries, seq: entries.seq })
+          .from(taxEntries)
+          .innerJoin(
+            entries,
+            and(eq(entries.companyId, taxEntries.companyId), eq(entries.id, taxEntries.entryId)),
+          )
+          .where(
+            and(
+              eq(taxEntries.companyId, companyId),
+              like(taxEntries.attributes, '%"regularizes"%'),
+            ),
+          )
+          .orderBy(asc(entries.seq), asc(taxEntries.taxNo))
+      ).map(({ tax, seq }) => ({ tax, seq, periods: periodsOf(tax) }))
+    : [];
   for (const query of plan.taxPeriods ?? []) {
     const key = `${query.tax}|${query.period}`;
     if (taxLedger.has(key)) continue;
@@ -1359,27 +1395,45 @@ export async function loadState(tx: Transaction, companyId: string, plan: ReadPl
         ),
       )
       .orderBy(asc(entries.seq), asc(lines.lineNo));
+    const posting = ({
+      tax,
+      seq,
+    }: {
+      tax: typeof taxEntries.$inferSelect;
+      seq: number | bigint;
+    }) => ({
+      entryId: tax.entryId,
+      seq: Number(seq),
+      taxNo: Number(tax.taxNo),
+      key: tax.key,
+      direction: tax.direction,
+      code: tax.code,
+      baseBani: tax.baseBani,
+      taxBani: tax.taxBani,
+      deductibleBani: tax.deductibleBani,
+      ledgerBani: tax.ledgerBani,
+      taxPoint: date(tax.taxPoint),
+      exigibility: tax.exigibility ? date(tax.exigibility) : null,
+      documentId: tax.documentId,
+      partyId: tax.partyId,
+      originTaxEntry: tax.originTaxEntry,
+      attributes: JSON.parse(tax.attributes) as Record<string, string>,
+    });
+    const elsewhere = carriedOver.filter(
+      ({ tax, periods }) =>
+        tax.tax === query.tax &&
+        tax.taxPeriod !== query.period &&
+        (periods.own === query.period || periods.listed === query.period),
+    );
+    const here = [...taxRows, ...elsewhere].sort(
+      (a, b) => Number(a.seq) - Number(b.seq) || Number(a.tax.taxNo) - Number(b.tax.taxNo),
+    );
     taxLedger.set(key, {
       tax: query.tax,
       period: query.period,
-      entries: taxRows.map(({ tax, seq }) => ({
-        entryId: tax.entryId,
-        seq: Number(seq),
-        taxNo: Number(tax.taxNo),
-        key: tax.key,
-        direction: tax.direction,
-        code: tax.code,
-        baseBani: tax.baseBani,
-        taxBani: tax.taxBani,
-        deductibleBani: tax.deductibleBani,
-        ledgerBani: tax.ledgerBani,
-        taxPoint: date(tax.taxPoint),
-        exigibility: tax.exigibility ? date(tax.exigibility) : null,
-        documentId: tax.documentId,
-        partyId: tax.partyId,
-        originTaxEntry: tax.originTaxEntry,
-        attributes: JSON.parse(tax.attributes) as Record<string, string>,
-      })),
+      entries: taxRows.map(posting),
+      own: here.filter(({ tax }) => periodsOf(tax).own === query.period).map(posting),
+      listed: here.filter(({ tax }) => periodsOf(tax).listed === query.period).map(posting),
       settlements: settlementRows.map(({ line }) => ({
         entryId: line.entryId,
         account: line.account,
@@ -1398,6 +1452,8 @@ export async function loadState(tx: Transaction, companyId: string, plan: ReadPl
       id: key,
       version: `${taxRows.length}/${settlementRows.length}/${last}`,
     });
+    for (const [id, seq] of new Map(elsewhere.map(({ tax, seq }) => [tax.entryId, seq])))
+      readSet.push({ kind: 'entry', id, version: String(seq) });
   }
 
   const payrollRunMap = new Map<string, PayrollRunState>();
@@ -1910,6 +1966,17 @@ export async function loadState(tx: Transaction, companyId: string, plan: ReadPl
     });
   }
 
+  let vatRefunds: ReadonlySet<string> | undefined;
+  if (plan.vatRefunds) {
+    const asked = (await standingVatReturns(tx, companyId, { rejected: true }))
+      .filter((row) => row.summary.refundRequested)
+      .map((row) => row.period)
+      .sort();
+    vatRefunds = new Set(asked);
+    // A return authorized or replaced since changes the list.
+    readSet.push({ kind: 'artifact', id: 'D300|refunds', version: asked.join(',') });
+  }
+
   const statusMap = new Map<string, PartyStatus>();
   for (const query of plan.partyStatus ?? []) {
     const key = partyStatusKey(query.partyId, query.date);
@@ -1977,6 +2044,7 @@ export async function loadState(tx: Transaction, companyId: string, plan: ReadPl
     profitPostings,
     entriesBetween: betweenMap,
     ...(mixed.size ? { mixedClosings: [...mixed.values()] } : {}),
+    ...(vatRefunds ? { vatRefunds } : {}),
     partyStatus: statusMap,
     // A basis's answers, never a plan's: the proposal adds them (`basisAnswers`).
     answers: new Map(),
@@ -2047,6 +2115,9 @@ export function mergeStates(
       : second.loaded.profitPostings,
     entriesBetween: merge(first.loaded.entriesBetween, second.loaded.entriesBetween),
     ...(mixed.size ? { mixedClosings: [...mixed.values()] } : {}),
+    ...((first.loaded.vatRefunds ?? second.loaded.vatRefunds)
+      ? { vatRefunds: first.loaded.vatRefunds ?? second.loaded.vatRefunds }
+      : {}),
     partyStatus: merge(first.loaded.partyStatus, second.loaded.partyStatus),
     answers: merge(first.loaded.answers, second.loaded.answers),
     stock: merge(first.loaded.stock, second.loaded.stock),

@@ -60,6 +60,8 @@ export interface ReadPlan {
   profitPostings?: boolean;
   /** The posted entries of a date range that touch an account and one of some others. */
   entriesBetween?: EntriesBetweenQuery[];
+  /** The VAT periods whose authorized return asked for the refund (`Loaded.vatRefunds`). */
+  vatRefunds?: boolean;
   /**
    * ANAF's status of a Romanian party on a date (`parties.checkStatus`): the latest snapshot
    * taken for exactly that date. A snapshot for an earlier date does not count: ANAF answers for
@@ -522,6 +524,10 @@ export interface OpenItemOrigin {
   /** The number of the item's document (`documentId`), when it has both: a recorded document
    * never changes, so the item's version covers it too. */
   documentNumber?: string;
+  /** The memo of the line that opened the item. */
+  memo?: string;
+  /** Whether that posting was reversed since: its storno adds a line to the item. */
+  reversed?: boolean;
 }
 
 export interface EvidenceRecord {
@@ -631,9 +637,25 @@ export interface TaxSettlementLine {
 export interface TaxPeriodLedger {
   tax: string;
   period: string;
+  /** What the period's return declares. */
   entries: readonly TaxLedgerEntry[];
+  /** What belongs to the period, whichever return declares it (`regularizes`, core
+   * ro/vat-regularization); the same entries when omitted. */
+  own?: readonly TaxLedgerEntry[];
+  /** What the period's informative return lists (`listedVatPeriod`); `own` when omitted. */
+  listed?: readonly TaxLedgerEntry[];
   settlements: readonly TaxSettlementLine[];
 }
+
+/** The entries the period's informative return (D394) lists. */
+export const listedEntries = (loaded: Pick<Loaded, 'taxLedger'>, period: string, tax = 'VAT') =>
+  loaded.taxLedger.get(`${tax}|${period}`)?.listed ?? ownEntries(loaded, period, tax);
+
+/** The entries that belong to a tax period, for what follows the operation and not the return. */
+export const ownEntries = (loaded: Pick<Loaded, 'taxLedger'>, period: string, tax = 'VAT') => {
+  const ledger = loaded.taxLedger.get(`${tax}|${period}`);
+  return ledger?.own ?? ledger?.entries ?? [];
+};
 
 export interface ProfileFact {
   axis: string;
@@ -739,6 +761,9 @@ export interface Loaded {
   /** The entries the `beforeClosing` turnovers and `entriesBetween` cannot tell the closing of:
    * the engine blocks the proposal until a person splits the entry or says which lines close. */
   mixedClosings?: readonly MixedClosing[];
+  /** On request: the periods whose authorized D300, not replaced since, asked for its negative
+   * balance to be refunded. */
+  vatRefunds?: ReadonlySet<string>;
   /** By `partyStatusKey`: only the statuses a snapshot exists for. */
   partyStatus: ReadonlyMap<string, PartyStatus>;
   /** By question id: the answers the proposal's basis cites, and only those. */
@@ -746,6 +771,8 @@ export interface Loaded {
   /** The engine's day (its clock, never the database's), against which a person's date is no
    * date yet to come. */
   today?: LocalDate;
+  /** The VAT periods whose D300 ANAF holds, as the kernel gives them. */
+  vatFiled?: ReadonlySet<string>;
   /** By `stockPositionKey`: the positions read, each with its layers. */
   stock: ReadonlyMap<string, StockPosition>;
   /** The catalogue's items and the warehouses read. */

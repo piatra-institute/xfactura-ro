@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import fc from 'fast-check';
 import {
   calculateD300,
+  d300RoundingBani,
   checkD300,
   d300Namespace,
   d300PaymentNumber,
@@ -10,6 +11,8 @@ import {
   writeD300,
   type D300,
   type D300InputElement,
+  d300BalanceNames,
+  d300PrintedRow,
 } from '../src/ro/declarations/d300';
 
 const model = (rows: D300['rows'] = {}, extra: Partial<D300> = {}): D300 => ({
@@ -477,6 +480,9 @@ describe('D300 checks', () => {
       codes(model({ R12_1: 100, R12_2: 21, R12_1_1: 100, R12_1_2: 21, R12_2_1: 10, R12_2_2: 1 })),
     ).toEqual(['error:D300_R12', 'error:D300_R12']);
     expect(codes(model({ R22_1: 100, R22_2: 21, R28_2: 22 }))).toEqual(['error:D300_DEDUCTED']);
+    // Credit notes on VAT not deducted: nothing to deduct, though rd. 30 is below it.
+    expect(codes(model({ R22_1: -100, R22_2: -21, R28_2: 0 }))).toEqual([]);
+    expect(codes(model({ R22_1: -100, R22_2: -21, R28_2: 5 }))).toEqual(['error:D300_DEDUCTED']);
     expect(codes(model({ R35_2: 1, R38_2: 1 }))).toEqual(['error:D300_BALANCES']);
     expect(
       codes(model({ R22_1: 20000, R22_2: 4200, R28_2: 4200 }, { refundRequested: true })),
@@ -512,4 +518,27 @@ describe('D300 checks', () => {
       codes(model({ R74_1: 100, R74_2: 21, R28_2: 21 }, { period: { year: 2025, month: 11 } })),
     ).toEqual(['warning:D300_RATE']);
   });
+});
+
+test('the balance stands from the exact VAT by half a leu for each rounded row, at most', () => {
+  // By hand, from the printed forms. December 2025: collected rd. 5 to 8, 9, 9.1, 10, 10.1, 11,
+  // 11.1, 12, 16, 17 and 18; deductible rd. 20 to 23, 24, 24.1, 25, 25.1 and 26 to 29; rd. 33 to 35.
+  expect(d300RoundingBani({ year: 2025, month: 12 })).toBe(1450n);
+  // From January 2026 the rows at 19%, 9% and 5% of the transition are gone.
+  expect(d300RoundingBani({ year: 2026, month: 1 })).toBe(1150n);
+});
+
+test('a text names a row by the form of the return’s own period', () => {
+  const rows = (period: string) =>
+    ['R41_2', 'R42_2', 'R35_2', 'R38_2', '33', '16'].map((name) => d300PrintedRow(name, period));
+  expect(rows('2025-12')).toEqual(['45', '46', '39', '42', '34', '16']);
+  expect(rows('2025-Q4')).toEqual(rows('2025-12'));
+  expect(rows('2026-01')).toEqual(['44', '45', '38', '41', '33', '16']);
+  expect(rows('2025-07')).toEqual([null, null, null, null, null, null]);
+  expect(d300PrintedRow('R41_2', '2026')).toBeNull();
+  expect(d300BalanceNames('2026-Q1')).toEqual({
+    payable: 'TVA de plată (rd. 44)',
+    negative: 'suma negativă (rd. 45)',
+  });
+  expect(d300BalanceNames('2025-07').payable).toBe('TVA de plată');
 });

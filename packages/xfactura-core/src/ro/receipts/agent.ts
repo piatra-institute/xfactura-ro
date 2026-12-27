@@ -96,7 +96,7 @@ export const detectors: readonly AgentDetector[] = [
   {
     kind: 'obligation.due',
     summary:
-      "D300 and D394 of the period: receipts deducted on rows 24–25 and in D394's rezumat2 (bazaBFAI, TVABFAI); the reverse charge on D300 rows 12, 13 and 26 and in D394 (V, C).",
+      "D300 and D394 of the period: receipts deducted on rows 24–25 and in D394's rezumat2 (bazaBFAI, TVABFAI); the reverse charge on D300 rows 12, 13 and 26 (2026 form) and in D394 (V, C).",
     rules: ['ro.deadline.D300', 'ro.deadline.D394'],
     next: [{ operation: 'declarations.prepare', by: 'agent' }],
   },

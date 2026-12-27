@@ -17,6 +17,7 @@ import {
 } from '../../kernel';
 import { formatMoney, parseMoney } from '../../money';
 import { questionIssue, questionKinds, type CapitalGoodUseAnswer } from '../../questions/kinds';
+import { d300PrintedRow } from '../declarations/d300';
 import { RuleGapError, type RuleContext } from '../../rules';
 import { addDays, isLocalDate, parseLocalDate, type LocalDate } from '../../time';
 import { invoiceDocumentSchema } from '../../ubl/invoice-document';
@@ -482,7 +483,7 @@ export const lateRegistration: Treatment<LateRegistrationInput> = {
       taxEntries,
       schedules: [],
       explanation: {
-        summary: `TVA colectată ${lei(collected.vatBani)} lei (rd. 16), dedusă ${lei(exposure.deductibleBani)} lei (rd. 33), în decontul ${taxPeriod} (art. 310 alin. (6^3)).`,
+        summary: `TVA colectată ${lei(collected.vatBani)} lei (rd. 16), dedusă ${lei(exposure.deductibleBani)} lei (rd. ${d300PrintedRow('R30_2', taxPeriod) ?? '33'}), în decontul ${taxPeriod} (art. 310 alin. (6^3)).`,
         details: {
           from: input.from,
           until: input.until,
@@ -1382,7 +1383,7 @@ export const capitalGoodsAdjustment: Treatment<CapitalGoodsInput> = {
       taxEntries,
       schedules: [],
       explanation: {
-        summary: `Ajustare ${lei(grand < 0n ? -grand : grand)} lei ${grand < 0n ? 'în favoarea bugetului' : 'în favoarea firmei'} în decontul ${taxPeriod}, rd. 34 (art. 305${other.length ? ' și art. 304' : ''} din Codul fiscal).`,
+        summary: `Ajustare ${lei(grand < 0n ? -grand : grand)} lei ${grand < 0n ? 'în favoarea bugetului' : 'în favoarea firmei'} în decontul ${taxPeriod}, rd. ${d300PrintedRow('R31_2', taxPeriod) ?? '34'} (art. 305${other.length ? ' și art. 304' : ''} din Codul fiscal).`,
         details: {
           event: input.event,
           date: input.date,

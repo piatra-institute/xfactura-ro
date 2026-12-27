@@ -1,7 +1,7 @@
 import { and, asc, desc, eq, gte, inArray, lte } from 'drizzle-orm';
 import { z } from 'zod';
 import type { Party } from 'xfactura-core/einvoice';
-import { profileAt, vatPeriodOf, type ReadSetEntry } from 'xfactura-core/kernel';
+import { listedEntries, profileAt, vatPeriodOf, type ReadSetEntry } from 'xfactura-core/kernel';
 import {
   checkD394,
   d394InvoiceCounts,
@@ -266,7 +266,7 @@ async function inputsOf(tx: Transaction, companyId: string, period: string) {
   });
   // A change of regime (V1): only the days of the normal regime, and not the regularizations of a
   // late registration or of the capital goods, which are no invoices.
-  const days = (ledger.loaded.taxLedger.get(`VAT|${period}`)?.entries ?? []).filter(
+  const days = listedEntries(ledger.loaded, period).filter(
     (entry) =>
       entry.attributes.carried !== 'opening' &&
       !(Object.values(regimeCodes) as string[]).includes(entry.code) &&
@@ -837,9 +837,7 @@ export function d394Declaration(
       const recorded = new Set(
         [
           ...entries,
-          ...(loaded.taxLedger.get(`VAT|${period}`)?.entries ?? []).filter((entry) =>
-            allExemptCodes.includes(entry.code),
-          ),
+          ...listedEntries(loaded, period).filter((entry) => allExemptCodes.includes(entry.code)),
         ].map((entry) => entry.documentId),
       );
       const seriesRows = new Map<

@@ -1,11 +1,20 @@
 import { z } from 'zod';
-import { vatPeriodOf, type Effect, type Issue, type LineSpec, type Treatment } from '../../kernel';
+import {
+  vatPeriodOf,
+  type Effect,
+  type Issue,
+  type LineSpec,
+  type OpenItemState,
+  type Treatment,
+} from '../../kernel';
 import { formatMoney } from '../../money';
 import { parseLocalDate } from '../../time';
+import { isUnitemizedOpening } from '../taxaccount/opening';
+import { parseTag, refundRequested } from '../taxaccount/obligations';
 import { taxDue } from './due';
 import { vatPeriodEnd, vatPeriodStart } from '../vat-periods';
 
-export { vatPeriodEnd };
+export { vatPeriodEnd, vatPeriodStart };
 
 const block = (code: string, message: string, path?: string): Issue => ({
   code,
@@ -63,8 +72,14 @@ export const vatSettlement: Treatment<VatSettlementInput> = {
     profile: true,
     ...(input.offsetCarried
       ? {
+          vatRefunds: true,
           openItems: [
-            { partyId: input.authorityId, kind: 'tax.receivable' as const, openOnly: true },
+            {
+              partyId: input.authorityId,
+              kind: 'tax.receivable' as const,
+              openOnly: true,
+              origins: true,
+            },
           ],
         }
       : {}),
@@ -135,20 +150,77 @@ export const vatSettlement: Treatment<VatSettlementInput> = {
       mayReverse: false,
       // VAT payable is due with the period's return (art. 323 alin. (1)); a refund has no due date.
       ...(payable
-        ? taxDue('D300', vatPeriodStart(input.period).slice(0, 7), end.slice(0, 7), rules)
+        ? taxDue('D300', vatPeriodStart(input.period).slice(0, 7), end.slice(0, 7), rules, issues)
         : {}),
     };
+    const unknown = [...loaded.openItems.values()].filter(
+      (open) =>
+        open.controlAccount === '4424' && open.balanceBani > 0n && isUnitemizedOpening(open),
+    );
+    if (payable && input.offsetCarried && unknown.length)
+      issues.push({
+        code: 'VAT_CARRIED_UNKNOWN',
+        severity: 'ack',
+        message: `TVA de recuperat preluată la deschidere fără perioadă (${formatMoney(
+          unknown.reduce((sum, open) => sum + open.balanceBani, 0n),
+          'RON',
+        )} lei) nu se compensează: nu se știe dacă a fost reportată sau cerută la rambursare. Defalcați-o întâi (Preluarea obligațiilor fiscale).`,
+        details: { openItems: unknown.map((open) => open.id) },
+      });
     let remaining = payable ? balance : -balance;
+    // The period a balance to recover comes from: as itemized at the opening, or as settled here.
+    const periodOf = (open: OpenItemState) =>
+      parseTag(open.origin?.tag ?? null)?.period ??
+      (open.origin?.treatmentId === 'vat.settle' ? open.origin.subject.split(':')[1]! : null);
+    const ageOf = (open: OpenItemState) => {
+      const period = periodOf(open);
+      return period && /^\d{4}-(\d{2}|Q[1-4])$/.test(period)
+        ? vatPeriodEnd(period)
+        : (open.origin?.date ?? '');
+    };
+    // A return that asked for a refund asked for all it had carried until then, and leaves it to
+    // ANAF until the request is withdrawn (Codul fiscal art. 303 alin. (7)–(8)): the next return
+    // starts without it.
+    const claimedUntil = [...(loaded.vatRefunds ?? [])].map(vatPeriodEnd).sort().at(-1) ?? '';
+    const refunds = [...loaded.openItems.values()].filter(
+      (open) =>
+        open.kind === 'tax.receivable' &&
+        open.controlAccount === '4424' &&
+        open.currency === 'RON' &&
+        open.partyId === input.authorityId &&
+        open.balanceBani > 0n &&
+        parseTag(open.origin?.tag ?? null)?.kind !== refundRequested &&
+        !isUnitemizedOpening(open) &&
+        ageOf(open) <= claimedUntil,
+    );
+    if (payable && input.offsetCarried && refunds.length)
+      issues.push({
+        code: 'VAT_REFUND_REQUESTED',
+        severity: 'info',
+        message: `TVA de recuperat pentru ${refunds.map((open) => periodOf(open) ?? open.origin?.date).join(', ')} (${formatMoney(
+          refunds.reduce((sum, open) => sum + open.balanceBani, 0n),
+          'RON',
+        )} lei) nu se compensează: rambursarea ei a fost cerută prin decont.`,
+        details: { openItems: refunds.map((open) => open.id) },
+      });
     if (payable && input.offsetCarried)
       for (const carried of [...loaded.openItems.values()]
         .filter(
           (open) =>
             open.kind === 'tax.receivable' &&
             open.controlAccount === '4424' &&
+            open.currency === 'RON' &&
             open.partyId === input.authorityId &&
-            open.balanceBani > 0n,
+            open.balanceBani > 0n &&
+            // A carried-in balance whose refund was asked for is ANAF's to settle; one nobody
+            // itemized is not known to be carried forward.
+            parseTag(open.origin?.tag ?? null)?.kind !== refundRequested &&
+            !refunds.includes(open) &&
+            !isUnitemizedOpening(open),
         )
-        .sort((a, b) => (a.id < b.id ? -1 : 1))) {
+        .sort((a, b) =>
+          ageOf(a) === ageOf(b) ? (a.id < b.id ? -1 : 1) : ageOf(a) < ageOf(b) ? -1 : 1,
+        )) {
         if (remaining === 0n) break;
         const taken = carried.balanceBani < remaining ? carried.balanceBani : remaining;
         lines.push({

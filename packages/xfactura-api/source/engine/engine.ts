@@ -82,6 +82,8 @@ import {
   taxAccountDefinitions,
   taxAccountVersions,
   taxDecision,
+  taxOpening,
+  correctTaxOpening,
   taxDistribution,
   taxPayment,
 } from 'xfactura-core/ro/taxaccount';
@@ -105,10 +107,11 @@ import {
   yearEndDefinitions,
   yearEndVersions,
 } from 'xfactura-core/ro/yearend';
+import { migrationInput } from 'xfactura-core/ro/migration';
 import { ParameterRegister } from 'xfactura-core/rules';
 import { returnFormats, type ReturnFormats } from 'xfactura-core/ro/declarations/formats';
 import { clause, sourceOf } from 'xfactura-core/ro/sources';
-import { addDays, bucharestDate } from 'xfactura-core/time';
+import { addDays, bucharestDate, type LocalDate } from 'xfactura-core/time';
 import type { Database, Transaction } from './db/database';
 import { PartyIdentities } from './db/identity';
 import type { Role } from './db/schema';
@@ -257,7 +260,8 @@ import {
 import type { EFacturaPort } from './adapters/efactura';
 import type { DeclarationValidator } from './adapters/declaration-validator';
 import { cashVatChecks } from './modules/cash-vat';
-import { d300Declaration } from './modules/d300';
+import { d300Declaration, lateCoverage } from './modules/d300';
+import { differingPeriods, outsideVatWork } from './kernel/outside-vat';
 import { d390Declaration } from './modules/d390';
 import { d301Declaration } from './modules/d301';
 import { d398Declaration } from './modules/d398';
@@ -325,9 +329,12 @@ import { d101Declaration } from './modules/d101';
 import { Profit, profitWork, profitYearInput } from './modules/profit';
 import { pitWork } from './modules/pit-work';
 import { factsInput, factsView, holderView, PitFacts } from './modules/pit-stated';
+import { activationInput, Migration, migrationActivateHandler } from './modules/migration';
 import {
   positionInput,
   reconcileInput,
+  carriedObligation,
+  carriedObligations,
   TaxAccount,
   taxAccountChecks,
   taxAccountWork,
@@ -693,6 +700,7 @@ export class Engine {
   /** The profit tax's fiscal register and loss vintages (core ro/profit). */
   readonly profit: Profit;
   /** The tax account: the state's obligations and claims, and ANAF's statement against them. */
+  readonly migration: Migration;
   readonly taxAccount: TaxAccount;
   /** Booking templates, their predictions and track records. */
   readonly templates: Templates;
@@ -768,6 +776,9 @@ export class Engine {
     );
     this.register = options.register ?? defaultRegister();
     this.proposals = new Proposals(this.commands, this.register, this.policies, this.clock);
+    this.proposals.useDifferingPeriods(async (tx, companyId) =>
+      differingPeriods(tx, companyId, (await lateCoverage(tx, companyId)).ranges),
+    );
     this.proposals.addTreatment(
       generalJournal,
       vatCarryDeferred,
@@ -816,6 +827,8 @@ export class Engine {
       taxPayment,
       taxDistribution,
       taxDecision,
+      taxOpening,
+      correctTaxOpening,
       lateRegistration,
       capitalGoodsAdjustment,
       prorataAdjustment,
@@ -866,6 +879,8 @@ export class Engine {
       yearCloseHandler((tx, companyId) => this.proposals.ruleContext(tx, companyId)),
     );
     this.actions.add(yearReopenHandler);
+    this.actions.add(migrationActivateHandler);
+    this.migration = new Migration(this.commands);
     this.yearEnd = new YearEnd(this.commands, (tx, companyId) =>
       this.proposals.ruleContext(tx, companyId),
     );
@@ -1107,8 +1122,15 @@ export class Engine {
           ...(await profitWork(tx, companyId, today)),
           ...(await pitWork(tx, companyId, today, await this.proposals.ruleContext(tx, companyId))),
         ],
-        vatAdjustments: async (tx, companyId, today) =>
-          vatAdjustmentWork(tx, companyId, today, await this.proposals.ruleContext(tx, companyId)),
+        vatAdjustments: async (tx, companyId, today) => [
+          ...(await vatAdjustmentWork(
+            tx,
+            companyId,
+            today,
+            await this.proposals.ruleContext(tx, companyId),
+          )),
+          ...(await outsideVatWork(tx, companyId, (await lateCoverage(tx, companyId)).ranges)),
+        ],
         schemes: (tx, companyId, today) => schemeWork(tx, companyId, today),
         yearEnd: async (tx, companyId, today) =>
           yearEndWork(tx, companyId, today, await this.proposals.ruleContext(tx, companyId)),
@@ -2952,6 +2974,49 @@ export class Engine {
         run: (actor, _key, input) => this.taxAccount.position(actor, input),
       }),
       define({
+        id: 'migration.reconcile',
+        description:
+          'Reconcilierea preluării: situațiile programului din care se mută compania (balanța, creanțele și datoriile pe documente, casa și băncile, mijloacele fixe, obligațiile fiscale, TVA la încasare, stocurile) comparate cu înregistrările de deschidere, cu fiecare diferență.',
+        summary:
+          "Compares the outgoing program's figures at cutover with the opening entries, section by section: equal, different with amounts, not applicable with evidence, or unproven. Returns the handover manifest and its hash.",
+        toolset: 'close',
+        dataClasses: ['books', 'tax'],
+        reversible: true,
+        externalEffect: false,
+        permission: 'read',
+        agent: true,
+        effect: 'read',
+        approval: 'none',
+        input: migrationInput,
+        output: z.object({
+          manifest: z.unknown(),
+          manifestHash: z.string(),
+          /** Bank statements recorded from the opening day that open with another balance. */
+          statements: z.unknown(),
+          proven: z.boolean(),
+          active: z.boolean(),
+        }),
+        run: (actor, _key, input) => this.migration.reconcile(actor, input),
+      }),
+      define({
+        id: 'migration.activate.request',
+        description:
+          'Pregătește activarea registrelor după preluare, pe situația de reconciliere indicată prin amprenta ei; executată, înregistrările de deschidere nu se mai modifică.',
+        summary:
+          'Requests the activation of the taken-over books on exactly one reconciled manifest, by its hash, for a person to approve; executed, it fixes the opening entries.',
+        toolset: 'close',
+        dataClasses: ['books', 'tax'],
+        reversible: true,
+        externalEffect: false,
+        permission: 'review',
+        agent: true,
+        effect: 'prepare',
+        approval: 'none',
+        input: activationInput,
+        output: actionView,
+        run: (actor, key, input) => this.actions.request(actor, key, 'migration.activate', input),
+      }),
+      define({
         id: 'assets.dispose',
         description:
           'Înregistrează scoaterea din funcțiune a unui mijloc fix (casare, vânzare), cu documentul ei.',
@@ -3252,9 +3317,9 @@ export class Engine {
       define({
         id: 'obligations.calendar',
         description:
-          'Calendarul declarațiilor: pentru perioadele încheiate într-un interval de luni, declarațiile care se aplică companiei, termenul fiecăreia (mutat de pe zilele nelucrătoare) și stadiul ei.',
+          'Calendarul declarațiilor: pentru perioadele încheiate într-un interval de luni, declarațiile care se aplică companiei, termenul fiecăreia (mutat de pe zilele nelucrătoare) și stadiul ei; obligațiile fiscale preluate la deschidere și încă neplătite, cu scadența lor.',
         summary:
-          'Lists the returns due for periods ending in a range of months: each deadline (moved off non-working days) and status.',
+          'Lists the returns due for periods ending in a range of months, each with its deadline and status; `carried` lists the obligations taken over with the opening and still owed, by due date.',
         toolset: 'tax',
         dataClasses: ['tax'],
         reversible: true,
@@ -3264,18 +3329,23 @@ export class Engine {
         effect: 'read',
         approval: 'none',
         input: calendarInput,
-        output: page(obligationView),
+        output: page(obligationView).extend({
+          carried: z.array(carriedObligation),
+          carriedGap: z.string().nullable(),
+        }),
         // A caller who may not read health data reads D112's due dates without why
         // (`d112WithoutHealth`).
         run: (actor, _, input) =>
           this.commands.read(actor, 'obligations.calendar', async (tx, access) => {
             const health = (await this.commands.disclosable(tx, actor, access.role))(['health']);
+            const rules = await this.proposals.ruleContext(tx, actor.companyId);
+            const today = input.today ?? new Date(this.clock()).toISOString().slice(0, 10);
             const items = await obligationsCalendar(
               tx,
               actor.companyId,
               input,
-              await this.proposals.ruleContext(tx, actor.companyId),
-              input.today ?? new Date(this.clock()).toISOString().slice(0, 10),
+              rules,
+              today,
               (kind, period, written) => this.formatGaps.gap(kind, period, written),
             );
             const cnps = (await this.commands.disclosable(tx, actor, access.role))(['personal']);
@@ -3296,7 +3366,11 @@ export class Engine {
                   }
                 : item,
             );
-            return { items: health ? named : named.map(d112WithoutHealth), next: null };
+            return {
+              items: health ? named : named.map(d112WithoutHealth),
+              ...(await carriedObligations(tx, actor.companyId, today as LocalDate, rules)),
+              next: null,
+            };
           }),
       }),
       define({

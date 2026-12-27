@@ -7,13 +7,21 @@ import { formatMoney, LEDGER_CURRENCY } from 'xfactura-core/money';
 import type { RuleContext } from 'xfactura-core/rules';
 import { RuleGapError } from 'xfactura-core/rules';
 import {
+  claimPeriod,
+  isGeneralOpening,
+  isItemizedOpening,
+  isUnitemizedOpening,
   isUnionScheme,
   obligationOf,
   outsideTaxAccount,
+  parseTag,
   reconcileStatement,
   taxDocumentKinds,
+  taxOpeningQuestion,
+  taxOpeningTreatment,
   taxTypes,
   undistributedTag,
+  vatPaidAheadTag,
   type BookPosition,
   type ObligationCatalogue,
   type StatementObligation,
@@ -44,7 +52,8 @@ import {
   proposals,
 } from '../db/schema';
 import type { Actor, Commands } from '../kernel/commands';
-import type { CloseCheck } from '../kernel/periods';
+import { entryStands } from '../kernel/ledger';
+import { closedMonths, type CloseCheck } from '../kernel/periods';
 import type { TaxAccountWorkItem, WorkStep } from '../kernel/work';
 import type { UnstatedTaxNote } from './d100';
 import { mixedClosings } from '../kernel/state';
@@ -78,6 +87,11 @@ const lei = (bani: bigint) => formatMoney(bani, 'RON');
 interface HeldItem extends OpenItemState {
   /** The posted lines on or before the day asked. */
   asOf: bigint;
+  /** Every posted line, whatever its date. */
+  current: bigint;
+  /** The posted lines of opening entries alone: for a balance the general opening carried, what
+   * no itemization took, settled since or not. */
+  opened: bigint;
 }
 
 /** Every tax item of the authorities (public institutions), with its balance on a day and
@@ -109,6 +123,10 @@ async function heldItems(
       current: sql<bigint>`coalesce((select sum(case c.side when 'D' then 1 else -1 end * c.bani)
         from ${lines} c where c.company_id = ${openItems.companyId}
           and c.open_item_id = ${openItems.id}), 0)`.mapWith(BigInt),
+      opened: sql<bigint>`coalesce((select sum(case o.side when 'D' then 1 else -1 end * o.bani)
+        from ${lines} o join ${entries} oe on oe.company_id = o.company_id and oe.id = o.entry_id
+        where o.company_id = ${openItems.companyId} and o.open_item_id = ${openItems.id}
+          and oe.journal_code = 'DESCHIDERE'), 0)`.mapWith(BigInt),
       movements:
         sql<number>`(select count(*) from ${lines} m where m.company_id = ${openItems.companyId}
         and m.open_item_id = ${openItems.id})`.mapWith(Number),
@@ -158,6 +176,8 @@ async function heldItems(
       tag: row.tag,
     },
     asOf: row.balance,
+    current: row.current,
+    opened: row.opened,
   }));
 }
 
@@ -190,10 +210,7 @@ export function positionsOf(
     let period: string | null;
     if (item.kind === 'tax.receivable') {
       obligation = accounts.refundable.includes(account) ? 'vat_refund' : 'undistributed';
-      period =
-        obligation === 'vat_refund' && item.origin?.treatmentId === 'vat.settle'
-          ? (item.origin.subject.split(':')[1] ?? null)
-          : null;
+      period = obligation === 'vat_refund' ? claimPeriod(item) : null;
     } else {
       const known = obligationOf(item, catalogue, accounts, rules);
       obligation =
@@ -337,6 +354,13 @@ export async function taxPosition(
   return items
     .filter((item) => item.asOf !== 0n)
     .map((item) => {
+      // How the opening brought it in, for an item the opening opened: by obligation and period,
+      // or as a balance nobody itemized.
+      const opening = isGeneralOpening(item)
+        ? ('unitemized' as const)
+        : isItemizedOpening(item)
+          ? ('itemized' as const)
+          : null;
       const inCurrency =
         item.currency === LEDGER_CURRENCY ? null : formatMoney(-item.balanceMinor, item.currency);
       if (isUnionScheme(item))
@@ -354,6 +378,7 @@ export async function taxPosition(
           designatable: false,
           currency: 'EUR',
           balanceCurrency: item.currency === 'EUR' ? inCurrency : null,
+          opening,
           bani: -item.asOf,
         };
       if (item.kind === 'tax.receivable')
@@ -362,8 +387,11 @@ export async function taxPosition(
           authorityId: item.partyId,
           account: item.controlAccount,
           claim: true,
-          type: item.origin?.tag === undistributedTag ? 'undistributed' : 'refundable',
-          period: null,
+          type:
+            item.origin?.tag === undistributedTag || item.origin?.tag === vatPaidAheadTag
+              ? 'undistributed'
+              : 'refundable',
+          period: claimPeriod(item),
           budget: null,
           category: null,
           due: null,
@@ -371,9 +399,27 @@ export async function taxPosition(
           designatable: false,
           currency: item.currency,
           balanceCurrency: null,
+          opening,
           bani: item.asOf,
         };
       const obligation = obligationOf(item, catalogue, accounts, rules);
+      // A sum overpaid before the takeover, a debit on the tax's own account.
+      if (parseTag(item.origin?.tag ?? null)?.kind === 'overpaid' && item.asOf > 0n)
+        return {
+          openItem: item.id,
+          authorityId: item.partyId,
+          account: item.controlAccount,
+          claim: true,
+          type: 'overpaid',
+          period: obligation.period,
+          budget: obligation.budget,
+          category: null,
+          due: null,
+          singleAccount: false,
+          designatable: false,
+          opening,
+          bani: item.asOf,
+        };
       return {
         openItem: item.id,
         authorityId: item.partyId,
@@ -388,9 +434,60 @@ export async function taxPosition(
         designatable: obligation.designatable,
         currency: item.currency,
         balanceCurrency: inCurrency,
+        opening,
         bani: -item.asOf,
       };
     });
+}
+
+/** An obligation carried in with the opening and still owed, as the calendar lists it. */
+export const carriedObligation = z.object({
+  openItem: z.string(),
+  account: z.string(),
+  type: z.string(),
+  period: z.string().nullable(),
+  due: z.string().nullable(),
+  status: z.enum(['due', 'overdue', 'unitemized']),
+  balance: z.string(),
+});
+
+/** The obligations taken over with the opening and still owed on a day, by due date: the returns
+ * that declared them were filed before the books moved here, so no return of the calendar stands
+ * for them. `carriedGap` says which rule is missing when they cannot be read. */
+export async function carriedObligations(
+  tx: Transaction,
+  companyId: string,
+  today: LocalDate,
+  rules: RuleContext,
+): Promise<{ carried: z.infer<typeof carriedObligation>[]; carriedGap: string | null }> {
+  try {
+    const rows = await taxPosition(tx, companyId, today, rules);
+    const carried = rows
+      .filter((row) => row.opening !== null && !row.claim)
+      .map((row) => ({
+        openItem: row.openItem,
+        account: row.account,
+        type: row.type,
+        period: row.period,
+        due: row.due,
+        status:
+          row.opening === 'unitemized'
+            ? ('unitemized' as const)
+            : row.due !== null && row.due < today
+              ? ('overdue' as const)
+              : ('due' as const),
+        balance: lei(row.bani),
+      }))
+      .sort(
+        (a, b) =>
+          (a.due ?? '9999-12-31').localeCompare(b.due ?? '9999-12-31') ||
+          a.openItem.localeCompare(b.openItem),
+      );
+    return { carried, carriedGap: null };
+  } catch (error) {
+    if (!(error instanceof RuleGapError)) throw error;
+    return { carried: [], carriedGap: error.message };
+  }
 }
 
 const agent = (operation: string, inputHint: WorkStep['inputHint'] = {}): WorkStep => ({
@@ -403,6 +500,41 @@ const human = (operation: string, inputHint: WorkStep['inputHint'] = {}): WorkSt
   by: 'human',
   inputHint,
 });
+
+/** An opening balance towards the state that no obligation and period explains, as the worklist
+ * and the month close say it. */
+const unitemizedMessage = (item: HeldItem) =>
+  `Contul ${item.controlAccount}: ${lei(item.opened < 0n ? -item.opened : item.opened)} lei ${item.opened < 0n ? 'datorați statului' : 'de recuperat de la stat'} la deschidere nu sunt defalcați pe obligații și perioade.`;
+
+/** The standing entries outside the opening that settled part of these items: reversed before
+ * the balance is itemized, and booked again after. */
+async function settledBy(tx: Transaction, companyId: string, itemIds: readonly string[]) {
+  if (!itemIds.length) return [];
+  return tx
+    .selectDistinct({
+      itemId: lines.openItemId,
+      id: entries.id,
+      number: entries.number,
+      date: entries.date,
+      seq: entries.seq,
+    })
+    .from(lines)
+    .innerJoin(entries, and(eq(entries.companyId, lines.companyId), eq(entries.id, lines.entryId)))
+    .innerJoin(
+      proposals,
+      and(eq(proposals.companyId, entries.companyId), eq(proposals.id, entries.proposalId)),
+    )
+    .where(
+      and(
+        eq(lines.companyId, companyId),
+        inArray(lines.openItemId, [...itemIds]),
+        sql`${entries.journalCode} <> 'DESCHIDERE'`,
+        sql`${proposals.subjectKey} not like 'reverse:%'`,
+        entryStands('"acc_entries"'),
+      ),
+    )
+    .orderBy(asc(entries.seq));
+}
 
 /**
  * What the tax account waits on: the latest statement of the account differing from the books
@@ -455,8 +587,67 @@ export async function taxAccountWork(
           ],
         });
     }
-    // Payments not yet distributed while obligations are due.
     const items = await heldItems(tx, companyId, today);
+    // Opening balances nobody itemized, paid since or not: each is asked, then itemized from the
+    // answer.
+    const carriedIn = items.filter((item) => item.opened !== 0n && isUnitemizedOpening(item));
+    // Settled in full, it waits only while the opening month is open: itemizing it after that
+    // takes a reviewed reopening, which a person decides from the month's close.
+    const closed = new Set((await closedMonths(tx, companyId)).map(({ month }) => month));
+    const unitemized = carriedIn.filter(
+      (item) => item.asOf !== 0n || !closed.has(item.origin!.date.slice(0, 7)),
+    );
+    const settlements = await settledBy(
+      tx,
+      companyId,
+      unitemized.map((item) => item.id),
+    );
+    for (const item of unitemized) {
+      const settled = settlements.filter((entry) => entry.itemId === item.id);
+      const request = taxOpeningQuestion(item.id, item.controlAccount, item.opened);
+      const message = `${unitemizedMessage(item)}${
+        settled.length
+          ? ` Soldul a fost stins prin ${settled.map((entry) => `nota nr. ${entry.number} din ${entry.date}`).join(', ')}: înainte de defalcare nota se stornează, iar după ea operațiunea se înregistrează din nou.`
+          : ''
+      }`;
+      work.push({
+        kind: 'taxaccount.unitemized',
+        subject: { kind: 'openItem', id: item.id },
+        severity: 'warn',
+        period: item.origin!.date.slice(0, 7),
+        message,
+        causes: [causeFromQuestion(request, message)],
+        details: {
+          openItem: item.id,
+          account: item.controlAccount,
+          balance: lei(item.opened < 0n ? -item.opened : item.opened),
+          openingEntryId: item.originEntryId,
+          ...(settled.length ? { settledBy: settled.map((entry) => entry.id) } : {}),
+        },
+        labels: {
+          openItem: idLabel('Poziție deschisă', 'openItem'),
+          account: textLabel('Cont'),
+          balance: amountLabel('Sold nedefalcat', { currency: 'RON' }),
+          openingEntryId: idLabel('Nota de deschidere', 'entry'),
+          ...(settled.length ? { settledBy: textLabel('Note care l-au stins') } : {}),
+        },
+        next: [
+          agent('questions.ask', request),
+          human('questions.answer'),
+          ...settled.map((entry) =>
+            agent('proposals.propose', {
+              treatment: 'ledger.reverse',
+              input: { entryId: entry.id, date: entry.date },
+            }),
+          ),
+          agent('proposals.propose', {
+            treatment: taxOpeningTreatment,
+            input: { date: item.origin!.date, openingEntryId: item.originEntryId },
+          }),
+        ],
+      });
+    }
+    // Payments not yet distributed while obligations are due.
     const { catalogue, accounts } = taxRules(rules, today);
     const byAuthority = new Map<string, HeldItem[]>();
     for (const item of items)
@@ -599,6 +790,29 @@ export function taxAccountChecks(
   rules: (tx: Transaction, companyId: string) => Promise<RuleContext>,
 ): CloseCheck[] {
   return [
+    {
+      // While the opening month is open its balances can still be itemized: a reminder there.
+      id: 'taxaccount.opening',
+      async run(tx, companyId, month) {
+        const items = (await heldItems(tx, companyId, '9999-12-31' as LocalDate)).filter(
+          (item) =>
+            item.opened !== 0n &&
+            isUnitemizedOpening(item) &&
+            item.origin!.date.slice(0, 7) === month,
+        );
+        return items.length
+          ? [
+              {
+                code: 'TAX_OPENING_UNITEMIZED',
+                severity: 'warn' as const,
+                message: `${items.map(unitemizedMessage).join(' ')} După închiderea lunii, defalcarea cere redeschiderea ei.`,
+                count: items.length,
+                items: items.map((item) => item.id),
+              },
+            ]
+          : [];
+      },
+    },
     {
       id: 'taxaccount.statement',
       async run(tx, companyId, month) {
