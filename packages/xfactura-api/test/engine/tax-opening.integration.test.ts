@@ -776,6 +776,111 @@ describe('payments and decisions read the itemized balances', () => {
       offset.effect!.lines.map((line) => `${line.side} ${line.account} ${line.amount}`),
     ).toEqual(['D 4418 100.00', 'C 4424 100.00']);
   });
+
+  test('a sum overpaid on a tax’s own account goes to 4482, and ANAF’s offset is booked from there', async () => {
+    const made = await books([
+      { account: '4315', side: 'C', amount: '150.00' },
+      { account: '4418', side: 'C', amount: '100.00' },
+    ]);
+    const { s, authority, evidenceId: proof } = made;
+    await s.post(
+      await made.approved(
+        await made.propose([
+          {
+            account: '4315',
+            rows: [
+              {
+                kind: 'principal',
+                type: 'cas',
+                period: '2025-12',
+                amount: '200.00',
+                dueDate: '2026-01-26',
+              },
+              { kind: 'overpaid', type: 'cas', period: '2025-10', amount: '50.00' },
+            ],
+          },
+          {
+            account: '4418',
+            rows: [
+              {
+                kind: 'principal',
+                type: 'micro',
+                period: '2025-Q3',
+                amount: '100.00',
+                dueDate: '2025-10-27',
+              },
+            ],
+          },
+        ]),
+      ),
+    );
+    const { items } = await s.invoke<{ items: Position[] }>(s.owner, 'taxaccount.position', {});
+    await s.book('ledger.general', {
+      date: '2026-01-15',
+      purpose: 'general',
+      reference: 'NC-1',
+      description: 'CAS plătită în plus',
+      evidenceId: proof,
+      lines: [
+        { account: '4482', side: 'D', amount: '50.00', newItem: 'over' },
+        {
+          account: '4315',
+          side: 'C',
+          amount: '50.00',
+          openItem: items.find(({ type }) => type === 'overpaid')!.openItem,
+        },
+      ],
+      newItems: [{ ref: 'over', partyId: authority }],
+    });
+    const texts = [
+      'DECIZIE PRIVIND COMPENSAREA',
+      'Nr. 8 din 20.01.2026, comunicata la 20.01.2026',
+      `CUI: ${cui}`,
+      'Compensat impozit micro 2025-Q3: 50,00',
+    ];
+    const { id: evidenceId } = await s.invoke<{ id: string }>(s.owner, 'evidence.record', {
+      filename: 'compensare.pdf',
+      mediaType: 'application/pdf',
+      base64: Buffer.from(
+        pdfDocument([
+          { content: texts.map((text, index) => show(72, 780 - index * 20, text)).join('\n') },
+        ]),
+      ).toString('base64'),
+    });
+    const document = await s.invoke<{ id: string }>(s.owner, 'documents.record', {
+      evidenceId,
+      kind: 'tax.decision',
+      body: {
+        decision: 'offset',
+        title: 'Decizie privind compensarea obligațiilor fiscale',
+        issuer: { name: 'AJFP Galați' },
+        taxpayer: { name: 'Pilot SRL', taxId: cui },
+        number: '8',
+        issueDate: '2026-01-20',
+        communicatedOn: '2026-01-20',
+        lines: [
+          {
+            kind: 'offset',
+            obligation: 'micro',
+            period: '2025-Q3',
+            label: 'Compensat impozit micro',
+            amount: '50.00',
+            source: { kind: 'overpayment', period: null },
+          },
+        ],
+        totals: { amount: '50.00' },
+      },
+    });
+    const offset = await s.propose('tax.decision', {
+      documentId: document.id,
+      authorityId: authority,
+    });
+    // One kind of money on 4482: nothing to ask.
+    expect(codes(offset).filter((code) => code.startsWith('TAX_'))).toEqual([]);
+    expect(
+      offset.effect!.lines.map((line) => `${line.side} ${line.account} ${line.amount}`),
+    ).toEqual(['D 4418 50.00', 'C 4482 50.00']);
+  });
 });
 
 describe('the returns and the calendar read the itemized balances', () => {

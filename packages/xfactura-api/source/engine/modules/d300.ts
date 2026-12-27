@@ -634,14 +634,28 @@ const doubtNames = {
 const inWords = (items: readonly string[]) =>
   items.length < 2 ? items.join('') : `${items.slice(0, -1).join(', ')} și ${items.at(-1)}`;
 /** The money the books cannot place, and the debts beside it. */
-const unplacedText = ({ bani, doubts, on }: UnplacedVat) =>
-  `Din TVA plătită, ${ron(bani)} lei ${on === '4482' ? 'stau pe 4482 ca plată în avans' : 'depășesc TVA de plată din deconturi'}, iar în registre ${doubts.length > 1 || doubts[0]!.what === 'accessory' ? 'sunt neachitate' : 'este neachitată'} ${inWords(doubts.map((item) => `${doubtNames[item.what]} de ${ron(item.bani)} lei`))}.`;
-const unplacedNote = ({ doubts, on }: UnplacedVat) => {
+const unplacedText = ({ bani, doubts, on, held }: UnplacedVat) =>
+  `Din TVA plătită, ${ron(bani)} lei ${on === '4482' ? `stau pe ${inWords(held)} ca plată în avans` : 'depășesc TVA de plată din deconturi'}, iar în registre ${doubts.length > 1 || doubts[0]!.what === 'accessory' ? 'sunt neachitate' : 'este neachitată'} ${inWords(doubts.map((item) => `${doubtNames[item.what]} de ${ron(item.bani)} lei`))}.`;
+const unplacedNote = ({ doubts, on, note }: UnplacedVat) => {
   const accessory = doubts.some(({ what }) => what === 'accessory');
-  if (!accessory) return `4423 = ${on}`;
+  const from = inWords([
+    ...new Set(note.filter(({ side }) => side === 'C').map(({ account }) => account)),
+  ]);
+  if (!accessory) return `4423 = ${from}`;
   return on === '4482' && doubts.length > 1
-    ? '4481 = 4482 pentru accesorii, 4423 = 4482 pentru TVA'
-    : `4481 = ${on}`;
+    ? `4481 = ${from} pentru accesorii, 4423 = ${from} pentru TVA`
+    : `4481 = ${from}`;
+};
+/** The way back of money the books put on a decision: a distribution before the payment that left
+ * it the money. */
+const takenBack = ({ payment, distribution }: { payment: boolean; distribution: boolean }) => {
+  const paid = `plata (${treatmentName('tax.pay')})`;
+  const distributed = `distribuirea (${treatmentName('tax.distribute')})`;
+  if (!distribution)
+    return `stornați plata și înregistrați-o din nou (${treatmentName('tax.pay')}), cu răspunsul despre decizie ca temei`;
+  return payment
+    ? `stornați întâi ${distributed}, apoi ${paid}, și înregistrați din nou plata, apoi, dacă mai rămâne o sumă de distribuit, distribuirea, fiecare cu răspunsul despre decizie ca temei`
+    : `stornați ${distributed}, nu și plata, și înregistrați-o din nou, cu răspunsul despre decizie ca temei`;
 };
 /** A return's balance in bani, to pay or, negative, to recover. */
 const balanceText = (bani: bigint) =>
@@ -1550,7 +1564,7 @@ export function d300Declaration(
           message: `Rândul ${printedRow('R36_2', period)} nu cuprinde ${ron(bani)} lei din ${decisionName(documentId)}, care nu sunt restanți din ${roDate(state.from)}: ${decisionGroundText[state.ground]}. Motivul scris de persoana care a răspuns: ${state.reason}`,
         });
       // The books put money on a decision that is not outstanding, which ANAF may have put on the VAT.
-      for (const { documentId, paid, confirmed } of decisions.decisions) {
+      for (const { documentId, paid, by, confirmed } of decisions.decisions) {
         const given = options.decisionPaid?.find((item) => item.documentId === documentId);
         if (paid === 0n || given?.amount === ron(paid) || confirmed === paid) {
           if (paid > 0n && given)
@@ -1562,7 +1576,7 @@ export function d300Declaration(
         }
         problems.push({
           code: 'VAT_DECISION_PAID',
-          message: `Registrele au pus ${ron(paid)} lei din plățile către ANAF pe ${decisionName(documentId)}, deși suma ei nu era restantă la data plății: rândul ${printedRow('R35_2', period)} ar cuprinde TVA care poate fi plătită. Verificați fișa pe plătitor. Dacă ANAF a stins cu acești bani alte datorii, stornați plata și înregistrați-o din nou (${treatmentName('tax.pay')}), cu răspunsul despre decizie ca temei: registrele nu mai pun banii pe ea. Dacă ANAF a stins decizia, confirmați suma și scrieți motivul.`,
+          message: `Registrele au pus ${ron(paid)} lei din plățile către ANAF pe ${decisionName(documentId)}, deși suma ei nu era restantă la data plății: rândul ${printedRow('R35_2', period)} ar cuprinde TVA care poate fi plătită. Verificați fișa pe plătitor. Dacă ANAF a stins cu acești bani alte datorii, ${takenBack(by)}: registrele nu mai pun banii pe ea. Dacă ANAF a stins decizia, confirmați suma și scrieți motivul.`,
           details: { documentId, amount: ron(paid), question: decisionQuestion(documentId) },
         });
       }

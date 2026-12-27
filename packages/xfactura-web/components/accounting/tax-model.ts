@@ -183,7 +183,7 @@ export function paymentInput(given: {
 
 /** What can be done with a sum the opening holds as paid in excess on the tax's own account. */
 export const overpaidHint =
-  'O sumă plătită în plus, preluată la deschidere pe contul impozitului, nu se distribuie și nu se încasează direct. Pe baza deciziei ANAF, compensarea se înregistrează prin notă contabilă; pentru restituire, suma se trece întâi, tot prin notă contabilă, în contul 4482.';
+  'O sumă plătită în plus, preluată la deschidere pe contul impozitului, nu se distribuie și nu se încasează direct. Se trece întâi, prin notă contabilă, în contul 4482; de acolo se înregistrează decizia ANAF de compensare sau suma restituită.';
 
 /** The claims money from the state may repay. What the opening holds as paid in excess on the
  * tax's own account (`overpaid`) is not one: the engine takes no refund on it. */

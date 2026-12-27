@@ -8,7 +8,7 @@ export type FindingBlock =
  * statement)`, `(dueDates)`. „Întrebați (…)” asks an agent to put a question a person is asked by
  * the form itself. */
 const forAgents =
-  /\s\((?:designations|dueDates|statement|excessOf|(?:tax|taxaccount|profile|documents)\.[a-zA-Z.]+)(?:,? (?:statement|excessOf|(?:tax|profile)\.[a-zA-Z.]+))*\)/g;
+  /\s\((?:designations|dueDates|statement|excessOf|offsetFrom|(?:tax|taxaccount|profile|documents)\.[a-zA-Z.]+)(?:,? (?:statement|excessOf|(?:tax|profile)\.[a-zA-Z.]+))*\)/g;
 /** An engine message as a person reads it, without what it names for agents alone. */
 export const plainMessage = (message: string) =>
   message.replace(/\sÎntrebați \(profile\.fact [a-z._]+\)\.?/g, '').replace(forAgents, '');

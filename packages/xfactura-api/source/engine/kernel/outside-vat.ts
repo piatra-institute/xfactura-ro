@@ -374,6 +374,9 @@ export interface DecisionsAside {
     documentId: string;
     bani: bigint;
     paid: bigint;
+    /** What put that money there: payments, distributions of what an earlier payment left. A
+     * payment whose excess was distributed since cannot be reversed before that distribution. */
+    by: { payment: boolean; distribution: boolean };
     /** What the last return before said was paid of it, as a person confirmed. */
     confirmed: bigint;
     state: DecisionState;
@@ -412,20 +415,40 @@ export async function decisionsAside(
         .findLast((item) => item.documentId === documentId)?.paid ?? '0.00',
       'RON',
     );
-  const items = new Map<string, { line: VatLine; bani: bigint; paid: bigint }>();
-  for (const line of await vatLines(tx, companyId)) {
+  type Item = { line: VatLine; bani: bigint; paid: bigint; entries: Map<string, bigint> };
+  const items = new Map<string, Item>();
+  // An entry's sum on the item less what its storno took back.
+  const add = (entries: Map<string, bigint>, { entryId, reverses, bani }: VatLine) => {
+    const id = reverses ?? entryId;
+    entries.set(id, (entries.get(id) ?? 0n) + bani);
+  };
+  const lines = await vatLines(tx, companyId);
+  const treatments = new Map(lines.map((line) => [line.entryId, line.treatmentId]));
+  // The payments whose sum left on 4482 a distribution has used, by what is used of it.
+  const openedBy = new Map<string, string>();
+  const used = new Map<string, bigint>();
+  for (const line of lines) {
+    if (line.account !== '4482') continue;
+    if (!openedBy.has(line.item)) openedBy.set(line.item, line.entryId);
+    const payment = openedBy.get(line.item)!;
+    if (line.treatmentId === 'tax.distribute')
+      used.set(payment, (used.get(payment) ?? 0n) - line.bani);
+  }
+  for (const line of lines) {
     const assessed = line.account === '4423' && isAssessment(line.tag);
     if (!assessed && !isVatAccessory(line)) continue;
-    const item = items.get(line.item) ?? { line, bani: 0n, paid: 0n };
+    const item = items.get(line.item) ?? { line, bani: 0n, paid: 0n, entries: new Map() };
     items.set(line.item, item);
     if (assessed) item.bani -= line.bani;
     const state = stateOf(states, decisionOf(line), filed);
-    if (state && payments.includes(line.treatmentId) && line.date >= state.from)
+    if (state && payments.includes(line.treatmentId) && line.date >= state.from) {
       item.paid += line.bani;
+      add(item.entries, line);
+    }
   }
   const aside = new Map<string, DecisionsAside['decisions'][number]>();
   const unasked = new Set<string>();
-  for (const { line, bani, paid } of items.values()) {
+  for (const { line, bani, paid, entries } of items.values()) {
     const part = least(taken.get(line.item) ?? 0n, positive(bani));
     const documentId = decisionOf(line);
     if (documentId === null) continue;
@@ -440,11 +463,18 @@ export async function decisionsAside(
       documentId,
       bani: 0n,
       paid: 0n,
+      by: { payment: false, distribution: false },
       confirmed: confirmed(documentId),
       state,
     };
     known.bani += left;
     known.paid += positive(paid);
+    for (const [entryId, sum] of entries) {
+      if (sum <= 0n) continue;
+      if (treatments.get(entryId) === 'tax.pay') known.by.payment = true;
+      if (treatments.get(entryId) === 'tax.distribute' || (used.get(entryId) ?? 0n) > 0n)
+        known.by.distribution = true;
+    }
     aside.set(documentId, known);
   }
   const decisions = [...aside.values()];
@@ -460,6 +490,8 @@ export interface UnplacedVat {
   bani: bigint;
   /** Where the money is: on 4482, or on a debt of VAT the returns had taken off VAT to recover. */
   on: '4482' | '4423';
+  /** The accounts that hold it: VAT paid in excess before an itemized opening stays on 4423. */
+  held: string[];
   /** The debts that raise the doubt, in bani. */
   doubts: { what: 'assessed' | 'accessory' | 'opening' | 'special'; bani: bigint }[];
   /** The decisions among them, by document. */
@@ -566,7 +598,14 @@ export async function unplacedVat(
     note.push({ account: line.account, side: 'C', amount: lei(part), openItem: line.item });
     taken -= part;
   }
-  return { bani, on: '4482', doubts, decisions: decisionsIn(owed.map(({ line }) => line)), note };
+  return {
+    bani,
+    on: '4482',
+    held: [...new Set(paid.map(({ line }) => line.account))].sort().reverse(),
+    doubts,
+    decisions: decisionsIn(owed.map(({ line }) => line)),
+    note,
+  };
 }
 
 /**
@@ -618,6 +657,7 @@ export async function unplacedAccessory(
   return {
     bani: ahead,
     on: '4423',
+    held: ['4423'],
     doubts: [{ what: 'accessory', bani: owed }],
     decisions: decisionsIn(lines.filter((line) => (accessories.get(line.item) ?? 0n) > 0n)),
     note,

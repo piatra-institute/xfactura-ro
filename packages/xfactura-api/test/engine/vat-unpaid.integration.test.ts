@@ -66,7 +66,7 @@ const citing = async (
  * books it again once reversed. */
 const payer = (books: Pick<RegularizationBooks, 's' | 'post' | 'authority'>, year = 2026) => {
   let bank = 50000;
-  return async (amount: number, month: number, day = '27', cites?: string[]) => {
+  return async (amount: number, month: number, day = '27', cites?: string[], to = 'vat') => {
     const { s } = books;
     const mm = String(month).padStart(2, '0');
     const date = `${year}-${mm}-${day}`;
@@ -94,7 +94,7 @@ const payer = (books: Pick<RegularizationBooks, 's' | 'post' | 'authority'>, yea
     const input = {
       movementId: movements.find((item) => item.bookingDate === date)!.id,
       authorityId: books.authority.id,
-      to: 'vat',
+      to,
     };
     const book = () => books.post('tax.pay', input);
     const entryId = (await (cites ? citing(books, 'tax.pay', input, cites) : book())).entry!.id;
@@ -173,6 +173,49 @@ const decide = async (
     ...(kind === 'principal' ? { accounts: [{ line: 0, account: '6588' }] } : {}),
   });
   return { documentId: id, ...posted };
+};
+/** A decision that offsets a sum paid in excess against the micro tax, as recorded. */
+const offsetDecision = async (books: RegularizationBooks, amount: number, date: string) => {
+  const { s } = books;
+  const figure = amount.toFixed(2);
+  const day = date.split('-').reverse().join('.');
+  const texts = [
+    'DECIZIE',
+    `Nr. 90 din ${day} comunicata la ${day}`,
+    `CUI: ${cui}`,
+    `Compensat: ${figure.replace('.', ',')}`,
+  ];
+  const { id: evidenceId } = await s.invoke<{ id: string }>(s.owner, 'evidence.record', {
+    filename: 'decizie-compensare.pdf',
+    mediaType: 'application/pdf',
+    base64: Buffer.from(
+      pdfDocument([{ content: texts.map((text, n) => show(72, 780 - n * 20, text)).join('\n') }]),
+    ).toString('base64'),
+  });
+  const { id } = await s.invoke<{ id: string }>(s.owner, 'documents.record', {
+    evidenceId,
+    kind: 'tax.decision',
+    body: {
+      decision: 'offset',
+      title: 'Decizie privind compensarea obligațiilor fiscale',
+      issuer: { name: 'AJFP Galați' },
+      taxpayer: { name: 'Pilot SRL', taxId: cui },
+      number: '90',
+      issueDate: date,
+      communicatedOn: date,
+      lines: [
+        {
+          kind: 'offset',
+          obligation: 'micro',
+          label: 'Compensat',
+          amount: figure,
+          source: { kind: 'overpayment', period: null },
+        },
+      ],
+      totals: { amount: figure },
+    },
+  });
+  return id;
 };
 /** What a person says of a decision: whether it is outstanding. */
 const standingOf = async (books: RegularizationBooks, documentId: string, value: object) => {
@@ -1494,6 +1537,90 @@ describe('decisions, money paid ahead and openings', () => {
     expect(await prepared(books, '2026-03')).toEqual([200, 0, 200]);
   });
 
+  test('an offset decision names the money it used where 4482 holds several, and rd. 38 follows it', async () => {
+    const offset = async (from?: string) => {
+      const books = await start();
+      const pay = payer(books);
+      await pay(300, 1, '27', undefined, 'single');
+      await month(books, '01', 0);
+      await pay(300, 2);
+      const micro = {
+        date: '2026-02-28',
+        purpose: 'general',
+        reference: 'MICRO',
+        description: 'Impozit micro',
+        evidenceId: books.evidenceId,
+        lines: [
+          { account: '698', side: 'D', amount: '300.00' },
+          { account: '4418', side: 'C', amount: '300.00', newItem: 'micro' },
+        ],
+        newItems: [{ ref: 'micro', partyId: books.authority.id, dueDate: '2026-04-27' }],
+      };
+      await books.post('ledger.general', micro);
+      const input = {
+        documentId: await offsetDecision(books, 300, '2026-03-10'),
+        authorityId: books.authority.id,
+        ...(from ? { offsetFrom: [{ line: 0, from }] } : {}),
+      };
+      return { books, input, proposal: await books.s.propose('tax.decision', input) };
+    };
+    const asked = await offset();
+    expect(asked.proposal.effect).toBeNull();
+    const [issue] = asked.proposal.issues.filter(({ severity }) => severity === 'block');
+    expect(issue!.code).toBe('TAX_OFFSET_CHOICE');
+    expect(issue!.message).toContain('sumă plătită în plus în contul distinct: Taxa pe valoarea');
+    expect(issue!.message).toContain('plăți în contul unic nedistribuite (300,00 lei)');
+    expect(issue!.details).toEqual({
+      line: 0,
+      choices: [
+        { from: 'single', amount: '300.00' },
+        { from: 'vat', amount: '300.00' },
+      ],
+    });
+    for (const [from, left] of [
+      ['single', 200],
+      ['vat', 500],
+    ] as const) {
+      const { books, proposal } = await offset(from);
+      expect(proposal.issues.map(({ code }) => code)).toContain('TAX_OFFSET_STATED');
+      await books.s.post(
+        await books.s.approve(
+          proposal,
+          books.s.reviewer,
+          proposal.issues.filter(({ severity }) => severity === 'ack').map(({ code }) => code),
+        ),
+      );
+      await month(books, '02', 0);
+      await month(books, '03', 500);
+      expect((await prepared(books, '2026-04'))[0]).toBe(left);
+    }
+  });
+
+  test('VAT paid in excess before an itemized opening is named where it is, on 4423', async () => {
+    const books = await start({ opening: { account: '4423', amount: 100 } });
+    await books.post('tax.opening', {
+      date: '2026-01-01',
+      evidenceId: books.evidenceId,
+      openingEntryId: await openingEntry(books),
+      round: 1,
+      items: [
+        {
+          openItem: await openItem(books, '4423'),
+          rows: [
+            { kind: 'principal', type: 'vat', period: '2025-12', amount: '300.00' },
+            { kind: 'overpaid', type: 'vat', period: '2025-11', amount: '200.00' },
+          ],
+        },
+      ],
+    });
+    await sale(books, '01', 1000);
+    const { code, message } = await refusal(books, '2026-01');
+    expect(code).toBe('VAT_PAYMENT_UNPLACED');
+    expect(message).toContain('200.00 lei stau pe 4423 ca plată în avans');
+    expect(message).toContain('nota pe soldurile deschise: 4423 = 4423');
+    expect(message).not.toContain('4482');
+  });
+
   test('a decision paid before it was booked is never taken off the VAT of a month', async () => {
     const books = await start();
     await month(books, '01', 1000);
@@ -2248,6 +2375,52 @@ describe('what the guard says, and what a person can answer', () => {
     const cited = await begun(true);
     expect((await rowsOf(cited.books, '03')).slice(0, 2)).toEqual([0, 0]);
     expect(await openDecisions(cited.books)).toBe(500);
+  });
+
+  test('money a distribution put on a decision not outstanding: the distribution is taken back first', async () => {
+    const books = await start();
+    // Paid ahead, before the decision and the VAT.
+    await payer(books)(500, 2, '20');
+    const { documentId } = await decide(books, 'principal', 500, '2026-02-21');
+    const answer = await standingOf(books, documentId, suspension(books, '2026-02-22'));
+    await month(books, '02', 1000);
+    const input = { authorityId: books.authority.id, date: '2026-03-31', excessOf: 'vat' };
+    const { entry } = await books.post('tax.distribute', input);
+    const { code, message, details } = await only(books, '03');
+    expect([code, details]).toMatchObject(['VAT_DECISION_PAID', { documentId, amount: '500.00' }]);
+    expect(message).toContain('stornați distribuirea (Distribuirea plății fiscale), nu și plata');
+    // Followed, it leaves the decision open and puts the money on the VAT.
+    await books.post('ledger.reverse', {
+      entryId: entry!.id,
+      date: '2026-03-31',
+      method: 'red',
+      reason: 'Decizia nu era restantă',
+      evidenceId: books.evidenceId,
+    });
+    await citing(books, 'tax.distribute', { ...input, round: 2 }, [answer]);
+    expect(await openDecisions(books)).toBe(500);
+    expect((await rowsOf(books, '03')).slice(0, 2)).toEqual([500, 0]);
+  });
+
+  test('a payment on a decision not outstanding whose excess was distributed: that comes back before it', async () => {
+    const books = await start();
+    const { documentId } = await decide(books, 'principal', 500, '2026-02-10');
+    await standingOf(books, documentId, suspension(books, '2026-02-12'));
+    await month(books, '02', 1000);
+    await payer(books)(1600, 3, '25');
+    await decide(books, 'interest', 100, '2026-03-26');
+    const { message: alone } = await only(books, '03');
+    expect(alone).toContain('stornați plata și înregistrați-o din nou');
+    await books.post('tax.distribute', {
+      authorityId: books.authority.id,
+      date: '2026-04-30',
+      excessOf: 'vat',
+    });
+    const { code, message } = await only(books, '03');
+    expect(code).toBe('VAT_DECISION_PAID');
+    expect(message).toContain(
+      'stornați întâi distribuirea (Distribuirea plății fiscale), apoi plata (Plată fiscală)',
+    );
   });
 
   test('a decision taken by VAT to recover, then suspended: only another one is left', async () => {

@@ -910,6 +910,8 @@ function settledByStatement(
   return { issues, allocations };
 }
 
+/** The money on 4482, as an offset names it. */
+const offsetSources = ['single', ...taxTypes, 'other'] as const;
 export const taxDecisionInput = z
   .object({
     /** The decision, recorded with `documents.record` (kind `tax.decision`). */
@@ -927,9 +929,34 @@ export const taxDecisionInput = z
       )
       .max(300)
       .default([]),
+    /** For an offset with a sum paid in excess, by line: which money on 4482 the decision's text
+     * says it used: the payments into the single account, what was paid in excess into a type's
+     * own account, or a sum nobody said what it was paid for. Needed where the books hold several. */
+    offsetFrom: z
+      .array(
+        z
+          .object({
+            line: z.number().int().min(0).max(299),
+            from: z.enum(offsetSources),
+          })
+          .strict(),
+      )
+      .max(300)
+      .optional(),
   })
   .strict();
 export type TaxDecisionInput = z.infer<typeof taxDecisionInput>;
+
+type OffsetSource = (typeof offsetSources)[number];
+/** Which money a sum on 4482 is, as a decision's offset names it. */
+const offsetSource = (item: OpenItemState): OffsetSource =>
+  excessType(item) ?? (isUndistributed(item) ? 'single' : 'other');
+const offsetSourceText = (from: OffsetSource) =>
+  from === 'single'
+    ? 'plăți în contul unic nedistribuite'
+    : from === 'other'
+      ? 'sume al căror impozit nu este precizat'
+      : `sumă plătită în plus în contul distinct: ${taxTypeLabels[from]}`;
 
 /** The due date of what a decision communicated on `date` establishes (art. 156 alin. (1)), moved
  * to the next working day when it falls on a day off (art. 75; Codul de procedură civilă art. 181
@@ -965,7 +992,7 @@ export function accessoryOf(base: string, days: number, ratePercent: string): bi
  */
 export const taxDecision: Treatment<TaxDecisionInput> = {
   id: 'tax.decision',
-  version: 2,
+  version: 3,
   description:
     'Decizia ANAF înregistrată din document: dobânzi, penalități, diferențe stabilite, amenzi, rambursări și compensări.',
   input: taxDecisionInput,
@@ -1162,13 +1189,26 @@ export const taxDecision: Treatment<TaxDecisionInput> = {
           item.type === line.obligation && (item.period ?? '') === period && item.owed >= bani,
       );
       const source = line.source!;
+      const named = input.offsetFrom?.filter((item) => item.line === index) ?? [];
+      if (named.length > 1 || (named.length && source.kind !== 'overpayment')) {
+        issues.push(
+          block(
+            'TAX_OFFSET_CHOICE',
+            `Rândul ${index + 1}: ${named.length > 1 ? 'suma compensată se indică o singură dată' : 'compensarea folosește TVA de recuperat, nu o sumă plătită în plus'} (offsetFrom).`,
+            'offsetFrom',
+          ),
+        );
+        return;
+      }
+      const from = named[0]?.from;
       const claims = receivable
         .filter((item) =>
           source.kind === 'vat_refund'
             ? taxes.accounts.refundable.includes(item.controlAccount.split('.')[0]!) &&
               source.period !== null &&
               claimPeriod(item) === source.period
-            : item.controlAccount.split('.')[0] === taxes.accounts.undistributed,
+            : item.controlAccount.split('.')[0] === taxes.accounts.undistributed &&
+              (from === undefined || offsetSource(item) === from),
         )
         .sort((a, b) => (a.origin?.date ?? '').localeCompare(b.origin?.date ?? ''));
       if (targets.length !== 1) {
@@ -1180,6 +1220,43 @@ export const taxDecision: Treatment<TaxDecisionInput> = {
           ),
         );
         return;
+      }
+      if (source.kind === 'overpayment') {
+        // The books cannot tell which money ANAF used, and the choice moves the VAT still owed: a
+        // person reads it in the decision.
+        const kinds = new Map(
+          offsetSources.flatMap((kind) => {
+            const sums = receivable.filter(
+              (item) =>
+                item.controlAccount.split('.')[0] === taxes.accounts.undistributed &&
+                offsetSource(item) === kind,
+            );
+            return sums.length
+              ? [[kind, sums.reduce((sum, item) => sum + item.balanceBani, 0n)] as const]
+              : [];
+          }),
+        );
+        if (kinds.size > 1 && from === undefined) {
+          issues.push({
+            ...block(
+              'TAX_OFFSET_CHOICE',
+              `Rândul ${index + 1}: contul 4482 cuprinde ${[...kinds].map(([kind, sum]) => `${offsetSourceText(kind)} (${leiText(sum)})`).join('; ')}. Indicați, din textul deciziei, ce sumă a compensat ANAF (offsetFrom).`,
+              'offsetFrom',
+            ),
+            details: {
+              line: index,
+              choices: [...kinds].map(([kind, sum]) => ({ from: kind, amount: lei(sum) })),
+            },
+          });
+          return;
+        }
+        if (kinds.size > 1 && from !== undefined && kinds.has(from))
+          issues.push(
+            ack(
+              'TAX_OFFSET_STATED',
+              `Rândul ${index + 1}: compensarea folosește ${offsetSourceText(from)}. Confirmați că așa rezultă din textul deciziei.`,
+            ),
+          );
       }
       let left = bani;
       const parts: LineSpec[] = [];
