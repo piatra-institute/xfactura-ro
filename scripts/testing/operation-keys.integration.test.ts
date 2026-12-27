@@ -61,7 +61,9 @@ test('every return writer and outside-treatment operation is covered under obser
   };
   const outside: Record<string, string[]> = {};
   try {
-    for (const file of files) {
+    // Three processes at a time: each file has its own, and the observations are merged by name.
+    const waiting = [...files];
+    const observe = async (file: string) => {
       const output = path.join(directory, `${file}.json`);
       for (let attempt = 1; attempt <= 3; attempt++) {
         const proc = Bun.spawn(
@@ -95,7 +97,12 @@ test('every return writer and outside-treatment operation is covered under obser
       for (const [name, row] of Object.entries(observations))
         if (name === outsideInvocations) outside[file] = row.keys;
         else add(name, row);
-    }
+    };
+    await Promise.all(
+      Array.from({ length: 3 }, async () => {
+        for (let file = waiting.shift(); file; file = waiting.shift()) await observe(file);
+      }),
+    );
     const payroll = all['payroll.runs.prepare']!;
     payroll.keys = [...new Set([...payroll.keys, ...(await payrollRuleBranches())])];
     // A treatment previewed (the micro-enterprise tax) and the worker's predictions, which
@@ -122,24 +129,35 @@ test('every return writer and outside-treatment operation is covered under obser
       } else expect(outside[file] ?? [], `${file}: read outside an invocation`).toEqual([]);
     for (const kind of Object.keys(derived.forms))
       expect(all[`form:${kind}`]?.succeeded, kind).toBeGreaterThan(0);
+    // Reads in no row and on no record, all of them at once: one run says everything to correct.
+    const missing: Record<string, string[]> = {};
+    const lacks = (name: string, keys: readonly string[]) => {
+      if (keys.length) missing[name] = [...keys];
+    };
     for (const [name, row] of Object.entries(all)) {
       if (name.startsWith('form:')) {
         // A writer a test registers for itself is not the engine's.
         if (!derived.forms[name.slice(5)]) continue;
-        for (const key of row.keys)
-          expect(table.forms[name.slice(5)], `${name}: observed ${key}`).toContain(key);
+        lacks(
+          name,
+          row.keys.filter((key) => !table.forms[name.slice(5)]?.includes(key)),
+        );
         continue;
       }
       const entry = table.operations[name];
       if (entry) {
-        for (const key of row.keys) expect(entry.keys, `${name}: observed ${key}`).toContain(key);
+        lacks(
+          name,
+          row.keys.filter((key) => !entry.keys.includes(key)),
+        );
         continue;
       }
       // An operation without a row (a treatment's propose, revise or post, the proposals' own
       // operations) records what it read in the proposals it returns; keys-used reads those.
       // A refused invocation is rolled back, so its reads are recorded nowhere (`refused`).
-      expect(row.unrecorded, `${name}: read but not recorded, and no table row`).toEqual([]);
+      lacks(name, row.unrecorded);
     }
+    expect(missing, 'read, but in no table row and not recorded').toEqual({});
     const branches: Record<string, string[]> = {
       'form:D112': ['ro.payroll.minimum_wage', 'ro.payroll.minimum_wage_relief'],
       'form:D394': ['ro.declaration.rounding', 'ro.vat.rate'],

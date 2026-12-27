@@ -31,8 +31,8 @@ plugin({
             'register: observedRegister(options.register),',
           ],
           [
-            'await engine.invoke(actor, operation, key, input)',
-            'await observeInvoke(() => engine.invoke(actor, operation, key, input), operation, input)',
+            'await engine\n      .invoke(actor, operation, key, input)\n',
+            'await observeInvoke(() => engine.invoke(actor, operation, key, input), operation, input)\n',
           ],
         ],
         'observedRegister, observeInvoke',
