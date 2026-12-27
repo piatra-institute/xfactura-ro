@@ -84,6 +84,7 @@ import {
   sealIssues,
   sealRecords,
   type Sealed,
+  compared,
 } from '../kernel/personal';
 import { entryStands } from '../kernel/ledger';
 import { loadState } from '../kernel/state';
@@ -917,18 +918,20 @@ export class Payroll {
   }
 
   listEmployees(actor: Actor) {
-    return this.commands.readMasked(actor, 'payroll.employees.list', async (tx) => {
-      const rows = await tx
-        .select({ id: employees.id, partyId: employees.partyId, name: parties.name })
-        .from(employees)
-        .innerJoin(
-          parties,
-          and(eq(parties.companyId, employees.companyId), eq(parties.id, employees.partyId)),
-        )
-        .where(eq(employees.companyId, actor.companyId))
-        .orderBy(asc(parties.name));
-      return rows;
-    });
+    return this.commands
+      .readMasked(actor, 'payroll.employees.list', async (tx) => {
+        const rows = await tx
+          .select({ id: employees.id, partyId: employees.partyId, name: parties.name })
+          .from(employees)
+          .innerJoin(
+            parties,
+            and(eq(parties.companyId, employees.companyId), eq(parties.id, employees.partyId)),
+          )
+          .where(eq(employees.companyId, actor.companyId))
+          .orderBy(asc(parties.name));
+        return rows;
+      })
+      .then((rows) => rows.sort((a, b) => compared(a.name, b.name)));
   }
 
   listContracts(actor: Actor) {

@@ -48,7 +48,14 @@ import {
 } from '../db/schema';
 import { appendAudit, commandKey, type Actor, type Commands, type Ids } from '../kernel/commands';
 import { entryStands } from '../kernel/ledger';
-import { cnpMask, cnpsOfCode, nameWithoutCnps, requirePersonal } from '../kernel/personal';
+import {
+  cnpMask,
+  cnpsOfCode,
+  compared,
+  nameWithoutCnps,
+  refuseMasked,
+  requirePersonal,
+} from '../kernel/personal';
 import { positionAccess, shownTaxId, shownText } from '../kernel/position-reads';
 import { loadState, profileRows } from '../kernel/state';
 import {
@@ -301,9 +308,6 @@ export const profileCurrentView = z.object({
   /** The groups in the order shown, with their Romanian names. */
   groups: z.array(z.object({ group: z.enum(profileGroups), name: z.string() })),
 });
-/** The order the database lists texts in. */
-const compared = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
-
 /** A partner's identifier as a caller sees it: an individual's (the keyed hash of a CNP) is
  * masked for agents, to whom it is no use and who never read a CNP. */
 export const maskedTaxId = (
@@ -1171,9 +1175,16 @@ export class Configuration {
       const code = input.taxId?.replace(/^RO/i, '').replace(/\s+/g, '') ?? null;
       const individual = input.kind === 'ro_individual';
       const held = input.taxId ? cnpsOfCode(input.taxId) : [];
+      const personal = (await this.commands.disclosable(tx, actor, access.role))(['personal']);
+      refuseMasked(
+        personal,
+        actor,
+        input,
+        'Partenerul conține un CNP mascat, pe care nu îl puteți vedea. Înregistrați-l fără CNP sau cereți unei persoane cu acces la datele personale să o facă.',
+      );
       if (code && (individual || held.length))
         requirePersonal(
-          (await this.commands.disclosable(tx, actor, access.role))(['personal']),
+          personal,
           actor,
           'Un partener identificat prin CNP este înregistrat doar de cineva cu acces la datele personale. Înregistrați-l fără CNP sau cereți unei persoane să o facă.',
         );

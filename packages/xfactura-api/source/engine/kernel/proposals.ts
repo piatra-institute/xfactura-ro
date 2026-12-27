@@ -75,6 +75,7 @@ import {
 import { originalIssue, withOriginal } from './credit-original';
 import { reversalOrderIssues } from './reversal-order';
 import { salarySubject, salarySubjects } from './salaries';
+import { hashedClasses } from './withheld-hashes';
 import {
   requireActiveApprover,
   requireSegregated,
@@ -1189,7 +1190,7 @@ export class Proposals {
       requirePersonal(
         (await this.commands.disclosable(tx, actor, role))(['personal']),
         actor,
-        'Referința sau numărul indicat conține un CNP. Doar cineva cu acces la datele personale poate propune o înregistrare cu o asemenea referință; folosiți o referință fără CNP.',
+        'Referința sau numărul indicat conține 13 cifre care pot fi un CNP. Doar cineva cu acces la datele personale poate propune o înregistrare cu o asemenea referință; folosiți o altă referință.',
       );
     const subjectKey = declared.startsWith('document:')
       ? `document:${await rootOf(tx, actor.companyId, declared.slice('document:'.length))}`
@@ -1613,6 +1614,33 @@ export class Proposals {
     );
   }
 
+  /** The effect hash a caller names of this version: its own when given in either form. */
+  private namedHash(row: typeof proposalVersions.$inferSelect, given: string) {
+    const { companyId, proposalId, version, effectHash } = row;
+    const { hashes } = this.commands;
+    const keyed = hashes.ofProposal(companyId, proposalId, version, effectHash);
+    return hashes.named(effectHash, keyed, given);
+  }
+
+  /** A batch's members as it records them: with the effect hash itself, given in either form. */
+  async namedMembers(tx: Transaction, companyId: string, members: readonly BatchMember[]) {
+    const named: BatchMember[] = [];
+    for (const member of members) {
+      const [row] = await tx
+        .select()
+        .from(proposalVersions)
+        .where(
+          and(
+            eq(proposalVersions.companyId, companyId),
+            eq(proposalVersions.proposalId, member.proposalId),
+            eq(proposalVersions.version, member.version),
+          ),
+        );
+      named.push(row ? { ...member, effectHash: this.namedHash(row, member.effectHash) } : member);
+    }
+    return named;
+  }
+
   /** Human approval of one exact version, including every warning it carries. */
   async approve(
     actor: Actor,
@@ -1629,7 +1657,7 @@ export class Proposals {
       async (tx, access) => {
         const row = await this.current(tx, actor.companyId, input.proposalId, input.version);
         requireCondition(
-          row.effectHash === input.effectHash,
+          row.effectHash === this.namedHash(row, input.effectHash),
           'STALE',
           'Versiunea verificată nu mai este actuală.',
           409,
@@ -1672,7 +1700,7 @@ export class Proposals {
             companyId: actor.companyId,
             proposalId: input.proposalId,
             version: input.version,
-            effectHash: input.effectHash,
+            effectHash: row.effectHash,
             approverId: actor.actorId,
             approverEpoch: access.epoch,
             // None, as agents never approve; the database refuses one (`inv:approval_person`).
@@ -1708,7 +1736,7 @@ export class Proposals {
         if (posted) return this.view(tx, actor.companyId, input.proposalId);
         const row = await this.current(tx, actor.companyId, input.proposalId, input.version);
         requireCondition(
-          row.effectHash === input.effectHash,
+          row.effectHash === this.namedHash(row, input.effectHash),
           'STALE',
           'Versiunea verificată nu mai este actuală.',
           409,
@@ -1721,7 +1749,7 @@ export class Proposals {
               eq(approvals.companyId, actor.companyId),
               eq(approvals.proposalId, input.proposalId),
               eq(approvals.version, input.version),
-              eq(approvals.effectHash, input.effectHash),
+              eq(approvals.effectHash, row.effectHash),
             ),
           );
         requireCondition(
@@ -2588,6 +2616,17 @@ export class Proposals {
     };
     const byId = new Map(views.map((view) => [view.id, view]));
     const known = (id: string) => (cnps || !byId.has(id) ? [] : knownOf(byId.get(id)!));
+    // The hashes a version and its check hold cover all of it, withheld or not.
+    const hashed = disclosable(hashedClasses);
+    const withHashes = (view: ProposalView): ProposalView => {
+      if (hashed) return view;
+      const { hashes } = this.commands;
+      return {
+        ...view,
+        effectHash: hashes.ofProposal(actor.companyId, view.id, view.version, view.effectHash),
+        check: hashes.within(actor.companyId, view.check),
+      };
+    };
     const disclosedViews = views.map((view): ProposalView => {
       // The data classes of the treatment's own operation; an unknown treatment's are unknown.
       const classes = this.commands.dataClassesOf(`${view.treatment}.propose`);
@@ -2605,7 +2644,7 @@ export class Proposals {
         input: cnps ? input : maskCnps(input, knownOf(view), entryTextKeys),
       };
     });
-    return { views: disclosedViews, known };
+    return { views: disclosedViews.map(withHashes), known };
   }
 
   async view(tx: Transaction, companyId: string, proposalId: string): Promise<ProposalView> {

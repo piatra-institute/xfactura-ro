@@ -368,8 +368,10 @@ describe('payments of pay in the money registers', () => {
       expect(seen).toMatchObject({
         effect: null,
         redacted: true,
-        effectHash: settleAna.effectHash,
+        effectHash: expect.stringMatching(/^[0-9a-f]{64}$/),
       });
+      // Keyed: the plain one would tell the pay it covers to whoever guesses it.
+      expect(seen.effectHash).not.toBe(settleAna.effectHash);
       expect(await holds('POPESCU', seen)).toBe(false);
     }
     expect(

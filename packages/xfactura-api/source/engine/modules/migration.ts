@@ -39,6 +39,7 @@ import type { ActionHandler } from '../kernel/actions';
 import type { Actor, Commands } from '../kernel/commands';
 import { entryStands } from '../kernel/ledger';
 import type { Finding } from '../kernel/periods';
+import { hashedClasses, type WithheldHashes } from '../kernel/withheld-hashes';
 import { asksAboutCnp, maskCnps, requirePersonal } from '../kernel/personal';
 import {
   individualsById,
@@ -474,11 +475,8 @@ export class Migration {
 
   reconcile(actor: Actor, input: MigrationInput) {
     return this.commands.read(actor, 'migration.reconcile', async (tx, access) => {
-      const reads = positionAccess(
-        this.commands.identities,
-        actor,
-        await this.commands.disclosable(tx, actor, access.role),
-      );
+      const disclosable = await this.commands.disclosable(tx, actor, access.role);
+      const reads = positionAccess(this.commands.identities, actor, disclosable);
       // Whether a figure's document is one of the books' would tell that they hold its CNP.
       if (documentsOf(input).some(asksAboutCnp))
         requirePersonal(
@@ -488,7 +486,7 @@ export class Migration {
         );
       const manifest = await manifestOf(tx, actor.companyId, input);
       const statements = await statementsOf(tx, actor.companyId, manifest.date, input);
-      return {
+      const shown = {
         manifest: (await shownManifest(
           tx,
           actor.companyId,
@@ -500,6 +498,9 @@ export class Migration {
         proven: manifest.sections.every(provenSection) && !statements.length,
         active: (await activationOf(tx, actor.companyId)) !== null,
       };
+      return disclosable(hashedClasses)
+        ? shown
+        : this.commands.hashes.within(actor.companyId, shown);
     });
   }
 }
@@ -546,10 +547,17 @@ export const activationInput = migrationInput
   .strict();
 
 /** Activating the books after a move: approves exactly one manifest, whose sections all agree. */
-export const migrationActivateHandler: ActionHandler<z.infer<typeof activationInput>> = {
+export const migrationActivateHandler = (
+  hashes: WithheldHashes,
+): ActionHandler<z.infer<typeof activationInput>> => ({
   operation: 'migration.activate',
   permission: 'review',
   input: activationInput,
+  async named(tx, companyId, { manifestHash: given, ...input }) {
+    const plain = manifestHash(await manifestOf(tx, companyId, input));
+    const keyed = hashes.ofManifest(companyId, plain);
+    return { ...input, manifestHash: hashes.named(plain, keyed, given) };
+  },
   async preview(tx, companyId, { manifestHash: stated, ...input }) {
     const manifest = await manifestOf(tx, companyId, input);
     const hash = manifestHash(manifest);
@@ -597,4 +605,4 @@ export const migrationActivateHandler: ActionHandler<z.infer<typeof activationIn
     const shown = preview as { manifestHash: string; manifest: { date: string } };
     return { date: shown.manifest.date, manifestHash: shown.manifestHash };
   },
-};
+});

@@ -9,7 +9,9 @@ import { actionDecisions, actionExecutions, actionRequests, type Role } from '..
 import type { Access, Actor, Commands, Permission } from './commands';
 import { requireActiveApprover, requireSegregated, segregationOn } from './controls';
 import { entryTextKeys, maskCnps, payClasses, previewWithoutPersons } from './personal';
+import { declarationClasses } from '../modules/declarations';
 import { previewWithoutPay } from './salaries';
+import { hashedClasses } from './withheld-hashes';
 
 /**
  * A reviewed action without journal lines (closing or reopening a month, …). A request stores a
@@ -36,6 +38,9 @@ export interface ActionHandler<Input> {
     preview: JsonValue,
     context: ExecutionContext,
   ): Promise<JsonValue>;
+  /** The input as it is recorded: a hash the caller was given keyed (`WithheldHashes`) replaced by
+   * the one it stands for. */
+  named?(tx: Transaction, companyId: string, input: Input): Promise<Input>;
   /** Refuses an approval this person may not give for the preview, beyond the action's own
    * segregation (a batch: each member's). */
   approvable?(
@@ -96,14 +101,15 @@ export class Actions {
 
   async request(actor: Actor, key: string, operation: string, raw: unknown) {
     const handler = this.handler(operation);
-    const input = handler.input.parse(raw);
+    const given = handler.input.parse(raw);
     return this.commands.run(
       actor,
       key,
       handler.request ?? `${operation}.request`,
-      input,
+      given,
       handler.permission,
       async (tx) => {
+        const input = (await handler.named?.(tx, actor.companyId, given)) ?? given;
         const { preview } = await handler.preview(tx, actor.companyId, input);
         const id = this.commands.ids();
         await tx.insert(actionRequests).values({
@@ -142,12 +148,18 @@ export class Actions {
       input,
       'review',
       async (tx, access) => {
+        const { hashes } = this.commands;
         // The decision's time: segregation is read on its day, here and by the database.
         const now = this.clock();
         const request = await this.find(tx, actor.companyId, input.id);
         const handler = this.handler(request.operation);
         requireCondition(
-          request.previewHash === input.previewHash,
+          request.previewHash ===
+            hashes.named(
+              request.previewHash,
+              hashes.ofAction(actor.companyId, request.id, request.previewHash),
+              input.previewHash,
+            ),
           'STALE',
           'Previzualizarea verificată nu mai este actuală.',
           409,
@@ -196,7 +208,7 @@ export class Actions {
           companyId: actor.companyId,
           requestId: input.id,
           decision: input.decision,
-          previewHash: input.previewHash,
+          previewHash: request.previewHash,
           decidedBy: actor.actorId,
           decidedEpoch: access.epoch,
           // None, as agents never decide; the database refuses one (`inv:decision_person`).
@@ -318,7 +330,10 @@ export class Actions {
    * accounts' open items and its findings name no employee, `previewWithoutPersons`; a batch's
    * members and a template's backtest show a payment of pay without the person,
    * `previewWithoutPay`), and a caller who may not read personal data in clear no CNP (a finding
-   * quoting a record, a figure's document number in the input). The preview hash is the one approved, whatever is shown. */
+   * quoting a record, a figure's document number in the input). Nor does either read a hash as the engine keeps it
+   * (`WithheldHashes`): the preview's, which `actions.approve` takes in both forms, and those the
+   * input, the preview and the result hold. A return's XML hash is null to who may not read its
+   * classes, as `declarations.list` gives it. */
   private async shown(
     tx: Transaction,
     actor: Actor,
@@ -338,7 +353,13 @@ export class Actions {
       )) as JsonValue;
     if (!cnps) preview = maskCnps(preview, [], entryTextKeys);
     const input = cnps ? view.input : maskCnps(view.input, [], entryTextKeys);
-    return pay && cnps ? view : { ...view, input, preview };
+    const kind = view.operation === 'declarations.authorize' && (preview as { kind?: string }).kind;
+    if (kind && !disclosable(declarationClasses(kind)))
+      preview = { ...(preview as Record<string, JsonValue>), xmlHash: null };
+    const shown = { ...view, input, preview };
+    return disclosable(hashedClasses)
+      ? shown
+      : this.commands.hashes.within(actor.companyId, shown, { actionId: view.id });
   }
 
   get(actor: Actor, id: string) {

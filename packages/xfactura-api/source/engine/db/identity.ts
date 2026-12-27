@@ -20,12 +20,14 @@ const digest = (cnp: string) => createHash('sha256').update(cnp, 'utf8').digest(
 export class PartyIdentities {
   private readonly key: Buffer;
   private readonly workKey: Buffer;
+  private readonly withheldKey: Buffer;
 
   constructor(secret: string) {
     const derived = (purpose: string) =>
       Buffer.from(hkdfSync('sha256', secret, 'xfactura', purpose, 32));
     this.key = derived('party identity v1');
     this.workKey = derived('work fingerprint v1');
+    this.withheldKey = derived('withheld hash v1');
   }
 
   /**
@@ -37,6 +39,14 @@ export class PartyIdentities {
   ofWork(companyId: string, hex: string) {
     const companyKey = createHmac('sha256', this.workKey).update(companyId, 'utf8').digest();
     return createHmac('sha256', companyKey).update(hex, 'utf8').digest('hex');
+  }
+
+  /** A hash of content withheld from the caller, keyed for the company and bound to the record it
+   * is about (`scope`): the same record keeps the same one, and it is no other record's
+   * (`WithheldHashes`). */
+  ofWithheld(companyId: string, scope: string, hex: string) {
+    const companyKey = createHmac('sha256', this.withheldKey).update(companyId, 'utf8').digest();
+    return createHmac('sha256', companyKey).update(`${scope}\n${hex}`, 'utf8').digest('hex');
   }
 
   /** The identifier of a digest (the CNP's SHA-256, hex) for a company. */

@@ -63,7 +63,7 @@ export type Declaration = {
   format: string;
   state: string;
   evidenceId: string;
-  xmlHash: string;
+  xmlHash: string | null;
   supersedesId: string | null;
   steps: {
     state: string;

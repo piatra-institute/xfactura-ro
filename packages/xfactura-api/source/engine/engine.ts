@@ -879,7 +879,7 @@ export class Engine {
       yearCloseHandler((tx, companyId) => this.proposals.ruleContext(tx, companyId)),
     );
     this.actions.add(yearReopenHandler);
-    this.actions.add(migrationActivateHandler);
+    this.actions.add(migrationActivateHandler(this.commands.hashes));
     this.migration = new Migration(this.commands);
     this.yearEnd = new YearEnd(this.commands, (tx, companyId) =>
       this.proposals.ruleContext(tx, companyId),

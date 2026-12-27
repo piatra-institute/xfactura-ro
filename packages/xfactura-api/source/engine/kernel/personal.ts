@@ -966,3 +966,24 @@ export function differencesWithoutPersons<Item extends Difference>(differences: 
   }
   return out;
 }
+
+/** Refuses a record in which a caller who may not read personal data gives back a CNP it was shown
+ * masked (`cnpMask`): the books would keep the asterisks for the person. */
+export function refuseMasked(
+  personal: boolean,
+  actor: { agentId?: string },
+  value: unknown,
+  message: string,
+) {
+  requireCondition(
+    personal || !/(?<!\*)\*{13}(?!\*)/.test(JSON.stringify(value)),
+    'MASKED_CNP',
+    message,
+    403,
+    { missing: ['personal'], reason: actor.agentId ? 'grant' : 'role' },
+  );
+}
+
+/** Orders texts as the database does. A list ordered by a name a caller reads masked is ordered
+ * again by the name shown: the stored order would tell a masked CNP's digits. */
+export const compared = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);

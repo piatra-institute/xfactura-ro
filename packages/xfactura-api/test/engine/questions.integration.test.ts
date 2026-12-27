@@ -221,6 +221,7 @@ describe('questions to people', () => {
       await work(s, s.owner, { kinds: ['proposal.awaitingApproval'] }),
       revised.id,
     );
+    const owned = await s.invoke<ProposalView>(s.owner, 'proposals.get', { id: revised.id });
     expect(awaiting!.next).toEqual([
       {
         operation: 'proposals.approve',
@@ -230,7 +231,8 @@ describe('questions to people', () => {
         inputHint: {
           proposalId: revised.id,
           version: 2,
-          effectHash: revised.effectHash,
+          // As a person reads it: the agent was given its keyed form.
+          effectHash: owned.effectHash,
           acknowledge: [],
         },
       },

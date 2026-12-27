@@ -6,6 +6,7 @@ import { audit } from '../db/schema';
 import type { Actor, Commands } from './commands';
 import type { OperationRegistry } from './operations';
 import { SYSTEM_PRINCIPAL } from './principals';
+import { hashedClasses } from './withheld-hashes';
 
 /*
  * The change feed. Every command appends one row to the company's hash-chained audit log, with
@@ -325,7 +326,8 @@ export const eventView = z.union([
     refs: z.array(z.object({ kind: z.string(), id: z.string() })),
     /** How many references beyond the first 1000 the event names. */
     refsOmitted: z.number().optional(),
-    hash: z.string(),
+    /** Null to a caller who may not read every class a command's input may hold (`hashedClasses`). */
+    hash: z.string().nullable(),
   }),
   z.object({ seq: z.number(), redacted: z.literal(true) }),
 ]);
@@ -346,7 +348,9 @@ export class Events {
   /** The company's audit log after `after`, in order, without gaps: an event the caller may not
    * read keeps its place as `{ seq, redacted: true }`. */
   since(actor: Actor, input: z.infer<typeof eventsInput>) {
-    return this.commands.read(actor, 'events.since', async (tx) => {
+    return this.commands.read(actor, 'events.since', async (tx, access) => {
+      // The chain's hash covers the hashes of the command's input and result, whatever they hold.
+      const hashed = (await this.commands.disclosable(tx, actor, access.role))(hashedClasses);
       const visible = await eventVisibility(tx, this.commands, this.operations, actor);
       const head = await auditHead(tx, actor.companyId);
       const events = await readEvents(tx, actor.companyId, Number(input.after), input.limit);
@@ -365,7 +369,7 @@ export class Events {
                 },
                 refs: event.refs,
                 ...(event.refsOmitted ? { refsOmitted: event.refsOmitted } : {}),
-                hash: event.hash,
+                hash: hashed ? event.hash : null,
               }
             : { seq: event.seq, redacted: true as const },
         ),

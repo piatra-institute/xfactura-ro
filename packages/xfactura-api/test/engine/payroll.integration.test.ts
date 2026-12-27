@@ -656,7 +656,9 @@ describe('what an agent reads of the payroll', () => {
       id: proposal.id,
     });
     expect(seen.redacted).toBe(true);
-    expect(seen.effectHash).toBe(proposal.effectHash);
+    // Keyed: the plain hash would tell the pay it covers to whoever guesses it.
+    expect(seen.effectHash).toMatch(/^[0-9a-f]{64}$/);
+    expect(seen.effectHash).not.toBe(proposal.effectHash);
     const owed = (side: 'D' | 'C') =>
       personnel(proposal.effect!.lines)
         .filter((line) => line.side === side)

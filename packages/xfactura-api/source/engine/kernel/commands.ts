@@ -10,6 +10,7 @@ import { agentGrants, audit, commands, memberships, type Role } from '../db/sche
 import { auditRefs, refsOf } from './events';
 import { entryTextKeys, maskCnps, type Seal } from './personal';
 import { SYSTEM_PRINCIPAL, systemOperations } from './principals';
+import { WithheldHashes } from './withheld-hashes';
 
 export type Permission = 'read' | 'write' | 'review' | 'manage';
 /** The classes a person reads only under a role that may record them (`Commands.disclosable`). */
@@ -181,6 +182,8 @@ export class Commands {
   /** Individuals' party identifiers, the keyed hash of a CNP (`db/identity.ts`), for whatever
    * records a partner from a document that names one by CNP; none without the secret. */
   readonly identities: PartyIdentities | undefined;
+  /** The hashes of withheld content, as they leave the engine and as they come back. */
+  readonly hashes: WithheldHashes;
   /** The seal of personal data at rest (`Seal`), under the installation's secret: what keeps a
    * month's sick leave sealed in its answers; none without the secret. */
   readonly sealer: Seal | undefined;
@@ -193,6 +196,7 @@ export class Commands {
     this.clock = options.clock ?? Date.now;
     this.ids = options.ids ?? randomUUID;
     this.identities = options.identities;
+    this.hashes = new WithheldHashes(options.identities);
     this.sealer = options.sealer;
   }
 

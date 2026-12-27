@@ -229,7 +229,8 @@ export const artifactView = z.object({
   format: z.string(),
   state: z.string(),
   evidenceId: z.string(),
-  xmlHash: z.string(),
+  /** Null to a caller who may not read the return's classes: it would tell what its XML says. */
+  xmlHash: z.string().nullable(),
   supersedesId: z.string().nullable(),
   steps: z.array(
     z.object({
@@ -1015,7 +1016,7 @@ export class Declarations {
       format: row.format,
       state: steps.at(-1)!.state,
       evidenceId: row.evidenceId,
-      xmlHash: row.xmlHash,
+      xmlHash: mask ? null : row.xmlHash,
       supersedesId: row.supersedesId,
       steps: steps.map((step) => ({
         state: step.state,

@@ -80,6 +80,7 @@ import {
 } from './personal';
 import { cnpsOfProposals, identityOf, proposalTexts } from './position-reads';
 import { salaryMovements, salarySubjects } from './salaries';
+import { hashedClasses } from './withheld-hashes';
 import { profileRows } from './state';
 import { pausedScopes } from './automation';
 import { auditHead } from './events';
@@ -282,6 +283,8 @@ interface Caller {
   /** Whether it may read personal data in clear (`Commands.disclosable`): otherwise an item's
    * message and details carry no CNP (an SPV message comparing a B2C sale quotes the buyer's). */
   cnps: boolean;
+  /** Whether it is given hashes as the engine keeps them (`hashedClasses`). */
+  hashes: boolean;
   /** Whether it may read who the members of a family enterprise are (`Commands.namesMembers`). */
   names: boolean;
   /** Whether it may read data of these classes (`Commands.disclosable`): a withheld item's and a
@@ -3350,6 +3353,7 @@ export class Work {
         return !actor.agentId || (!!classes && readable(classes));
       },
       cnps: discloses(['personal']),
+      hashes: discloses(hashedClasses),
       names: await this.commands.namesMembers(tx, actor, role),
       discloses,
     };
@@ -3457,7 +3461,20 @@ export class Work {
       // A bank movement's reference and counterparty are texts, read as `bank.movements` reads them.
       const named = caller.names ? shown.details : withoutMember(shown.details);
       const causes = 'causes' in shown ? shown.causes : draft.causes;
-      const details = caller.cnps ? named : maskCnps(named, [], detailTextKeys);
+      // The hashes its details and its steps name, in the form the operations they name take.
+      const { version } = draft.details;
+      const about =
+        draft.subject.kind === 'proposal'
+          ? {
+              proposalId: draft.subject.id,
+              ...(typeof version === 'number' ? { version } : {}),
+            }
+          : draft.subject.kind === 'action'
+            ? { actionId: draft.subject.id }
+            : {};
+      const hashed = <T>(value: T): T =>
+        caller.hashes ? value : this.commands.hashes.within(companyId, value, about);
+      const details = hashed(caller.cnps ? named : maskCnps(named, [], detailTextKeys));
       return {
         id,
         kind: draft.kind,
@@ -3515,7 +3532,7 @@ export class Work {
           // A step whose data the caller may not read shows no input to start from.
           const hint =
             step.operation === 'work.dispose'
-              ? { id, fingerprint, ...step.inputHint }
+              ? { id, ...step.inputHint }
               : missingData.length
                 ? (({ input: _, ...rest }) => rest)(step.inputHint)
                 : hidden(step, draft, caller);
@@ -3524,7 +3541,7 @@ export class Work {
           // (`known`, `cnpsOfProposals`) and any its texts print, masked.
           // A question's parameters name whom or what it is about, as typed.
           const asked = caller.names ? hint : withoutMember(hint);
-          const inputHint: WorkStep['inputHint'] = caller.cnps
+          const read: WorkStep['inputHint'] = caller.cnps
             ? asked
             : {
                 ...asked,
@@ -3539,6 +3556,12 @@ export class Work {
                     }
                   : {}),
               };
+          // A proposal's own input keeps what it holds: it may be given back whole.
+          const inputHint: WorkStep['inputHint'] = {
+            ...hashed(read),
+            ...('input' in read ? { input: read.input } : {}),
+            ...(step.operation === 'work.dispose' ? { fingerprint } : {}),
+          };
           const completeness = stepCompleteness(step, draft, inputHint, operations, treatmentMap);
           return {
             operation: step.operation,
@@ -3795,6 +3818,7 @@ export class Work {
         allowed: () => false,
         reads: () => false,
         cnps: false,
+        hashes: false,
         names: false,
         discloses: () => false,
       });

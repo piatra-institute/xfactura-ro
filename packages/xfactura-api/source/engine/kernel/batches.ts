@@ -165,6 +165,10 @@ export function batchHandler(proposals: Proposals, clock: () => number): ActionH
     input: batchInput,
     preview,
 
+    async named(tx, companyId, input) {
+      return { members: await proposals.namedMembers(tx, companyId, input.members) };
+    },
+
     /** Segregation of duties holds per member: the decider may approve every version. */
     async approvable(tx, companyId, decider, input) {
       const segregation = await segregationOn(tx, companyId, bucharestDate(clock()));

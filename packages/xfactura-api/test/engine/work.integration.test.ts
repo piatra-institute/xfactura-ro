@@ -271,6 +271,10 @@ describe('the worklist', () => {
       all.find((item) => item.kind === kind && item.subject.id === id)!;
 
     // Proposals: a person approves; an agent posts what was approved and revises what is blocked.
+    // The hash is the one this agent reads the proposal with.
+    const { effectHash } = await s.invoke<{ effectHash: string }>(bot, 'proposals.get', {
+      id: awaiting.id,
+    });
     expect(find('proposal.awaitingApproval', awaiting.id).next).toEqual([
       {
         operation: 'proposals.approve',
@@ -281,11 +285,14 @@ describe('the worklist', () => {
         inputHint: {
           proposalId: awaiting.id,
           version: 1,
-          effectHash: awaiting.effectHash,
+          effectHash,
           acknowledge: [],
         },
       },
     ]);
+    const posting = await s.invoke<{ effectHash: string }>(bot, 'proposals.get', {
+      id: approved.id,
+    });
     expect(find('proposal.approved', approved.id)).toMatchObject({
       severity: 'warn',
       period: '2026-10',
@@ -293,7 +300,7 @@ describe('the worklist', () => {
         {
           operation: 'ledger.post',
           by: 'agent',
-          inputHint: { proposalId: approved.id, version: 1, effectHash: approved.effectHash },
+          inputHint: { proposalId: approved.id, version: 1, effectHash: posting.effectHash },
         },
       ],
     });

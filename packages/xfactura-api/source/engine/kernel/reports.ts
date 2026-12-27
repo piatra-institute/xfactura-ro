@@ -36,6 +36,7 @@ import {
 import type { Transaction } from '../db/database';
 import type { Actor, Commands } from './commands';
 import {
+  compared,
   healthClasses,
   maskCnpText,
   recordTexts,
@@ -868,7 +869,11 @@ export class Reports {
       const personal = disclosable(['personal']);
       const items = (
         await tx
-          .select({ account: openItems.controlAccount, party: parties.name, bani: net })
+          .select({
+            account: openItems.controlAccount,
+            party: parties.name,
+            bani: net,
+          })
           .from(lines)
           .innerJoin(entries, join)
           .innerJoin(
@@ -884,7 +889,14 @@ export class Reports {
           .orderBy(asc(openItems.controlAccount), asc(parties.name))
       )
         .filter((row) => pay || !personnelAccount(row.account))
-        .map((row) => ({ ...row, party: personal ? row.party : maskCnpText(row.party) }));
+        .map((row) => ({ ...row, party: personal ? row.party : maskCnpText(row.party) }))
+        // Partners shown under one name stand by amount: any other order would tell their names'.
+        .sort(
+          (a, b) =>
+            compared(a.account, b.account) ||
+            compared(a.party, b.party) ||
+            (personal ? 0 : Number(a.bani - b.bani)),
+        );
       const disposals = new Map(
         (
           await tx
@@ -1408,8 +1420,14 @@ export class Reports {
               )
               .map((item) => ({
                 description: personal ? item.party : maskCnpText(item.party),
-                balance: sides(item.bani),
-              })),
+                bani: item.bani,
+              }))
+              .sort(
+                (a, b) =>
+                  compared(a.description, b.description) ||
+                  (personal ? 0 : Number(a.bani - b.bani)),
+              )
+              .map(({ description, bani }) => ({ description, balance: sides(bani) })),
             ...cards
               .filter((card) => card.account === row.account)
               .map((card) => ({

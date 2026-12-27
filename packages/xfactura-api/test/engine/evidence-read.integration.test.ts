@@ -455,19 +455,19 @@ describe('evidence for agents', () => {
     });
     const listed = await s.list<{
       id: string;
-      hash: string;
+      hash: string | null;
       filename: string | null;
       mediaType: string;
-      size: number;
+      size: number | null;
       dataClasses: string[];
       redacted?: true;
     }>(reader, 'evidence.list');
     expect(listed.find((item) => item.id === contract.id)).toEqual({
       id: contract.id,
-      hash: contract.hash,
+      hash: null,
       filename: null,
       mediaType: 'text/plain',
-      size: expect.any(Number),
+      size: null,
       dataClasses: ['evidence', 'payroll', 'personal'],
       redacted: true,
     });

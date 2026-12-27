@@ -26,7 +26,7 @@ import {
   type Role,
 } from '../db/schema';
 import { idSchema, type Actor, type Commands } from '../kernel/commands';
-import { maskCnpText } from '../kernel/personal';
+import { asksAboutCnp, maskCnpText } from '../kernel/personal';
 import { evidenceUsed, legacyBenefits, q } from '../kernel/work';
 import { answerMediaType } from '../db/invariants';
 import { declarationClasses } from './declarations';
@@ -499,9 +499,16 @@ export class Evidence {
           size: bytes.length,
         };
       },
-      // The name is the one the caller sent: the file may be kept already under another, which may
-      // name a person (`evidence.list` gives it to who may read it).
-      async (_tx, _access, recorded) => ({ ...recorded, filename: input.filename }),
+      // A file may be kept already under another name, which may name a person: only who may read
+      // the file is given it (as `evidence.list` does), and any other the name it sent.
+      async (tx, access, recorded) => {
+        if (recorded.filename === input.filename) return recorded;
+        const disclosable = await this.commands.disclosable(tx, actor, access.role);
+        const held = await this.classesOf(tx, actor.companyId, recorded.id);
+        if (disclosable(asksAboutCnp(recorded.filename) ? [...held, 'personal'] : held))
+          return recorded;
+        return { ...recorded, filename: input.filename };
+      },
     );
   }
 
@@ -521,32 +528,37 @@ export class Evidence {
         .where(eq(evidence.companyId, actor.companyId))
         .orderBy(asc(evidence.createdAt), asc(evidence.id));
       const classes = await evidenceClasses(tx, actor.companyId);
-      const written = new Set(
-        (
-          await tx
-            .select({ id: artifacts.evidenceId })
-            .from(artifacts)
-            .where(eq(artifacts.companyId, actor.companyId))
-        ).map((item) => item.id),
-      );
       const disclosable = await this.commands.disclosable(tx, actor, access.role);
       return rows.map((row): z.infer<typeof evidenceListItem> => {
         const held: DataClass[] = ['evidence', ...(classes.get(row.id) ?? [])];
         return disclosable(held)
-          ? { ...row, dataClasses: held }
+          ? {
+              ...row,
+              filename: disclosable(['personal']) ? row.filename : maskCnpText(row.filename),
+              dataClasses: held,
+            }
           : {
               ...row,
               filename: null,
-              // A file the engine wrote, an answer or a return's XML, holds little besides the
-              // figures withheld: its hash and its size tell them.
-              ...(row.mediaType === 'application/vnd.xfactura.answer+json' || written.has(row.id)
-                ? { hash: null, size: null }
-                : {}),
+              // They would tell what the file says to whoever can write the rest of it: an answer
+              // and a return's XML hold little besides the figures withheld, a B2C invoice little
+              // unknown besides the buyer's CNP.
+              hash: null,
+              size: null,
               dataClasses: held,
               redacted: true,
             };
       });
     });
+  }
+
+  /** The data classes a file holds. */
+  private async classesOf(
+    tx: Pick<Transaction, 'select'>,
+    companyId: string,
+    id: string,
+  ): Promise<DataClass[]> {
+    return ['evidence', ...((await evidenceClasses(tx, companyId, [id])).get(id) ?? [])];
   }
 
   /**
@@ -556,10 +568,7 @@ export class Evidence {
    * checked against it), or the outcome of a citation would tell what the file says.
    */
   async requireReadable(tx: Pick<Transaction, 'select'>, actor: Actor, role: Role, id: string) {
-    const held: DataClass[] = [
-      'evidence',
-      ...((await evidenceClasses(tx, actor.companyId, [id])).get(id) ?? []),
-    ];
+    const held = await this.classesOf(tx, actor.companyId, id);
     const disclosable = await this.commands.disclosable(tx, actor, role);
     if (disclosable(held)) return;
     // Why, explicitly: the classes the caller may not read, and whether its grant or its role

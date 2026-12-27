@@ -308,6 +308,10 @@ describe('earned autonomy, from batches to a demoted policy', () => {
     expect(policyPreview.report).toMatchObject({ met: true, correct: 6 });
     expect(policyPreview.policy.validFrom).toBe('2026-10-01');
     expect(policyPreview.policy.expiresInDays).toBe(90);
+    const approvedPreview = (
+      await s.invoke<ActionView>(s.owner, 'actions.get', { id: granted.request.id })
+    ).preview as { reportHash: string };
+    expect(policyPreview.reportHash).not.toBe(approvedPreview.reportHash);
     const [policy] = await policies();
     expect(policy).toMatchObject({
       treatments: ['invoices.recognize'],
@@ -315,7 +319,8 @@ describe('earned autonomy, from batches to a demoted policy', () => {
       paused: false,
       preconditions: [
         { kind: 'template', id: templateId, version: 1 },
-        { kind: 'graduation', reportHash: policyPreview.reportHash },
+        // The report's own hash, as a person reads it; the agent reads it keyed.
+        { kind: 'graduation', reportHash: approvedPreview.reportHash },
         { kind: 'parties' },
         { kind: 'knownParty', minPosted: 3 },
         { kind: 'withinObserved', factor: '1.50' },

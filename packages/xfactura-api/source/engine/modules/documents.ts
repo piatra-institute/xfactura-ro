@@ -49,6 +49,7 @@ import {
   maskCnpText,
   nameWithoutCnps,
   unnamedPerson,
+  refuseMasked,
 } from '../kernel/personal';
 import { companies, documentLinks, documents, evidence, parties, type Role } from '../db/schema';
 import type { Actor, Commands, Ids } from '../kernel/commands';
@@ -406,6 +407,16 @@ export class Documents {
     });
   }
 
+  /** Refuses facts holding a CNP masked, from a caller who may not read personal data. */
+  private async requireUnmasked(tx: Transaction, actor: Actor, role: Role, body: unknown) {
+    refuseMasked(
+      (await this.commands.disclosable(tx, actor, role))(['personal']),
+      actor,
+      body,
+      'Documentul conține un CNP mascat, pe care nu îl puteți vedea. Doar cineva cu acces la datele personale îl poate înregistra.',
+    );
+  }
+
   /** `documents.record`: a document an agent read from a PDF or a photo, with its citations. */
   async record(actor: Actor, key: string, input: z.infer<typeof recordInput>) {
     const source = await this.source(actor, 'documents.record', input.evidenceId);
@@ -416,7 +427,8 @@ export class Documents {
       'documents.record',
       input,
       'write',
-      async (tx) => {
+      async (tx, access) => {
+        await this.requireUnmasked(tx, actor, access.role, input.body);
         const recorded = await this.extracted(tx, actor, {
           kind: input.kind,
           body: input.body,
@@ -484,7 +496,8 @@ export class Documents {
       'documents.supersede',
       input,
       'write',
-      async (tx) => {
+      async (tx, access) => {
+        await this.requireUnmasked(tx, actor, access.role, input.body);
         const [successor] = await tx
           .select({ id: documentLinks.fromId })
           .from(documentLinks)

@@ -689,7 +689,11 @@ async function vatCrossCheck(b: Books, period: string, from: string, to: string)
 async function payrollCrossCheck(b: Books, month: string) {
   const artifact = b.returns.find((item) => item.kind === 'D112' && item.period === month);
   expect(artifact, `D112 ${month}`).toBeDefined();
-  const xml = (await b.s.objects.get(b.s.company.id, artifact!.xmlHash)).toString();
+  // The agent that prepared it is not given the XML's hash (its pay could be guessed by it).
+  const prepared = (await b.s.list<Artifact>(b.s.owner, 'declarations.list')).find(
+    (item) => item.id === artifact!.id,
+  );
+  const xml = (await b.s.objects.get(b.s.company.id, prepared!.xmlHash)).toString();
   const owed = Object.fromEntries(
     [...xml.matchAll(/<angajatorA A_codOblig="(\d+)"[^>]*? A_datorat="(\d+)"/g)].map((match) => [
       match[1],

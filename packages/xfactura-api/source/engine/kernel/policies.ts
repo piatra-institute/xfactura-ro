@@ -22,6 +22,7 @@ import type { Actor, Commands } from './commands';
 import { selfApproval, type Segregation, type Work } from './controls';
 import { SYSTEM_PRINCIPAL } from './principals';
 import type { Evaluated } from './proposals';
+import { hashedClasses } from './withheld-hashes';
 
 const decimal = z.string().regex(/^(0|[1-9]\d{0,15})(\.\d{1,2})?$/);
 
@@ -356,7 +357,13 @@ export class PostingPolicies {
   }
 
   list(actor: Actor) {
-    return this.commands.read(actor, 'policies.list', (tx) => this.views(tx, actor.companyId));
+    return this.commands.read(actor, 'policies.list', async (tx, access) => {
+      const views = await this.views(tx, actor.companyId);
+      // A condition on an answer holds the hash of its value.
+      return (await this.commands.disclosable(tx, actor, access.role))(hashedClasses)
+        ? views
+        : this.commands.hashes.within(actor.companyId, views);
+    });
   }
 
   /** Whether the company, the policy or the template it is bound to is paused. */

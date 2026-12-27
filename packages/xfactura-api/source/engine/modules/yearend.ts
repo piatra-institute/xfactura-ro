@@ -78,6 +78,7 @@ import {
 } from '../kernel/personal';
 import type { CloseCheck, Finding } from '../kernel/periods';
 import { beforeClosing, loadState } from '../kernel/state';
+import { hashedClasses } from '../kernel/withheld-hashes';
 import type { WorkStep, Withheld, YearEndWorkItem } from '../kernel/work';
 import {
   axisName,
@@ -1718,13 +1719,16 @@ export class YearEnd {
           differences: [],
           openings: [],
         };
+      const disclosable = await this.commands.disclosable(tx, actor, access.role);
       return {
         year,
         previous: check.previous,
         closed: true,
-        snapshotHash: check.snapshotHash,
+        snapshotHash: disclosable(hashedClasses)
+          ? check.snapshotHash
+          : this.commands.hashes.within(actor.companyId, check.snapshotHash),
         matches: check.differences.length === 0 && check.openings.length === 0,
-        differences: ((await this.commands.disclosable(tx, actor, access.role))(payClasses)
+        differences: (disclosable(payClasses)
           ? check.differences
           : differencesWithoutPersons(check.differences)) as unknown as JsonValue[],
         openings: check.openings,
