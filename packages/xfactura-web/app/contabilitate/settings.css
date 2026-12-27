@@ -700,3 +700,193 @@
     font-size: var(--acc-text-xl);
   }
 }
+
+/* Titular și activități, and the forms built on its grid */
+.acc-activity {
+  display: grid;
+  gap: 32px;
+  max-width: 920px;
+}
+.acc-activity-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  margin-bottom: 10px;
+}
+.accounting .acc-activity-head :is(h2, h3, h4) {
+  margin: 0;
+}
+.accounting .acc-activity-source {
+  padding: 16px 0;
+  border-top: 1px solid var(--acc-border);
+}
+.acc-activity-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  max-width: 920px;
+  margin-bottom: 20px;
+}
+.acc-activity-form > .acc-error {
+  margin: 0;
+}
+.acc-activity-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: end;
+  gap: 14px 16px;
+}
+.acc-activity-wide {
+  grid-column: 1 / -1;
+}
+.acc-activity-member {
+  display: flex;
+  align-items: end;
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.acc-activity-member > legend {
+  margin-bottom: 8px;
+  padding: 0;
+  font-weight: 600;
+}
+.acc-activity-member > .acc-activity-fields {
+  flex: 1;
+}
+/* Whether a partner of the same name is this person */
+.acc-namesakes {
+  display: grid;
+  grid-column: 1 / -1;
+  justify-items: start;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.acc-namesakes > legend {
+  padding: 0;
+  font-weight: 600;
+}
+.accounting .acc-namesakes > label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+  cursor: pointer;
+}
+.acc-namesakes input {
+  flex: 0 0 18px;
+  width: 18px;
+  height: 18px;
+  accent-color: var(--acc-accent);
+}
+
+/* What keeps a register open, and what the person tells it */
+.acc-register-issues,
+.acc-register-item-list {
+  display: grid;
+  gap: 0;
+  margin: 0 0 24px;
+  padding: 0;
+  list-style: none;
+  max-width: 920px;
+}
+.acc-register-issues > li,
+.acc-register-item-list > li {
+  display: flex;
+  align-items: center;
+  gap: 8px 14px;
+  padding: 10px 0;
+  border-top: 1px solid var(--acc-border);
+}
+.acc-register-issues > li > p,
+.acc-register-item-list > li > span:first-child {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.acc-register-issues > li > :is(.acc-chip, .acc-button, a) {
+  flex-shrink: 0;
+}
+/* A register of the year: its tables one under another, each under its own heading. */
+.accounting .acc-year-register h3 {
+  margin-top: 28px;
+}
+.accounting .acc-year-register .acc-activity-head h3,
+.accounting .acc-year-register .acc-register-items h3 {
+  margin-top: 0;
+}
+.accounting .acc-section-row > :is(th, td),
+.accounting .acc-section-totals :is(th, td) {
+  font-weight: 600;
+  color: var(--acc-text);
+}
+.acc-d212-prepare,
+.acc-d212-figures {
+  margin: 16px 0;
+}
+
+@media (max-width: 899px) {
+  .acc-activity-fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .acc-register-issues > li {
+    flex-wrap: wrap;
+  }
+  .acc-register-issues > li > p {
+    flex-basis: 100%;
+    order: 1;
+  }
+  .acc-register-issues > li > :is(.acc-button, a) {
+    order: 2;
+  }
+  .acc-activity-member {
+    align-items: start;
+  }
+  /* An element and its value read as one line: the columns' names would only repeat them. */
+  .accounting .acc-pair-table tr {
+    display: flex;
+    align-items: baseline;
+    gap: 12px;
+    padding: 8px 0;
+    border-bottom: 1px solid var(--acc-border);
+  }
+  .accounting .acc-pair-table tr > :is(th, td):is(th, td, :empty) {
+    display: block;
+    flex: 0 0 auto;
+    width: auto;
+    min-width: 20px;
+    max-width: 50%;
+    padding: 0;
+    border: 0;
+    overflow-wrap: anywhere;
+  }
+  .accounting .acc-pair-table tr > :is(th, td).acc-text {
+    flex: 1 1 0;
+    min-width: 0;
+    max-width: none;
+    text-align: left;
+  }
+  .accounting .acc-pair-table tr > td.acc-row-number {
+    flex: 0 0 28px;
+    text-align: left;
+    color: var(--acc-text-muted);
+  }
+  .acc-pair-table tr > :is(th, td)::before {
+    content: none;
+  }
+  /* A row with several values opens with its name, then a line for each value. */
+  .accounting .acc-register-table td.acc-row-name {
+    justify-content: flex-start;
+    text-align: left;
+    font-weight: 600;
+    color: var(--acc-text);
+  }
+  .acc-register-table td.acc-row-name::before {
+    content: none;
+  }
+}

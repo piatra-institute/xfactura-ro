@@ -360,7 +360,7 @@ for (const code of ['FORMAT_GAP', 'RULE_GAP', 'UNSUPPORTED'])
     await expect(page.locator('.acc-return-life').getByRole('alert')).toHaveText(
       `${code}: Explicația motorului pentru ${code}.`,
     );
-    await expect(page.locator('.acc-work-meta .acc-error')).toContainText('2026-02-25');
+    await expect(page.locator('.acc-work-meta .acc-error')).toContainText('25.02.2026');
   });
 
 async function mockLifecycle(page: Page, stale = false) {
@@ -509,9 +509,7 @@ test('a return follows exact-preview authorization, PDF download, signed import,
 }, info) => {
   const { artifact, writes } = await mockLifecycle(page);
   await page.goto('/contabilitate?view=deadlines&return=D100%7C2026-01');
-  await expect(
-    page.getByText('Sursă sintetică · Articol sintetic · Clauză sintetică', { exact: true }),
-  ).toBeVisible();
+  await expect(page.getByText('Sursă sintetică, Articol sintetic', { exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Validează cu validatorul ANAF', exact: true }).click();
   await page.getByRole('button', { name: 'Cere previzualizarea autorizării', exact: true }).click();
   await page.getByRole('button', { name: 'Aprobă autorizarea acestui XML', exact: true }).click();

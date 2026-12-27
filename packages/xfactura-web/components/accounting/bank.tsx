@@ -27,6 +27,14 @@ import {
   type ComboOption,
   type Tone,
 } from './ui';
+import { PersonField, useHolder } from './activity';
+import {
+  isIndividual,
+  ownerMoneyChoices,
+  ownerMoneyLabels,
+  ownerOpen,
+  type OwnerMoney,
+} from './pfa-model';
 import { useAccountingData } from './use-data';
 import { useWorkspace, type List } from './workspace';
 import type { ProposalView } from 'xfactura-api/contracts';
@@ -347,7 +355,9 @@ function MovementRow({
 
 /**
  * The explanation of a movement: the open invoice it settles and how much of it, another account
- * (a fee, interest, a transfer) and its amount, or both; sent to `bank.settle` as typed.
+ * (a fee, interest, a transfer) and its amount, or both; sent to `bank.settle` as typed. For a
+ * PFA, an II or an IF, also the owner's money: put in, taken out, or paid for their own
+ * contributions and income tax.
  */
 function Explanation({
   movement,
@@ -362,7 +372,17 @@ function Explanation({
   items: OpenItem[] | null;
   onExplained: () => void;
 }) {
-  const { invoke, act } = useWorkspace();
+  const { invoke, act, form } = useWorkspace();
+  const individual = isIndividual(form) && movement.currency === 'RON';
+  const holder = useHolder(individual && form !== 'if');
+  const [owner, setOwner] = useState<OwnerMoney | null>(null);
+  // The holder is the partner confirmed as such, until another is chosen; no one is assumed.
+  const [chosenPerson, setPerson] = useState<string | null | undefined>(undefined);
+  const person = chosenPerson === undefined ? holder.partyId : chosenPerson;
+  const [ownerAmount, setOwnerAmount] = useState<{ value: string | null; key: number }>({
+    value: null,
+    key: 0,
+  });
   const received = !(movement.amount ?? '-').startsWith('-');
   // The movement's own amount, unsigned, as the part a single choice explains.
   const whole = movement.amount?.replace(/^-/, '') ?? null;
@@ -403,7 +423,11 @@ function Explanation({
     const lines = account && lineAmount.value ? [{ account, amount: lineAmount.value }] : [];
     if (openItem && !allocation.value) return setProblem('Completează suma decontată.');
     if (account && !lineAmount.value) return setProblem('Completează suma pe cont.');
-    if (!allocations.length && !lines.length)
+    if (owner && !person) return setProblem('Alege persoana.');
+    if (owner && !ownerAmount.value) return setProblem('Completează suma titularului.');
+    const opens =
+      owner && person && ownerAmount.value ? [ownerOpen(owner, person, ownerAmount.value)] : [];
+    if (!allocations.length && !lines.length && !opens.length)
       return setProblem('Alege factura decontată sau un alt cont.');
     setProblem('');
     setBusy(true);
@@ -414,6 +438,7 @@ function Explanation({
           movementId: movement.id,
           allocations,
           lines,
+          ...(opens.length ? { opens } : {}),
         });
       },
       'Explicația a fost pregătită pentru verificare.',
@@ -483,6 +508,39 @@ function Explanation({
         defaultValue={lineAmount.value ?? undefined}
         onChange={(value) => setLineAmount((current) => ({ ...current, value }))}
       />
+      {individual ? (
+        <>
+          <Select
+            label="Banii titularului"
+            options={[
+              { id: 'none', label: 'Nu' },
+              ...ownerMoneyChoices(received).map((id) => ({ id, label: ownerMoneyLabels[id] })),
+            ]}
+            value={owner ?? 'none'}
+            onChange={(chosen) => {
+              setOwner(chosen === 'none' ? null : (chosen as OwnerMoney));
+              if (chosen !== 'none' && !openItem && !account && !ownerAmount.value && whole)
+                setOwnerAmount((current) => ({ value: whole, key: current.key + 1 }));
+            }}
+          />
+          {owner ? (
+            <>
+              <PersonField
+                label={form === 'if' ? 'Membru' : 'Titular'}
+                value={person}
+                onChange={setPerson}
+              />
+              <MoneyField
+                key={`o${ownerAmount.key}`}
+                label="Suma titularului"
+                currency={movement.currency}
+                defaultValue={ownerAmount.value ?? undefined}
+                onChange={(value) => setOwnerAmount((current) => ({ ...current, value }))}
+              />
+            </>
+          ) : null}
+        </>
+      ) : null}
       <Button type="submit" variant="primary" isDisabled={busy}>
         Pregătește explicația
       </Button>

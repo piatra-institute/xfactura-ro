@@ -5,13 +5,23 @@ import type { ProposalView } from 'xfactura-api/contracts';
 import { canonical } from 'xfactura-core/hash';
 import { questionKind } from 'xfactura-core/questions/kinds';
 import { SectionLink, useAccountingNavigation } from './navigation';
-import { answerVariants, enteredAnswer, questionLabels } from './question-schema';
+import {
+  answerFields,
+  answerVariants,
+  enteredAnswer,
+  promptWithNames,
+  questionLabels,
+} from './question-schema';
 import { ActorName, RecordNames, StockItemName, useSubjectName, withoutIds } from './record-names';
 import { AccountingTime, useOpenedHeading } from './presentation';
 import { readPages, useAccountingData } from './use-data';
 import { DocumentName, EvidenceName, WorkDetails } from './work-details';
 import { recordedNotice, returnPhrase, treatmentLabels, type WorkItem } from './work-model';
-import { DateField, MonthField } from './ui';
+import { useAgreements } from './activity';
+import { formatDate, formatMoney } from './format';
+import { agreementOn } from './pfa-model';
+import { EntryLink, useJournalBetween } from './register-common';
+import { DateField, MoneyField, MonthField } from './ui';
 import { useWorkspace } from './workspace';
 
 export type Question = {
@@ -284,7 +294,7 @@ function QuestionCard({
         </h3>
         <span className="acc-status">{statuses[question.status]}</span>
       </div>
-      <p>{prompt}</p>
+      <p>{promptWithNames(question.kind, prompt)}</p>
       <dl className="acc-work-details">
         <div>
           <dt>Despre</dt>
@@ -311,6 +321,9 @@ function QuestionCard({
         <p className="acc-hint">
           Documentul care a ridicat întrebarea: <DocumentName id={question.params.documentId} />
         </p>
+      ) : null}
+      {question.kind === 'pit.asset' && Array.isArray(question.params.shown) ? (
+        <ShownPurchases params={question.params} />
       ) : null}
       <div className="acc-question-waiting">
         <strong>Ce așteaptă răspunsul</strong>
@@ -422,6 +435,7 @@ function QuestionCard({
                 <h4>{question.answer ? 'Înlocuiește răspunsul' : 'Răspunsul persoanei'}</h4>
                 <AnswerForm
                   key={`${question.id}:${question.answer?.id ?? 'open'}`}
+                  kind={question.kind}
                   variants={variants}
                   busy={busy || unavailable}
                   error={answerError}
@@ -475,25 +489,93 @@ function QuestionCard({
   );
 }
 
+/** The purchases a year's question about fixed assets speaks for, as the books hold them. */
+function ShownPurchases({ params }: { params: Record<string, unknown> }) {
+  const { can } = useWorkspace();
+  const from = String(params.date ?? '');
+  const to = String(params.last ?? from);
+  const journal = useJournalBetween(from, to, can('ledger.journal'));
+  const shown = new Set(params.shown as number[]);
+  const accounts = String(params.account ?? '').split(/[^0-9A-Z._-]+/);
+  const rows = journal.entries.filter((entry) => shown.has(entry.seq));
+  if (journal.loading)
+    return (
+      <p className="acc-hint" aria-busy="true">
+        Se încarcă achizițiile…
+      </p>
+    );
+  if (journal.error)
+    return (
+      <p role="alert" className="acc-error">
+        {journal.error}
+      </p>
+    );
+  return (
+    <div className="acc-table-scroll">
+      <table className="acc-register-table">
+        <caption>Achizițiile întrebate</caption>
+        <thead>
+          <tr>
+            <th scope="col" className="acc-text">
+              Data
+            </th>
+            <th scope="col" className="acc-text">
+              Ce s-a cumpărat
+            </th>
+            <th scope="col">Sumă</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.flatMap((entry) =>
+            entry.lines
+              .filter((line) => line.side === 'D' && accounts.includes(line.account))
+              .map((line, index) => (
+                <tr key={`${entry.id}:${index}`}>
+                  <td className="acc-text acc-nowrap" data-label="Data">
+                    {formatDate(entry.date)}
+                  </td>
+                  <td className="acc-text" data-label="Ce s-a cumpărat">
+                    <EntryLink entry={entry}>{entry.description}</EntryLink>
+                  </td>
+                  <td data-label="Sumă">{line.amount === null ? '' : formatMoney(line.amount)}</td>
+                </tr>
+              )),
+          )}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
 function AnswerForm({
+  kind,
   variants,
   busy,
   answer,
   error,
 }: {
+  kind: string;
   variants: NonNullable<ReturnType<typeof answerVariants>>;
   busy: boolean;
   answer: (value: Record<string, unknown>) => Promise<void>;
   error: string;
 }) {
-  const { evidence, can } = useWorkspace();
+  const { evidence, can, form, year } = useWorkspace();
   const errorId = useId();
   const errorRef = useRef<HTMLParagraphElement>(null);
   useEffect(() => {
     if (error) errorRef.current?.focus();
   }, [error]);
   const [variant, setVariant] = useState('0');
-  const fields = variants[Number(variant)]!.fields;
+  // Only a family enterprise has members to choose from, by their place in its agreement.
+  const members = kind === 'pit.car' && form === 'if';
+  const agreements = useAgreements(members);
+  // The agreement is the one in force on the day the use starts, once that day is written.
+  const [from, setFrom] = useState<string | null>(null);
+  const agreement = agreementOn(agreements.data ?? [], from ?? year?.to ?? '');
+  const fields = variants[Number(variant)]!.fields.filter(
+    (field) => kind !== 'pit.car' || field.name !== 'member' || members,
+  );
   const facts = useAccountingData<
     { id: string; axis: string; value: string; effectiveFrom: string }[]
   >('profile.read', {}, fields.some((field) => field.type === 'fact') && can('profile.read'), true);
@@ -531,20 +613,36 @@ function AnswerForm({
         <div className="acc-form-grid" key={variant}>
           {fields.map((field) => {
             const options =
-              field.type === 'evidence' || field.type === 'evidenceIds'
-                ? evidence.map((file) => ({ value: file.id, label: file.filename }))
-                : field.type === 'fact'
-                  ? (facts.data ?? []).map((fact) => ({
-                      value: fact.id,
-                      label: `${fact.axis} · ${fact.value} · ${fact.effectiveFrom}`,
-                    }))
-                  : field.type === 'item'
-                    ? (items.data ?? []).map((item) => ({ value: item.id, label: item.name }))
-                    : field.options;
+              members && field.name === 'member'
+                ? (agreement?.members ?? []).map((member, index) => ({
+                    value: String(index + 1),
+                    label: member.name,
+                  }))
+                : field.type === 'evidence' || field.type === 'evidenceIds'
+                  ? evidence.map((file) => ({ value: file.id, label: file.filename }))
+                  : field.type === 'fact'
+                    ? (facts.data ?? []).map((fact) => ({
+                        value: fact.id,
+                        label: `${fact.axis} · ${fact.value} · ${fact.effectiveFrom}`,
+                      }))
+                    : field.type === 'item'
+                      ? (items.data ?? []).map((item) => ({ value: item.id, label: item.name }))
+                      : field.options;
             const label = `${field.label}${!field.required ? ` (${field.condition ?? 'opțional'})` : ''}`;
             if (field.type === 'date')
               return (
                 <DateField
+                  key={field.name}
+                  label={label}
+                  name={field.name}
+                  isRequired={field.required}
+                  isDisabled={busy}
+                  onChange={members && field.name === 'from' ? setFrom : undefined}
+                />
+              );
+            if (field.type === 'money')
+              return (
+                <MoneyField
                   key={field.name}
                   label={label}
                   name={field.name}
@@ -567,6 +665,7 @@ function AnswerForm({
                 {label}
                 {options ? (
                   <select
+                    key={field.name === 'member' ? agreement?.version : undefined}
                     name={field.name}
                     required={field.required}
                     multiple={field.type === 'evidenceIds'}
@@ -622,8 +721,9 @@ function AnswerForm({
 function AnswerValue({ question }: { question: Question }) {
   const { evidence } = useWorkspace();
   const variants = answerVariants(question.kind, question.params);
-  const value = question.answer?.value;
-  if (!variants || !record(value)) return <WorkDetails value={value} />;
+  const kept = question.answer?.value;
+  if (!variants || !record(kept)) return <WorkDetails value={kept} />;
+  const value = answerFields(kept);
   const fields = variants.find((variant) =>
     Object.keys(value).every((key) => variant.fields.some((field) => field.name === key)),
   )?.fields;
@@ -650,6 +750,10 @@ function AnswerValue({ question }: { question: Question }) {
                         'Document indisponibil',
                     )
                     .join(' · ') || 'Niciun document'
+                ) : field.type === 'date' ? (
+                  formatDate(String(entry))
+                ) : field.type === 'money' ? (
+                  formatMoney(String(entry))
                 ) : (
                   (field.options?.find((option) => option.value === String(entry))?.label ??
                   (typeof entry === 'boolean' ? (entry ? 'Da' : 'Nu') : withoutIds(String(entry))))

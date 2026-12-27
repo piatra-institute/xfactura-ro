@@ -11,7 +11,10 @@ import {
   formatMinor,
   formatPeriod,
 } from '../../packages/xfactura-web/components/accounting/format';
-import type { WorkItem } from '../../packages/xfactura-web/components/accounting/work-model';
+import {
+  returnTitle,
+  type WorkItem,
+} from '../../packages/xfactura-web/components/accounting/work-model';
 import type { Summary } from '../../packages/xfactura-web/components/accounting/workspace';
 import { capability, evidence } from './support/books';
 import { signInWithCompany } from './support/session';
@@ -26,6 +29,9 @@ import {
 } from './support/shell';
 import { held, mockWorklist, openWorkRow, summary, workItem, workRow } from './support/worklist';
 
+/** The day a purchase was received: its own date, as SPV would have said. */
+const receivedOn = (xml: XmlInput) => (xml.direction === 'sale' ? {} : { heldOn: xml.date });
+
 /** Books an invoice as an agent and a person would: imported, proposed, approved, posted. */
 async function bookInvoice(page: Page, xml: XmlInput, account: string) {
   const file = await evidence(page, `${xml.number}.xml`, invoiceXml(xml), 'application/xml');
@@ -34,7 +40,7 @@ async function bookInvoice(page: Page, xml: XmlInput, account: string) {
   });
   const proposal = await capability<ProposalView>(page, 'proposals.propose', {
     treatment: 'invoices.recognize',
-    input: { documentId: document.id, account },
+    input: { documentId: document.id, account, ...receivedOn(xml) },
   });
   const binding = {
     proposalId: proposal.id,
@@ -291,7 +297,9 @@ test('Acasă shows the money and the next returns as company.summary states them
   await expect(deadlines.locator('.acc-deadline')).toHaveCount(stated.deadlines.length);
   for (const deadline of stated.deadlines) {
     const row = deadlines.locator(`[data-return="${deadline.kind}|${deadline.period}"]`);
-    await expect(row).toContainText(`${deadline.kind} ${formatPeriod(deadline.period)}`);
+    await expect(row).toContainText(
+      `${returnTitle(deadline.kind)} ${formatPeriod(deadline.period)}`,
+    );
     if (deadline.due)
       await expect(row.locator('time')).toHaveText(
         formatDay(deadline.due, stated.date.slice(0, 4)),

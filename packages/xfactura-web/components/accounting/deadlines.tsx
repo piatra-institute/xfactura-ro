@@ -11,8 +11,19 @@ import { EvidenceName, WorkDetails } from './work-details';
 import { useWorkspace } from './workspace';
 import { AccountingTime, useOpenedHeading } from './presentation';
 import { D300Summary } from './d300-summary';
-import { formatMonth } from './format';
-import { returnTitle } from './work-model';
+import {
+  D212Figures,
+  D212Preparation,
+  FiledByHand,
+  FiscalRegisterLink,
+  useD212People,
+  versionsOf,
+  type D212Person,
+} from './d212';
+import { clausesInWords } from './citation';
+import { formatDate, formatInterval, formatMonth, formatPeriod } from './format';
+import { obligationGap, returnTitle } from './work-model';
+import { activityLabel, d212Summary } from './pfa-model';
 import { DateField, MonthField } from './ui';
 import { ObligationGapNote } from './obligation-gap';
 
@@ -69,8 +80,16 @@ const states: Record<string, string> = {
 };
 const keyOf = (item: { kind: string; period: string }) => `${item.kind}|${item.period}`;
 const raw = (data: FormData, name: string) => String(data.get(name) ?? '');
+/** What stops a D212 and is settled on „Titular și activități”. */
+const ofActivity = new Set([
+  'D212_AUTHORIZATION',
+  'D212_CNP',
+  'D212_HOLDER',
+  'D212_SEAT',
+  'D212_SOURCE',
+]);
 /** These registered preparations either have fields here or accept an empty options object. */
-const preparations = new Set(['D300', 'D398', 'D406']);
+const preparations = new Set(['D212', 'D300', 'D398', 'D406']);
 
 export default function Deadlines() {
   const { can, year, refresh } = useWorkspace();
@@ -147,7 +166,7 @@ export default function Deadlines() {
         </SectionLink>
       ) : calendarYear ? (
         <p className="acc-hint">
-          Perioade încheiate între {calendarYear.from} și {calendarYear.to}
+          Perioade încheiate între {formatDate(calendarYear.from)} și {formatDate(calendarYear.to)}
         </p>
       ) : null}
       {!can('obligations.calendar') ? (
@@ -216,28 +235,39 @@ function ObligationRow({
           tabIndex={-1}
           className="acc-work-message acc-return-heading acc-opened-heading"
         >
-          {returnTitle(item.kind)} · {item.period}
+          {returnTitle(item.kind)} · {formatPeriod(item.period)}
         </h3>
         <span className="acc-work-meta">
           <span className={item.status === 'overdue' ? 'acc-error' : ''}>
-            Termen: {item.due ?? 'necunoscut'}
+            Termen: {item.due ? formatDate(item.due) : 'necunoscut'}
           </span>
-          <span>{states[artifact?.state ?? item.status] ?? 'Stare neindicată'}</span>
           <span>
-            Perioadă: {item.start} — {item.end}
+            {/* A return filed on ANAF's site stays prepared here, but is filed. */}
+            {states[
+              item.status === 'filed' && artifact?.state === 'prepared'
+                ? 'filed'
+                : (artifact?.state ?? item.status)
+            ] ?? 'Stare neindicată'}
           </span>
+          <span>Perioadă: {formatInterval(item.start, item.end)}</span>
         </span>
       </summary>
       {open ? (
         <div className="acc-work-body">
           <ObligationBasis item={item} />
-          <ReturnLife item={item} artifacts={artifacts} unavailable={unavailable} />
+          {item.kind === 'D212' ? (
+            <PersonalReturns item={item} artifacts={artifacts} unavailable={unavailable} />
+          ) : (
+            <ReturnLife item={item} artifacts={artifacts} unavailable={unavailable} />
+          )}
         </div>
       ) : null}
     </details>
   );
 }
 
+/** What a return rests on, in words: its deadline and the places in the law. The rule, the facts
+ * and the clauses by their ids are under „Detalii tehnice”. */
 function ObligationBasis({ item }: { item: Obligation }) {
   const { can } = useWorkspace();
   const parameters = useAccountingData<Parameter[]>(
@@ -246,65 +276,60 @@ function ObligationBasis({ item }: { item: Obligation }) {
     can('rules.parameters'),
     true,
   );
-  const cited = parameters.data?.filter((parameter) => item.versions.includes(parameter.id));
+  const cited = parameters.data?.filter((parameter) => item.versions.includes(parameter.id)) ?? [];
+  const places = clausesInWords(item.basis.clauses);
+  const sources = [
+    ...new Set(
+      cited.flatMap((parameter) =>
+        parameter.citations
+          .filter((citation) => citation.source && citation.locator)
+          .map((citation) => `${citation.source}, ${citation.locator}`),
+      ),
+    ),
+  ];
   return (
     <>
       <dl className="acc-work-details">
+        {item.nominal && item.nominal !== item.due ? (
+          <div>
+            <dt>Termenul din lege</dt>
+            <dd>{formatDate(item.nominal)}</dd>
+          </div>
+        ) : null}
         <div>
-          <dt>Regula termenului</dt>
-          <dd>{item.deadline}</dd>
+          <dt>Termenul de depunere</dt>
+          <dd>{item.due ? formatDate(item.due) : 'Necunoscut'}</dd>
         </div>
-        <div>
-          <dt>Termen nominal</dt>
-          <dd>{item.nominal ?? 'Necunoscut'}</dd>
-        </div>
-        <div>
-          <dt>Termen aplicabil</dt>
-          <dd>{item.due ?? 'Necunoscut'}</dd>
-        </div>
-        <div>
-          <dt>Regula obligației</dt>
-          <dd>{item.basis.rule}</dd>
-        </div>
-        <div>
-          <dt>Faptele citite de motor</dt>
-          <dd>
-            <ul>
-              {item.basis.facts.map((fact, index) => (
-                <li key={index}>{fact}</li>
-              ))}
-            </ul>
-          </dd>
-        </div>
-        <div>
-          <dt>Clauzele obligației</dt>
-          <dd>
-            <ul>
-              {item.basis.clauses.map((clause) => (
-                <li key={clause}>{clause}</li>
-              ))}
-            </ul>
-          </dd>
-        </div>
+        {places.length ? (
+          <div>
+            <dt>De ce se depune</dt>
+            <dd>
+              <ul>
+                {places.map((place) => (
+                  <li key={place}>{place}</li>
+                ))}
+              </ul>
+            </dd>
+          </div>
+        ) : null}
+        {sources.length ? (
+          <div>
+            <dt>De unde vine termenul</dt>
+            <dd>
+              <ul>
+                {sources.map((source) => (
+                  <li key={source}>{source}</li>
+                ))}
+              </ul>
+            </dd>
+          </div>
+        ) : null}
       </dl>
-      {cited?.length ? (
-        <div className="acc-deadline-citations">
-          <h4>Sursele termenului</h4>
-          <ul>
-            {cited.flatMap((parameter) =>
-              parameter.citations.map((citation, index) => (
-                <li key={`${parameter.id}:${index}`}>
-                  {citation.source} · {citation.locator} · {citation.clause}
-                </li>
-              )),
-            )}
-          </ul>
-        </div>
-      ) : item.versions.length ? (
+      {!sources.length && item.versions.length ? (
         <p className="acc-hint">
           {parameters.loading
-            ? 'Se încarcă sursele termenului…'
-            : 'Sursele versiunilor termenului nu sunt disponibile.'}
+            ? 'Se încarcă actul care stabilește termenul…'
+            : 'Actul care stabilește termenul nu este disponibil.'}
         </p>
       ) : null}
       {parameters.error ? <p className="acc-error">{parameters.error}</p> : null}
@@ -312,22 +337,38 @@ function ObligationBasis({ item }: { item: Obligation }) {
         <div className="acc-warning acc-filing-note" key={index}>
           <p>{reading.text}</p>
           <p>
-            Termen: {reading.due} · termen nominal: {reading.nominal}
+            Termen: {formatDate(reading.due)}
+            {reading.nominal !== reading.due
+              ? ` · termenul din lege: ${formatDate(reading.nominal)}`
+              : ''}
           </p>
           <ul>
-            {reading.clauses.map((clause) => (
-              <li key={clause}>{clause}</li>
+            {clausesInWords(reading.clauses).map((place) => (
+              <li key={place}>{place}</li>
             ))}
           </ul>
         </div>
       ))}
       <ObligationGapNote gap={item.gap} waiting={item.waiting} />
-      <WorkDetails value={{ versions: item.versions, blockers: item.blockers }} />
+      <WorkDetails
+        value={{}}
+        technical={{
+          blockers: item.blockers,
+          deadline: item.deadline,
+          rule: item.basis.rule,
+          facts: item.basis.facts,
+          clauses: item.basis.clauses,
+          versions: item.versions,
+          ...(item.conflict ? { conflict: item.conflict.map(({ clauses }) => clauses) } : {}),
+        }}
+      />
     </>
   );
 }
 
-function ReturnLife({
+/** The D212 of the holder, or of each member of an IF, and its filing, which the calendar holds
+ * once for the year. While ANAF has published no layout for the year nothing is prepared. */
+function PersonalReturns({
   item,
   artifacts,
   unavailable,
@@ -336,7 +377,69 @@ function ReturnLife({
   artifacts: Declaration[];
   unavailable: boolean;
 }) {
-  const { company, can, invoke, upload, act, refresh } = useWorkspace();
+  const { people, error, loading } = useD212People(item.period, true);
+  const waiting = obligationGap(item.gap).format !== null;
+  // A year with ANAF's validator files its return here, step by step; any other on ANAF's site.
+  const official = artifacts.some((artifact) => d212Summary(artifact)?.validator);
+  return (
+    <>
+      <p>
+        <FiscalRegisterLink />
+      </p>
+      {error ? (
+        <p role="alert" className="acc-error">
+          {error}
+        </p>
+      ) : loading ? (
+        <p className="acc-hint" aria-busy="true">
+          Se încarcă membrii…
+        </p>
+      ) : !people.length ? (
+        <SectionLink section="activity">Înregistrează membrii</SectionLink>
+      ) : null}
+      {people.map((person) => {
+        const own = versionsOf(artifacts, person);
+        if (waiting && !own.length) return null;
+        return (
+          <ReturnLife
+            key={person?.partyId ?? 'holder'}
+            item={
+              person
+                ? {
+                    ...item,
+                    artifactId:
+                      own.findLast((artifact) => artifact.state !== 'superseded')?.id ?? null,
+                  }
+                : item
+            }
+            artifacts={own}
+            unavailable={unavailable}
+            person={person}
+            waiting={waiting}
+          />
+        );
+      })}
+      {!official ? <FiledByHand kind={item.kind} period={item.period} /> : null}
+    </>
+  );
+}
+
+function ReturnLife({
+  item,
+  artifacts,
+  unavailable,
+  person = null,
+  waiting = false,
+}: {
+  item: Obligation;
+  artifacts: Declaration[];
+  unavailable: boolean;
+  /** The member whose D212 this is; null for the holder's and for every other return. */
+  person?: D212Person;
+  /** No layout is published for the period: a version kept is shown, none is prepared. */
+  waiting?: boolean;
+}) {
+  const { company, can, invoke, upload, act, refresh, form } = useWorkspace();
   const actions = useAccountingData<ActionView[]>(
     'actions.list',
     { limit: 200 },
@@ -411,10 +514,10 @@ function ReturnLife({
   return (
     <section
       className="acc-return-life"
-      aria-label={`Parcursul declarației: ${returnTitle(item.kind)} · ${item.period}`}
+      aria-label={`Parcursul declarației: ${returnTitle(item.kind)} · ${formatPeriod(item.period)}${person ? ` · ${person.name}` : ''}`}
       aria-busy={busy}
     >
-      <h4>Parcursul declarației</h4>
+      <h4>{person ? person.name : 'Parcursul declarației'}</h4>
       {problem ? (
         <div className="acc-filing-note">
           <p role="alert" className="acc-error">
@@ -422,6 +525,9 @@ function ReturnLife({
             {problem.message}
           </p>
           {problem.details ? <WorkDetails value={problem.details} /> : null}
+          {problem.code && ofActivity.has(problem.code) ? (
+            <SectionLink section="activity">{activityLabel(form)}</SectionLink>
+          ) : null}
         </div>
       ) : null}
       {current ? (
@@ -432,6 +538,12 @@ function ReturnLife({
           <p>
             XML-ul pregătit: <EvidenceName id={current.evidenceId} />
           </p>
+          {item.kind === 'D212' ? (
+            <D212Figures
+              current={current}
+              earlier={artifacts.find((artifact) => artifact.id === current.supersedesId) ?? null}
+            />
+          ) : null}
           <DeclarationHistory artifact={current} />
         </>
       ) : (
@@ -462,7 +574,25 @@ function ReturnLife({
           necesită detalii pe care această interfață nu le colectează.
         </p>
       ) : null}
-      {preparations.has(item.kind) && can('declarations.prepare') && !current ? (
+      {item.kind === 'D212' && can('declarations.prepare') && !current && !waiting ? (
+        <D212Preparation
+          period={item.period}
+          person={person}
+          replaces={false}
+          disabled={disabled}
+          submit={(options) =>
+            run(
+              () =>
+                invoke('declarations.prepare', { kind: item.kind, period: item.period, options }),
+              'Declarația a fost pregătită.',
+            )
+          }
+        />
+      ) : null}
+      {item.kind !== 'D212' &&
+      preparations.has(item.kind) &&
+      can('declarations.prepare') &&
+      !current ? (
         <div className="acc-filing-action">
           <p>
             Pregătirea calculează declarația din registre și păstrează XML-ul. Motorul verifică
@@ -481,7 +611,9 @@ function ReturnLife({
           />
         </div>
       ) : null}
-      {current?.state === 'prepared' && can('declarations.validate') ? (
+      {current?.state === 'prepared' &&
+      can('declarations.validate') &&
+      (item.kind !== 'D212' || d212Summary(current)?.validator) ? (
         <div className="acc-filing-action">
           <p>Validarea rulează validatorul oficial ANAF pe XML-ul pregătit.</p>
           <button
@@ -703,6 +835,7 @@ function ReturnLife({
         </p>
       ) : null}
       {preparations.has(item.kind) &&
+      !waiting &&
       current &&
       [
         'prepared',
@@ -717,29 +850,50 @@ function ReturnLife({
       can('declarations.prepare') ? (
         <details className="acc-disclosure">
           <summary>Pregătește o versiune nouă</summary>
-          <div className="acc-filing-action">
-            <p>
-              Motorul recalculează din registre și leagă noua versiune de declarația înlocuită. Noua
-              versiune are propriul parcurs de validare și autorizare.
-            </p>
-            <DeclarationPreparation
-              kind={item.kind}
+          {item.kind === 'D212' ? (
+            <D212Preparation
+              period={item.period}
+              person={person}
+              replaces
               disabled={disabled}
-              replacement
               submit={(options) =>
-                run(async () => {
-                  await invoke('declarations.prepare', {
-                    kind: item.kind,
-                    period: item.period,
-                    supersedesId: current.id,
-                    options,
-                  });
-                  setRequested(null);
-                  setPdf(null);
-                }, 'Noua versiune a declarației a fost pregătită.')
+                run(
+                  () =>
+                    invoke('declarations.prepare', {
+                      kind: item.kind,
+                      period: item.period,
+                      supersedesId: current.id,
+                      options,
+                    }),
+                  'Noua versiune a declarației a fost pregătită.',
+                )
               }
             />
-          </div>
+          ) : (
+            <div className="acc-filing-action">
+              <p>
+                Motorul recalculează din registre și leagă noua versiune de declarația înlocuită.
+                Noua versiune are propriul parcurs de validare și autorizare.
+              </p>
+              <DeclarationPreparation
+                kind={item.kind}
+                disabled={disabled}
+                replacement
+                submit={(options) =>
+                  run(async () => {
+                    await invoke('declarations.prepare', {
+                      kind: item.kind,
+                      period: item.period,
+                      supersedesId: current.id,
+                      options,
+                    });
+                    setRequested(null);
+                    setPdf(null);
+                  }, 'Noua versiune a declarației a fost pregătită.')
+                }
+              />
+            </div>
+          )}
         </details>
       ) : null}
     </section>
@@ -846,16 +1000,22 @@ function DeclarationHistory({ artifact }: { artifact: Declaration }) {
           <li key={index} data-declaration-state={step.state}>
             <h5>{states[step.state] ?? step.state}</h5>
             <p className="acc-hint">
-              <AccountingTime instant={step.at} /> ·{' '}
-              {step.state === 'submitted' && step.actor ? (
-                `Număr de înregistrare: ${step.actor}`
-              ) : ['validation_failed', 'validated_official', 'exported_for_signing'].includes(
-                  step.state,
-                ) && step.actor ? (
-                `Instrument: ${step.actor}`
-              ) : (
-                <ActorName person={step.actor} />
-              )}
+              <AccountingTime instant={step.at} />
+              {/* The engine names nobody for some steps: then only the time stands. */}
+              {step.actor ? (
+                <>
+                  {' · '}
+                  {step.state === 'submitted' ? (
+                    `Număr de înregistrare: ${step.actor}`
+                  ) : ['validation_failed', 'validated_official', 'exported_for_signing'].includes(
+                      step.state,
+                    ) ? (
+                    `Instrument: ${step.actor}`
+                  ) : (
+                    <ActorName person={step.actor} />
+                  )}
+                </>
+              ) : null}
             </p>
             {step.detail ? (
               step.state === 'prepared' ? (
@@ -888,6 +1048,8 @@ function DeclarationHistory({ artifact }: { artifact: Declaration }) {
   );
 }
 function PreparedDetail({ detail, kind }: { detail: string; kind: string }) {
+  // The D212's figures stand above its history, beside the version before it.
+  if (kind === 'D212') return null;
   try {
     const value: unknown = JSON.parse(detail);
     return kind === 'D300' &&

@@ -1,14 +1,14 @@
 'use client';
 
 import { useState, type FormEvent } from 'react';
-import { FileTrigger } from 'react-aria-components';
 import { companyPath } from './api';
+import { EvidenceField, statementType, useEvidenceChoice } from './evidence-field';
 import { formatDate, formatDateTime } from './format';
 import { ActorName, RecordNames } from './record-names';
 import { useAccountingData } from './use-data';
-import { Button, Chip, ComboBox, DateField, IconButton, Select, icons } from './ui';
+import { Button, Chip, DateField, Select } from './ui';
 import { recordedNotice } from './work-model';
-import { useWorkspace, type Evidence, type Year } from './workspace';
+import { useWorkspace, type Year } from './workspace';
 
 export type ProfileValue = { value: string; label: string };
 export type ProfileFact = ProfileValue & {
@@ -41,9 +41,6 @@ export type ProfileCurrent = {
   groups: { group: string; name: string }[];
 };
 
-/** A person's own statement, which the engine keeps as the evidence of a fact without a document. */
-export const statementType = 'application/vnd.xfactura.answer+json';
-
 /** The company's profile on a day (the engine's today by default), kept on screen while it
  * reloads after a change. */
 export function useProfile(enabled = true, date?: string) {
@@ -53,10 +50,6 @@ export function useProfile(enabled = true, date?: string) {
 /** The financial year a day falls in. */
 export const yearOf = (years: Year[], day: string) =>
   years.find((year) => year.kind === 'financial' && year.from <= day && day <= year.to);
-
-/** The documents a fact may cite: kept files, not the statements the engine keeps itself. */
-const documentsOf = (evidence: Evidence[]) =>
-  evidence.filter((file) => file.mediaType !== statementType && file.filename);
 
 type Panel = { axis: string; mode: 'change' | 'correct' | 'history' };
 
@@ -230,7 +223,7 @@ function FactEditor({
   profile: ProfileCurrent;
   onDone: () => void;
 }) {
-  const { years, evidence, invoke, upload, act } = useWorkspace();
+  const { years, invoke, act } = useWorkspace();
   const current = mode === 'correct' ? item.current : null;
   const choices = item.values.filter((choice) => choice.applies);
   const [value, setValue] = useState<string | null>(
@@ -242,8 +235,7 @@ function FactEditor({
     (item.yearly
       ? (yearOf(years, profile.date)?.from ?? `${profile.date.slice(0, 4)}-01-01`)
       : profile.date);
-  const [documentId, setDocumentId] = useState<string | null>(null);
-  const [file, setFile] = useState<File | null>(null);
+  const document = useEvidenceChoice();
   const [problem, setProblem] = useState('');
   const [busy, setBusy] = useState(false);
   const submit = async (event: FormEvent<HTMLFormElement>) => {
@@ -256,7 +248,7 @@ function FactEditor({
     setBusy(true);
     const saved = await act(
       async () => {
-        const evidenceId = file ? (await upload(file)).id : documentId;
+        const evidenceId = await document.resolve();
         return invoke('profile.record', {
           axis: item.axis,
           value,
@@ -296,42 +288,7 @@ function FactEditor({
           }}
         />
         <DateField label="De la" name="effectiveFrom" defaultValue={initialDate} isRequired />
-        <ComboBox
-          label="Document"
-          options={documentsOf(evidence).map((kept) => ({ id: kept.id, name: kept.filename }))}
-          value={file ? null : documentId}
-          onChange={setDocumentId}
-          placeholder="Fără document"
-          emptyMessage="Niciun document păstrat"
-          isDisabled={!!file}
-        />
-        <div className="acc-fact-upload">
-          {file ? (
-            <span className="acc-fact-file">
-              {icons.documents}
-              <span>{file.name}</span>
-              <IconButton
-                label="Renunță la fișier"
-                icon={icons.close}
-                size="small"
-                onPress={() => setFile(null)}
-              />
-            </span>
-          ) : (
-            <FileTrigger
-              onSelect={(files) => {
-                const chosen = files?.[0] ?? null;
-                setFile(chosen);
-                if (chosen) setDocumentId(null);
-              }}
-            >
-              <Button size="small" variant="quiet">
-                {icons.plus}
-                Încarcă un fișier
-              </Button>
-            </FileTrigger>
-          )}
-        </div>
+        <EvidenceField choice={document} />
       </div>
       {problem ? (
         <p role="alert" className="acc-field-error">

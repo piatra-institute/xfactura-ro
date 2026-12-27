@@ -3,7 +3,7 @@
 import { useState } from 'react';
 import type { ActionView } from 'xfactura-api/contracts';
 import { formatMoney, formatMonth, formatMonths } from './format';
-import { followLink, useAccountingNavigation } from './navigation';
+import { SectionLink, followLink, useAccountingNavigation } from './navigation';
 import { useAccountingData } from './use-data';
 import { Button, Cell, Chip, Column, Row, Table, TableBody, TableHeader, type Tone } from './ui';
 import { useWorkspace } from './workspace';
@@ -277,7 +277,13 @@ function ClosePreview({
           </Button>
         ) : null}
         {blocking && request.status === 'requested' ? (
-          <p className="acc-hint">Constatările care blochează se rezolvă înainte de aprobare.</p>
+          <p className="acc-hint">
+            Constatările care blochează se rezolvă înainte de aprobare, în{' '}
+            <SectionLink section="review" filters={{ family: 'closing', severity: null }}>
+              De verificat
+            </SectionLink>
+            .
+          </p>
         ) : null}
       </div>
     </section>

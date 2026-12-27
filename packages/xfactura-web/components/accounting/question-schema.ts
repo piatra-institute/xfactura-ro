@@ -21,6 +21,7 @@ export type AnswerField = {
   required: boolean;
   type:
     | 'text'
+    | 'money'
     | 'date'
     | 'month'
     | 'integer'
@@ -151,6 +152,38 @@ const fieldLabels: Record<string, string> = {
   start: 'Data începerii transportului',
   required: 'Cod UIT necesar',
 };
+/** A figure of a year before the books (`year.figures`), as the year's statements name it. */
+const figureLabels: Record<string, string> = {
+  turnover: 'Cifra de afaceri netă, cu subvențiile din 7411',
+  netTurnover: 'Cifra de afaceri netă (F20 rd. 01)',
+  totalRevenue: 'Venituri totale',
+  vatTurnover: 'Cifra de afaceri pentru perioada de TVA',
+  exemptionTurnover: 'Cifra de afaceri pentru plafonul de scutire de TVA',
+  totalAssets: 'Total active',
+  averageEmployees: 'Număr mediu de salariați',
+  euGoodsAcquisitions: 'Achiziții de bunuri din alte state UE',
+  distanceTurnover: 'Vânzări la distanță către consumatori din UE',
+  intrastatArrivals: 'Introduceri de bunuri din UE',
+  intrastatDispatches: 'Expedieri de bunuri în UE',
+  cashVatCeilingDay: 'Ziua depășirii plafonului TVA la încasare',
+};
+/** A question's text with the figures it lists by their names: the engine writes their codes. */
+export const promptWithNames = (kind: string, prompt: string) =>
+  kind === 'year.figures'
+    ? prompt.replace(/\b[a-z][A-Za-z]+\b/g, (word) => {
+        const label = Object.hasOwn(figureLabels, word) ? figureLabels[word]! : null;
+        return label ? label[0]!.toLowerCase() + label.slice(1) : word;
+      })
+    : prompt;
+/** A field's label where a kind of question reads it differently from the others. */
+const ownLabels: Record<string, Record<string, string>> = {
+  'deferral.schedule': { from: 'Prima lună' },
+  'pit.vehicle': { from: 'Valabil de la' },
+  'pit.asset': { until: 'Verificat până la', note: 'Ce s-a cumpărat' },
+  'pit.car': { member: 'Membrul care îl folosește' },
+};
+/** Nested values travel through the form under a name with a dot. */
+const nested = 'values.';
 const enumLabels: Record<string, string> = {
   business_only: 'Exclusiv pentru activitatea economică',
   mixed: 'Activitate economică și uz personal',
@@ -268,8 +301,36 @@ export function answerVariants(
       if (object.type !== 'object' || !object.properties) return null;
       const fields: AnswerField[] = [];
       for (const [name, field] of Object.entries(object.properties)) {
-        const label =
-          kindId === 'deferral.schedule' && name === 'from' ? 'Prima lună' : fieldLabels[name];
+        if (name === 'values' && field.type === 'object' && field.properties) {
+          for (const [figure, value] of Object.entries(field.properties)) {
+            const label = figureLabels[figure];
+            if (!label) return null;
+            const choice = Boolean(value.enum);
+            fields.push({
+              name: `${nested}${figure}`,
+              label,
+              required: field.required?.includes(figure) ?? false,
+              type: choice
+                ? 'select'
+                : figure === 'cashVatCeilingDay'
+                  ? 'date'
+                  : figure === 'averageEmployees'
+                    ? 'text'
+                    : 'money',
+              ...(choice
+                ? {
+                    options: [
+                      { value: 'yes', label: 'Da' },
+                      { value: 'no', label: 'Nu' },
+                    ],
+                  }
+                : {}),
+              decimal: figure === 'averageEmployees',
+            });
+          }
+          continue;
+        }
+        const label = ownLabels[kindId]?.[name] ?? fieldLabels[name];
         if (!label) return null;
         const required = object.required?.includes(name) ?? false;
         let type: AnswerField['type'];
@@ -337,8 +398,21 @@ export function answerVariants(
   }
 }
 
+/** An answer's values by the names of its fields: nested ones as the form names them. */
+export function answerFields(value: Record<string, unknown>) {
+  const { values, ...rest } = value;
+  if (values === null || typeof values !== 'object' || Array.isArray(values)) return value;
+  return {
+    ...rest,
+    ...Object.fromEntries(
+      Object.entries(values).map(([name, entry]) => [`${nested}${name}`, entry]),
+    ),
+  };
+}
+
 /** Strings, including decimal money and whitespace, reach the engine verbatim. Only schema
- * integers and explicit boolean choices need conversion to their JSON types. */
+ * integers and explicit boolean choices need conversion to their JSON types, and a yearly figure
+ * its decimal comma. */
 export function enteredAnswer(fields: AnswerField[], data: FormData) {
   const answer: Record<string, unknown> = {};
   for (const field of fields) {
@@ -348,6 +422,11 @@ export function enteredAnswer(fields: AnswerField[], data: FormData) {
     }
     const value = String(data.get(field.name) ?? '');
     if (!field.required && value === '') continue;
+    if (field.name.startsWith(nested)) {
+      const values = (answer.values ??= {}) as Record<string, unknown>;
+      values[field.name.slice(nested.length)] = field.decimal ? value.replace(',', '.') : value;
+      continue;
+    }
     answer[field.name] =
       field.type === 'integer'
         ? Number(value)

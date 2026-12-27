@@ -14,7 +14,11 @@ import Settings from './settings';
 import Members from './members';
 import Agents from './agents';
 import Exports from './exports';
+import type { ProfileCurrent } from './settings';
 import Setup, { SetupPrompt } from './setup';
+import Activity from './activity';
+import DailyRuns from './daily-runs';
+import { activityLabel, formOf, isIndividual, type EntityForm } from './pfa-model';
 import Questions from './questions';
 import Deadlines from './deadlines';
 import { Feedback, LinkButton, Select, Tabs, icons } from './ui';
@@ -98,6 +102,8 @@ export type SectionCounts = Partial<Record<'review' | 'questions', SectionCount>
 /** What every section needs: the company, its capabilities and a way to act and report. */
 export type Workspace = {
   company: Company;
+  /** Who is signed in. */
+  personId: string;
   can: (operation: string) => boolean;
   /** Every operation this person may run; none until they are read. */
   capabilities: Capability[];
@@ -107,6 +113,10 @@ export type Workspace = {
   upload: (file: File) => Promise<{ id: string }>;
   years: Year[];
   year: Year | undefined;
+  /** The legal form at the end of the chosen year; null until the profile is read. */
+  form: EntityForm | null;
+  /** Why the form is not known, when the profile could not be read. */
+  formError: string;
   evidence: Evidence[];
   version: number;
   /** The last `company.summary` read: no data before the first read or when it could not be read,
@@ -136,6 +146,8 @@ const sectionComponents: Record<Section, typeof Documents> = {
   documents: Documents,
   bank: Bank,
   settings: Settings,
+  activity: Activity,
+  runs: DailyRuns,
   periods: Periods,
   members: Members,
   agents: Agents,
@@ -155,9 +167,11 @@ const isSummary = (value: unknown): value is Summary =>
 
 export default function WorkspaceView({
   company,
+  personId,
   onCounts,
 }: {
   company: Company;
+  personId: string;
   /** Receives the sidebar's counts each time the workspace is read again. */
   onCounts?: (counts: SectionCounts) => void;
 }) {
@@ -173,6 +187,15 @@ export default function WorkspaceView({
   const [error, setError] = useState('');
   const [loadError, setLoadError] = useState('');
   const [notice, setNotice] = useState('');
+  // The outcome of an action belongs to the screen it was taken on: it goes when the person opens
+  // another section or another register.
+  const screen = `${section}|${params.get('register') ?? ''}`;
+  const [outcomeOn, setOutcomeOn] = useState(screen);
+  if (outcomeOn !== screen) {
+    setOutcomeOn(screen);
+    setNotice('');
+    setError('');
+  }
   const [summary, setSummary] = useState<{
     read: string;
     data: Summary | null;
@@ -213,6 +236,35 @@ export default function WorkspaceView({
     <T,>(operation: string, input: unknown = {}) => invoke<T>(company.id, operation, input),
     [company.id],
   );
+
+  // The legal form decides which registers, returns and questions the sections show. A person who
+  // may not read the profile sees a company's; after any other failure the form stays unknown.
+  const [profile, setProfile] = useState<{ day: string; form: EntityForm } | null>(null);
+  const [formError, setFormError] = useState('');
+  const formDay = year?.to ?? '';
+  useEffect(() => {
+    if (!formDay) return;
+    let active = true;
+    call<ProfileCurrent>('profile.current', { date: formDay }).then(
+      (read) => {
+        if (!active) return;
+        setProfile({ day: formDay, form: formOf(read) });
+        setFormError('');
+      },
+      (reason: unknown) => {
+        if (!active) return;
+        if (reason instanceof ApiError && reason.status === 403) {
+          setProfile((known) => known ?? { day: formDay, form: 'srl' });
+          setFormError('');
+        } else
+          setFormError(reason instanceof Error ? reason.message : 'Profilul nu a putut fi citit.');
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [call, formDay, version]);
+
   useEffect(() => {
     let active = true;
     (async () => {
@@ -297,6 +349,7 @@ export default function WorkspaceView({
   );
   const workspace: Workspace = {
     company,
+    personId,
     can: (operation) => allowed.has(operation),
     capabilities,
     loadError,
@@ -304,6 +357,8 @@ export default function WorkspaceView({
     upload: (file) => upload(company.id, file),
     years,
     year,
+    form: profile?.form ?? null,
+    formError: profile ? '' : formError || loadError,
     evidence,
     version,
     summary: {
@@ -320,7 +375,7 @@ export default function WorkspaceView({
       <SectionFrame
         financial={financial}
         chooseYear={chooseYear}
-        error={error || loadError}
+        error={error || loadError || (profile ? '' : formError)}
         notice={notice}
       />
     </Context.Provider>
@@ -342,14 +397,18 @@ function SectionFrame({
   error: string;
   notice: string;
 }) {
-  const { can, year } = useWorkspace();
+  const { can, year, form } = useWorkspace();
   const { view, section, params, href, navigate, filter } = useAccountingNavigation();
   const Content = sectionComponents[section];
-  const registers = registerTabs(can, params.get('register'));
+  const registers = registerTabs(can, params.get('register'), form);
   // A part without a tab (the company's setup) is a flow of its own: no tabs, no year, no action.
   // A part this person may not use has no tab either, unless it is the one the address shows.
   const parts = view.sections.filter(
-    (part) => !('hidden' in part) && (!('needs' in part) || can(part.needs) || part.id === section),
+    (part) =>
+      !('hidden' in part) &&
+      (part.id === section ||
+        ((!('needs' in part) || can(part.needs)) &&
+          (!('individual' in part) || isIndividual(form)))),
   );
   const flow = !parts.some((part) => part.id === section);
   const tabs =
@@ -363,7 +422,10 @@ function SectionFrame({
       : parts.length > 1 && !flow
         ? {
             label: view.navigationLabel,
-            items: parts,
+            items: parts.map(({ id, label }) => ({
+              id,
+              label: id === 'activity' ? activityLabel(form) : label,
+            })),
             selectedKey: section as string,
             onSelect: (id: string) => navigate(id as Section),
           }

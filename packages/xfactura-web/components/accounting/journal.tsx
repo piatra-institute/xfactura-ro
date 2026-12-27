@@ -10,6 +10,7 @@ import {
   type JournalEntry,
   type JournalPage,
 } from './register-common';
+import { isIndividual } from './pfa-model';
 import { useWorkspace } from './workspace';
 import { formatMoney } from './format';
 
@@ -24,7 +25,7 @@ const limit = 100;
 
 /** Registrul jurnal for a month, a page at a time on the engine's cursor. */
 export default function Journal({ month }: { month: string }) {
-  const { invoke, version, year } = useWorkspace();
+  const { invoke, version, year, form } = useWorkspace();
   const { from, to } = monthDays(month, year);
   const key = `${from}|${to}|${version}`;
   const [state, setState] = useState<Loaded | null>(null);
@@ -83,7 +84,7 @@ export default function Journal({ month }: { month: string }) {
 
   return (
     <section>
-      <h2>Registrul jurnal</h2>
+      <h2>{isIndividual(form) ? 'Note contabile' : 'Registrul jurnal'}</h2>
       <State
         loading={!current}
         error={current?.error ?? ''}

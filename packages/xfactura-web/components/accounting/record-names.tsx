@@ -33,7 +33,7 @@ export function ActorName({ person, agent }: { person: string | null; agent?: st
   ) : (
     <span>
       {people.members.find((row) => row.userId === person)?.name ??
-        (person ? 'Persoană cu nume indisponibil' : 'Persoană neindicată de motor')}
+        (person ? 'Persoană cu nume indisponibil' : 'Persoană neindicată')}
     </span>
   );
 }
@@ -78,6 +78,10 @@ export function useSubjectName(subject: { kind: string; id: string }) {
     case 'proposal':
       operation = 'proposals.get';
       input = { id: subject.id };
+      break;
+    case 'entry':
+      operation = 'ledger.entry';
+      input = { entryId: subject.id };
       break;
     case 'movement':
       operation = 'bank.movements';

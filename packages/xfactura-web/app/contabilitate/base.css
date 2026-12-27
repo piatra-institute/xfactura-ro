@@ -667,7 +667,6 @@
 }
 .acc-question h4,
 .acc-return-life h4,
-.acc-deadline-citations h4,
 .acc-filing-note h4 {
   font-size: var(--acc-text-md);
   font-weight: 600;
@@ -679,13 +678,11 @@
   margin: 18px 0;
 }
 .acc-question-waiting,
-.acc-answer-impact,
-.acc-deadline-citations {
+.acc-answer-impact {
   font-size: var(--acc-text-sm);
 }
 .acc-question-waiting ul,
-.acc-answer-impact ul,
-.acc-deadline-citations ul {
+.acc-answer-impact ul {
   padding-left: 20px;
   margin: 8px 0 16px;
   list-style: disc;

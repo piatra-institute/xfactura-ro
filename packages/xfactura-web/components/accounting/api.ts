@@ -12,6 +12,8 @@ export class ApiError extends Error {
     readonly status: number,
     readonly code?: string,
     readonly details?: unknown,
+    /** The input's fields the engine refused, by path (`norms.0.norm`). */
+    readonly fields: readonly { path: string; message: string }[] = [],
   ) {
     super(message);
   }
@@ -42,6 +44,7 @@ async function read<T>(response: Response): Promise<T> {
       response.status,
       error.error?.code,
       error.error?.details,
+      issues,
     );
   }
   return body as T;

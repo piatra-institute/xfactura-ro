@@ -6,7 +6,8 @@ import type { Declaration } from '../../packages/xfactura-web/components/account
 import type { WorkItem } from '../../packages/xfactura-web/components/accounting/work-model';
 import { invoiceXml } from '../../packages/xfactura-api/test/engine/fixtures/invoice';
 import { capability, evidence } from './support/books';
-import { approveAndPost, signInWithCompany } from './support/session';
+import { confirmReceived } from './support/entry';
+import { approveAndPost, openProposal, signInWithCompany } from './support/session';
 import { chooseMonth, chooseOption, dateField, openSection, typeDate } from './support/shell';
 import { openWorkRow, workRow } from './support/worklist';
 
@@ -139,6 +140,7 @@ test('a vehicle purchase asks a person, retains the answer and is revised by an 
   );
   expect(revised.status).toBe('proposed');
   expect(revised.basis?.answers[0]?.questionId).toBe(question.id);
+  await confirmReceived(await openProposal(page), '2026-10-31');
   await approveAndPost(page);
   const posted = await capability<ProposalView>(page, 'proposals.get', { id: revised.id });
   expect(posted.status).toBe('posted');
@@ -205,8 +207,11 @@ test('a VAT deadline prepares D300, shows the validator response and retains the
   await work.getByRole('link', { name: 'Deschide', exact: true }).click();
   await expect(page).toHaveURL(/view=deadlines/);
   const card = page.locator('[data-return="D300|2026-10"]');
-  await expect(card).toContainText('2026-11-25');
-  await expect(card).toContainText('Regula obligației');
+  await expect(card).toContainText('Termen: 25.11.2026');
+  await expect(card).toContainText('Perioadă: 01.10.2026 – 31.10.2026');
+  await expect(card).toContainText('Codul fiscal, art.');
+  // The rule and the facts by their codes are technical details.
+  await expect(card.getByText('vat.status', { exact: false }).first()).toBeHidden();
   await chooseMonth(page, 'Luna încheierii perioadei', '2026-10');
   await card.locator(':scope > summary').click();
   await card.getByLabel('Nume declarant', { exact: true }).fill('Popescu');
@@ -246,7 +251,10 @@ test('a VAT deadline prepares D300, shows the validator response and retains the
       });
     }
   } else await expect(card.locator(`[data-declaration-state="${prepared.state}"]`)).toBeVisible();
-  await expect(card.getByText('Persoană neindicată de motor', { exact: true })).toBeVisible();
+  // The engine names nobody for the preparation: the step shows its time alone.
+  await expect(card.locator('[data-declaration-state="prepared"] > .acc-hint')).toHaveText(
+    /^\d{2}\.\d{2}\.\d{4}, \d{2}:\d{2}$/,
+  );
   await page.screenshot({ path: info.outputPath('deadlines.png'), fullPage: true });
   const retained = await capability<{ items: Declaration[] }>(page, 'declarations.list');
   expect(retained.items.find((artifact) => artifact.id === prepared.id)?.steps[0]?.state).toBe(

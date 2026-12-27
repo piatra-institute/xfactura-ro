@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useId, useMemo, useState } from 'react';
 import type { ActionView } from 'xfactura-api/contracts';
 import { reasonLabels } from 'xfactura-core/bank/reasons';
 import { ApiError, companyPath, field } from './api';
@@ -380,6 +380,7 @@ export function ProposalCard({
   const [acknowledged, setAcknowledged] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [withdrawing, setWithdrawing] = useState(false);
+  const blocked = useId();
   const effect = proposal.effect;
   const permitted = (operation: string) =>
     can(operation) &&
@@ -399,6 +400,7 @@ export function ProposalCard({
     setBusy(false);
     return done;
   };
+  const unconfirmed = warnings.filter((warning) => !acknowledged.includes(warning.code));
   const assumed = warnings.find((issue) => issue.code === 'HELD_DATE_ASSUMED');
   const open = proposal.status !== 'posted' && proposal.status !== 'withdrawn';
   const presented = useMemo(() => (effect ? presentEffect(effect) : null), [effect]);
@@ -448,8 +450,8 @@ export function ProposalCard({
       ) : null}
       {proposal.status === 'stale' ? (
         <p className="acc-hint">
-          Registrele s-au schimbat de la evaluarea acestei versiuni: revizuiește propunerea înainte
-          de aprobare.
+          Registrele s-au schimbat de la evaluarea acestei versiuni: revizuiți propunerea înainte de
+          aprobare.
         </p>
       ) : null}
       {proposal.basis?.reasons?.length ? (
@@ -674,6 +676,16 @@ export function ProposalCard({
               Nu aveți acces la una dintre pozițiile acestei propuneri.
             </p>
           ) : null}
+          {proposal.status === 'proposed' &&
+          permitted('proposals.approve') &&
+          decidable &&
+          unconfirmed.length ? (
+            <p id={blocked} className="acc-hint acc-review-blocked">
+              {unconfirmed.length === 1
+                ? 'Înainte de aprobare, bifați avertismentul de la „De confirmat”.'
+                : 'Înainte de aprobare, bifați avertismentele de la „De confirmat”.'}
+            </p>
+          ) : null}
           {open && permitted('proposals.withdraw') ? (
             <Button
               variant="quiet"
@@ -686,11 +698,8 @@ export function ProposalCard({
           {proposal.status === 'proposed' && permitted('proposals.approve') ? (
             <Button
               variant="primary"
-              isDisabled={
-                busy ||
-                !decidable ||
-                warnings.some((warning) => !acknowledged.includes(warning.code))
-              }
+              isDisabled={busy || !decidable || unconfirmed.length > 0}
+              aria-describedby={unconfirmed.length ? blocked : undefined}
               onPress={() =>
                 run(
                   () => invoke('proposals.approve', { ...review, acknowledge: acknowledged }),

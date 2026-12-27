@@ -4,6 +4,7 @@ import { useEffect, useId, useRef, useState, type ReactNode, type RefObject } fr
 import { formatDate, formatPeriod, formatPeriods } from './format';
 import { yearForReturn, useAccountingNavigation } from './navigation';
 import { focusFact } from './profile-card';
+import { AskButton } from './register-issues';
 import { Button, Chip, LinkButton, icons } from './ui';
 import { WorkItemDetail } from './work-item-detail';
 import {
@@ -167,6 +168,7 @@ function ActionControl({ row, open }: { row: WorkRowModel; open: () => void }) {
       </LinkButton>
     );
   }
+  if (action.kind === 'ask') return <AskButton question={action.question} label={action.label} />;
   return (
     <Button size="small" onPress={() => (action.kind === 'fact' ? focusFact(action.fact) : open())}>
       {action.label}

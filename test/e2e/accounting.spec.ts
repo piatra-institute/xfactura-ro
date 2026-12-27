@@ -13,6 +13,7 @@ import {
 } from './support/entry';
 import { keep, signInWithCompany } from './support/session';
 import { chooseMonth, chooseOption, openSection, openTab, typeDate } from './support/shell';
+import { openWorkRow } from './support/worklist';
 
 test('a reviewed opening is posted, reported and closed', async ({ page }, info) => {
   const errors = await signInWithCompany(
@@ -81,7 +82,41 @@ test('a reviewed opening is posted, reported and closed', async ({ page }, info)
   await expect(january).toContainText('deschisă');
   await january.getByRole('button', { name: 'Verifică luna ianuarie 2026', exact: true }).click();
   const close = page.getByRole('region', { name: 'Închiderea lunii ianuarie 2026', exact: true });
-  await expect(close.getByText('Nicio constatare.', { exact: true })).toBeVisible();
+  // Nothing says the received e-Facturi were read, nor that the bank account stood still.
+  const spv = close.getByRole('row', { name: /Mesajele din SPV nu au fost preluate niciodată/ });
+  const statement = close.getByRole('row', {
+    name: /Contul bancar Cont curent .* nu are extras de cont pentru/,
+  });
+  await expect(close.getByRole('row').filter({ hasText: 'Blochează' })).toHaveCount(2);
+  await expect(spv).toContainText('Blochează');
+  await expect(statement).toContainText('Blochează');
+  await expect(
+    close.getByRole('button', { name: 'Aprobă închiderea', exact: true }),
+  ).toBeDisabled();
+
+  // A person answers for each in De verificat, with the reason the close then carries.
+  await close.getByRole('link', { name: 'De verificat', exact: true }).click();
+  for (const [finding, reason] of [
+    [/Mesajele din SPV nu au fost preluate niciodată/, 'Compania nu a primit facturi în ianuarie.'],
+    [
+      /Contul bancar Cont curent .*ianuarie|Contul bancar Cont curent .*01\.2026|Contul bancar Cont curent .*2026-01/,
+      'Contul nu a avut mișcări în ianuarie.',
+    ],
+  ] as const) {
+    const row = page.locator('[data-work-kind="close.finding"]', { hasText: finding }).first();
+    await openWorkRow(row);
+    await row.getByLabel('Motivul închiderii').fill(reason);
+    await row.getByRole('button', { name: 'Închide cu motiv', exact: true }).click();
+    await expect(
+      page.locator('[data-work-kind="close.finding"]', { hasText: finding }),
+    ).toHaveCount(0);
+  }
+  await openSection(page, 'Setări');
+  await openTab(page, 'Exerciții și luni');
+  await january.getByRole('button', { name: 'Verifică luna ianuarie 2026', exact: true }).click();
+  await expect(spv).toContainText('„Compania nu a primit facturi în ianuarie.”');
+  await expect(statement).toContainText('„Contul nu a avut mișcări în ianuarie.”');
+  await expect(close.getByRole('row').filter({ hasText: 'Blochează' })).toHaveCount(0);
   await expect(close.getByRole('rowheader', { name: '5121', exact: true })).toBeVisible();
   await close.getByRole('button', { name: 'Aprobă închiderea', exact: true }).click();
   await expect(close).toContainText('Aprobată');

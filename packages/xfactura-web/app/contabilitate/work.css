@@ -310,7 +310,7 @@
 }
 
 /* Bani: a statement in four columns, every figure the engine's. */
-.acc-money {
+.acc-money-position {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   background: var(--acc-raised);
@@ -537,7 +537,11 @@
   cursor: pointer;
 }
 .acc-checklist input[type='checkbox'] {
-  margin-top: 3px;
+  /* A long warning beside it must not squeeze the box. */
+  flex: 0 0 18px;
+  width: 18px;
+  height: 18px;
+  margin-top: 1px;
 }
 .acc-checklist-date {
   display: flex;
@@ -558,7 +562,7 @@
 }
 
 @media (max-width: 1099px) {
-  .acc-money {
+  .acc-money-position {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .acc-money-block:nth-child(3) {
@@ -610,7 +614,7 @@
   .acc-fact-value .acc-field-label {
     white-space: normal;
   }
-  .acc-money {
+  .acc-money-position {
     grid-template-columns: minmax(0, 1fr);
   }
   .acc-money-block + .acc-money-block {

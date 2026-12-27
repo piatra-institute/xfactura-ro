@@ -101,7 +101,9 @@ test('return links select the exercise and focus its heading; changing exercise 
   // The row's action opens the return in the exercise its period belongs to.
   await row.getByRole('link', { name: 'Deschide', exact: true }).click();
   await expect(yearSelect(page)).toContainText('2025');
-  await expect(page.getByRole('heading', { name: 'D300 · 2025-10', exact: true })).toBeFocused();
+  await expect(
+    page.getByRole('heading', { name: 'D300 · octombrie 2025', exact: true }),
+  ).toBeFocused();
   const summary = page.locator('[data-return="D300|2025-10"] > summary');
   await summary.focus();
   await page.keyboard.press('Enter');
@@ -109,7 +111,9 @@ test('return links select the exercise and focus its heading; changing exercise 
   await expect(page.locator('[data-return="D300|2025-10"]')).not.toHaveAttribute('open');
   await expect(summary).toBeFocused();
   await page.keyboard.press('Enter');
-  await expect(page.getByRole('heading', { name: 'D300 · 2025-10', exact: true })).toBeFocused();
+  await expect(
+    page.getByRole('heading', { name: 'D300 · octombrie 2025', exact: true }),
+  ).toBeFocused();
   await chooseMonth(page, 'Luna încheierii perioadei', '2025-10');
   await page.locator('[data-return="D300|2025-10"] > summary').click();
   await chooseYear(page, '2026');
@@ -117,7 +121,7 @@ test('return links select the exercise and focus its heading; changing exercise 
   await expect(monthField(page, 'Luna încheierii perioadei')).toContainText('Toate lunile');
   await expect.poll(() => calendarCalls.at(-1)).toEqual({ from: '2026-01', to: '2026-12' });
   await expect(
-    page.getByText('Perioade încheiate între 2026-01-01 și 2026-12-31', { exact: true }),
+    page.getByText('Perioade încheiate între 01.01.2026 și 31.12.2026', { exact: true }),
   ).toBeVisible();
 });
 

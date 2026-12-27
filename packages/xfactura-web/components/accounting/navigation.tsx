@@ -21,7 +21,7 @@ export function yearForReturn(years: Year[], key: string | null | undefined) {
 /**
  * The sidebar's sections in order. Each view declares its default section and the URL filters it
  * owns; leaving a view drops them. A part that `needs` an operation has a tab only for a person who
- * may run it. The first view is the default when `view` is absent.
+ * may run it, and an `individual` part only in the books of a PFA, an II or an IF. The first view is the default when `view` is absent.
  */
 export const accountingViews = [
   {
@@ -66,6 +66,7 @@ export const accountingViews = [
     filters: [
       'register',
       'registerMonth',
+      'journalMonth',
       'vatPeriod',
       'registerAccount',
       'registerEntry',
@@ -93,9 +94,16 @@ export const accountingViews = [
     // The company's setup is a part of Setări without a tab: „Companie nouă” and Acasă open it.
     sections: [
       { id: 'settings', label: 'Companie' },
+      {
+        id: 'activity',
+        label: 'Titular și activități',
+        needs: 'pfa.sources.list',
+        individual: true,
+      },
       { id: 'periods', label: 'Exerciții și luni' },
       { id: 'members', label: 'Membri' },
       { id: 'agents', label: 'Agenți', needs: 'agents.list' },
+      { id: 'runs', label: 'Preluări zilnice', needs: 'automation.schedules.list' },
       { id: 'export', label: 'Export' },
       { id: 'setup', label: 'Configurarea companiei', hidden: true },
     ],
@@ -198,9 +206,10 @@ export function useAccountingNavigation() {
 /**
  * For a request that moves the person when it completes: called as the request starts, it returns
  * whether the same company and section are still shown, so a late response never moves a person
- * who has gone elsewhere since, nor writes one company's result into another's address.
+ * who has gone elsewhere since, nor writes one company's result into another's address. A request
+ * about a financial year asks for the same `year` too.
  */
-export function useStillShown() {
+export function useStillShown({ year = false } = {}) {
   const mounted = useRef(false);
   useEffect(() => {
     mounted.current = true;
@@ -211,11 +220,15 @@ export function useStillShown() {
   return useCallback(() => {
     const where = (search: string) => {
       const params = new URLSearchParams(search);
-      return `${params.get('company') ?? ''}|${shownBy(params).section.id}`;
+      return [
+        params.get('company'),
+        shownBy(params).section.id,
+        year ? params.get('year') : null,
+      ].join('|');
     };
     const started = where(window.location.search);
     return () => mounted.current && where(window.location.search) === started;
-  }, []);
+  }, [year]);
 }
 
 /** Replaces an old Registre link to Documente or Bancă with the section's own address. */

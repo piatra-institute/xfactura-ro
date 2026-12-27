@@ -10,7 +10,7 @@ import { useAccountingData } from './use-data';
 import { treatmentLabels } from './work-model';
 import { useWorkspace, type Workspace, type Year } from './workspace';
 import { formatAmount } from './format';
-import { MonthField } from './ui';
+import { Button, MonthField } from './ui';
 
 export type Pair = { debit: string; credit: string };
 export type JournalLine = { account: string; side: 'D' | 'C'; amount: string | null };
@@ -52,6 +52,19 @@ export const failure = (reason: unknown, fallback: string) =>
   reason instanceof Error ? reason.message : fallback;
 
 export const hiddenAmount = 'sumă ascunsă (date salariale)';
+
+/** Beside an error the screen already shows: the way to read the data again. */
+export function NotRead() {
+  const { refresh } = useWorkspace();
+  return (
+    <div className="acc-empty">
+      <p>Datele nu au putut fi citite.</p>
+      <Button size="small" onPress={refresh}>
+        Încearcă din nou
+      </Button>
+    </div>
+  );
+}
 
 export function State({
   loading,

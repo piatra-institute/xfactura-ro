@@ -6,8 +6,10 @@ import { useAccountingNavigation, yearForReturn } from './navigation';
 import { ProfileCard, useFactRows } from './profile-card';
 import { Button, Chip, EmptyState, LinkButton } from './ui';
 import { WorkRow, useExpanded, workRowKey } from './work-rows';
+import { isIndividual } from './pfa-model';
 import {
   arrangeWork,
+  askable,
   isFactItem,
   returnStatuses,
   returnTitle,
@@ -107,15 +109,20 @@ const shownRows = 5;
 /** An item the person may move on now: one of their own steps is allowed. Items settled by
  * recording a company fact are rows of „Profilul firmei”. */
 const actionable = (item: WorkItem) =>
-  !isFactItem(item) && item.next.some((step) => step.by === 'human' && step.allowed);
+  !isFactItem(item) &&
+  (item.next.some((step) => step.by === 'human' && step.allowed) ||
+    (item.kind !== 'obligation.due' && askable(item) !== null));
 
 /**
  * What waits on the person, read a page at a time until five rows are found or the list ends:
  * the engine may answer a page with nothing on it and a cursor to the next.
  */
 function useWaiting(facts: ReadonlyMap<string, FactLink>) {
-  const { can, invoke, version } = useWorkspace();
-  const enabled = can('work.list');
+  const { can, invoke, version, form, formError } = useWorkspace();
+  // A PFA, an II or an IF has the engine's questions about its year to ask itself: they are listed
+  // as an agent's steps.
+  const asks = isIndividual(form) && can('questions.ask');
+  const enabled = can('work.list') && (form !== null || !!formError);
   // The facts as last known group the rows the reading counts; a change to them reads nothing.
   const known = useRef(facts);
   useEffect(() => {
@@ -132,7 +139,7 @@ function useWaiting(facts: ReadonlyMap<string, FactLink>) {
       let after: string | null = null;
       do {
         const page: List<WorkItem> = await invoke('work.list', {
-          by: 'human',
+          ...(asks ? {} : { by: 'human' }),
           limit: 50,
           ...(after ? { after } : {}),
         });
@@ -157,7 +164,7 @@ function useWaiting(facts: ReadonlyMap<string, FactLink>) {
     return () => {
       active = false;
     };
-  }, [invoke, version, enabled]);
+  }, [invoke, version, enabled, asks]);
   return {
     items: enabled ? (read?.items ?? null) : null,
     error: enabled ? (read?.error ?? '') : '',
@@ -263,7 +270,7 @@ function MoneyPosition({ summary }: { summary: Summary }) {
   const { href } = useAccountingNavigation();
   const { cash, receivables, payables, tax, taxReason } = summary;
   return (
-    <div className="acc-money">
+    <div className="acc-money-position">
       <div className="acc-money-block">
         <h3>Bancă și casă</h3>
         {cash.accounts.length ? (

@@ -17,7 +17,7 @@ import {
   openSection,
   selectButton,
 } from './support/shell';
-import { choose } from './support/entry';
+import { choose, confirmReceived } from './support/entry';
 import { held, mockWorklist, openWorkRow, workItem } from './support/worklist';
 import type { WorkItem } from '../../packages/xfactura-web/components/accounting/work-model';
 
@@ -102,6 +102,7 @@ test('an unbooked document reaches approval and posting from the worklist', asyn
   await page.screenshot({ path: info.outputPath('invoice-review.png'), fullPage: true });
   // The effect's hash is the first of the technical details, before the effect's own fields.
   await expect(proposal.locator('.acc-technical code').first()).toHaveText(/^[a-f0-9]{64}$/);
+  await confirmReceived(proposal, '2026-10-31');
   await approveAndPost(page);
   await expect(page.locator('[data-work-kind^="proposal."]')).toHaveCount(0);
   await chooseOption(page, 'Familie', 'Documente');

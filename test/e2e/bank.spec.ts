@@ -4,7 +4,7 @@ import type { ProposalView } from '../../packages/xfactura-api/source/engine/con
 import { iban, mt940 } from '../../packages/xfactura-api/test/engine/fixtures/bank';
 import { invoiceXml } from '../../packages/xfactura-api/test/engine/fixtures/invoice';
 import { capability, evidence } from './support/books';
-import { approveInPlace, choose, select } from './support/entry';
+import { approveInPlace, choose, select, stateReceived } from './support/entry';
 import { keep, signInWithCompany } from './support/session';
 import { chooseMonth, dateField, openSection, typeDate } from './support/shell';
 import { held, mockWorklist } from './support/worklist';
@@ -55,6 +55,7 @@ test('a document uploaded on Documente is imported and booked from its row', asy
   await expect(page.getByRole('status')).toContainText('pregătită pentru verificare');
   const proposal = documents.locator('.acc-review');
   await expect(proposal.getByRole('rowheader', { name: '4426', exact: true })).toBeVisible();
+  await stateReceived(proposal, '2026-10-31', '03.10.2026');
   await approveInPlace(proposal);
 
   // Booked, it leaves the unbooked documents and links to its entry.
@@ -93,6 +94,7 @@ test('a bank movement is explained against an open invoice', async ({ page }, in
   const recognized = await capability<ProposalView>(page, 'invoices.recognize.propose', {
     documentId: document.id,
     account: '628',
+    heldOn: '2026-10-01',
   });
   const binding = {
     proposalId: recognized.id,
@@ -126,8 +128,20 @@ test('a bank movement is explained against an open invoice', async ({ page }, in
     .click();
   await expect(page.getByRole('status')).toContainText('Extrasul a fost importat.');
 
+  // The engine itself proposes the bank's commission, shortly after the statement is imported.
+  const [{ id: treasuryAccountId }] = (
+    await capability<{ items: [{ id: string }] }>(page, 'treasury.accounts')
+  ).items;
+  await expect
+    .poll(async () => {
+      const { items } = await capability<{ items: { state: string }[] }>(page, 'bank.movements', {
+        treasuryAccountId,
+      });
+      return items.map((movement) => movement.state).sort();
+    })
+    .toEqual(['proposed', 'unexplained', 'unexplained']);
   await openSection(page, 'Bancă');
-  await expect(page.getByRole('button', { name: /Stare$/ })).toContainText('De explicat (3)');
+  await expect(page.getByRole('button', { name: /Stare$/ })).toContainText('De explicat (2)');
   const movements = page.locator('.acc-movements-table');
   const payment = movements.locator('tr[data-movement]', { hasText: '−100,00 RON' });
   await expect(payment).toContainText('05.10.2026');
@@ -149,9 +163,13 @@ test('a bank movement is explained against an open invoice', async ({ page }, in
   await expect(page).toHaveURL(/movementState=settled/);
   await expect(movements.locator('tr[data-movement]')).toHaveCount(1);
   await expect(payment).toBeVisible();
-  await select(page, 'Stare', 'De explicat (2)');
+  await select(page, 'Stare', 'În verificare (1)');
   await expect(payment).toHaveCount(0);
-  await expect(movements.locator('tr[data-movement]', { hasText: '−2,03 RON' })).toHaveCount(1);
+  await expect(movements.locator('tr[data-movement]')).toHaveCount(1);
+  await expect(movements.locator('tr[data-movement]')).toContainText('−2,03 RON');
+  await select(page, 'Stare', 'De explicat (1)');
+  await expect(movements.locator('tr[data-movement]')).toHaveCount(1);
+  await expect(movements.locator('tr[data-movement]')).toContainText('50,00 RON');
   expect(errors).toEqual([]);
 });
 

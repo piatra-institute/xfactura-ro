@@ -5,10 +5,12 @@ import type { ActionView } from 'xfactura-api/contracts';
 import { ResumeStep } from './automation';
 import type { ProposalRead } from './effect-view';
 import { SectionLink, sectionLabels, useAccountingNavigation } from './navigation';
+import { AskButton } from './register-issues';
 import { ProposalCard } from './review';
 import { Button, TextField } from './ui';
 import { ItemDetails, WorkDetails } from './work-details';
 import {
+  askable,
   directStep,
   hasCollector,
   refusal,
@@ -229,6 +231,9 @@ function WorkStep({
         </form>
       );
   }
+  const question = askable(item);
+  if (step.operation === 'questions.ask' && question)
+    return <AskButton question={question} label="Răspunde la întrebare" variant="primary" />;
   if (step.operation === 'automation.resume') return <ResumeStep scope={step.inputHint} />;
   // All proposal decisions and posting stay in ProposalCard, bound to its exact version/hash.
   if (

@@ -2,6 +2,7 @@ import { returnName } from 'xfactura-core/ro/return-names';
 import type { WorkItem } from '../../../xfactura-api/source/engine/kernel/work';
 import { formatCount, formatPeriod, formatPeriods } from './format';
 import type { Section } from './navigation';
+import { askInput, type AskInput } from './pfa-model';
 import type { Tone } from './ui';
 
 export type { WorkItem };
@@ -336,7 +337,15 @@ const causeOwners: ReadonlySet<string> = new Set(['question.open', 'closure.need
 export type RowAction =
   | { kind: 'expand'; label: string }
   | { kind: 'link'; label: string; section: Section; filters: Record<string, string | null> }
-  | { kind: 'fact'; label: string; fact: string };
+  | { kind: 'fact'; label: string; fact: string }
+  | { kind: 'ask'; label: string; question: AskInput };
+
+/** The question an item waits to be asked, when the person may ask it: they answer it at once,
+ * without waiting for an agent to ask. The holder's is not one: their screen takes the CNP too. */
+export function askable(item: WorkItem): AskInput | null {
+  const step = item.next.find((next) => next.operation === 'questions.ask' && next.allowed);
+  return step ? askInput(step.inputHint) : null;
+}
 
 /** The one action at the right of a row: the step a person takes next, else „Verifică”. */
 export function rowAction(row: WorkRowModel): RowAction {
@@ -353,7 +362,10 @@ export function rowAction(row: WorkRowModel): RowAction {
     // A question its items wait on is answered from the row; anything else opens it.
     const answer = row.items
       .map((item) => rowAction({ ...row, kind: 'item', key: item.id, item }))
-      .find((action) => action.kind === 'link' && action.section === 'questions');
+      .find(
+        (action) =>
+          action.kind === 'ask' || (action.kind === 'link' && action.section === 'questions'),
+      );
     return answer ?? { kind: 'expand', label: 'Verifică' };
   }
   const item = row.item;
@@ -365,7 +377,7 @@ export function rowAction(row: WorkRowModel): RowAction {
       section: 'deadlines',
       filters: { return: item.subject.id, month: null, declarationStatus: null },
     };
-  const question =
+  const asked =
     item.subject.kind === 'question'
       ? item.subject.id
       : mine
@@ -376,12 +388,12 @@ export function rowAction(row: WorkRowModel): RowAction {
     item.kind === 'question.open' &&
     item.next.every((step) => step.operation === 'questions.withdraw') &&
     item.next.some((step) => step.allowed);
-  if (question && (withdrawn || mine.some((step) => step.operation === 'questions.answer')))
+  if (asked && (withdrawn || mine.some((step) => step.operation === 'questions.answer')))
     return {
       kind: 'link',
       label: withdrawn ? 'Retrage' : 'Răspunde',
       section: 'questions',
-      filters: { question, questionStatus: null, questionKind: null },
+      filters: { question: asked, questionStatus: null, questionKind: null },
     };
   if (mine.some((step) => ['proposals.approve', 'actions.approve'].includes(step.operation)))
     return { kind: 'expand', label: 'Aprobă' };
@@ -393,6 +405,10 @@ export function rowAction(row: WorkRowModel): RowAction {
       section: stepSection(collected)!,
       filters: stepFilters(collected),
     };
+  const question = askable(item);
+  if (question?.kind === 'pit.holder')
+    return { kind: 'link', label: 'Completează', section: 'activity', filters: {} };
+  if (question) return { kind: 'ask', label: 'Răspunde', question };
   return { kind: 'expand', label: 'Verifică' };
 }
 
@@ -549,6 +565,18 @@ Object.assign(operations, {
     collector: true,
   },
   'bank.import': { label: operationLabels['bank.import'], section: 'documents', collector: true },
+  'pfa.sources.record': {
+    label: 'Înregistrează activitatea',
+    section: 'activity',
+    collector: true,
+  },
+  'if.members.record': { label: 'Înregistrează membrii', section: 'activity', collector: true },
+  'assets.register': { label: 'Înregistrează mijlocul fix', section: 'registers', collector: true },
+  'assets.recordFiscal': {
+    label: 'Înregistrează baza fiscală',
+    section: 'registers',
+    collector: true,
+  },
   'fx.importBnr': { label: 'Importă cursurile BNR', section: 'documents', collector: true },
   'documents.get': { label: operationLabels['documents.get'], section: 'documents' },
   'evidence.read': { label: operationLabels['evidence.read'], section: 'documents' },
@@ -601,6 +629,13 @@ export function stepSection(step: WorkStepView): Section | null {
 
 /** The address filters that open a step's form inside its section, when it has one. */
 export function stepFilters(step: WorkStepView): Record<string, string> {
+  if (step.operation.startsWith('assets.')) {
+    const { assetId } = step.inputHint;
+    return {
+      register: 'mijloace',
+      ...(typeof assetId === 'string' ? { registerAsset: assetId } : {}),
+    };
+  }
   return step.operation === 'proposals.propose'
     ? (collectorFilters[String(step.inputHint.treatment)] ?? {})
     : {};

@@ -104,6 +104,10 @@ export function formatPeriod(period: string | number) {
   return formatMonth(text);
 }
 
+/** An interval by its first and last day: `01.01.2026 – 31.12.2026`. */
+export const formatInterval = (from: string, to: string) =>
+  `${formatDate(from)} – ${formatDate(to)}`;
+
 /**
  * Periods collapsed for a chip: months into runs (`ian–dec 2026`), quarters of a year into runs
  * (`trim. I–III 2026`), years listed; groups in that order, joined with `, `.

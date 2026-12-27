@@ -4,6 +4,7 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Button as AriaButton } from 'react-aria-components';
 import { todayInRomania } from './format';
 import { useAccountingNavigation } from './navigation';
+import { asForm, axisFits, formOf, isIndividual } from './pfa-model';
 import { useProfile, type ProfileCurrent, type ProfileItem } from './settings';
 import { Button, DateField, LinkButton, icons } from './ui';
 import { useWorkspace, type Year } from './workspace';
@@ -20,6 +21,9 @@ export const setupAxes = [
   'activity.goods',
   'regime.excluded',
   'size.category',
+  'cas.status',
+  'cas.option',
+  'cass.exception',
 ] as const;
 
 type Answers = Readonly<Record<string, string>>;
@@ -31,21 +35,22 @@ const itemOf = (profile: ProfileCurrent, axis: string) =>
 const holds = (profile: ProfileCurrent, answers: Answers, axis: string) =>
   answers[axis] ?? itemOf(profile, axis)?.current?.value;
 
+/** The legal form the answers so far give. */
+const formHeld = (profile: ProfileCurrent, answers: Answers) =>
+  answers['entity.form'] ? asForm(answers['entity.form']) : formOf(profile);
+
 /**
  * Whether the setup asks about an axis: the engine says it applies to the company's legal form,
  * and no earlier answer makes it irrelevant (VAT returns for a VAT payer, the micro or profit tax
- * for an SRL, the 112's period for an employer).
+ * for an SRL, the holder's CAS and CASS for a PFA or an II, the 112's period for an employer).
  */
 function asks(profile: ProfileCurrent, answers: Answers, axis: string) {
   const item = itemOf(profile, axis);
   if (!item?.applies) return false;
   if (axis === 'vat.period' || axis === 'vat.cash')
     return holds(profile, answers, 'vat.status') === 'normal_vat';
-  if (axis === 'income_tax')
-    return (
-      (holds(profile, answers, 'entity.form') ??
-        itemOf(profile, 'entity.form')?.impliedDefault?.value) === 'srl'
-    );
+  if (!axisFits(axis, formHeld(profile, answers))) return false;
+  if (axis === 'cas.option') return holds(profile, answers, 'cas.status') === 'liable';
   if (axis === 'payroll.period') return holds(profile, answers, 'employer') === 'yes';
   return true;
 }
@@ -89,7 +94,8 @@ const reasonOf = (reason: unknown) =>
 
 /**
  * The company's setup: one question per screen, each answer recorded with `profile.record` as it
- * is given. Questions answered before are not asked again; it ends on Acasă.
+ * is given. Questions answered before are not asked again; it ends on Acasă, or on the holder and
+ * the activities of a PFA, an II or an IF.
  */
 export default function Setup() {
   const { years, can, invoke, act } = useWorkspace();
@@ -110,11 +116,18 @@ export default function Setup() {
   const left = profile && answers ? remaining(profile, answers, skipped) : [];
   const axis = back !== null ? trail[back] : left[0];
   const done = !!profile && !!answers && !axis;
-  const home = href('home');
-  // Opened with nothing left to ask, the setup gives way to Acasă.
+  // A PFA, an II or an IF goes on to its holder and activities; a company to Acasă.
+  const endOf = (given: Answers) =>
+    href(
+      profile && isIndividual(formHeld(profile, given)) && can('pfa.sources.list')
+        ? 'activity'
+        : 'home',
+    );
+  const end = endOf(answers ?? {});
+  // Opened with nothing left to ask, the setup gives way to what follows it.
   useEffect(() => {
-    if (done && !loading) window.history.replaceState(null, '', home);
-  }, [done, loading, home]);
+    if (done && !loading) window.history.replaceState(null, '', end);
+  }, [done, loading, end]);
 
   if (!profile || !answers)
     return error ? (
@@ -127,7 +140,7 @@ export default function Setup() {
       </p>
     );
   const item = axis ? itemOf(profile, axis) : undefined;
-  // Nothing left to ask: Acasă replaces the setup.
+  // Nothing left to ask: what follows replaces the setup.
   if (!axis || !item) return <></>;
 
   const firstYear = years.find((year) => year.kind === 'financial');
@@ -141,7 +154,7 @@ export default function Setup() {
   const earlier = before.findLastIndex((asked) => asks(profile, answers, asked));
 
   /** Moves on from the question shown: to the next one shown before that still applies, else
-   * to the first question not yet answered, else to Acasă. */
+   * to the first question not yet answered, else to what follows the setup. */
   const advance = (nextAnswers: Answers, nextSkipped: ReadonlySet<string>) => {
     setProblem('');
     if (back === null) setTrail((shown) => [...shown, axis]);
@@ -150,7 +163,7 @@ export default function Setup() {
         if (asks(profile, nextAnswers, trail[index]!)) return setBack(index);
     setBack(null);
     if (!remaining(profile, nextAnswers, nextSkipped).length)
-      window.history.pushState(null, '', home);
+      window.history.pushState(null, '', endOf(nextAnswers));
   };
 
   /** Records the answer from the day its form submits, the one the date field shows. */

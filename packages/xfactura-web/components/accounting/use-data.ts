@@ -33,6 +33,7 @@ export function useAccountingData<T>(
     version: number;
     data: T | null;
     error: string;
+    reason?: unknown;
   } | null>(null);
   useEffect(() => {
     if (!enabled) return;
@@ -50,6 +51,7 @@ export function useAccountingData<T>(
             version,
             data: previous?.key === key ? previous.data : null,
             error: reason instanceof Error ? reason.message : 'Datele nu au putut fi încărcate.',
+            reason,
           }));
       });
     return () => {
@@ -60,6 +62,8 @@ export function useAccountingData<T>(
   return {
     data: current?.data ?? null,
     error: current?.error ?? '',
+    /** Why the read failed, as it was thrown. */
+    reason: current?.reason,
     loading: enabled && current?.version !== version,
     unavailable: !enabled || current?.version !== version || !!current?.error,
   };

@@ -1,10 +1,26 @@
 'use client';
 
+import { useState, type FormEvent } from 'react';
+import { FormFoot } from './activity';
+import { EvidenceField, useEvidenceChoice } from './evidence-field';
 import { useAccountingNavigation } from './navigation';
-import { useOpenedHeading } from './presentation';
-import { State } from './register-common';
+import { coefficientInput } from './pfa-model';
+import { useFormFocus, useOpenedHeading } from './presentation';
+import { accountOptions, useAccounts } from './reference-data';
+import { failure, State } from './register-common';
 import { useAccountingData } from './use-data';
-import { formatAmount, formatMoney } from './format';
+import { formatAmount, formatDate, formatMoney } from './format';
+import {
+  Button,
+  ComboBox,
+  DateField,
+  MoneyField,
+  NumberField,
+  Select,
+  TextField,
+  icons,
+} from './ui';
+import { useWorkspace } from './workspace';
 
 type Asset = {
   id: string;
@@ -36,14 +52,26 @@ const fiscalMethods: Record<string, string> = {
 
 /** The fixed-asset register as `assets.list` gives it; one asset opens below the table. */
 export default function Assets() {
+  const { can } = useWorkspace();
   const { params, filter } = useAccountingNavigation();
+  const [adding, setAdding] = useState(false);
+  const area = useFormFocus(adding);
   const read = useAccountingData<Asset[]>('assets.list', {}, true, true);
   const assetId = params.get('registerAsset') ?? '';
   const asset = read.data?.find((row) => row.id === assetId);
   const heading = useOpenedHeading(Boolean(asset));
   return (
-    <section>
-      <h2>Mijloace fixe</h2>
+    <section ref={area}>
+      <div className="acc-activity-head">
+        <h2>Mijloace fixe</h2>
+        {can('assets.register') && !adding ? (
+          <Button size="small" data-opener onPress={() => setAdding(true)}>
+            {icons.plus}
+            Mijloc fix nou
+          </Button>
+        ) : null}
+      </div>
+      {adding ? <AssetForm onDone={() => setAdding(false)} /> : null}
       <State
         loading={read.loading}
         error={read.error}
@@ -175,11 +203,207 @@ export default function Assets() {
               </div>
             )}
           </dl>
+          {!asset.fiscal && can('assets.recordFiscal') ? <FiscalForm asset={asset} /> : null}
           <button className="acc-secondary" onClick={() => filter({ registerAsset: null })}>
             Închide mijlocul fix
           </button>
         </section>
       ) : null}
     </section>
+  );
+}
+
+type Purchase = { id: string; number: string | null; date: string; party?: { name: string } };
+
+/** A fixed asset's card: what it is, its accounts and its lives, with its commissioning record. */
+function AssetForm({ onDone }: { onDone: () => void }) {
+  const { can, invoke, act } = useWorkspace();
+  const { accounts } = useAccounts();
+  // Every page of them: the field searches the whole list.
+  const invoices = useAccountingData<Purchase[]>(
+    'documents.list',
+    { kinds: ['invoice.received'], limit: 200 },
+    can('documents.list'),
+    true,
+  );
+  const record = useEvidenceChoice();
+  const [account, setAccount] = useState<string | null>(null);
+  const [depreciation, setDepreciation] = useState<string | null>(null);
+  const [invoice, setInvoice] = useState<string | null>(null);
+  const [problem, setProblem] = useState('');
+  const [busy, setBusy] = useState(false);
+  const submit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const data = new FormData(event.currentTarget);
+    const field = (name: string) => String(data.get(name) ?? '').trim();
+    if (!account || !depreciation) return setProblem('Alege conturile mijlocului fix.');
+    if (!record.chosen) return setProblem('Alege procesul-verbal de punere în funcțiune.');
+    setProblem('');
+    setBusy(true);
+    const saved = await act(
+      async () =>
+        invoke('assets.register', {
+          number: field('number'),
+          name: field('name'),
+          catalogCode: field('catalogCode'),
+          account,
+          depreciationAccount: depreciation,
+          value: field('value'),
+          lifeMonths: Number(field('lifeMonths')),
+          fiscalLifeMonths: Number(field('fiscalLifeMonths')),
+          commissionedOn: field('commissionedOn'),
+          ...(invoice ? { documentId: invoice } : {}),
+          evidenceId: await record.resolve(),
+        }),
+      'Mijlocul fix a fost înregistrat.',
+      (reason) => setProblem(failure(reason, 'Mijlocul fix nu a putut fi înregistrat.')),
+    );
+    setBusy(false);
+    if (saved) onDone();
+  };
+  return (
+    <form className="acc-activity-form" aria-label="Mijloc fix nou" onSubmit={submit}>
+      <div className="acc-activity-fields">
+        <TextField label="Număr de inventar" name="number" maxLength={40} isRequired />
+        <TextField label="Denumire" name="name" maxLength={200} isRequired />
+        <TextField
+          label="Cod de clasificare"
+          name="catalogCode"
+          placeholder="2.2.9"
+          isRequired
+          validate={(value) =>
+            /^\d+(\.\d+){1,4}$/.test(value.trim()) ? null : 'Scrie codul din catalog: 2.2.9.'
+          }
+        />
+        <MoneyField label="Valoare de intrare" name="value" isRequired />
+        <ComboBox
+          label="Cont"
+          options={accountOptions(accounts, (candidate) => /^2[01]/.test(candidate.code))}
+          value={account}
+          onChange={setAccount}
+          placeholder="Cod sau denumire"
+          emptyMessage="Niciun cont"
+        />
+        <ComboBox
+          label="Cont de amortizare"
+          options={accountOptions(accounts, (candidate) => /^28/.test(candidate.code))}
+          value={depreciation}
+          onChange={setDepreciation}
+          placeholder="Cod sau denumire"
+          emptyMessage="Niciun cont"
+        />
+        <NumberField
+          label="Durată contabilă (luni)"
+          name="lifeMonths"
+          minValue={1}
+          maxValue={1200}
+          isRequired
+        />
+        <NumberField
+          label="Durată fiscală (luni)"
+          name="fiscalLifeMonths"
+          minValue={1}
+          maxValue={1200}
+          isRequired
+        />
+        <DateField label="Punere în funcțiune" name="commissionedOn" isRequired />
+        <ComboBox
+          label="Factura de achiziție (opțional)"
+          options={(invoices.data ?? []).map((item) => ({
+            id: item.id,
+            code: item.number ?? undefined,
+            name: [item.party?.name, formatDate(item.date)].filter(Boolean).join(' · '),
+          }))}
+          value={invoice}
+          onChange={setInvoice}
+          placeholder={
+            invoices.loading && !invoices.data ? 'Se încarcă facturile…' : 'Număr sau furnizor'
+          }
+          description={invoices.error || undefined}
+          emptyMessage={invoices.data?.length ? 'Nicio factură găsită' : 'Nicio factură primită'}
+        />
+        <EvidenceField
+          choice={record}
+          label="Proces-verbal de punere în funcțiune"
+          placeholder="Alege documentul"
+        />
+      </div>
+      <FormFoot problem={problem} busy={busy} label="Salvează mijlocul fix" onCancel={onDone} />
+    </form>
+  );
+}
+
+/** The fiscal basis the asset's tax depreciation is computed on. */
+function FiscalForm({ asset }: { asset: Asset }) {
+  const { invoke, act } = useWorkspace();
+  const document = useEvidenceChoice();
+  const [method, setMethod] = useState<string | null>(null);
+  const [m1, setM1] = useState<string | null>(null);
+  const [isNew, setNew] = useState('true');
+  const [problem, setProblem] = useState('');
+  const [busy, setBusy] = useState(false);
+  const fast = method === 'accelerated' || method === 'superaccelerated';
+  const submit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const data = new FormData(event.currentTarget);
+    if (!method) return setProblem('Alege metoda de amortizare.');
+    if (!m1) return setProblem('Indică dacă este autoturism.');
+    const firstYear = coefficientInput(String(data.get('firstYearPercent') ?? ''));
+    if (fast && firstYear === null)
+      return setProblem('Scrie deducerea din primul an ca 50 sau 12,5.');
+    if (!document.chosen) return setProblem('Alege documentul.');
+    setProblem('');
+    setBusy(true);
+    await act(
+      async () =>
+        invoke('assets.recordFiscal', {
+          assetId: asset.id,
+          method,
+          value: String(data.get('value') ?? ''),
+          m1: m1 === 'true',
+          ...(fast ? { firstYearPercent: firstYear } : {}),
+          ...(method === 'superaccelerated' ? { newAsset: isNew === 'true' } : {}),
+          evidenceId: await document.resolve(),
+        }),
+      'Baza fiscală a fost înregistrată.',
+      (reason) => setProblem(failure(reason, 'Baza fiscală nu a putut fi înregistrată.')),
+    );
+    setBusy(false);
+  };
+  const yesNo = [
+    { id: 'true', label: 'Da' },
+    { id: 'false', label: 'Nu' },
+  ];
+  return (
+    <form className="acc-activity-form" aria-label="Baza fiscală" onSubmit={submit}>
+      <div className="acc-activity-fields">
+        <Select
+          label="Metodă de amortizare fiscală"
+          options={Object.entries(fiscalMethods).map(([id, label]) => ({ id, label }))}
+          value={method}
+          onChange={setMethod}
+        />
+        <MoneyField label="Valoare fiscală" name="value" defaultValue={asset.value} isRequired />
+        <Select label="Este autoturism" options={yesNo} value={m1} onChange={setM1} />
+        {fast ? (
+          <TextField
+            label="Deducere în primul an (%)"
+            name="firstYearPercent"
+            inputMode="decimal"
+            isRequired
+          />
+        ) : null}
+        {method === 'superaccelerated' ? (
+          <Select
+            label="Mijloc fix nou"
+            options={yesNo}
+            value={isNew}
+            onChange={(id) => id && setNew(id)}
+          />
+        ) : null}
+        <EvidenceField choice={document} placeholder="Alege documentul" />
+      </div>
+      <FormFoot problem={problem} busy={busy} label="Salvează baza fiscală" />
+    </form>
   );
 }

@@ -38,7 +38,12 @@ async function bookInvoice(page: Page, xml: XmlInput, account: string) {
   const document = await capability<{ id: string }>(page, 'invoices.import', {
     evidenceId: file.id,
   });
-  return book(page, 'invoices.recognize', { documentId: document.id, account });
+  // A purchase says when it was received: here on its own date, as SPV would have said.
+  return book(page, 'invoices.recognize', {
+    documentId: document.id,
+    account,
+    ...(xml.direction === 'sale' ? {} : { heldOn: xml.date }),
+  });
 }
 
 async function recordFact(page: Page, axis: string, value: string, effectiveFrom: string) {
@@ -196,6 +201,9 @@ test('the trial balance leads to the account sheet, an entry with its proposal a
   await expect(entryHeading).toBeFocused();
   await expect(detail(page, 'Document justificativ')).toContainText('FV-1');
   await content.getByRole('button', { name: 'Înapoi la registru', exact: true }).click();
+  await purchaseRow.getByRole('link', { name: /^Deschide înregistrarea \d+ din / }).click();
+  await expect(detail(page, 'Document justificativ')).toContainText('FP-1');
+  await content.getByRole('button', { name: 'Înapoi la registru', exact: true }).click();
 
   await openTab(page, 'Registrul inventar');
   const receivable = content
@@ -238,20 +246,21 @@ test('VAT rows open their own entries across financial years, and a quarterly pa
     '704',
   );
   // Issued in 2026 for a December supply: its VAT belongs to 2025-12, its entry to the 2026 year.
-  const purchase = await bookInvoice(
+  const later = await bookInvoice(
     page,
     {
-      number: 'FP-X',
+      direction: 'sale',
+      number: 'V-2026',
       date: '2026-01-10',
       deliveryDate: '2025-12-20',
       net: '50.00',
       tax: '10.50',
       gross: '60.50',
     },
-    '628',
+    '704',
   );
   // Both are the first entry of their year: a number alone cannot tell them apart.
-  expect(purchase.entry!.number).toBe(sale.entry!.number);
+  expect(later.entry!.number).toBe(sale.entry!.number);
   const number = sale.entry!.number;
   const content = page.locator('.acc-content');
 
@@ -262,16 +271,15 @@ test('VAT rows open their own entries across financial years, and a quarterly pa
   const period = content.getByRole('combobox', { name: 'Perioada fiscală de TVA', exact: true });
   await period.selectOption('2025-12');
   await expect(page).toHaveURL(/vatPeriod=2025-12/);
-  const purchases = content.getByRole('region', { name: 'Jurnal de cumpărări', exact: true });
-  await purchases
+  const sales = content.getByRole('region', { name: 'Jurnal de vânzări', exact: true });
+  await sales
     .getByRole('link', { name: `Deschide înregistrarea ${number} din 2026-01-10`, exact: true })
     .click();
   await expect(
     content.getByRole('heading', { name: `Înregistrarea ${number} · 2026-01-10` }),
   ).toBeFocused();
-  await expect(detail(page, 'Document justificativ')).toContainText('FP-X');
+  await expect(detail(page, 'Document justificativ')).toContainText('V-2026');
   await content.getByRole('button', { name: 'Înapoi la registru', exact: true }).click();
-  const sales = content.getByRole('region', { name: 'Jurnal de vânzări', exact: true });
   await sales
     .getByRole('link', { name: `Deschide înregistrarea ${number} din 2025-12-15`, exact: true })
     .click();
