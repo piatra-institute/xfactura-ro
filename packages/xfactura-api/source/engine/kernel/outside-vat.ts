@@ -35,6 +35,7 @@ import {
   sumsLeftOut,
   openingVat,
   standingVatReturns,
+  inForce,
   type CarriedPart,
   type ConfirmedDifference,
   type StandingReturn,
@@ -111,7 +112,7 @@ export async function outsideVat(
   given: readonly ConfirmedDifference[] = [],
 ): Promise<{ returns: OutsideVat[]; read: ReadSetEntry }> {
   const declared = await standingVatReturns(tx, companyId, { rejected: true, confirmed: given });
-  const standing = declared.filter(({ state }) => state !== 'rejected');
+  const standing = declared.filter(inForce);
   const opening = await openingVat(tx, companyId);
   const [year] = await tx
     .select({ from: sql<string | null>`min(${fiscalYears.from})` })

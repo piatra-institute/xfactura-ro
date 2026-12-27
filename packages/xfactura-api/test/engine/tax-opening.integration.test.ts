@@ -1455,7 +1455,10 @@ describe('the returns and the calendar read the itemized balances', () => {
       await reopen(made, first.id);
       await made.post('tax.correctOpening', input);
       // Until January is replaced, February neither starts from it nor keeps what it read.
-      expect(await refusedFor(d300(made, {}, '2026-02'))).toEqual(['PREVIOUS_OUTDATED']);
+      expect(await refusedFor(d300(made, {}, '2026-02'))).toEqual(['PREVIOUS_MISSING']);
+      expect(JSON.stringify((await s.refused(d300(made, {}, '2026-02')))?.details)).toContain(
+        'decontul perioadei precedente sau autorizați din nou decontul redeschis: soldurile',
+      );
       const stale = await s.invoke<ActionView>(s.owner, 'declarations.authorize.request', {
         artifactId: february.id,
       });
@@ -1510,8 +1513,9 @@ describe('the returns and the calendar read the itemized balances', () => {
     await reopen(made, second.id);
     const corrected = await made.post('tax.correctOpening', input);
     await authorize(made, (await replace(made, first.id)).id);
-    // February still says what the old January did.
-    expect(await refusedFor(d300(made, {}, '2026-03'))).toEqual(['PREVIOUS_OUTDATED']);
+    // February still says what the old January did: reopened, it is not in force.
+    const march = await d300(made, {}, '2026-03');
+    expect((await made.s.refused(authorize(made, march.id)))?.code).toBe('BLOCKING_ISSUES');
     const replaced = await replace(made, second.id, '2026-02');
     await authorize(made, replaced.id);
     expect(row(await read(made, replaced), 'R38_2')).toBe('0');

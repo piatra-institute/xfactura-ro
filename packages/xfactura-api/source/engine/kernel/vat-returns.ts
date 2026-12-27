@@ -91,9 +91,15 @@ export interface VatReturnSummary {
     rejected?: true;
     /** Its VAT is paid or offset: nothing of it is owed, and no return declares it. */
     covered?: true;
+    /** Whatever was paid of it: a later return is in force, or a person stated the balance. */
+    undeclared?: true;
+    /** Settled in part: `amount` is only the rest, not the balance of the accounts. */
+    unsettled?: true;
+    /** Its return was authorized, never filed, and its period reopened. */
+    reopened?: true;
     /** Each such period with its own VAT, where there are several (`period` is the first) or the
      * one's VAT is not `amount`, which holds what the accounts carry as well. */
-    periods?: { period: string; amount: string; rejected?: true }[];
+    periods?: { period: string; amount: string; rejected?: true; reopened?: true }[];
     /** Those that ended before the opening, with the documents that hold their VAT. */
     beforeOpening?: VatBeforeOpening[];
   };
@@ -138,10 +144,15 @@ export type DeclaredOpeningVat = {
  * filed outside the engine (`obligation.filed`) whatever its steps here say. */
 const filedStates: readonly string[] = ['submitted', 'accepted', 'outside'];
 export const isFiled = (state: string | null | undefined) => filedStates.includes(state ?? '');
+/** Whether a return stands: not one ANAF rejected, nor one never filed whose period was reopened
+ * since. One ANAF holds stands until it is replaced. */
+export const inForce = ({ state, locked }: { state: string; locked: boolean }) =>
+  isFiled(state) || (state !== 'rejected' && locked);
 
 /** The authorized returns of a kind that no later one replaced, the latest prepared first; `state`
  * is the latest step of each, or `outside` once a person recorded the period's as filed outside the
- * engine; `locked` holds while the tax period was not reopened since. */
+ * engine; `locked` holds while the tax period was not reopened since in
+ * the name of a return of the kind: a D300 and a D301 share the tax and the period. */
 export async function standingReturns(tx: Transaction, companyId: string, kind: string) {
   const rows = await tx.all<{
     id: string;
@@ -159,7 +170,9 @@ export async function standingReturns(tx: Transaction, companyId: string, kind: 
         where e.company_id = a.company_id and e.artifact_id = a.id
         order by e.seq desc limit 1) as state,
       (select t.kind from acc_tax_period_events t
+        join acc_artifacts o on o.company_id = t.company_id and o.id = t.reference
         where t.company_id = a.company_id and t.tax = a.tax and t.period = a.period
+          and o.kind = a.kind
         order by t.seq desc limit 1) as lock,
       exists (select 1 from acc_questions q
         join acc_question_answers r on r.company_id = q.company_id and r.question_id = q.id
@@ -229,8 +242,8 @@ export const contradictedMessage = (row: {
  * prepared here or not. One filed outside carries on the figures the person took from it, never
  * those of a return prepared here that ANAF does not hold; `filedOtherwise` says
  * its figures are others, and `filedSums` whether it carried what that one left out. One ANAF
- * rejected is in force no more; `rejected` keeps it, for what it declared of the books until its
- * period is opened again. Of several authorized for a period, only the one that counts
+ * rejected, or reopened before it was filed, is in force no more (`inForce`); `rejected` keeps it,
+ * for what it declared of the books. Of several authorized for a period, only the one that counts
  * (`versionOf`).
  */
 export async function standingVatReturns(
@@ -309,7 +322,7 @@ export async function standingVatReturns(
         : untold),
     });
   await leftOutOnPaper(tx, companyId, found, confirmed);
-  return found.filter((row) => rejected || row.state !== 'rejected');
+  return found.filter((row) => rejected || inForce(row));
 }
 
 type PreparedReturn = Awaited<ReturnType<typeof standingReturns>>[number];
@@ -398,9 +411,7 @@ async function leftOutOnPaper(
   );
   const confirmed = [
     ...given,
-    ...returns.flatMap((row) =>
-      row.state === 'rejected' ? [] : (row.summary.outsideDifferences ?? []),
-    ),
+    ...returns.flatMap((row) => (inForce(row) ? (row.summary.outsideDifferences ?? []) : [])),
   ];
   const answered = new Set(
     (
@@ -413,7 +424,7 @@ async function leftOutOnPaper(
   if (!facts.length && !confirmed.length && !answered.size) return;
   const states = await decisionStates(tx, companyId);
   const opening = await openingVat(tx, companyId);
-  const standing = returns.filter(({ state }) => state !== 'rejected');
+  const standing = returns.filter(inForce);
   for (const row of asked) {
     const [start, end] = [vatPeriodStart(row.period), vatPeriodEnd(row.period)];
     const began = facts.findLast(

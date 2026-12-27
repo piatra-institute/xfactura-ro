@@ -24,6 +24,7 @@ import {
   type VatLine,
 } from './outside-vat';
 import type { OpeningVat, VatReturnSummary } from './vat-returns';
+import { periodName } from './work-names';
 
 const lei = (bani: bigint) => formatMoney(bani, 'RON');
 const abs = (bani: bigint) => (bani < 0n ? -bani : bani);
@@ -408,7 +409,7 @@ export function knownDifferences({
   if (before)
     known.push({
       bani: showing(before.bani),
-      text: `diferența de ${lei(before.bani)} lei era și în decontul precedent: ${before.reason}`,
+      text: `diferența de ${lei(abs(before.bani))} lei, în ${before.bani < 0n ? 'minus' : 'plus'} față de registre, era și în decontul precedent: ${before.reason}`,
       lasting: before,
     });
   for (const item of outside) {
@@ -416,7 +417,7 @@ export function knownDifferences({
     if (apart !== 0n)
       known.push({
         bani: showing(apart),
-        text: `decontul pentru ${item.period}, depus în afara xFactura, ${besideBooks(apart)}`,
+        text: `decontul pentru ${periodName(item.period)}, depus în afara xFactura, ${besideBooks(apart)}`,
       });
   }
   if (stated !== null)

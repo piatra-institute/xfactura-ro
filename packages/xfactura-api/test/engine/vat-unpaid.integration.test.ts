@@ -4363,7 +4363,9 @@ describe('what a facility left out beside the money and the notes of the books',
     expect(await said(part)).toEqual([
       '100.00',
       false,
-      expect.stringContaining('este de 300.00 lei, din care conturile mai au 100.00 lei de plată'),
+      expect.stringContaining(
+        'este de 300.00 lei, iar conturile de TVA mai au în total 100.00 lei de plată',
+      ),
     ]);
     // Prepared, not authorized, paid before the return is due.
     const drafted = await start();
@@ -4372,6 +4374,225 @@ describe('what a facility left out beside the money and the notes of the books',
     await settle(drafted, '2026-01', '2026-01-31');
     await payer(drafted)(300, 2);
     expect((await said(drafted)).slice(0, 2)).toEqual(['0.00', true]);
+  });
+
+  const uncarriedOf = async (books: RegularizationBooks, period: string, extra = {}) => {
+    const artifact = await books.prepare('D300', period, extra);
+    const { uncarried, notices, rows } = summaryOf(artifact) as VatReturnSummary &
+      ReturnType<typeof summaryOf>;
+    return { id: artifact.id, uncarried, message: notices?.[0]?.message ?? '', rows };
+  };
+  /** January submitted, February accepted after it; then ANAF rejects January. */
+  const rejectedLate = async (paid: boolean) => {
+    const books = await start();
+    await booked(books, '01', 300);
+    const { id } = await books.confirmed('2026-01');
+    await books.authorize(id);
+    await books.step(id, ...books.filing);
+    await settle(books, '2026-01', '2026-01-31');
+    if (paid) await payer(books)(300, 2);
+    await booked(books, '02', 200);
+    await books.accepted('2026-02');
+    await settle(books, '2026-02', '2026-02-28');
+    const before = await uncarriedOf(books, '2026-03');
+    expect([before.uncarried, before.rows.R35_2]).toEqual([undefined, paid ? 200 : 500]);
+    await books.step(id, 'rejected');
+    return { books, id };
+  };
+
+  test('a return rejected after the next one was accepted: its VAT is named until it is filed again', async () => {
+    for (const paid of [true, false]) {
+      const { books, id } = await rejectedLate(paid);
+      const march = await uncarriedOf(books, '2026-03');
+      expect([march.rows.R35_2, march.uncarried]).toMatchObject([
+        paid ? 200 : 500,
+        { period: '2026-01', rejected: true, undeclared: true },
+      ]);
+      expect(march.message).toContain(
+        'a fost respins de ANAF și nu s-a depus altul. TVA a perioadei, de 300.00 lei, nu este declarată în niciun decont în vigoare',
+      );
+      expect((await books.s.refused(books.authorize(march.id)))?.code).toBe('BLOCKING_ISSUES');
+      if (paid) {
+        // Filed again, with February in force in between.
+        await reopened(books, id);
+        expect((await uncarriedOf(books, '2026-03')).uncarried).toMatchObject({ rejected: true });
+        await books.accepted('2026-01');
+      } else
+        await books.filedOutside('2026-01', {
+          payable: 300,
+          negative: 0,
+          refundRequested: false,
+          booksComplete: true,
+        });
+      const after = await uncarriedOf(books, '2026-03');
+      expect([after.uncarried, after.rows.R35_2]).toEqual([undefined, paid ? 200 : 500]);
+      await books.authorize(after.id);
+    }
+  });
+
+  test('a company taken over with only its latest return recorded is not asked about the older ones', async () => {
+    const books = await start();
+    for (const [mm, due] of [
+      ['01', '02'],
+      ['02', '03'],
+    ] as const) {
+      await booked(books, mm, 300);
+      await settle(books, `2026-${mm}`, lastDay(Number(mm)));
+      await byHand(books, due, 300, `2026-${due}-24`, `OP-${mm}`);
+    }
+    await onPaper(books, '03', 500, 500, '2026-04-20');
+    const april = await uncarriedOf(books, '2026-04');
+    expect([april.uncarried, april.rows.R35_2]).toEqual([undefined, 500]);
+    // April settled and never filed: May names it alone.
+    await booked(books, '04', 100);
+    await settle(books, '2026-04', '2026-04-30');
+    const may = (await uncarriedOf(books, '2026-05')).uncarried;
+    expect([may!.period, may!.periods?.map(({ period }) => period)]).toEqual([
+      '2026-04',
+      ['2026-04'],
+    ]);
+  });
+
+  test('a return reopened before it was filed is not in force; one ANAF holds is', async () => {
+    for (const later of [false, true]) {
+      const books = await start();
+      await booked(books, '01', 300);
+      const january = await books.confirmed('2026-01');
+      await books.authorize(january.id);
+      await settle(books, '2026-01', '2026-01-31');
+      if (later) {
+        await booked(books, '02', 200);
+        await books.accepted('2026-02');
+        await settle(books, '2026-02', '2026-02-28');
+      }
+      const next = later ? '2026-03' : '2026-02';
+      expect((await uncarriedOf(books, next)).uncarried).toBeUndefined();
+      await reopened(books, january.id);
+      const draft = await uncarriedOf(books, next);
+      expect(draft.uncarried).toMatchObject({ period: '2026-01', reopened: true });
+      expect(draft.message).toContain('a fost redeschis și nu s-a autorizat din nou');
+      expect((await books.s.refused(books.authorize(draft.id)))?.code).toBe('BLOCKING_ISSUES');
+      // Filed all the same, or another in its place.
+      if (later) await books.step(january.id, ...books.filing, 'accepted');
+      else await books.accepted('2026-01');
+      const after = await uncarriedOf(books, next);
+      expect([after.uncarried, after.rows.R35_2]).toEqual([undefined, later ? 500 : 300]);
+      await books.authorize(after.id);
+    }
+  });
+
+  test('a month without VAT reopened before it was filed stops the next one too', async () => {
+    const books = await start();
+    await month(books, '01', 300);
+    const february = await books.confirmed('2026-02');
+    await books.authorize(february.id);
+    expect((await uncarriedOf(books, '2026-03')).uncarried).toBeUndefined();
+    await reopened(books, february.id);
+    const march = await uncarriedOf(books, '2026-03');
+    expect(march.uncarried).toMatchObject({ period: '2026-02', reopened: true });
+    expect(march.message).toContain('Decontul pentru februarie 2026 a fost redeschis');
+    expect((await books.s.refused(books.authorize(march.id)))?.code).toBe('BLOCKING_ISSUES');
+    // One paid leaves nothing to carry: only the reopening is said.
+    await byHand(books, '02', 300, '2026-03-10', 'OP-1');
+    expect((await uncarriedOf(books, '2026-03')).message).toContain(
+      'a fost redeschis și nu s-a autorizat din nou: decontul de față pornește de la el',
+    );
+  });
+
+  test('a forgotten invoice in a reopened month: only what is not settled is out of the next return', async () => {
+    const books = await start();
+    await booked(books, '01', 300);
+    const { id } = await books.confirmed('2026-01');
+    await books.authorize(id);
+    await settle(books, '2026-01', '2026-01-31');
+    await booked(books, '02', 200);
+    await books.accepted('2026-02');
+    await settle(books, '2026-02', '2026-02-28');
+    await reopened(books, id);
+    await books.invoice('sale', 'S-LATE', '2026-01-12', {
+      net: '100.00',
+      tax: '21.00',
+      gross: '121.00',
+    });
+    const march = await uncarriedOf(books, '2026-03');
+    expect([march.rows.R35_2, march.uncarried?.amount]).toEqual([500, '21.00']);
+    expect(march.message).toContain(
+      'TVA a perioadei este de 321.00 lei de plată, din care 21.00 lei nu sunt încă regularizați: decontul de față nu cuprinde acești 21.00 lei și nu se poate autoriza așa.',
+    );
+  });
+
+  test('a D301 of the same month locks and opens the period for itself, not for the D300', async () => {
+    for (const which of ['the D301 reopened', 'the D300 reopened, the D301 authorized']) {
+      const books = await start();
+      await books.fact('vat.status', 'non_vat', '2026-01-01');
+      await books.fact('vat.eu', 'special', '2026-01-01');
+      await books.fact('vat.status', 'normal_vat', '2026-01-16');
+      await special(books, 'DE-1', '2026-01-10', 21);
+      await books.invoice('sale', 'S-20', '2026-01-20', {
+        net: '1000.00',
+        tax: '210.00',
+        gross: '1210.00',
+      });
+      const d301 = await books.s.invoke<{ id: string }>(books.s.owner, 'declarations.prepare', {
+        kind: 'D301',
+        period: '2026-01',
+        options: {
+          declarant: { lastName: 'Popescu', firstName: 'Ana', role: 'Administrator' },
+          bank: 'Banca Exemplu',
+          account: iban,
+        },
+      });
+      const d300 = await books.confirmed('2026-01');
+      if (which === 'the D301 reopened') {
+        // The period is locked by one of them at a time.
+        await books.authorize(d301.id);
+        await reopened(books, d301.id);
+        await books.authorize(d300.id);
+        await settle(books, '2026-01', '2026-01-31');
+        await reopened(books, d301.id);
+        const { uncarried, rows } = await uncarriedOf(books, '2026-02');
+        expect([which, uncarried, rows.R35_2]).toEqual([which, undefined, 210]);
+      } else {
+        await books.authorize(d300.id);
+        await reopened(books, d300.id);
+        await books.authorize(d301.id);
+        await settle(books, '2026-01', '2026-01-31');
+        const { uncarried } = await uncarriedOf(books, '2026-02');
+        expect([which, uncarried]).toMatchObject([which, { period: '2026-01', reopened: true }]);
+      }
+    }
+  });
+
+  test('what the accounts hold is of every period, not of the undeclared one', async () => {
+    const books = await start();
+    await month(books, '01', 100);
+    await booked(books, '02', 300);
+    await settle(books, '2026-02', '2026-02-28');
+    await byHand(books, '03', 200, '2026-03-24', 'OP-1');
+    expect((await uncarriedOf(books, '2026-03')).message).toContain(
+      'TVA a perioadei este de 300.00 lei, iar conturile de TVA mai au în total 200.00 lei de plată',
+    );
+  });
+
+  test('a stated balance says what is unpaid, not what is declared', async () => {
+    for (const paid of [true, false]) {
+      const books = await start();
+      await booked(books, '01', 300);
+      await settle(books, '2026-01', '2026-01-31');
+      if (paid) await payer(books)(300, 2);
+      const extra = { previous: { unpaid: paid ? 0 : 300 } };
+      const february = await uncarriedOf(books, '2026-02', extra);
+      expect(february.uncarried).toMatchObject({ period: '2026-01', undeclared: true });
+      expect((await books.s.refused(books.authorize(february.id)))?.code).toBe('BLOCKING_ISSUES');
+      await books.filedOutside('2026-01', {
+        payable: 300,
+        negative: 0,
+        refundRequested: false,
+        booksComplete: true,
+      });
+      const after = await uncarriedOf(books, '2026-02');
+      expect([after.uncarried, after.rows.R35_2]).toEqual([undefined, paid ? undefined : 300]);
+    }
   });
 
   test('VAT paid that a return declares, or that is none of the books’, is not named', async () => {
@@ -4725,6 +4946,13 @@ describe('what a facility left out beside the money and the notes of the books',
         expect(notices![0]!.message).toContain(
           `este mai mic decât registrele cu ${210 - apart}.00 lei`,
         );
+        // The guard names the month in words, and no sum below zero.
+        const explained = notices!.find(({ code }) => code === 'VAT_BALANCE_EXPLAINED');
+        if (explained) {
+          expect(explained.message).toContain('decontul pentru februarie 2026, depus în afara');
+          expect(explained.message).not.toMatch(/-\d/);
+        }
+        expect([apart, explained !== undefined]).toEqual([apart, Math.abs(apart) > 0]);
         expect(notices![1]!.message).toContain(
           `este mai ${apart < 0 ? 'mic' : 'mare'} decât registrele cu ${Math.abs(apart)}.00 lei`,
         );
