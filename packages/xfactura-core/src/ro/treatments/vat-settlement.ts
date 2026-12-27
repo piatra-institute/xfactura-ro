@@ -12,7 +12,7 @@ import { formatMoney } from '../../money';
 import { parseLocalDate } from '../../time';
 import { negativeLeftOutFrom } from '../declarations/questions';
 import { isUnitemizedOpening } from '../taxaccount/opening';
-import { roDate } from '../taxaccount/distribution';
+import { roDate } from '../texts';
 import { parseTag, refundRequested } from '../taxaccount/obligations';
 import { taxDue } from './due';
 import { periodName, vatPeriodEnd, vatPeriodStart } from '../vat-periods';
@@ -126,7 +126,7 @@ export const vatSettlement: Treatment<VatSettlementInput> = {
       issues.push(
         block(
           'VAT_PERIOD',
-          `Perioada fiscală a companiei pentru ${end} este ${vatPeriodOf(loaded, end)}, nu ${input.period}.`,
+          `Perioada fiscală a companiei pentru ${roDate(end)} este ${periodName(vatPeriodOf(loaded, end))}, nu ${periodName(input.period)}.`,
           'period',
         ),
       );
@@ -134,7 +134,7 @@ export const vatSettlement: Treatment<VatSettlementInput> = {
       issues.push(
         block(
           'SETTLEMENT_DATE',
-          `Regularizarea se face după încheierea perioadei (${end}).`,
+          `Regularizarea se face după încheierea perioadei (${roDate(end)}).`,
           'date',
         ),
       );
@@ -154,7 +154,10 @@ export const vatSettlement: Treatment<VatSettlementInput> = {
     const input_ = sum('input') - settled('4426', 'C');
     if (output === 0n && input_ === 0n)
       issues.push(
-        block('NOTHING_TO_SETTLE', `Perioada ${input.period} nu are TVA de regularizat.`),
+        block(
+          'NOTHING_TO_SETTLE',
+          `Nu există TVA de regularizat pentru ${periodName(input.period)}.`,
+        ),
       );
     if (issues.length) return { effect: null, issues };
 
@@ -202,6 +205,10 @@ export const vatSettlement: Treatment<VatSettlementInput> = {
         ? vatPeriodEnd(period)
         : (open.origin?.date ?? '');
     };
+    const nameOf = (open: OpenItemState) => {
+      const period = periodOf(open);
+      return period ? periodName(period) : roDate(open.origin?.date ?? '');
+    };
     // A return that asked for a refund asked for all it had carried until then, and leaves it to
     // ANAF until the request is withdrawn (Codul fiscal art. 303 alin. (7)–(8)): the next return
     // starts without it.
@@ -221,7 +228,7 @@ export const vatSettlement: Treatment<VatSettlementInput> = {
       issues.push({
         code: 'VAT_REFUND_REQUESTED',
         severity: 'info',
-        message: `TVA de recuperat pentru ${refunds.map((open) => periodOf(open) ?? open.origin?.date).join(', ')} (${formatMoney(
+        message: `TVA de recuperat pentru ${refunds.map(nameOf).join(', ')} (${formatMoney(
           refunds.reduce((sum, open) => sum + open.balanceBani, 0n),
           'RON',
         )} lei) nu se compensează: rambursarea ei a fost cerută prin decont.`,
@@ -314,7 +321,7 @@ export const vatSettlement: Treatment<VatSettlementInput> = {
       date: input.date,
       journalClass: 'general',
       journalCode: 'TVA',
-      description: `Regularizare TVA ${input.period}${input.round > 1 ? ` (runda ${input.round})` : ''}`,
+      description: `Regularizare TVA ${periodName(input.period)}${input.round > 1 ? ` (runda ${input.round})` : ''}`,
       lines,
       openItems: remaining === 0n ? [] : [item],
       taxEntries: [],

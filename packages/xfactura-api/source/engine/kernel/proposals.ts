@@ -5,6 +5,7 @@ import { canonical, derivedId, hashOf } from 'xfactura-core/hash';
 import {
   effectTotals,
   financialYearOf,
+  profileAt,
   validateEffect,
   type AnswerRecord,
   type Effect,
@@ -18,9 +19,14 @@ import {
 import { questionKind } from 'xfactura-core/questions/kinds';
 import { booksSystemOf, singleEntryExcluded } from 'xfactura-core/ro/entity';
 import type { CreditInput } from 'xfactura-core/ro/treatments/invoices';
+import { settledSince } from 'xfactura-core/ro/texts';
 import type { GeneralJournalInput } from 'xfactura-core/ro/treatments/ledger';
 import { periodName, vatPeriodEnd } from 'xfactura-core/ro/vat-periods';
-import { regularizeVat, type VatFilings } from 'xfactura-core/ro/vat-regularization';
+import {
+  inSpecialReturn,
+  regularizeVat,
+  type VatFilings,
+} from 'xfactura-core/ro/vat-regularization';
 import {
   RuleContext,
   RuleGapError,
@@ -43,7 +49,6 @@ import {
   proposalVersions,
   questionAnswers,
   questions,
-  taxPeriodEvents,
   withdrawals,
   type Role,
 } from '../db/schema';
@@ -68,6 +73,7 @@ import {
   type Seal,
 } from './personal';
 import { originalIssue, withOriginal } from './credit-original';
+import { reversalOrderIssues } from './reversal-order';
 import { salarySubject, salarySubjects } from './salaries';
 import {
   requireActiveApprover,
@@ -90,11 +96,15 @@ import {
   contradictedReturns,
   filedVatReturnMessage,
   lockedPeriodMessage,
+  lockedSpecialMessage,
+  specialStornoIssues,
+  undeclaredStornoIssues,
   regularizationIssues,
   filedContents,
   doubtfulStorno,
   vatFilings,
 } from './vat-returns';
+import { taxPeriodLock } from './tax-locks';
 import { booksOpened, filedReturnQuestion } from './vat-before-opening';
 import {
   bookedPositionsById,
@@ -188,7 +198,7 @@ function storedInput(treatment: Treatment, row: { input: string }): unknown {
   requireCondition(
     parsed.success,
     'STALE',
-    'Datele cerute de acest tratament s-au schimbat de la întocmirea propunerii. Revizuiți propunerea.',
+    'Datele cerute de acest tratament s-au schimbat de la întocmirea propunerii. Retrageți-o și pregătiți-o din nou.',
     409,
   );
   return parsed.data;
@@ -394,6 +404,10 @@ export interface ProposalCheck {
   stale: boolean;
   changed: ProposalChange[];
 }
+
+/** A version the engine evaluates otherwise now, for whichever reason: the step a person has. */
+export const staleEvaluation =
+  'Propunerea nu mai corespunde evaluării actuale. Retrageți-o și pregătiți-o din nou.';
 
 /** What differs between a stored version and its re-evaluation (see `proposalChange`). */
 function changesOf(
@@ -680,11 +694,21 @@ export class Proposals {
           ),
         );
     }
+    const chargeable = effect.taxEntries.filter((entry) => entry.exigibility !== null);
+    // The special return is the month's of the tax point, whatever the company's VAT period.
+    const months = new Set(
+      chargeable.filter(inSpecialReturn).map(({ taxPoint }) => taxPoint.slice(0, 7)),
+    );
+    for (const month of months) {
+      const of = { tax: 'VAT', period: month, kind: 'D301' };
+      if ((await taxPeriodLock(tx, companyId, of)).locked)
+        issues.push(block('TAX_PERIOD_LOCKED', lockedSpecialMessage(month), of));
+    }
     const periods = [
       // Tax not chargeable yet is in no return: a filed period does not stop it.
       ...new Set(
-        effect.taxEntries
-          .filter((entry) => entry.exigibility !== null)
+        chargeable
+          .filter((entry) => !inSpecialReturn(entry))
           .map((entry) => `${entry.tax}/${entry.taxPeriod}`),
       ),
     ];
@@ -692,19 +716,8 @@ export class Proposals {
       const [tax, taxPeriod] = key.split('/') as [string, string];
       // A return filed outside holds what its operations say it does, whatever was authorized here.
       if (taxPeriod === 'null' || (tax === 'VAT' && filings.get(taxPeriod) === 'open')) continue;
-      const [event] = await tx
-        .select({ kind: taxPeriodEvents.kind })
-        .from(taxPeriodEvents)
-        .where(
-          and(
-            eq(taxPeriodEvents.companyId, companyId),
-            eq(taxPeriodEvents.tax, tax),
-            eq(taxPeriodEvents.period, taxPeriod),
-          ),
-        )
-        .orderBy(desc(taxPeriodEvents.seq))
-        .limit(1);
-      if (event?.kind === 'lock')
+      const of = { tax, period: taxPeriod, not: 'D301' };
+      if ((await taxPeriodLock(tx, companyId, of)).locked)
         issues.push(
           block('TAX_PERIOD_LOCKED', lockedPeriodMessage(taxPeriod), { tax, period: taxPeriod }),
         );
@@ -937,7 +950,18 @@ export class Proposals {
     }
     if (treatment.id === 'ledger.reverse') {
       const entry = loaded.entries.get(subject.slice('reverse:'.length));
-      if (entry) issues.push(...(await this.unstatedReturnIssues(tx, companyId, entry, filings)));
+      if (entry)
+        issues.push(
+          ...(await this.unstatedReturnIssues(tx, companyId, entry, filings)),
+          ...(entry.reverses
+            ? []
+            : await reversalOrderIssues(tx, companyId, {
+                entry,
+                subject: await this.subjectOf(tx, companyId, entry.id),
+                date: (input as { date: string }).date,
+                loaded,
+              })),
+        );
     }
     if (treatment.id === 'retail.opening') {
       const issue = await this.retailOpeningIssue(tx, companyId, loaded);
@@ -961,12 +985,16 @@ export class Proposals {
       issues.push(...loaded.mixedClosings.map(closingIssue));
       effect = null;
     }
+    if (effect) issues.push(...specialStornoIssues(effect, loaded));
+    const reversed =
+      treatment.id === 'ledger.reverse'
+        ? loaded.entries.get(subject.slice('reverse:'.length))
+        : undefined;
+    const registered = (day: LocalDate) => profileAt(loaded, 'vat.status', day) === 'normal_vat';
+    const filed = (period: string) => filings.has(period);
+    if (effect) issues.push(...undeclaredStornoIssues(reversed, effect, registered, filed));
     if (effect && filings.size) {
       // What a filed period's return left out, or declared wrong, goes in the first one not filed.
-      const reversed =
-        treatment.id === 'ledger.reverse'
-          ? loaded.entries.get(subject.slice('reverse:'.length))
-          : undefined;
       const operation = {
         subject: reversed ? await this.subjectOf(tx, companyId, reversed.id) : subject,
         description: (reversed ?? effect).description,
@@ -986,7 +1014,7 @@ export class Proposals {
         (period) => content.said.get(period) ?? null,
       );
       effect = placed.effect;
-      issues.push(...regularizationIssues(placed, operation));
+      issues.push(...regularizationIssues(placed, operation, registered, filed));
       if (reversed && placed.moved.some(({ from }) => filings.get(from) === 'open'))
         issues.push(...doubtfulStorno(placed.moved, filings, await this.differing(tx, companyId)));
     }
@@ -1019,7 +1047,11 @@ export class Proposals {
           stockLayer: (id) => layers.get(id),
           stockItem: (id) => loaded.stockItems.get(id),
           warehouse: (id) => loaded.warehouses.has(id),
-        }),
+        }).map((issue) =>
+          treatment.id === 'ledger.reverse' && issue.code === 'OPEN_ITEM_REVERSED'
+            ? { ...issue, message: settledSince }
+            : issue,
+        ),
         ...(await this.placement(tx, companyId, effect, loaded, filings)),
       );
       // The opening's VAT as an authorized return already declared it, whichever entry about the
@@ -1724,7 +1756,12 @@ export class Proposals {
         requireCondition(
           evaluated.effectHash === row.effectHash,
           'STALE',
-          'Registrele s-au schimbat de la aprobare. Revizuiți propunerea.',
+          // The books may be as they were, and only what the engine says of them new (an upgrade).
+          changesOf(row, treatment, evaluated).some(
+            ({ kind }) => !['treatment', 'rules', 'issues', 'effect'].includes(kind),
+          )
+            ? 'Registrele s-au schimbat de la aprobare. Retrageți propunerea și pregătiți-o din nou.'
+            : staleEvaluation,
           409,
           { issues: cnps ? evaluated.issues : maskCnps(evaluated.issues) },
         );
@@ -2223,12 +2260,14 @@ export class Proposals {
     });
   }
 
-  /** Proposals in creation order, optionally only those in one status; with `withInput`, each
-   * with its version's input. */
+  /** Proposals in creation order, optionally only those in one status or whose subject starts with
+   * `subject`, which the operation's schema keeps to forms that hold no personal data; with
+   * `withInput`, each with its version's input. */
   list(
     actor: Actor,
     input: {
       status?: ProposalView['status'];
+      subject?: string;
       after?: string;
       limit: number;
       withInput?: boolean;
@@ -2238,7 +2277,14 @@ export class Proposals {
       const rows = await tx
         .select()
         .from(proposals)
-        .where(eq(proposals.companyId, actor.companyId))
+        .where(
+          and(
+            eq(proposals.companyId, actor.companyId),
+            input.subject === undefined
+              ? undefined
+              : sql`substr(${proposals.subjectKey}, 1, ${input.subject.length}) = ${input.subject}`,
+          ),
+        )
         .orderBy(asc(proposals.createdAt), asc(proposals.id));
       const start = input.after ? rows.findIndex((row) => row.id === input.after) + 1 : 0;
       const views = (await this.views(tx, actor.companyId, rows.slice(start))).filter(

@@ -71,6 +71,9 @@ const declarations: Record<string, D301> = {
     ],
     { period: { year: 2026, month: 12 } },
   ),
+  // A return filed again for its month (d_rec 1), and one whose every line was taken back.
+  rectifying: declaration([{ ...openai, section: 4 }], { rectification: true }),
+  'rectifying-to-nothing': declaration([], { rectification: true }),
 };
 
 describe('official D301 validation', () => {

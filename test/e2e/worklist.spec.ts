@@ -415,7 +415,7 @@ test('a stale approval reloads the exact version and acknowledgements before pos
   await page.getByRole('checkbox', { name: 'Confirmă documentul justificativ.' }).check();
   await approve.click();
   await expect(page.locator('.accounting').getByRole('alert')).toContainText(
-    'Registrele s-au schimbat.',
+    'Pozițiile citite de propunere s-au schimbat.',
   );
   await expect(page.locator('.acc-review .acc-technical code').first()).toHaveText('b'.repeat(64));
   await expect(approve).toBeDisabled();

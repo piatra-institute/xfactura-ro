@@ -335,8 +335,7 @@ export default function WorkspaceView({
         return true;
       } catch (reason) {
         if (reason instanceof ApiError && reason.code === 'STALE') {
-          if (!onError)
-            setError(`Registrele s-au schimbat. Datele se reîncarcă. ${reason.message}`);
+          if (!onError) setError(`${reason.message} Datele se reîncarcă.`);
           setVersion((value) => value + 1);
         } else if (!onError) {
           setError(reason instanceof Error ? reason.message : 'Operațiunea nu a reușit.');

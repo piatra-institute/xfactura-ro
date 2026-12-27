@@ -30,6 +30,11 @@ export const ownTaxPoint = (entry: {
   attributes: Readonly<Record<string, string>>;
 }) => entry.attributes.regularizesOn ?? entry.taxPoint;
 
+/** Whether the VAT was booked as the special return's (D301, Codul fiscal art. 324): owed by a buyer
+ * not registered under art. 316 on the day of its acquisition. No D300 declares it or its storno. */
+export const inSpecialReturn = (entry: { attributes: Readonly<Record<string, string>> }) =>
+  entry.attributes.return === 'D301';
+
 /** `final`: ANAF holds the period's D300, and the books hold all it declares; `open`: filed
  * outside the engine, and the books and the return do not hold the same operations yet, so each
  * one says whether the return held it; `waiting`: submitted, its answer not recorded yet;
@@ -113,10 +118,11 @@ function contentPeriod(entry: TaxEntrySpec, from: string, passed: string, filing
 
 /**
  * The effect with the chargeable VAT of filed periods carried to the first return not filed.
- * VAT not chargeable yet keeps its period: no return declares it before its event. In a period
- * filed outside whose books are not complete (`open`), `content` says of each operation whether
- * the return held it: held, it stays in the period (`filedReturn`); left out, it is carried like
- * any other. Such a period carries nobody else's VAT.
+ * VAT not chargeable yet keeps its period: no return declares it before its event. So does the
+ * special return's, which no D300 regularizes. In a period filed outside whose books are not
+ * complete (`open`), `content` says of each operation whether the return held it: held, it stays in
+ * the period (`filedReturn`); left out, it is carried like any other. Such a period carries nobody
+ * else's VAT.
  */
 export function regularizeVat(
   effect: Effect,
@@ -133,11 +139,13 @@ export function regularizeVat(
     (entry) =>
       entry.tax === 'VAT' &&
       entry.exigibility !== null &&
+      !inSpecialReturn(entry) &&
       (entry.direction === 'output' || entry.deductibleBani !== 0n),
   );
   const taxEntries = effect.taxEntries.map((entry): TaxEntrySpec => {
     const period = entry.taxPeriod;
     if (stop || entry.tax !== 'VAT' || period === null || entry.exigibility === null) return entry;
+    if (inSpecialReturn(entry)) return entry;
     const { attributes } = entry;
     const corrects = attributes.correctsTaxPeriod;
     // A note dated in a filed period on an operation a later return declares stays with it.

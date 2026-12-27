@@ -1074,7 +1074,11 @@ describe('a confirmation and its facts', () => {
     const request = await s.invoke<ActionView>(s.owner, 'periods.close.request', {
       month: '2026-03',
     });
-    expect(JSON.stringify([after, findingsOf(request)])).not.toMatch(/500|90[ .]?000|facts/);
+    // The fingerprint is random digits, which may spell an amount.
+    const shown = JSON.stringify([after, findingsOf(request)], (key, value) =>
+      key === 'fingerprint' ? undefined : value,
+    );
+    expect(shown).not.toMatch(/500|90[ .]?000|facts/);
   });
 
   test('two quarters under one close are each confirmed; a new expense asks again', async () => {

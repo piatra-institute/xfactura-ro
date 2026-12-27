@@ -83,7 +83,11 @@ describe('VAT settlement', () => {
     await book({ number: 'V-2', direction: 'sale' }, '704');
     const approved = await s.approve(await settle('2026-10', '2026-10-31'));
     await book({ number: 'V-3', direction: 'sale', date: '2026-10-20' }, '704');
-    expect((await s.refused(s.post(approved)))?.code).toBe('STALE');
+    expect(await s.refused(s.post(approved))).toMatchObject({
+      code: 'STALE',
+      message:
+        'Registrele s-au schimbat de la aprobare. Retrageți propunerea și pregătiți-o din nou.',
+    });
   });
 
   test('a later round settles only what reached the period after the first', async () => {

@@ -122,6 +122,84 @@ describe('services across the border', () => {
     expect(noVatId.issues.map((issue) => issue.code)).toContain('CUSTOMER_VAT_ID');
   });
 
+  test('an invoice a month after the service: each rate is read up to its own date', async () => {
+    const { s, crossBorder } = await company();
+    // Every banking day from 26 January to 3 March 2026: more than one read keeps. The rate of
+    // 28 January is the one in force on the 29th.
+    const days = Array.from({ length: 37 }, (_, day) => new Date(Date.UTC(2026, 0, 26 + day)))
+      .filter((day) => day.getUTCDay() % 6 !== 0)
+      .map((day) => day.toISOString().slice(0, 10));
+    const cubes = days
+      .map((day) => {
+        const rate = day === '2026-01-28' ? '5.1200' : '5.0000';
+        return `<Cube date="${day}"><Rate currency="EUR">${rate}</Rate></Cube>`;
+      })
+      .join('');
+    const evidence = await s.invoke<{ id: string }>(s.owner, 'evidence.record', {
+      filename: 'nbrfxrates2026.xml',
+      mediaType: 'application/xml',
+      base64: Buffer.from(bnr.replace(/<Cube.*<\/Cube>/, cubes)).toString('base64'),
+    });
+    await s.invoke(s.owner, 'fx.importBnr', { evidenceId: evidence.id });
+    const dated = { currency: 'EUR', date: '2026-03-03', deliveryDate: '2026-01-29' };
+    const party = { country: 'IE', counterparty: 'IE6388047V' };
+    const bought = await crossBorder(foreign({ number: 'IE-9', ...party, ...dated }), '628');
+    expect(taxes(bought)).toEqual([
+      'output RC-EU-SERV 512.00 107.52',
+      'input RC-EU-SERV 512.00 107.52',
+    ]);
+    expect(lines(bought)![1]).toBe('C 401 500.00');
+    const sold = await crossBorder(
+      foreign({ number: 'X-9', direction: 'sale', ...party, ...dated }),
+      '704',
+    );
+    expect(taxes(sold)).toEqual(['output EXP-EU-SERV 512.00 0.00']);
+  });
+
+  test('says which day a service of another month is recorded on, and which stated day is not', async () => {
+    const { s, document } = await company();
+    const told = async (number: string, extra: XmlInput, taxPoint?: string) => {
+      const { id } = await document(
+        foreign({
+          number,
+          country: 'IE',
+          counterparty: 'IE6388047V',
+          date: '2026-03-03',
+          ...extra,
+        }),
+      );
+      const { issues, effect } = await s.propose('invoices.crossBorder', {
+        documentId: id,
+        account: '628',
+        supply: 'services_general_rule',
+        ...(taxPoint ? { taxPoint } : {}),
+      });
+      return [
+        effect!.taxEntries[0]!.taxPoint,
+        ...issues.map(({ code, severity, message }) => `${code} ${severity} ${message}`),
+      ];
+    };
+    expect(await told('A', { deliveryDate: '2026-02-27' })).toEqual([
+      '2026-02-27',
+      'TAX_POINT_MONTH info Factura este emisă la 03.03.2026, iar data prestării este 27.02.2026 (BT-72): operațiunea se înregistrează la 27.02.2026 și ține de luna februarie 2026. Un serviciu continuu (licență, abonament, chirie) se consideră prestat la data de plată din contract sau la emiterea facturii (art. 281 alin. (8) din Codul fiscal): în acest caz, indicați acea dată (taxPoint).',
+    ]);
+    // The date stated instead is obeyed.
+    expect(await told('B', { deliveryDate: '2026-02-27' }, '2026-03-03')).toEqual(['2026-03-03']);
+    expect(await told('C', { deliveryDate: '2026-04-02' })).toEqual([
+      '2026-03-03',
+      'TAX_POINT_MONTH info Factura este emisă la 03.03.2026, iar data prestării este 02.04.2026 (BT-72): operațiunea se înregistrează la 03.03.2026 și ține de luna martie 2026.',
+    ]);
+    expect(await told('D', {}, '2026-03-20')).toEqual([
+      '2026-03-03',
+      'TAX_POINT_DATES ack Ați indicat 20.03.2026 ca dată a prestării, dar factura este emisă înainte, la 03.03.2026: operațiunea se înregistrează la acea dată (art. 282 alin. (2) lit. a) din Codul fiscal).',
+    ]);
+    expect(await told('E', { taxPointDate: '2026-02-20' }, '2026-03-03')).toEqual([
+      '2026-02-20',
+      'TAX_POINT_DATES ack Ați indicat 03.03.2026 ca dată a prestării, dar factura înscrie o dată a exigibilității anterioară, 20.02.2026 (BT-7): operațiunea se înregistrează la acea dată, ca pentru un avans (art. 282 alin. (2) lit. b) din Codul fiscal). Dacă nu a existat niciun avans, factura trebuie corectată de emitent.',
+    ]);
+    expect(await told('F', { deliveryDate: '2026-03-02' })).toEqual(['2026-03-02']);
+  });
+
   test('refuses domestic partners and invoices already charging VAT', async () => {
     const { crossBorder } = await company();
     expect(

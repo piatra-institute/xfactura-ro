@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gte, inArray, lte, notInArray, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, inArray, like, lte, notInArray, or, sql } from 'drizzle-orm';
 import { hashOf } from 'xfactura-core/hash';
 import { factInEffect, turnoverKey, type AccountTurnover, type Loaded } from 'xfactura-core/kernel';
 import { LEDGER_CURRENCY, formatMoney } from 'xfactura-core/money';
@@ -42,10 +42,11 @@ import {
   treasuryAccounts,
 } from '../db/schema';
 import { confirmedBefore } from '../kernel/close-acknowledgement';
-import { documentBooked, entryStands, holdsSubject, linesUnder } from '../kernel/ledger';
+import { documentBooked, holdsSubject, linesUnder } from '../kernel/ledger';
 import { missingWorkSteps } from '../kernel/missing-work-steps';
 import { closedMonths, type CloseCheck, type Finding, type FindingSteps } from '../kernel/periods';
 import { payClasses } from '../kernel/personal';
+import { standingEntries } from '../kernel/reversal-order';
 import { groupLinkKinds } from '../kernel/sources';
 import { beforeClosing, loadState } from '../kernel/state';
 import {
@@ -132,22 +133,9 @@ async function firstDay(tx: Transaction, companyId: string) {
 
 /** The posted entries that stand under a subject prefix, by subject. */
 async function posted(tx: Transaction, companyId: string, prefix: string) {
-  const rows = await tx
-    .select({ subject: proposals.subjectKey, entryId: entries.id })
-    .from(proposals)
-    .innerJoin(
-      entries,
-      and(eq(entries.companyId, proposals.companyId), eq(entries.proposalId, proposals.id)),
-    )
-    .where(
-      and(
-        eq(proposals.companyId, companyId),
-        gte(proposals.subjectKey, prefix),
-        sql`${proposals.subjectKey} < ${`${prefix}\uffff`}`,
-        entryStands('"acc_entries"'),
-      ),
-    );
-  return new Map(rows.map((row) => [row.subject, row.entryId]));
+  return new Map(
+    (await standingEntries(tx, companyId, prefix)).map((entry) => [entry.subject, entry.id]),
+  );
 }
 
 /** Whether the books hold an entry on accounts of classes 6 and 7 under `prefixes` between two
@@ -1107,7 +1095,26 @@ async function missingDepreciation(
   const assets = new Map([...loaded.assets].filter(([, asset]) => !asset.account.startsWith(LAND)));
   if (!assets.size) return [];
   const booked = await posted(tx, companyId, 'depreciation:');
-  const bookedMonths = [...booked.keys()].map((subject) => subject.split(':')[1] as Month).sort();
+  const monthsOf = (subjects: Iterable<string>) =>
+    [...subjects].map((subject) => subject.split(':')[1] as Month).sort();
+  const bookedMonths = monthsOf(booked.keys());
+  // Months whose depreciation was reversed and not booked again.
+  const reversed = monthsOf(
+    (
+      await tx
+        .selectDistinct({ subject: proposals.subjectKey })
+        .from(proposals)
+        .innerJoin(
+          entries,
+          and(eq(entries.companyId, proposals.companyId), eq(entries.proposalId, proposals.id)),
+        )
+        .where(
+          and(eq(proposals.companyId, companyId), like(proposals.subjectKey, 'depreciation:%')),
+        )
+    )
+      .map(({ subject }) => subject)
+      .filter((subject) => !booked.has(subject)),
+  );
   const register: Loaded = { ...loaded, assets };
   const findings: Finding[] = [];
   for (const month of months) {
@@ -1137,6 +1144,23 @@ async function missingDepreciation(
       return true;
     });
     if (done && !late.length) continue;
+    // A month reversed under later ones that stand (books of before `REVERSAL_ORDER` refused it):
+    // what they hold is not what the months before them should have given, so they are reversed too.
+    const under = reversed.find((item) => item <= month && item < (bookedMonths.at(-1) ?? ''));
+    if (under && (!done || late.length)) {
+      const standing = bookedMonths.filter((item) => item > under);
+      findings.push({
+        code: 'DEPRECIATION_MISSING',
+        severity: 'block',
+        period: month,
+        message: `Amortizarea pentru ${periodName(under)} a fost stornată, iar cea pentru ${listed(standing.map(periodName))} a rămas înregistrată: ${standing.length === 1 ? 'stornați-o și pe aceasta' : 'stornați și aceste luni, de la ultima la prima'}, apoi înregistrați din nou lunile, în ordine; dacă o lună este închisă, redeschideți-o întâi.`,
+        steps: {
+          again: under,
+          reverse: standing.toReversed().map((item) => booked.get(`depreciation:${item}`)!),
+        },
+      });
+      continue;
+    }
     const again = [...redone].sort();
     findings.push({
       code: 'DEPRECIATION_MISSING',

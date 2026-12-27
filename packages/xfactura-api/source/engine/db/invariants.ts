@@ -800,13 +800,17 @@ const entryChecks: Check[] = [
   },
   {
     code: 'tax_period_locked',
-    rule: 'No chargeable tax entry is added to a tax period locked by a filed declaration. Tax not chargeable yet (VAT on collection) is in no return, so it may be; so may what a person said a VAT return filed outside the engine held (or its storno), while ANAF holds no return authorized here.',
+    rule: 'No chargeable tax entry is added to a tax period locked by the declaration it goes in: VAT of the special return (D301) looks at the lock of the D301 of its tax point’s month, any other at its tax period’s, whatever the D301 did. Tax not chargeable yet (VAT on collection) is in no return, so it may be; so may what a person said a VAT return filed outside the engine held (or its storno), while ANAF holds no return authorized here.',
     violation: `EXISTS (
       SELECT 1 FROM acc_tax_entries t
       WHERE t.company_id = NEW.company_id AND t.entry_id = NEW.id AND t.tax_period IS NOT NULL
         AND t.exigibility IS NOT NULL
-        AND (SELECT kind FROM acc_tax_period_events e
-             WHERE e.company_id = t.company_id AND e.tax = t.tax AND e.period = t.tax_period
+        AND (SELECT e.kind FROM acc_tax_period_events e
+             JOIN acc_artifacts o ON o.company_id = e.company_id AND o.id = e.reference
+             WHERE e.company_id = t.company_id AND e.tax = t.tax
+               AND CASE WHEN json_extract(t.attributes_json, '$.return') = 'D301'
+                 THEN o.kind = 'D301' AND e.period = substr(t.tax_point, 1, 7)
+                 ELSE o.kind <> 'D301' AND e.period = t.tax_period END
              ORDER BY e.seq DESC LIMIT 1) = 'lock'
         AND NOT (t.tax = 'VAT' AND json_extract(t.attributes_json, '$.filedReturn') IS NOT NULL
           AND EXISTS (SELECT 1 FROM acc_questions q
@@ -1834,11 +1838,17 @@ const triggers: Trigger[] = [
       },
       {
         code: 'tax_period_sequence',
-        rule: 'Lock and unlock events of a tax period are numbered without gaps and alternate, starting with a lock.',
+        rule: 'Lock and unlock events of a tax period are numbered without gaps, and those of the returns of one kind alternate, starting with a lock: a D300 and a D301 of a month lock it each for itself.',
         violation: `NEW.seq <> 1 + COALESCE((
             SELECT max(seq) FROM acc_tax_period_events
             WHERE company_id = NEW.company_id AND tax = NEW.tax AND period = NEW.period), 0)
-          OR COALESCE(${latest('acc_tax_period_events', 'tax = NEW.tax AND period = NEW.period')}, 'unlock') = NEW.kind`,
+          OR COALESCE((
+            SELECT e.kind FROM acc_tax_period_events e
+            JOIN acc_artifacts o ON o.company_id = e.company_id AND o.id = e.reference
+            WHERE e.company_id = NEW.company_id AND e.tax = NEW.tax AND e.period = NEW.period
+              AND o.kind = (SELECT a.kind FROM acc_artifacts a
+                WHERE a.company_id = NEW.company_id AND a.id = NEW.reference)
+            ORDER BY e.seq DESC LIMIT 1), 'unlock') = NEW.kind`,
       },
     ],
   },

@@ -20,3 +20,8 @@ export const roAmount = (amount: string | number) => {
   const grouped = whole.replace(/\B(?=(\d{3})+(?!\d))/g, '.');
   return fraction === undefined ? grouped : `${grouped},${fraction}`;
 };
+
+/** Why a storno would take an open item past zero (`OPEN_ITEM_REVERSED`): it takes back what its
+ * entry put on the item, and other entries have settled that since, whichever their kind. */
+export const settledSince =
+  'Poziția deschisă prin această înregistrare a fost stinsă, total sau parțial, prin alte înregistrări (plată, încasare, compensare, notă de credit sau altă regularizare). Stornați întâi acele înregistrări, apoi pe aceasta.';

@@ -2,7 +2,7 @@
 
 import { useState } from 'react';
 import type { ActionView } from 'xfactura-api/contracts';
-import { formatMoney, formatMonth, formatMonths } from './format';
+import { formatMoney, formatMonth, formatMonths, formatPeriod } from './format';
 import { SectionLink, followLink, useAccountingNavigation } from './navigation';
 import { useAccountingData } from './use-data';
 import { Button, Cell, Chip, Column, Row, Table, TableBody, TableHeader, type Tone } from './ui';
@@ -13,6 +13,10 @@ type Finding = {
   code: string;
   severity: 'block' | 'warn';
   message: string;
+  /** The period it is about, when not the month checked (a quarter). */
+  period?: string;
+  /** Settled by a person’s word, not by a step here (a VAT period cut short). */
+  acknowledge?: boolean;
   count?: number;
   items?: unknown[];
 };
@@ -198,6 +202,21 @@ function ClosePreview({
                       <>
                         {' '}
                         <Chip>{formatMonths(months)}</Chip>
+                      </>
+                    ) : null}
+                    {finding.code === 'VAT_UNSETTLED' && finding.period && !finding.acknowledge ? (
+                      <>
+                        {' '}
+                        <SectionLink
+                          section="deadlines"
+                          filters={{
+                            return: `D300|${finding.period}`,
+                            month: null,
+                            declarationStatus: null,
+                          }}
+                        >
+                          Regularizare TVA · {formatPeriod(finding.period)}
+                        </SectionLink>
                       </>
                     ) : null}
                   </Cell>

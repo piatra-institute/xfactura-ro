@@ -4544,9 +4544,7 @@ describe('what a facility left out beside the money and the notes of the books',
       });
       const d300 = await books.confirmed('2026-01');
       if (which === 'the D301 reopened') {
-        // The period is locked by one of them at a time.
         await books.authorize(d301.id);
-        await reopened(books, d301.id);
         await books.authorize(d300.id);
         await settle(books, '2026-01', '2026-01-31');
         await reopened(books, d301.id);
@@ -4554,8 +4552,8 @@ describe('what a facility left out beside the money and the notes of the books',
         expect([which, uncarried, rows.R35_2]).toEqual([which, undefined, 210]);
       } else {
         await books.authorize(d300.id);
-        await reopened(books, d300.id);
         await books.authorize(d301.id);
+        await reopened(books, d300.id);
         await settle(books, '2026-01', '2026-01-31');
         const { uncarried } = await uncarriedOf(books, '2026-02');
         expect([which, uncarried]).toMatchObject([which, { period: '2026-01', reopened: true }]);

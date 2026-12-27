@@ -1265,16 +1265,19 @@ const romanian = new Set([
   'ro_public_institution',
 ]);
 
-/** „Partener nou”: adds a partner (`parties.create`) and chooses it on the line. */
-function PartyDialog({
+/** „Partener nou”: adds a partner (`parties.create`) and chooses it where it was asked for. */
+export function PartyDialog({
+  kind: initial = 'ro_legal_entity',
   onClose,
   onChosen,
 }: {
+  /** The kind offered first. */
+  kind?: (typeof partyKinds)[number]['id'];
   onClose: () => void;
   onChosen: (partyId: string) => void;
 }) {
   const { invoke, act } = useWorkspace();
-  const [kind, setKind] = useState<string>('ro_legal_entity');
+  const [kind, setKind] = useState<string>(initial);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<{ message: string; existing?: string } | null>(null);
   const local = romanian.has(kind);

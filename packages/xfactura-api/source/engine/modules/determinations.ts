@@ -1100,6 +1100,15 @@ async function euGoodsMonths(tx: Transaction, companyId: string, from: string, t
     .sort();
 }
 
+/** The day an entry's VAT is declared by: its tax point, and for a storno of the special return's
+ * VAT the acquisition's, whose month's return it lowers. */
+const chargedOn = sql<string>`coalesce(case when acc_tax_entries.key like 'reversal:%'
+    and json_extract(acc_tax_entries.attributes_json, '$.return') = 'D301'
+  then (select o.tax_point from acc_tax_entries o
+    where o.company_id = acc_tax_entries.company_id
+      and acc_tax_entries.origin_tax_entry = o.entry_id || ':' || o.key) end,
+  acc_tax_entries.tax_point)`;
+
 /** What the books show over a range of months, for the closure. */
 async function booksOf(
   tx: Transaction,
@@ -1365,7 +1374,7 @@ async function booksOf(
     reverseCharges: (
       await tx
         .select({
-          date: taxEntries.taxPoint,
+          date: chargedOn,
           documentId: taxEntries.documentId,
           code: taxEntries.code,
           base: sql<bigint>`sum(${taxEntries.baseBani})`.mapWith(BigInt),
@@ -1377,13 +1386,13 @@ async function booksOf(
             eq(taxEntries.tax, 'VAT'),
             eq(taxEntries.direction, 'output'),
             inArray(taxEntries.code, ['RC-EU-SERV', 'RC-NONEU-SERV']),
-            gte(taxEntries.taxPoint, from),
-            lte(taxEntries.taxPoint, to),
+            gte(chargedOn, from),
+            lte(chargedOn, to),
           ),
         )
-        .groupBy(taxEntries.taxPoint, taxEntries.documentId, taxEntries.code)
+        .groupBy(chargedOn, taxEntries.documentId, taxEntries.code)
     )
-      // A booking reversed in the same period leaves nothing to declare.
+      // A booking reversed leaves nothing to declare.
       .filter((row) => row.base !== 0n)
       .map((row) => ({ date: row.date, documentId: row.documentId ?? '', code: row.code })),
     // Stock the register does not keep: a line on class 3 that no stock move explains (G1),

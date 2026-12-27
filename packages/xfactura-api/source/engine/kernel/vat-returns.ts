@@ -1,6 +1,13 @@
 import { holdsVatBeforeOpening } from './vat-before-opening';
 import { and, asc, eq, inArray, isNull, like, or, sql } from 'drizzle-orm';
-import type { Effect, Issue, Loaded, ReadSetEntry } from 'xfactura-core/kernel';
+import {
+  factInEffect,
+  type Effect,
+  type Issue,
+  type Loaded,
+  type PostedEntry,
+  type ReadSetEntry,
+} from 'xfactura-core/kernel';
 import { hashOf } from 'xfactura-core/hash';
 import { divRound, formatMoney } from 'xfactura-core/money';
 import {
@@ -22,11 +29,13 @@ import {
 import {
   carriedForward,
   parseTag,
+  roDate,
   taxOpeningCorrection,
   taxOpeningTreatment,
 } from 'xfactura-core/ro/taxaccount';
 import { vatPeriodEnd, vatPeriodStart } from 'xfactura-core/ro/treatments/vat-settlement';
 import {
+  inSpecialReturn,
   regularizationRow,
   vatPeriodStanding,
   type FiledContent,
@@ -35,7 +44,9 @@ import {
   type RegularizationStop,
   type VatFilings,
 } from 'xfactura-core/ro/vat-regularization';
-import { addDays } from 'xfactura-core/time';
+import { crossBorderCodes } from 'xfactura-core/ro/treatments/cross-border';
+import { periodName } from 'xfactura-core/ro/vat-periods';
+import { addDays, type LocalDate } from 'xfactura-core/time';
 import type { Transaction } from '../db/database';
 import { entries, lines, proposals } from '../db/schema';
 import { entryStands } from './ledger';
@@ -863,23 +874,28 @@ export async function filedReturns(
 }
 
 /** Whether ANAF accepted a return of the kind for the period before, here or filed outside the
- * engine: the next one rectifies it, whatever was prepared or replaced in between. */
+ * engine: the next one rectifies it, whatever was prepared or replaced in between. `waiting` counts
+ * one submitted, its answer not recorded yet, too; `here` leaves out those filed outside. */
 export async function rectifiesFiled(
   tx: Transaction,
   companyId: string,
   kind: string,
   period: string,
+  { waiting = false, here = false } = {},
 ) {
   const [found] = await tx.all<{ one: number }>(sql`
     select 1 as one from acc_artifacts a
     join acc_artifact_events e on e.company_id = a.company_id and e.artifact_id = a.id
     where a.company_id = ${companyId} and a.kind = ${kind} and a.period = ${period}
-      and e.state = 'accepted'
+      and (e.state = 'accepted' or (${waiting ? 1 : 0} and e.state = 'submitted'
+        and not exists (select 1 from acc_artifact_events l
+          where l.company_id = e.company_id and l.artifact_id = e.artifact_id and l.seq > e.seq)))
     union all
     select 1 from acc_questions q
     join acc_question_answers r on r.company_id = q.company_id and r.question_id = q.id
     where q.company_id = ${companyId} and q.kind = 'obligation.filed'
       and q.subject_kind = 'obligation' and q.subject_id = ${`${kind}/${period}`}
+      and ${here ? 0 : 1}
     limit 1`);
   return found !== undefined;
 }
@@ -934,6 +950,173 @@ export function doubtfulStorno(
 export const lockedPeriodMessage = (period: string) =>
   `Declarația de TVA pentru ${period} este autorizată în xFactura, dar nu este înregistrată ca depusă. Dacă ați depus-o, înregistrați depunerea și răspunsul ANAF: operațiunea intră apoi în primul decont nedepus. Dacă nu ați depus-o sau ANAF a respins-o, redeschideți perioada pentru corectare, înregistrați operațiunea, apoi pregătiți și autorizați declarația care o înlocuiește.`;
 
+/** A month whose special return (D301) was authorized here: it is corrected by another one, never
+ * by a later return. */
+export const lockedSpecialMessage = (month: string) =>
+  `Decontul special de TVA (D301) pentru ${periodName(month)} este autorizat în xFactura, iar operațiunea ține de el, nu de decontul de TVA. Redeschideți perioada decontului special pentru corectare, înregistrați operațiunea, apoi pregătiți și autorizați decontul special care îl înlocuiește.`;
+
+/** The storno, in a later month, of an acquisition of the special return. It takes an entry posted by
+ * mistake out of the acquisition's month (OPANAF nr. 592/2016: a D301 is corrected by a rectifying
+ * one). A price reduced or a contract cancelled since is another matter: its VAT is adjusted on the
+ * day of the event (Codul fiscal art. 282 alin. (9), art. 287), and the form takes no negative
+ * amount, so whoever approves says which of the two it is. */
+export function specialStornoIssues(effect: Effect, loaded: Loaded): Issue[] {
+  const months = new Set(
+    effect.taxEntries.filter(inSpecialReturn).flatMap((entry) => {
+      const origin = loaded.entries.get(entry.originTaxEntry?.split(':')[0] ?? '');
+      const point = origin?.taxEntries.find(inSpecialReturn)?.taxPoint.slice(0, 7);
+      return point && point < effect.date.slice(0, 7) ? [point] : [];
+    }),
+  );
+  const union = effect.taxEntries.some(
+    (entry) => inSpecialReturn(entry) && entry.code === crossBorderCodes.purchase.eu,
+  );
+  return [...months].map((month) => ({
+    code: 'SPECIAL_RETURN_RECTIFICATION',
+    severity: 'ack',
+    message: `Stornarea scoate achiziția din decontul special de TVA (D301) pentru ${periodName(month)}. Dacă decontul nu este depus încă, se pregătește fără ea; dacă este depus, depuneți pentru aceeași lună un decont special rectificativ. Niciun alt decont nu preia diferența.${union ? ' Se schimbă și D390 pentru aceeași lună: dacă este depusă, depuneți una rectificativă.' : ''}\nConfirmați că achiziția a fost înregistrată din greșeală. Dacă furnizorul a redus prețul sau a anulat factura mai târziu, nu o stornați: TVA se ajustează la data acelui eveniment (art. 282 alin. (9) și art. 287 din Codul fiscal), iar decontul special nu admite valori negative. Întrebați organul fiscal cum se declară reducerea.`,
+    details: { month },
+  }));
+}
+
+/** The storno, on a day of registration, of a service booked as a VAT payer's, chargeable on a day
+ * outside VAT, that no filed D300 declared: a D300 leaves the service out and takes the storno. Its
+ * own date is the right one, and no filed return refuses it, since the service's period is not
+ * filed. An entry itself dated on a day of registration has no such date: its storno is confirmed.
+ */
+export function undeclaredStornoIssues(
+  reversed: PostedEntry | undefined,
+  effect: Effect,
+  registered: (day: LocalDate) => boolean,
+  filed: (period: string) => boolean,
+): Issue[] {
+  const services: readonly string[] = Object.values(crossBorderCodes.purchase);
+  const found = reversed?.taxEntries.some(
+    (entry) =>
+      services.includes(entry.code) &&
+      !inSpecialReturn(entry) &&
+      !registered(entry.taxPoint) &&
+      !(entry.taxPeriod && filed(entry.taxPeriod)),
+  );
+  if (!found || !registered(effect.date)) return [];
+  const own = roDate(reversed!.date);
+  if (registered(reversed!.date)) {
+    const outside = reversed!.taxEntries.find(({ taxPoint }) => !registered(taxPoint))!.taxPoint;
+    return [
+      {
+        code: 'SERVICE_NOT_DECLARED',
+        severity: 'ack',
+        message: `Serviciul stornat nu este cuprins în niciun decont de TVA depus, iar la data exigibilității lui (${roDate(outside)}) firma nu era înregistrată în scopuri de TVA. La data înregistrării (${own}) firma era însă înregistrată, deci nici stornarea la acea dată nu evită diferența: următorul decont de TVA va scădea o sumă pe care niciun decont nu a cuprins-o. Întrebați contabilul cum se corectează, apoi confirmați.`,
+        details: { taxPoint: outside },
+      },
+    ];
+  }
+  return [
+    {
+      code: 'SERVICE_NOT_DECLARED',
+      severity: 'block',
+      message: `Serviciul stornat nu este cuprins în niciun decont de TVA depus, iar la data lui firma nu era înregistrată în scopuri de TVA: datată la ${roDate(effect.date)}, stornarea ar scădea din decontul de TVA o sumă pe care niciun decont nu a cuprins-o. Datați-o la ${own}, data înregistrării. Dacă luna aceea sau una de după ea este închisă, redeschideți-o întâi.`,
+      details: { date: reversed!.date },
+    },
+  ];
+}
+
+/** The services bought from abroad, chargeable until a day, whose return is not the one of the
+ * company's status on their day, as recorded now: the registration was recorded, or moved, after
+ * they were booked. The return an entry was booked for (`inSpecialReturn`) declares it, holds its
+ * lock and takes its storno, so the entry is put right by a storno and a new booking. `registered`:
+ * the D300's, booked for the D301; the others are the D301's, booked as a VAT payer's. `reversed`:
+ * the storno is posted, the new booking is not. An invoice's last booking counts. Once the D300 that
+ * holds a service is filed, a later one takes the storno only if dated on a day of registration.
+ */
+export async function misbookedServices(
+  tx: Transaction,
+  companyId: string,
+  profile: Loaded['profile'],
+  until: string,
+) {
+  const rows = await tx.all<{
+    number: string | null;
+    date: string;
+    taxPoint: LocalDate;
+    taxPeriod: string;
+    special: number;
+    reversed: number;
+  }>(sql`
+    with bought as (
+      select t.*, e.seq, e.date, row_number() over (
+          partition by coalesce(t.document_id, t.entry_id) order by e.seq desc, t.tax_no) as nth,
+        exists (select 1 from acc_tax_entries r
+          where r.company_id = t.company_id and r.key like 'reversal:%'
+            and r.origin_tax_entry = t.entry_id || ':' || t.key) as reversed
+      from acc_tax_entries t
+      join acc_entries e on e.company_id = t.company_id and e.id = t.entry_id
+      where t.company_id = ${companyId} and t.tax = 'VAT' and t.direction = 'output'
+        and t.code in (${crossBorderCodes.purchase.eu}, ${crossBorderCodes.purchase.nonEu})
+        and t.key not like 'reversal:%')
+    select d.number, b.date, b.tax_point as taxPoint, b.tax_period as taxPeriod, b.reversed,
+      coalesce(json_extract(b.attributes_json, '$.return'), '') = 'D301' as special
+    from bought b
+    left join acc_documents d on d.company_id = b.company_id and d.id = b.document_id
+    where b.nth = 1 and b.tax_point <= ${until}
+      and not (b.reversed and exists (select 1 from acc_proposals p
+        join acc_entries n on n.company_id = p.company_id and n.proposal_id = p.id
+        where p.company_id = b.company_id and p.subject_key = 'document:' || b.document_id
+          and ${entryStands('n')}))
+    order by b.seq`);
+  if (!rows.length) return [];
+  const payer = (day: string) =>
+    factInEffect(profile, 'vat.status', day as LocalDate)?.value === 'normal_vat';
+  const filed = new Set(
+    (await standingVatReturns(tx, companyId))
+      .filter(({ state }) => isFiled(state))
+      .map(({ period }) => period),
+  );
+  const way = (row: (typeof rows)[number]) => {
+    const reopen = `Dacă o oprește un decont autorizat, redeschideți întâi perioada lui. Dacă ați plătit furnizorul${row.special ? ' sau TVA din decontul special' : ''}, stornați întâi plata.`;
+    if (row.special || !filed.has(row.taxPeriod))
+      return `Stornați înregistrarea la data ei (${roDate(row.date)}), apoi înregistrați factura din nou. ${reopen}`;
+    const next = profile
+      .map(({ effectiveFrom }) => effectiveFrom)
+      .filter((day) => day > row.taxPoint && payer(day))
+      .sort()[0];
+    return next
+      ? `Decontul de TVA în care este cuprins este depus: stornați înregistrarea într-o zi în care firma este înregistrată în scopuri de TVA (începând cu ${roDate(next)}), ca stornarea să intre în primul decont nedepus, apoi înregistrați factura din nou. ${reopen}`
+      : `Decontul de TVA în care este cuprins este depus, iar firma nu mai este înregistrată în scopuri de TVA după acea dată: stornați înregistrarea după ${roDate(vatPeriodEnd(row.taxPeriod))}, apoi înregistrați factura din nou. ${reopen} Niciun decont de TVA nu mai preia stornarea: întrebați organul fiscal cum se corectează decontul depus.`;
+  };
+  return rows.flatMap((row) => {
+    const registered = payer(row.taxPoint);
+    if (registered !== Boolean(row.special)) return [];
+    const name = `Serviciul din factura ${row.number ?? 'fără număr'}, cu TVA exigibilă la ${roDate(row.taxPoint)},`;
+    const belongs = registered
+      ? 'decontul de TVA (D300), cu taxare inversă'
+      : 'decontul special (D301), fără deducere';
+    const { taxPoint } = row;
+    if (row.reversed)
+      return [
+        {
+          registered,
+          reversed: true,
+          taxPoint,
+          code: 'SERVICE_REVERSED',
+          message: `${name} a fost stornat și nu este înregistrat din nou, deci nu este cuprins în niciun decont. El ține de ${belongs}: înregistrați factura din nou. Dacă factura nu trebuie înregistrată, nu aveți nimic de făcut.`,
+        },
+      ];
+    const booked = registered
+      ? 'decontul special (D301), deși la acea dată firma era înregistrată'
+      : 'decontul de TVA (D300), deși la acea dată firma nu era înregistrată';
+    return [
+      {
+        registered,
+        reversed: false,
+        taxPoint,
+        code: 'SERVICE_OTHER_RETURN',
+        message: `${name} este înregistrat pentru ${booked} în scopuri de TVA. El ține de ${belongs}, și nu este cuprins acolo. ${way(row)}`,
+      },
+    ];
+  });
+}
+
 const lei = (bani: bigint) => formatMoney(bani, 'RON');
 
 /** What the approver of an entry reads when its VAT goes in a later return than its period's. */
@@ -945,6 +1128,10 @@ export function regularizationIssues(
   }: { moved: Regularized[]; stop: RegularizationStop | null; held: string | null },
   /** The operation a statement is asked about: its subject, and its entry's description. */
   operation: { subject: string; description: string },
+  /** Whether the company is a VAT payer on a day: a D300 leaves out what is dated on another. */
+  registered: (day: LocalDate) => boolean,
+  /** Whether a period's D300 is filed: it declared what is recorded in its period. */
+  filed: (period: string) => boolean,
 ): Issue[] {
   if (stop) {
     const { period } = stop;
@@ -1058,14 +1245,35 @@ export function regularizationIssues(
   const where = rows.length
     ? `la ${rows.length === 1 ? 'rândul' : 'rândurile'} ${rows.map((row) => d300PrintedRow(row, to) ?? row).join(', ')}`
     : 'la rândul obișnuit al operațiunii';
+  const undeclared =
+    storno &&
+    declared.length > 0 &&
+    declared.every(({ entry }) => regularizationRow(entry) && !registered(entry.taxPoint));
+  // The operation taken back waits for a return not filed, which leaves it out as well.
+  const absent =
+    undeclared &&
+    declared.every(({ entry }) => {
+      const origin = entry.attributes.correctsTaxPeriod;
+      return origin !== undefined && !filed(origin);
+    });
+  const takes = (day: LocalDate): boolean =>
+    day <= vatPeriodEnd(to) && (registered(day) || takes(addDays(day, 1)));
   return [
     {
       code: 'VAT_REGULARIZED',
       severity: storno ? 'ack' : 'info',
       message: [
-        declared.length
-          ? `Decontul de TVA pentru ${from} este depus: ${corrects ? 'corectarea' : 'operațiunea'} intră în decontul pentru ${to}, ${where} (Codul fiscal, art. 323 alin. (2) și (3))${amounts.length ? `: ${amounts.join(', ')}` : ''}.`
-          : `Decontul de TVA pentru ${from} este depus. Operațiunea nu dă drept de deducere, deci nu schimbă TVA de declarat.`,
+        absent
+          ? `Decontul de TVA pentru ${from} este depus fără operațiunea stornată: datată la ${roDate(declared[0]!.entry.taxPoint)}, când firma nu era înregistrată în scopuri de TVA, stornarea nu schimbă niciun decont de TVA.`
+          : undeclared
+            ? `Decontul de TVA pentru ${from} este depus, iar la data stornării (${roDate(declared[0]!.entry.taxPoint)}) firma nu era înregistrată în scopuri de TVA: niciun decont nu preia corectarea${amounts.length ? ` (${amounts.join(', ')})` : ''}. ${
+                takes(vatPeriodStart(to) as LocalDate)
+                  ? `Ca să intre în decontul pentru ${to}, ${where}, datați stornarea într-o zi din ${periodName(to)} în care firma este înregistrată.`
+                  : 'Întrebați organul fiscal cum se corectează decontul depus.'
+              }`
+            : declared.length
+              ? `Decontul de TVA pentru ${from} este depus: ${corrects ? 'corectarea' : 'operațiunea'} intră în decontul pentru ${to}, ${where} (Codul fiscal, art. 323 alin. (2) și (3))${amounts.length ? `: ${amounts.join(', ')}` : ''}.`
+              : `Decontul de TVA pentru ${from} este depus. Operațiunea nu dă drept de deducere, deci nu schimbă TVA de declarat.`,
         // More VAT due for the period than its return said, whichever side it comes from.
         collected > deducted
           ? `TVA datorată pentru ${from} se declară cu întârziere: ANAF calculează dobânzi și penalități de întârziere de la scadența ei (Codul de procedură fiscală, art. 173, 174 și 176), pe care xFactura nu le calculează.`
@@ -1084,7 +1292,7 @@ export function regularizationIssues(
       details: {
         period: from,
         taxPeriod: to,
-        rows: rows.map((row) => d300PrintedRow(row, to) ?? row),
+        rows: undeclared ? [] : rows.map((row) => d300PrintedRow(row, to) ?? row),
         clauses: [
           'ANAF/Cod-fiscal-consolidat:art.323(2),(3)',
           ...rows.map((row) => `OPANAF174/2026:rd.${row}`),

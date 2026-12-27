@@ -13,6 +13,7 @@ import Payroll from './payroll';
 import { isIndividual, type EntityForm } from './pfa-model';
 import { RecordNames } from './record-names';
 import { EntryDetail, MonthChoice, NotRead, useRegisterMonth } from './register-common';
+import { EntryReversal } from './reversal';
 import Stock from './stock';
 import TrialBalance from './trial-balance';
 import VatJournals from './vat-journals';
@@ -136,7 +137,9 @@ function RegisterView() {
   ) : writing ? (
     <JournalEntryView entry={writing} />
   ) : entryId ? (
-    <EntryDetail entryId={entryId} entryDate={params.get('registerEntryDate')} month={month} />
+    <EntryDetail entryId={entryId} entryDate={params.get('registerEntryDate')} month={month}>
+      <EntryReversal key={entryId} entryId={entryId} />
+    </EntryDetail>
   ) : (
     <>
       {active.monthly ? <MonthChoice month={month} first={first} last={last} /> : null}

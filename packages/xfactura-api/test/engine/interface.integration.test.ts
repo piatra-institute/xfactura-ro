@@ -1384,6 +1384,132 @@ describe('documents.list, more', () => {
   });
 });
 
+describe('proposals.list by subject', () => {
+  test('a period’s settlements and an entry’s reversal, read by the start of their subject', async () => {
+    const s = await company();
+    for (const [axis, value] of [
+      ['entity.form', 'srl'],
+      ['vat.status', 'normal_vat'],
+      ['vat.period', 'monthly'],
+    ])
+      await s.invoke(s.owner, 'profile.record', { axis, value, effectiveFrom: '2026-01-01' });
+    const note = (await s.evidence('jurnal-tva.pdf')).id;
+    const authority = await s.invoke<{ id: string }>(s.owner, 'parties.create', {
+      kind: 'ro_public_institution',
+      country: 'RO',
+      name: 'ANAF',
+    });
+    const { id: xml } = await s.invoke<{ id: string }>(s.owner, 'evidence.record', {
+      filename: 'V-1.xml',
+      mediaType: 'application/xml',
+      base64: Buffer.from(
+        invoiceXml({ direction: 'sale', number: 'V-1', date: '2026-10-05' }),
+      ).toString('base64'),
+    });
+    const document = await s.invoke<{ id: string }>(s.owner, 'invoices.import', {
+      evidenceId: xml,
+    });
+    const sale = await s.book('invoices.recognize', { documentId: document.id, account: '704' });
+    const input = {
+      period: '2026-10',
+      date: '2026-10-31',
+      authorityId: authority.id,
+      evidenceId: note,
+    };
+    // Its messages name days and periods as a person writes them.
+    const early = await s.invoke<{ issues: { message: string }[] }>(s.owner, 'proposals.preview', {
+      treatment: 'vat.settle',
+      input: { ...input, date: '2026-10-17' },
+    });
+    expect(early.issues.map(({ message }) => message)).toEqual([
+      'Regularizarea se face după încheierea perioadei (31.10.2026).',
+    ]);
+    const settled = await s.book('vat.settle', input);
+    expect(settled.effect!.description).toBe('Regularizare TVA octombrie 2026');
+    const listed = (subject: string) =>
+      s.list<ProposalView>(s.owner, 'proposals.list', { subject });
+    expect((await listed('vat.settle:2026-10:')).map(({ id }) => id)).toEqual([settled.id]);
+    expect(await listed('vat.settle:2026-Q4:')).toEqual([]);
+    expect(await listed(`reverse:${sale.entry!.id}`)).toEqual([]);
+    // Nothing is left for a later round, which its preview says.
+    const later = await s.invoke<{ issues: { code: string }[] }>(s.owner, 'proposals.preview', {
+      treatment: 'vat.settle',
+      input: { ...input, round: 2 },
+    });
+    expect(later.issues.map(({ code }) => code)).toContain('NOTHING_TO_SETTLE');
+  });
+
+  test('no other subject is searched, so a masked CNP cannot be told part by part', async () => {
+    const s = await company();
+    const cnp = '1800101400016';
+    await s.propose(
+      'ledger.general',
+      journal(
+        (await s.evidence('nota.pdf')).id,
+        [
+          { account: '628', side: 'D', amount: '10.00' },
+          { account: '5121', side: 'C', amount: '10.00' },
+        ],
+        { reference: `CNP ${cnp}`, date: '2026-10-05' },
+      ),
+    );
+    const reader = await agent(s, ['proposals.list']);
+    for (const actor of [s.viewer, reader]) {
+      const [seen] = await s.list<ProposalView>(actor, 'proposals.list');
+      expect(seen!.subject).toBe('journal:general:CNP *************');
+      for (const subject of [
+        'journal:general:CNP 1',
+        `journal:general:CNP ${cnp}`,
+        'journal:',
+        'vat.settle:',
+        'vat.settle:2026-13:',
+        'reverse:',
+        `reverse:${cnp}`,
+        '',
+      ])
+        expect(
+          (await s.refused(s.invoke(actor, 'proposals.list', { subject })))?.code,
+          subject,
+        ).toBe('VALIDATION');
+    }
+  });
+
+  test('a reversal of what other entries settled says which entries come first', async () => {
+    const { s, note } = await trading();
+    const { id: xml } = await s.invoke<{ id: string }>(s.owner, 'evidence.record', {
+      filename: 'F-200.xml',
+      mediaType: 'application/xml',
+      base64: Buffer.from(invoiceXml({ number: 'F-200', date: '2026-10-05' })).toString('base64'),
+    });
+    const document = await s.invoke<{ id: string }>(s.owner, 'invoices.import', {
+      evidenceId: xml,
+    });
+    const booked = await s.book('invoices.recognize', { documentId: document.id, account: '628' });
+    const item = booked.effect!.openItems[0]!;
+    await s.book(
+      'ledger.general',
+      journal(
+        note,
+        [
+          { account: '401', side: 'D', amount: '21.00', openItem: item.id, partyId: item.partyId },
+          { account: '5121', side: 'C', amount: '21.00' },
+        ],
+        { date: '2026-10-08', reference: 'PLATA-F-200' },
+      ),
+    );
+    const refused = await s.propose('ledger.reverse', {
+      entryId: booked.entry!.id,
+      date: '2026-10-20',
+      reason: 'Factura a fost înregistrată din eroare',
+      evidenceId: note,
+      method: 'red',
+    });
+    expect(refused.issues).toMatchObject([
+      { code: 'OPEN_ITEM_REVERSED', message: expect.stringContaining('Stornați întâi acele') },
+    ]);
+  });
+});
+
 describe('second review', () => {
   test('a fact recorded on another axis, or one of an earlier year, settles no question', async () => {
     const s = await company();

@@ -51,6 +51,7 @@ import { vatFiledCarried, vatLeftOutPaid } from 'xfactura-core/ro/declarations/q
 import { vatPeriodEnd } from 'xfactura-core/ro/treatments/vat-settlement';
 import {
   formerRateRow,
+  inSpecialReturn,
   regularizationRow,
   vatPeriodStanding,
 } from 'xfactura-core/ro/vat-regularization';
@@ -70,6 +71,7 @@ import {
 } from '../kernel/vat-before-opening';
 import { closedMonths } from '../kernel/periods';
 import {
+  misbookedServices,
   contradictedMessage,
   declaredOpening,
   filedVatReturnMessage,
@@ -1992,6 +1994,15 @@ export function d300Declaration(
       const unbooked = (await salesWithoutVat(tx, companyId, start, end)).filter(
         (sale) => registered(sale.date) && !covered(sale.date),
       );
+      // A service this return lacks may be of an earlier period, whose filed D300 takes no more.
+      for (const { registered: here, reversed, taxPoint, code, message } of await misbookedServices(
+        tx,
+        companyId,
+        loaded.profile,
+        end,
+      ))
+        if (reversed) notices.push({ code, message });
+        else if (here || taxPoint >= start) problems.push({ code, message });
       if (unbooked.length)
         problems.push({
           code: 'D300_LATE_REGISTRATION',
@@ -2050,6 +2061,7 @@ export function d300Declaration(
         const regularization = regularizations.includes(entry.code);
         // Outside the normal regime's days, or in a range a late registration declares.
         if (!regularization && (!registered(entry.taxPoint) || covered(entry.taxPoint))) continue;
+        if (inSpecialReturn(entry)) continue;
         const carries = entry.attributes.regularizes !== undefined;
         if (carries) {
           const due = entry.direction === 'output' ? entry.taxBani : -entry.deductibleBani;
@@ -2225,7 +2237,8 @@ export function d300Declaration(
         // The reverse-charged supplies of the period's entries that it declares.
         reverseCharge: reverseChargeFlags(
           (loaded.taxLedger.get(`VAT|${period}`)?.entries ?? []).filter(
-            (entry) => registered(entry.taxPoint) && !covered(entry.taxPoint),
+            (entry) =>
+              registered(entry.taxPoint) && !covered(entry.taxPoint) && !inSpecialReturn(entry),
           ),
         ),
         refundRequested: options.refundRequested ?? false,

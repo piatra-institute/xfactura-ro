@@ -20,7 +20,9 @@ import { isLocalDate, type LocalDate } from '../../time';
 import { controlKindOf } from '../chart';
 import { adjustmentCodes } from '../exempt/codes';
 import { reverseStock } from '../stock/valuation';
+import { roDate } from '../texts';
 import { correctionPeriod } from '../vat-periods';
+import { inSpecialReturn } from '../vat-regularization';
 
 const date = z
   .string()
@@ -461,7 +463,8 @@ export const reversal: Treatment<ReversalInput> = {
         : {}),
     }));
     // The reversal is reported in its own VAT period, or in the entry's when that one is later;
-    // the period it corrects stays recorded.
+    // the period it corrects stays recorded. VAT of the special return (D301) goes back out of the
+    // return of its acquisition, which a rectifying one replaces: no later return takes it.
     const ownPeriod = vatPeriodOf(loaded, input.date);
     const taxEntries: TaxEntrySpec[] = entry.taxEntries.map((tax) => ({
       ...tax,
@@ -470,9 +473,13 @@ export const reversal: Treatment<ReversalInput> = {
       taxBani: -tax.taxBani,
       deductibleBani: -tax.deductibleBani,
       ledgerBani: -tax.ledgerBani,
-      taxPoint: input.date,
-      exigibility: tax.exigibility === null ? null : input.date,
-      taxPeriod: tax.taxPeriod === null ? null : correctionPeriod(ownPeriod, tax.taxPeriod),
+      ...(inSpecialReturn(tax)
+        ? {}
+        : {
+            taxPoint: input.date,
+            exigibility: tax.exigibility === null ? null : input.date,
+            taxPeriod: tax.taxPeriod === null ? null : correctionPeriod(ownPeriod, tax.taxPeriod),
+          }),
       // Amounts and counts among its attributes carry its sign (`signedAttributes`).
       attributes: {
         ...reversedAttributes(heldIn(tax, ownPeriod)),
@@ -519,7 +526,7 @@ export const reversal: Treatment<ReversalInput> = {
       schedules: [],
       ...(moves.length ? { stockLayers: [], stockMoves: moves } : {}),
       explanation: {
-        summary: `Stornarea integrală a notei ${entry.number} din ${entry.date}.`,
+        summary: `Stornarea integrală a notei ${entry.number} din ${roDate(entry.date)}.`,
         details: {
           entryId: entry.id,
           method,

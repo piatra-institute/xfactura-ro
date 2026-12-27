@@ -443,12 +443,15 @@ export function ProposalCard({
   proposal,
   steps,
   available = true,
+  titled = true,
 }: {
   proposal: ProposalRead;
   steps?: WorkStepView[];
   /** Whether the proposal shown is the one last read: false while it is read again, or when the
    * read failed. */
   available?: boolean;
+  /** False where the heading above the card already names the treatment. */
+  titled?: boolean;
 }) {
   const { can, invoke, act, refresh } = useWorkspace();
   const [acknowledged, setAcknowledged] = useState<string[]>([]);
@@ -501,9 +504,11 @@ export function ProposalCard({
     >
       <div className="acc-review-heading">
         <div>
-          <h4 className="acc-proposal-title">
-            {treatmentLabels[proposal.treatment] ?? 'Propunere contabilă'}
-          </h4>
+          {titled ? (
+            <h4 className="acc-proposal-title">
+              {treatmentLabels[proposal.treatment] ?? 'Propunere contabilă'}
+            </h4>
+          ) : null}
           <p>
             {effect ? `${effect.description} · ${formatDate(effect.date)}` : proposal.subject} ·
             versiunea {proposal.version}
@@ -540,8 +545,7 @@ export function ProposalCard({
       ) : null}
       {proposal.status === 'stale' ? (
         <p className="acc-hint">
-          Registrele s-au schimbat de la evaluarea acestei versiuni: revizuiți propunerea înainte de
-          aprobare.
+          Propunerea nu mai corespunde evaluării actuale. Retrageți-o și pregătiți-o din nou.
         </p>
       ) : null}
       {proposal.basis?.reasons?.length ? (

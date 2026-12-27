@@ -1,7 +1,7 @@
-import { and, eq, gte, inArray, lte } from 'drizzle-orm';
+import { and, eq, gte, inArray, lte, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import type { Party } from 'xfactura-core/einvoice';
-import { profileAt, type ReadSetEntry } from 'xfactura-core/kernel';
+import { profileAt, type Loaded, type ReadSetEntry } from 'xfactura-core/kernel';
 import { formatMoney } from 'xfactura-core/money';
 import {
   checkD301,
@@ -12,12 +12,16 @@ import {
   type D301Line,
 } from 'xfactura-core/ro/declarations/d301';
 import { counties, euVatPrefixes } from 'xfactura-core/ro/geo';
+import { roDate } from 'xfactura-core/ro/taxaccount';
+import { periodName } from 'xfactura-core/ro/vat-periods';
 import { crossBorderCodes } from 'xfactura-core/ro/treatments/cross-border';
+import { inSpecialReturn } from 'xfactura-core/ro/vat-regularization';
 import type { RuleContext } from 'xfactura-core/rules';
 import { monthEnd, type LocalDate, type Month } from 'xfactura-core/time';
 import type { Transaction } from '../db/database';
 import { companies, documents, taxEntries } from '../db/schema';
 import { loadState } from '../kernel/state';
+import { misbookedServices, rectifiesFiled } from '../kernel/vat-returns';
 import { rounding, sellerDetails } from './d300';
 import { returnFormats, type ReturnFormats } from 'xfactura-core/ro/declarations/formats';
 import { verifiedFormat, type DeclarationKind, type DeclarationProblem } from './declarations';
@@ -40,11 +44,52 @@ export const d301Options = z
 
 const special: readonly string[] = [crossBorderCodes.purchase.eu, crossBorderCodes.purchase.nonEu];
 
+/** Stornos of the special return's VAT whose tax point is in another month than the acquisition's,
+ * with the acquisition's month, which they belong to. */
+const displacedStornos = (tx: Transaction, companyId: string) =>
+  tx.all<{ entryId: string; taxNo: number; month: string; at: string }>(sql`
+    select r.entry_id as entryId, r.tax_no as taxNo, substr(o.tax_point, 1, 7) as month,
+      substr(r.tax_point, 1, 7) as at
+    from acc_tax_entries r
+    join acc_tax_entries o on o.company_id = r.company_id
+      and r.origin_tax_entry = o.entry_id || ':' || o.key
+    where r.company_id = ${companyId} and r.tax = 'VAT' and r.direction = 'output'
+      and r.key like 'reversal:%' and json_extract(r.attributes_json, '$.return') = 'D301'
+      and substr(o.tax_point, 1, 7) <> substr(r.tax_point, 1, 7)
+    order by r.entry_id, r.tax_no`);
+
+/** The stornos of a month outside VAT that cancel a service a D300 held: no D301 corrects one. */
+async function payerStornos(
+  tx: Transaction,
+  companyId: string,
+  loaded: Loaded,
+  month: string,
+): Promise<DeclarationProblem[]> {
+  const rows = await tx.all<{ number: string | null; at: LocalDate; origin: LocalDate }>(sql`
+    select d.number, r.tax_point as at, o.tax_point as origin
+    from acc_tax_entries r
+    join acc_tax_entries o on o.company_id = r.company_id
+      and r.origin_tax_entry = o.entry_id || ':' || o.key
+    left join acc_documents d on d.company_id = o.company_id and d.id = o.document_id
+    where r.company_id = ${companyId} and r.tax = 'VAT' and r.direction = 'output'
+      and r.key like 'reversal:%' and substr(r.tax_point, 1, 7) = ${month}
+      and r.code in (${special[0]}, ${special[1]})
+      and json_extract(r.attributes_json, '$.return') is null
+    order by r.entry_id`);
+  const registered = (day: LocalDate) => profileAt(loaded, 'vat.status', day) === 'normal_vat';
+  return rows
+    .filter((row) => !registered(row.at) && registered(row.origin))
+    .map((row) => ({
+      code: 'D301_REVERSAL',
+      message: `Factura ${row.number ?? 'fără număr'} ținea de decontul de TVA (D300), nu de cel special, și este stornată la ${roDate(row.at)}, când firma nu mai este înregistrată în scopuri de TVA. Decontul special nu o cuprinde: întrebați organul fiscal cum se corectează decontul de TVA pentru ${periodName(row.origin.slice(0, 7))}.`,
+    }));
+}
+
 /**
  * The month's VAT owed outside VAT: the reverse-charge entries (RC-…, the output side) whose tax
- * point is in the month on a day the company was not registered under art. 316. Their tax period
- * is the month, or its quarter for a booking made while a `vat.period` fact said so: both are read
- * as one input each, so an entry landing in either makes the return stale.
+ * point is in the month, booked as the special return's. Their tax period is the month, or its quarter for a booking made while a
+ * `vat.period` fact said so: both are read as one input each, so an entry landing in either makes
+ * the return stale.
  */
 async function inputsOf(tx: Transaction, companyId: string, month: string) {
   const end = monthEnd(month as Month);
@@ -56,6 +101,11 @@ async function inputsOf(tx: Transaction, companyId: string, month: string) {
     ],
     profile: true,
   });
+  const displaced = (await displacedStornos(tx, companyId)).map((row) => ({
+    ...row,
+    id: `${row.entryId}|${row.taxNo}`,
+  }));
+  const brought = displaced.filter((row) => row.month === month);
   const ids = [month, quarter].flatMap(
     (period) =>
       loaded.taxLedger
@@ -66,10 +116,12 @@ async function inputsOf(tx: Transaction, companyId: string, month: string) {
             special.includes(entry.code) &&
             entry.taxPoint >= `${month}-01` &&
             entry.taxPoint <= end &&
-            profileAt(loaded, 'vat.status', entry.taxPoint) !== 'normal_vat',
+            inSpecialReturn(entry),
         )
-        .map((entry) => `${entry.entryId}|${entry.taxNo}`) ?? [],
+        .map((entry) => `${entry.entryId}|${entry.taxNo}`)
+        .filter((id) => !displaced.some((row) => row.id === id)) ?? [],
   );
+  ids.push(...brought.map((row) => row.id));
   const rows = ids.length
     ? (
         await tx
@@ -81,8 +133,13 @@ async function inputsOf(tx: Transaction, companyId: string, month: string) {
               eq(taxEntries.tax, 'VAT'),
               eq(taxEntries.direction, 'output'),
               inArray(taxEntries.code, [...special]),
-              gte(taxEntries.taxPoint, `${month}-01`),
-              lte(taxEntries.taxPoint, end),
+              or(
+                and(gte(taxEntries.taxPoint, `${month}-01`), lte(taxEntries.taxPoint, end)),
+                inArray(
+                  taxEntries.entryId,
+                  brought.map((row) => row.entryId),
+                ),
+              ),
             ),
           )
       ).filter((row) => ids.includes(`${row.entryId}|${row.taxNo}`))
@@ -90,9 +147,13 @@ async function inputsOf(tx: Transaction, companyId: string, month: string) {
   const seller = await sellerDetails(tx, companyId);
   const inputs: ReadSetEntry[] = [
     ...readSet,
+    ...brought.map(({ id }) => ({ kind: 'entry' as const, id, version: month })),
     ...(seller ? [{ kind: 'party' as const, id: seller.partyId, version: seller.hash }] : []),
   ];
-  return { loaded, rows, seller, inputs, end };
+  const elsewhere = [
+    ...new Set(displaced.filter((row) => row.at === month).map((row) => row.month)),
+  ].sort();
+  return { loaded, rows, seller, inputs, end, elsewhere };
 }
 
 /**
@@ -101,7 +162,8 @@ async function inputsOf(tx: Transaction, companyId: string, month: string) {
  * suppliers established in the EU again in section 4.1. Each line is the supplier's invoice, its
  * value in its currency, the BNR rate at the chargeability the books used for VAT, and the base
  * and VAT rounded to whole lei by the register's rounding (the structure's baza =
- * round(val_valuta × curs_valutar, 0)). Authorizing it locks the month's VAT ledger.
+ * round(val_valuta × curs_valutar, 0)). Authorizing it locks the month for the VAT it declares, not
+ * for the D300's.
  */
 export function d301Declaration(
   rules: (tx: Transaction, companyId: string) => Promise<RuleContext>,
@@ -115,15 +177,38 @@ export function d301Declaration(
     format: (month) => verifiedFormat(formats, 'D301', month, () => `D301 ${d301Namespace}`),
     options: d301Options,
     inputs: async (tx, companyId, month) => (await inputsOf(tx, companyId, month)).inputs,
+    async authorization(tx, companyId, { period, summary }) {
+      const filed = await rectifiesFiled(tx, companyId, 'D301', period, { waiting: true });
+      const said = (summary as { rectification?: boolean } | null)?.rectification ?? false;
+      return filed === said
+        ? []
+        : [
+            {
+              code: 'D301_RECTIFICATION',
+              message: filed
+                ? `Decontul special pentru ${periodName(period)} a fost depus după pregătirea acestuia: pregătiți-l din nou, ca decont rectificativ.`
+                : `Decontul special pentru ${periodName(period)} nu mai figurează ca depus: pregătiți-l din nou, ca prim decont al lunii.`,
+            },
+          ];
+    },
     async prepare(tx, companyId, month, raw) {
       const options = d301Options.parse(raw);
       const problems: DeclarationProblem[] = [];
-      const { loaded, rows, seller, inputs, end } = await inputsOf(tx, companyId, month);
+      const { loaded, rows, seller, inputs, end, elsewhere } = await inputsOf(tx, companyId, month);
       if (!seller)
         problems.push({
           code: 'SELLER_DETAILS',
           message: 'Înregistrați datele de identificare ale companiei.',
         });
+      const misbooked = (await misbookedServices(tx, companyId, loaded.profile, end)).filter(
+        ({ taxPoint }) => taxPoint >= `${month}-01`,
+      );
+      const told = (reversed: boolean) =>
+        misbooked
+          .filter((item) => item.reversed === reversed)
+          .map(({ code, message }) => ({ code, message }));
+      problems.push(...told(false));
+      const notices = [...told(true), ...(await payerStornos(tx, companyId, loaded, month))];
       const roundToLeu = await rounding(rules, tx, companyId, `${month}-01` as LocalDate, problems);
       const numbers = rows.length
         ? new Map(
@@ -142,8 +227,7 @@ export function d301Declaration(
             ).map((row) => [row.id, row]),
           )
         : new Map();
-      // One line per invoice: a reversal in the same month cancels it, one in a later month is a
-      // rectification of that month's return.
+      // One line per invoice: its reversal, whenever posted, takes it out.
       const byDocument = new Map<string, (typeof rows)[number][]>();
       for (const row of rows) {
         const key = row.documentId ?? `${row.entryId}|${row.taxNo}`;
@@ -156,8 +240,8 @@ export function d301Declaration(
         if (base === 0n && vat === 0n) continue;
         if (base < 0n || vat < 0n) {
           problems.push({
-            code: 'D301_REVERSAL',
-            message: `Achiziția ${documentId} este stornată în ${month}: decontul special nu admite valori negative; corectați decontul lunii achiziției (rectificativ).`,
+            code: 'D301_NEGATIVE',
+            message: `Factura ${numbers.get(documentId)?.number ?? documentId} are în ${periodName(month)} o valoare negativă, pe care decontul special nu o admite: întrebați organul fiscal cum se declară.`,
           });
           continue;
         }
@@ -194,7 +278,9 @@ export function d301Declaration(
       const address = details.address;
       const model: D301 = {
         period: { year: Number(month.slice(0, 4)), month: Number(month.slice(5, 7)) },
-        rectification: false,
+        // The return filed first is corrected by one that ticks „Declarație rectificativă” (OPANAF nr.
+        // 592/2016, anexa nr. 2 cap. III).
+        rectification: await rectifiesFiled(tx, companyId, 'D301', month, { waiting: true }),
         afterReserveCancellation: 0,
         company: {
           cif: company!.cui,
@@ -218,7 +304,38 @@ export function d301Declaration(
         declarant: options.declarant,
         lines,
       };
-      problems.push(...checkD301(model).map(({ code, message }) => ({ code, message })));
+      // The structure of 04.12.2026 marks such a correction (`d_rec` 2 with `d_recN` 1); the pinned
+      // schema and validator do not take it.
+      if (model.rectification)
+        notices.push({
+          code: 'D301_CONFORMITY_NOTICE',
+          message:
+            'Dacă rectificați ca urmare a unei notificări de conformare, nu folosiți acest decont: deocamdată, un astfel de decont rectificativ se completează și se depune cu formularul ANAF.',
+        });
+      const checks = checkD301(model).map(({ code, message }) => ({ code, message }));
+      // Without a line, no summary carries the reminder of what is still to book.
+      const empty = checks.some(({ code }) => code === 'D301_EMPTY');
+      if (empty)
+        problems.push(
+          ...elsewhere.map((origin) => ({
+            code: 'D301_OTHER_MONTH',
+            message: `Stornarea înregistrată în ${periodName(month)} scoate o achiziție din decontul special pentru ${periodName(origin)}: pregătiți acel decont.`,
+          })),
+          ...misbooked
+            .filter(({ registered, reversed }) => reversed && !registered)
+            .map(({ code, message }) => ({ code, message })),
+        );
+      problems.push(...checks);
+      // One filed outside and absent from the books is not cancelled by an empty one.
+      if (
+        model.rectification &&
+        !rows.length &&
+        !(await rectifiesFiled(tx, companyId, 'D301', month, { waiting: true, here: true }))
+      )
+        problems.push({
+          code: 'D301_EMPTY',
+          message: `Decontul special pentru ${periodName(month)} este depus în afara xFactura, iar achizițiile din el nu sunt în registre: un decont rectificativ fără nicio achiziție ar anula ce ați declarat. Înregistrați întâi achizițiile din decontul depus.`,
+        });
       const payable = lines
         .filter((line) => line.section !== 5)
         .reduce((sum, line) => sum + line.vatBani, 0n);
@@ -229,6 +346,8 @@ export function d301Declaration(
         summary: {
           month,
           registeredArt317: model.registeredArt317,
+          ...(model.rectification ? { rectification: true } : {}),
+          ...(notices.length ? { notices } : {}),
           lines: lines.map((line) => ({
             section: line.section === 5 ? '4.1' : String(line.section),
             number: line.number,

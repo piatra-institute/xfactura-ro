@@ -370,6 +370,7 @@ describe('capability discovery', () => {
     expect(contract).toMatchObject({ id: 'proposals.list', toolset: 'review', risk: 'low' });
     expect(Object.keys(contract.inputSchema.properties)).toEqual([
       'status',
+      'subject',
       'after',
       'limit',
       'withInput',

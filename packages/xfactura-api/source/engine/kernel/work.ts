@@ -716,7 +716,7 @@ function proposalsDetector(
             ...base,
             kind: 'proposal.stale',
             severity: 'warn',
-            message: `Registrele s-au schimbat de la evaluarea propunerii ${treatmentLabel}: revizuiți-o.`,
+            message: `Propunerea ${treatmentLabel} nu mai corespunde evaluării actuale: retrageți-o și pregătiți-o din nou.`,
             details: {
               treatment: row.treatment,
               version: row.version,

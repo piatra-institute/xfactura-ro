@@ -43,10 +43,16 @@ export function EvidenceField({
   choice,
   label = 'Document',
   placeholder = 'Fără document',
+  problem,
+  onChange,
 }: {
   choice: EvidenceChoice;
   label?: string;
   placeholder?: string;
+  /** What is wrong with the choice, shown beside it, as the field's own properties. */
+  problem?: { isInvalid: boolean; errorMessage?: string; validationBehavior: 'aria' };
+  /** The person chose a document or a file, or gave one up. */
+  onChange?: () => void;
 }) {
   const { evidence } = useWorkspace();
   const { file } = choice;
@@ -56,10 +62,14 @@ export function EvidenceField({
         label={label}
         options={documentsOf(evidence).map((kept) => ({ id: kept.id, name: kept.filename }))}
         value={file ? null : choice.documentId}
-        onChange={choice.chooseDocument}
+        onChange={(id) => {
+          choice.chooseDocument(id);
+          onChange?.();
+        }}
         placeholder={placeholder}
         emptyMessage="Niciun document păstrat"
         isDisabled={!!file}
+        {...problem}
       />
       <div className="acc-fact-upload">
         {file ? (
@@ -74,7 +84,12 @@ export function EvidenceField({
             />
           </span>
         ) : (
-          <FileTrigger onSelect={(files) => choice.chooseFile(files?.[0] ?? null)}>
+          <FileTrigger
+            onSelect={(files) => {
+              choice.chooseFile(files?.[0] ?? null);
+              onChange?.();
+            }}
+          >
             <Button size="small" variant="quiet">
               {icons.plus}
               Încarcă un fișier

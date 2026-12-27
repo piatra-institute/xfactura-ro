@@ -505,6 +505,7 @@ export const checkLabels: Record<string, string> = {
 export const treatmentLabels: Record<string, string> = {
   'ledger.general': 'Notă contabilă',
   'ledger.reverse': 'Stornare',
+  'vat.settle': 'Regularizare TVA',
   'invoices.recognize': 'Factură',
   'invoices.credit': 'Notă de credit',
   'bank.settle': 'Mișcare bancară',
@@ -559,6 +560,24 @@ const collectors: Record<string, Section> = {
 const collectorFilters: Record<string, Record<string, string>> = {
   'ledger.general': { register: 'jurnal', entry: 'new' },
 };
+/** The screen a person starts a treatment from about something the books hold: a period's VAT on
+ * its D300's card, an entry's reversal on the entry's sheet. Null without the period or entry. */
+export function startingScreen(
+  treatment: unknown,
+  input: unknown,
+): { section: Section; filters: Record<string, string> } | null {
+  const { period, entryId } = (input ?? {}) as { period?: unknown; entryId?: unknown };
+  if (treatment === 'vat.settle' && typeof period === 'string')
+    return { section: 'deadlines', filters: { return: `D300|${period}` } };
+  if (treatment === 'ledger.reverse' && typeof entryId === 'string')
+    return { section: 'registers', filters: { registerEntry: entryId } };
+  return null;
+}
+const screenOfStep = (step: WorkStepView) =>
+  step.operation === 'proposals.propose'
+    ? startingScreen(step.inputHint.treatment, step.inputHint.input)
+    : null;
+
 const operations: Record<string, StepDefinition> = Object.fromEntries([
   ...Object.entries(operationLabels).map(([id, label]) => [id, { label }]),
   ...Object.entries(treatmentLabels).flatMap(([id, label]) => [
@@ -634,7 +653,7 @@ export function directStep(step: WorkStepView) {
 /** Manual collectors that already exist; no invented defaults complete an input hint. */
 export function stepSection(step: WorkStepView): Section | null {
   if (step.operation === 'proposals.propose')
-    return collectors[String(step.inputHint.treatment)] ?? null;
+    return screenOfStep(step)?.section ?? collectors[String(step.inputHint.treatment)] ?? null;
   return operations[step.operation]?.section ?? null;
 }
 
@@ -648,12 +667,13 @@ export function stepFilters(step: WorkStepView): Record<string, string> {
     };
   }
   return step.operation === 'proposals.propose'
-    ? (collectorFilters[String(step.inputHint.treatment)] ?? {})
+    ? (screenOfStep(step)?.filters ?? collectorFilters[String(step.inputHint.treatment)] ?? {})
     : {};
 }
 
 /** A context link must not promise a form for an operation the current screens do not collect. */
 export function hasCollector(step: WorkStepView) {
-  if (step.operation === 'proposals.propose') return !!collectors[String(step.inputHint.treatment)];
+  if (step.operation === 'proposals.propose')
+    return !!screenOfStep(step) || !!collectors[String(step.inputHint.treatment)];
   return operations[step.operation]?.collector === true;
 }

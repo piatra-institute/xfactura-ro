@@ -15,6 +15,7 @@ import { formatMoney } from '../../money';
 import { questionIssue } from '../../questions/kinds';
 import type { RuleContext } from '../../rules';
 import type { LocalDate } from '../../time';
+import { roDate } from '../texts';
 import { expenseFor, type StockAccounts, type StockReturns } from './parameters';
 
 /*
@@ -653,7 +654,7 @@ export class StockBook {
         issues.push(
           block(
             'STOCK_INSUFFICIENT',
-            `Stornarea scoate din gestiune bunuri pe care ea nu le mai avea la ${date}: ${formatQuantity(room)} disponibil, ${formatQuantity(-quantity)} stornat.`,
+            `Stornarea scoate din gestiune bunuri pe care ea nu le mai avea la ${roDate(date)}: ${formatQuantity(room)} disponibil, ${formatQuantity(-quantity)} stornat.`,
             {
               item: original.item,
               warehouse: original.warehouse,

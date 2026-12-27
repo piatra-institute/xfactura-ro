@@ -7,7 +7,7 @@ import { effectAmount } from 'xfactura-core/templates';
 import { bucharestDate } from 'xfactura-core/time';
 import type { ActionHandler } from './actions';
 import { selfApproval, segregationOn } from './controls';
-import type { BatchMember, MemberState, Proposals } from './proposals';
+import { staleEvaluation, type BatchMember, type MemberState, type Proposals } from './proposals';
 import type { StoredEffect } from './views';
 
 /*
@@ -52,7 +52,7 @@ const findings: Record<Exclude<MemberState, 'ready'>, { code: string; message: s
   },
   stale: {
     code: 'BATCH_STALE',
-    message: 'Registrele s-au schimbat de la evaluarea propunerii: revizuiți-o.',
+    message: staleEvaluation,
   },
 };
 

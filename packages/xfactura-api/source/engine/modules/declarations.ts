@@ -20,7 +20,9 @@ import { pdfAttachments, pdfHasSignature, type PdfAttachments } from '../adapter
 import { sha256, type ObjectStore } from '../adapters/object-store';
 import type { ActionHandler } from '../kernel/actions';
 import { appendAudit, commandKey, type Actor, type Commands } from '../kernel/commands';
+import { lockedByReturnMessage } from '../kernel/errors';
 import { maskCnpText } from '../kernel/personal';
+import { taxPeriodLock } from '../kernel/tax-locks';
 import { d212CountsPersonal, d212WithoutPersonal } from './pit-personal';
 import { FormatGaps } from './format-gaps';
 
@@ -588,7 +590,7 @@ export class Declarations {
   /**
    * Authorizing a return is a reviewed action on its exact XML and on a fresh hash of what it
    * was computed from: if the books changed since preparation, the preview shows it stale and
-   * execution refuses. Execution locks the return's tax period.
+   * execution refuses. Execution locks the tax period for what the return declares.
    */
   authorizeHandler(): ActionHandler<z.infer<typeof artifactInput>> {
     return {
@@ -665,30 +667,22 @@ export class Declarations {
           .from(artifacts)
           .where(and(eq(artifacts.companyId, actor.companyId), eq(artifacts.id, artifactId)));
         await appendStep(tx, actor, artifactId, { state: 'authorized' });
-        if (row!.tax) {
-          const [last] = await tx
-            .select({ seq: taxPeriodEvents.seq })
-            .from(taxPeriodEvents)
-            .where(
-              and(
-                eq(taxPeriodEvents.companyId, actor.companyId),
-                eq(taxPeriodEvents.tax, row!.tax),
-                eq(taxPeriodEvents.period, row!.period),
-              ),
-            )
-            .orderBy(desc(taxPeriodEvents.seq))
-            .limit(1);
+        const tax = row!.tax;
+        if (tax) {
+          const { period, kind } = row!;
+          const lock = await taxPeriodLock(tx, actor.companyId, { tax, period, kind });
+          requireCondition(!lock.locked, 'TAX_PERIOD_LOCKED', lockedByReturnMessage);
           await tx.insert(taxPeriodEvents).values({
             companyId: actor.companyId,
-            tax: row!.tax,
-            period: row!.period,
-            seq: (last?.seq ?? 0) + 1,
+            tax,
+            period,
+            seq: lock.next,
             kind: 'lock',
             reference: artifactId,
             createdBy: actor.actorId,
           });
         }
-        return { artifactId, locked: row!.tax ? `${row!.tax} ${row!.period}` : null };
+        return { artifactId, locked: tax ? `${tax} ${row!.period}` : null };
       },
     };
   }
@@ -910,32 +904,18 @@ export class Declarations {
    * The period of a return filed only once (`filedOnce`) stays locked once ANAF holds it.
    */
   reopenHandler(): ActionHandler<z.infer<typeof reopenInput>> {
-    const latestLock = async (tx: Transaction, companyId: string, tax: string, period: string) => {
-      const [event] = await tx
-        .select()
-        .from(taxPeriodEvents)
-        .where(
-          and(
-            eq(taxPeriodEvents.companyId, companyId),
-            eq(taxPeriodEvents.tax, tax),
-            eq(taxPeriodEvents.period, period),
-          ),
-        )
-        .orderBy(desc(taxPeriodEvents.seq))
-        .limit(1);
-      return event;
-    };
     return {
       operation: 'declarations.reopen',
       permission: 'review',
       input: reopenInput,
       preview: async (tx, companyId, { artifactId, reason }) => {
         const row = await this.artifact(tx, companyId, artifactId);
-        const lock = row.tax ? await latestLock(tx, companyId, row.tax, row.period) : undefined;
+        const { tax, period, kind } = row;
+        const lock = tax ? await taxPeriodLock(tx, companyId, { tax, period, kind }) : null;
         // What is posted in the reopened period would reach no return: none follows the filed one.
         const filed = await this.kinds.get(row.kind)?.filedOnce?.(tx, companyId, row.period);
         const findings = [
-          ...(lock?.kind === 'lock'
+          ...(lock?.locked
             ? []
             : [{ code: 'NOT_LOCKED', message: 'Perioada fiscală a declarației nu este blocată.' }]),
           ...(filed ? [filed] : []),
@@ -953,12 +933,13 @@ export class Declarations {
       },
       execute: async (tx, actor, { artifactId }) => {
         const row = await this.artifact(tx, actor.companyId, artifactId);
-        const lock = await latestLock(tx, actor.companyId, row.tax!, row.period);
+        const { period, kind } = row;
+        const lock = await taxPeriodLock(tx, actor.companyId, { tax: row.tax!, period, kind });
         await tx.insert(taxPeriodEvents).values({
           companyId: actor.companyId,
           tax: row.tax!,
           period: row.period,
-          seq: (lock?.seq ?? 0) + 1,
+          seq: lock.next,
           kind: 'unlock',
           reference: artifactId,
           createdBy: actor.actorId,

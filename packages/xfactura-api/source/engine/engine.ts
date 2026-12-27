@@ -1447,7 +1447,7 @@ export class Engine {
         description:
           'Propunerile companiei, în ordinea creării, cu pozițiile din efecte; cu `withInput`, fiecare cu datele versiunii ei.',
         summary:
-          "Lists the company's proposals in creation order, optionally by status (stale: the books changed since it was evaluated), a page at a time; withInput adds each version's input.",
+          "Lists the company's proposals in creation order, optionally by status (stale: the books changed since it was evaluated) or those of one VAT period's settlements or one entry's reversal, a page at a time; withInput adds each version's input.",
         toolset: 'review',
         dataClasses: ['books'],
         reversible: true,
@@ -1458,6 +1458,15 @@ export class Engine {
         approval: 'none',
         input: ok({
           status: proposalView.shape.status.optional(),
+          /** Only a VAT period's settlements (`vat.settle:2026-01:`) or an entry's reversal
+           * (`reverse:<entry>`). No other subject is searched: one may hold a CNP, masked in what
+           * is returned, which a search by parts of it would tell. */
+          subject: z
+            .string()
+            .regex(
+              /^(vat\.settle:\d{4}-(0[1-9]|1[0-2]|Q[1-4]):|reverse:[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12})$/,
+            )
+            .optional(),
           after: id.optional(),
           limit: z.number().int().min(1).max(200).default(50),
           /** Each item with its version's input, what proposals.revise starts from. */

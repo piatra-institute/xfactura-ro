@@ -14,6 +14,7 @@ export async function authorizedDeclaration(
   userId: string,
   tax: string,
   period: string,
+  kind: 'D300' | 'D301' = 'D300',
 ) {
   const evidenceId = randomUUID();
   const artifactId = randomUUID();
@@ -23,7 +24,7 @@ export async function authorizedDeclaration(
       id: evidenceId,
       companyId,
       hash,
-      filename: `D300-${period}.xml`,
+      filename: `${kind}-${period}.xml`,
       mediaType: 'application/xml',
       size: 1,
       createdBy: userId,
@@ -31,7 +32,7 @@ export async function authorizedDeclaration(
     await tx.insert(artifacts).values({
       id: artifactId,
       companyId,
-      kind: 'D300',
+      kind,
       period,
       tax,
       format: 'test',
@@ -60,14 +61,16 @@ export async function lockTaxPeriod(
   userId: string,
   tax: string,
   period: string,
+  kind: 'D300' | 'D301' = 'D300',
+  seq = 1,
 ) {
-  const artifactId = await authorizedDeclaration(db, companyId, userId, tax, period);
+  const artifactId = await authorizedDeclaration(db, companyId, userId, tax, period, kind);
   await db.write((tx) =>
     tx.insert(taxPeriodEvents).values({
       companyId,
       tax,
       period,
-      seq: 1,
+      seq,
       kind: 'lock',
       reference: artifactId,
       createdBy: userId,

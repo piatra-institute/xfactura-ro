@@ -28,13 +28,15 @@ import {
   type LocalDate,
   type Month,
 } from '../../time';
-import { invoiceDocumentSchema } from '../../ubl/invoice-document';
+import { invoiceDocumentSchema, type InvoiceDocument } from '../../ubl/invoice-document';
 import { supplierAccount } from '../chart';
 import { selectRate } from '../fx';
 import { euVatPrefixes } from '../geo';
 import { obligationDue } from '../obligations';
+import { roDate } from '../texts';
+import { periodName } from '../vat-periods';
 import { statedDue } from './due';
-import { invoiceKinds } from './invoices';
+import { chargeabilityOf, invoiceKinds } from './invoices';
 
 const block = (code: string, message: string, path?: string): Issue => ({
   code,
@@ -47,6 +49,11 @@ const warn = (code: string, message: string): Issue => ({ code, severity: 'ack',
 /** What a company not registered under art. 316 needs for services across the EU border: the
  * special registration of art. 317 alin. (1) lit. b) (supplied) or c) (bought). */
 const ART317 = 'ANAF/Cod-fiscal-consolidat:art.317(1)';
+const CHARGEABILITY = [
+  'ANAF/Cod-fiscal-consolidat:art.281(8)',
+  'ANAF/Cod-fiscal-consolidat:art.282(1)',
+  'ANAF/Cod-fiscal-consolidat:art.282(2)',
+];
 
 /**
  * The semantic codes of services across the border. Declarations derive their rows from them:
@@ -70,7 +77,8 @@ export const crossBorderInput = z
      */
     supply: z.literal('services_general_rule'),
     deduction: z.enum(['full', 'none']).default('full'),
-    /** When the service was provided, if it is not the invoice's tax point date or issue date. */
+    /** When the service was provided, if the invoice does not say it (BT-72) or says it wrong. Its
+     * VAT is chargeable then, or on the issue date of an invoice issued before (`chargeabilityOf`). */
     taxPoint: z
       .string()
       .refine((value): boolean => isLocalDate(value))
@@ -81,6 +89,49 @@ export const crossBorderInput = z
   })
   .strict();
 export type CrossBorderInput = z.infer<typeof crossBorderInput>;
+
+const chargeability = (input: CrossBorderInput, body: Parameters<typeof chargeabilityOf>[0]) =>
+  chargeabilityOf(input.taxPoint ? { ...body, deliveryDate: input.taxPoint } : body);
+
+/** What the reviewer is told of the day the VAT is recorded on: one stated that an earlier invoice
+ * or stated tax point (BT-7) comes before (art. 282 alin. (2)), and an invoice of another month
+ * than the service, since a continuous one is supplied on the contract's payment date or on the
+ * invoice's (art. 281 alin. (8)). */
+function chargeabilityIssues(input: CrossBorderInput, body: InvoiceDocument): Issue[] {
+  const { date: at, basis } = chargeability(input, body);
+  const issued = roDate(body.issueDate);
+  const details = { taxPoint: at, clauses: CHARGEABILITY };
+  if (input.taxPoint)
+    return input.taxPoint === at
+      ? []
+      : [
+          {
+            ...warn(
+              'TAX_POINT_DATES',
+              `Ați indicat ${roDate(input.taxPoint)} ca dată a prestării, dar ${
+                basis === 'invoice'
+                  ? `factura este emisă înainte, la ${issued}: operațiunea se înregistrează la acea dată (art. 282 alin. (2) lit. a) din Codul fiscal).`
+                  : `factura înscrie o dată a exigibilității anterioară, ${roDate(at)} (BT-7): operațiunea se înregistrează la acea dată, ca pentru un avans (art. 282 alin. (2) lit. b) din Codul fiscal). Dacă nu a existat niciun avans, factura trebuie corectată de emitent.`
+              }`,
+            ),
+            details: { ...details, stated: input.taxPoint },
+          },
+        ];
+  const supplied = body.deliveryDate;
+  if (!supplied || supplied.slice(0, 7) === body.issueDate.slice(0, 7)) return [];
+  return [
+    {
+      code: 'TAX_POINT_MONTH',
+      severity: 'info',
+      message: `Factura este emisă la ${issued}, iar data prestării este ${roDate(supplied)} (BT-72): operațiunea se înregistrează la ${roDate(at)} și ține de luna ${periodName(at.slice(0, 7))}.${
+        supplied < body.issueDate
+          ? ' Un serviciu continuu (licență, abonament, chirie) se consideră prestat la data de plată din contract sau la emiterea facturii (art. 281 alin. (8) din Codul fiscal): în acest caz, indicați acea dată (taxPoint).'
+          : ''
+      }`,
+      details: { ...details, issued: body.issueDate, supplied },
+    },
+  ];
+}
 
 /**
  * Services bought from or sold to a business established abroad. A purchase books the expense
@@ -108,9 +159,10 @@ export const crossBorderRecognition: Treatment<CrossBorderInput> = {
   followUp(input, loaded) {
     const parsed = invoiceDocumentSchema.safeParse(loaded.documents.get(input.documentId)?.body);
     if (!parsed.success || parsed.data.currency === LEDGER_CURRENCY) return null;
-    const point = input.taxPoint ?? parsed.data.taxPointDate ?? parsed.data.issueDate;
-    const until = [parsed.data.issueDate, point].sort().at(-1)!;
-    return { fx: [{ currency: parsed.data.currency, until: date(until) }] };
+    const { currency, issueDate } = parsed.data;
+    // Each rate up to its own date: a read keeps only the latest rates before it.
+    const days = new Set([date(issueDate), chargeability(input, parsed.data).date]);
+    return { fx: [...days].map((until) => ({ currency, until })) };
   },
   evaluate(input, loaded, rules) {
     const record = loaded.documents.get(input.documentId);
@@ -156,7 +208,8 @@ export const crossBorderRecognition: Treatment<CrossBorderInput> = {
       );
     if (!isSupportedCurrency(body.currency))
       issues.push(block('CURRENCY', `Moneda ${body.currency} nu este acceptată.`));
-    const taxPoint = date(input.taxPoint ?? body.taxPointDate ?? body.issueDate) as LocalDate;
+    const { date: taxPoint } = chargeability(input, body);
+    issues.push(...chargeabilityIssues(input, body));
     const taxPeriod = vatPeriodOf(loaded, taxPoint);
     // A company not registered under art. 316 owes the VAT on the services it buys (art. 307
     // alin. (2)), without deducting it, through the special return (art. 324); with an EU partner

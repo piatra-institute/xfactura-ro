@@ -13,7 +13,7 @@ A proposal is corrected by revising it (`<treatment>.revise`). The revision is a
 - **red storno** repeats each line on the same side with a negative amount, so turnover nets to zero;
 - **black storno** repeats each line on the opposite side.
 
-Tax entries are mirrored in the reversal's own tax period and linked to their origin. The correct treatment is then proposed again, for example with a new recognition of the document. A reversal is refused when it would push an open item past zero, such as an invoice already paid, so payments and refunds are handled first.
+Tax entries are mirrored in the reversal's own tax period (those of the special return, D301, in their own month's) and linked to their origin. The correct treatment is then proposed again, for example with a new recognition of the document. A reversal is refused when it would push an open item past zero, such as an invoice already paid, so payments and refunds are handled first.
 
 The reversal is dated in an open month on or after the original entry. A closed original month stays closed; nothing is unlocked or overwritten. Reopening a month is a separate reviewed action ([ACCOUNTING_ENGINE.md](ACCOUNTING_ENGINE.md#month-close)).
 

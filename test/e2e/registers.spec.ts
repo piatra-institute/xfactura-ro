@@ -158,7 +158,7 @@ test('the trial balance leads to the account sheet, an entry with its proposal a
 
   await expect(page).toHaveURL(/registerEntryDate=2026-01-15/);
   const entryHeading = content.getByRole('heading', {
-    name: `Înregistrarea ${sale.entry!.number} · 2026-01-15`,
+    name: `Înregistrarea ${sale.entry!.number} · 15.01.2026`,
   });
   await expect(entryHeading).toBeVisible();
   await expect(entryHeading).toBeFocused();
@@ -276,7 +276,7 @@ test('VAT rows open their own entries across financial years, and a quarterly pa
     .getByRole('link', { name: `Deschide înregistrarea ${number} din 2026-01-10`, exact: true })
     .click();
   await expect(
-    content.getByRole('heading', { name: `Înregistrarea ${number} · 2026-01-10` }),
+    content.getByRole('heading', { name: `Înregistrarea ${number} · 10.01.2026` }),
   ).toBeFocused();
   await expect(detail(page, 'Document justificativ')).toContainText('V-2026');
   await content.getByRole('button', { name: 'Înapoi la registru', exact: true }).click();
@@ -284,7 +284,7 @@ test('VAT rows open their own entries across financial years, and a quarterly pa
     .getByRole('link', { name: `Deschide înregistrarea ${number} din 2025-12-15`, exact: true })
     .click();
   await expect(
-    content.getByRole('heading', { name: `Înregistrarea ${number} · 2025-12-15` }),
+    content.getByRole('heading', { name: `Înregistrarea ${number} · 15.12.2025` }),
   ).toBeFocused();
   await expect(detail(page, 'Document justificativ')).toContainText('V-2025');
   await noPageOverflow(page);

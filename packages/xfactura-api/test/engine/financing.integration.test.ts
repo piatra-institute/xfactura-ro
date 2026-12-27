@@ -243,7 +243,21 @@ describe('a bank loan in lei', () => {
     // 89.45; 269.45 less the 87.10 accrued.
     const april = await s.propose('loans.accrue', { month: '2026-04' });
     expect(lines(april)).toEqual(['D 666 182.35', 'C 1682 182.35']);
-    await s.post(await s.approve(april));
+    const aprilBooked = await s.post(await s.approve(april));
+    // April's interest is what March left: March is not taken back under it.
+    const undone = await s.invoke<ProposalView>(s.owner, 'proposals.preview', {
+      treatment: 'ledger.reverse',
+      input: {
+        entryId: accrued.entry!.id,
+        date: '2026-04-30',
+        method: 'red',
+        reason: 'Dobândă de refăcut',
+        evidenceId: contract,
+      },
+    });
+    expect(undone.issues.find((issue) => issue.code === 'REVERSAL_ORDER')?.message).toBe(
+      `Dobânda împrumuturilor se calculează de la o lună la alta. Stornați întâi luna următoare: aprilie 2026 (nota nr. ${aprilBooked.entry!.number} din 30.04.2026). Apoi stornați martie 2026.`,
+    );
     expect(await closing(s, '1621')).toEqual({ debit: '0.00', credit: '23000.00' });
     // Accrued and not yet paid: 269.45 − 180.00, 16–30 April's share.
     expect(await closing(s, '1682')).toEqual({ debit: '0.00', credit: '89.45' });

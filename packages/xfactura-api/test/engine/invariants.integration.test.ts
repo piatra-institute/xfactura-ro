@@ -1085,6 +1085,13 @@ async function documentRecords(world: World) {
   return { add, link, proposal };
 }
 
+/** A sale whose VAT is marked as the special return's (D301). */
+function specialSale(world: World): Effect {
+  const value = sale(world);
+  value.taxEntries[0]!.attributes = { regime: 'special', return: 'D301' };
+  return value;
+}
+
 /** An opening balance with a supplier's invoice retained as the payable's document. */
 function openingDocument(world: World, documentId: string): Effect {
   const item = {
@@ -2649,6 +2656,16 @@ const attacks: Attack[] = [
   },
   {
     trigger: entry,
+    code: 'tax_period_locked',
+    name: 'adding VAT of the special return to a month whose D301 is authorized',
+    run: async (world) => {
+      await lockTaxPeriod(world.db, world.company, world.owner, 'VAT', '2026-03', 'D301');
+      const { proposed, approvalId } = await approved(world, specialSale(world));
+      return post(world, proposed, { approvalId });
+    },
+  },
+  {
+    trigger: entry,
     code: 'schedule_mismatch',
     name: 'writing schedule rows other than the approved ones',
     run: async (world) => {
@@ -3580,6 +3597,18 @@ const attacks: Attack[] = [
           createdBy: world.owner,
         }),
       );
+    },
+  },
+  {
+    trigger: 'inv_tax_period_event_guard',
+    code: 'tax_period_sequence',
+    name: 'locking a month twice for the same kind of return',
+    run: async (world) => {
+      const lock = (kind: 'D300' | 'D301', seq: number) =>
+        lockTaxPeriod(world.db, world.company, world.owner, 'VAT', '2026-03', kind, seq);
+      await lock('D301', 1);
+      await lock('D300', 2);
+      return lock('D301', 3);
     },
   },
   {
@@ -5057,6 +5086,19 @@ describe('database invariants', () => {
       }
     expect(survived).toEqual([]);
   }, 120_000);
+});
+
+describe('the locks of a month a D300 and a D301 share', () => {
+  test('each one stops only the VAT its return declares', async () => {
+    for (const [kind, value] of [
+      ['D301', sale],
+      ['D300', specialSale],
+    ] as const) {
+      const world = await fresh();
+      await lockTaxPeriod(world.db, world.company, world.owner, 'VAT', '2026-03', kind);
+      await book(world, value(world));
+    }
+  });
 });
 
 describe('append-only records', () => {

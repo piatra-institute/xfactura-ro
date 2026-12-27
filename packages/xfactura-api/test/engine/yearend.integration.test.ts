@@ -876,6 +876,46 @@ describe('the FY2026 close of a services SRL', () => {
       { financialYearId: next.id },
     );
     expect(opening).toMatchObject({ closed: true, matches: true, differences: [] });
+    // The closed year's result is not taken back from an open one: the year is reopened, or, once
+    // its statements are filed, the error is corrected on 1174.
+    const undone = await s.invoke<ProposalView>(s.owner, 'proposals.preview', {
+      treatment: 'ledger.reverse',
+      input: {
+        entryId: closing.entry!.id,
+        date: '2027-02-01',
+        method: 'red',
+        reason: 'Închidere de refăcut',
+        evidenceId: decision,
+      },
+    });
+    expect(undone.issues).toMatchObject([
+      {
+        code: 'YEAR_CLOSED',
+        severity: 'block',
+        message:
+          'Exercițiul 2026 este închis. Dacă situațiile financiare nu au fost depuse, redeschideți exercițiul și lunile închise, apoi stornați la 31.12.2026. Dacă au fost depuse, înregistrarea nu se mai stornează: eroarea se corectează în exercițiul curent, pe seama rezultatului reportat (contul 1174).',
+      },
+    ]);
+    // Nor is its expense taken back in 2027 without a person's word: a past year's error is
+    // corrected on 1174 (OMFP nr. 1.802/2014 pct. 67).
+    const prior = await s.invoke<ProposalView>(s.owner, 'proposals.preview', {
+      treatment: 'ledger.reverse',
+      input: {
+        entryId: fx.entry!.id,
+        date: '2027-02-01',
+        method: 'red',
+        reason: 'Reevaluare de refăcut',
+        evidenceId: decision,
+      },
+    });
+    expect(prior.issues).toMatchObject([
+      {
+        code: 'REVERSAL_PRIOR_YEAR',
+        severity: 'ack',
+        message:
+          'Înregistrarea are cheltuieli sau venituri ale exercițiului 2026, iar stornarea la 01.02.2027 ar schimba rezultatul altui exercițiu. O eroare a unui exercițiu precedent se corectează pe seama rezultatului reportat (contul 1174). Confirmați stornarea la această dată numai dacă eroarea este nesemnificativă, iar politicile contabile aprobate permit corectarea ei pe seama contului de profit și pierdere.',
+      },
+    ]);
     // An opening entry (DESCHIDERE) would count the 2026 balances twice: the books opened with
     // 2026, so it is refused.
     const duplicate = await s.propose(

@@ -22,7 +22,7 @@ import {
 } from './d212';
 import { clausesInWords } from './citation';
 import { formatDate, formatInterval, formatMonth, formatPeriod } from './format';
-import { obligationGap, returnPhrase, returnTitle } from './work-model';
+import { obligationGap, returnPhrase, returnTitle, startingScreen } from './work-model';
 import {
   activityLabel,
   askingNotices,
@@ -35,6 +35,7 @@ import { AskInPlace } from './question-answer';
 import { useReturnPeople } from './activity';
 import { Chip, DateField, MonthField } from './ui';
 import { ObligationGapNote } from './obligation-gap';
+import { VatSettlement } from './vat-settlement';
 
 type Obligation = {
   kind: string;
@@ -266,6 +267,14 @@ function ObligationRow({
       {open ? (
         <div className="acc-work-body">
           <ObligationBasis item={item} />
+          {item.kind === 'D300' ? (
+            <VatSettlement
+              key={item.period}
+              period={item.period}
+              end={item.end}
+              returnEvidenceId={artifact?.evidenceId ?? null}
+            />
+          ) : null}
           {item.kind === 'D212' ? (
             <PersonalReturns item={item} artifacts={artifacts} unavailable={unavailable} />
           ) : (
@@ -567,6 +576,7 @@ function ReturnLife({
           {problemQuestions(problem.details).map((question) => (
             <AskInPlace key={`${question.kind}|${question.subject.id}`} question={question} />
           ))}
+          <ProblemScreens details={problem.details} />
           {problem.details || problem.code ? (
             <WorkDetails
               value={problem.details ?? {}}
@@ -985,6 +995,31 @@ function ReturnLife({
       ) : null}
     </section>
   );
+}
+
+/** The screens where what a refused return names is done: a period's VAT settled, an entry
+ * reversed; each once. */
+export function problemScreens(details: unknown) {
+  const problems = (details as { problems?: unknown } | null | undefined)?.problems;
+  if (!Array.isArray(problems)) return [];
+  const found = new Map<string, NonNullable<ReturnType<typeof startingScreen>>>();
+  for (const problem of problems as { details?: { treatment?: unknown; input?: unknown } }[]) {
+    const screen = startingScreen(problem?.details?.treatment, problem?.details?.input);
+    if (screen) found.set(JSON.stringify(screen.filters), screen);
+  }
+  return [...found.values()];
+}
+
+function ProblemScreens({ details }: { details: unknown }) {
+  return problemScreens(details).map(({ section, filters }) => (
+    <p key={JSON.stringify(filters)}>
+      <SectionLink section={section} filters={{ month: null, declarationStatus: null, ...filters }}>
+        {filters.return
+          ? `Regularizare TVA · ${formatPeriod(filters.return.split('|')[1]!)}`
+          : 'Deschide înregistrarea de stornat'}
+      </SectionLink>
+    </p>
+  ));
 }
 
 /** The entries of periods already declared that the engine asks the person to confirm before it

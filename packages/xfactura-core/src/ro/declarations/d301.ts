@@ -171,7 +171,8 @@ export function checkD301(model: D301): D301Check[] {
       'afterReserveCancellation',
       'Declarația inițială nu se depune în temeiul art. 105 alin. (6) lit. a).',
     );
-  if (!model.lines.length)
+  // A rectifying return may leave the month without any: each line taken back.
+  if (!model.lines.length && !model.rectification)
     check(
       'D301_EMPTY',
       'lines',

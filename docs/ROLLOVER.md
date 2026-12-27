@@ -245,13 +245,13 @@ What ANAF's pages publish, read on 26 December 2026 (under `static.anaf.ro/stati
 | --- | --- | --- |
 | D100 | validator and structure of 14.09.2026, pinned; interactive PDF of 27.11.2026 (`100.html`) | a package for 2027 |
 | D101 | validator of 22.09.2026, pinned; structure of 26.01.2026; interactive PDF of 09.10.2026 (`101.html`) | FY2026's form and package |
-| D112 | from 07/2026, `D112_03112026.zip`, pinned; for 01–06/2026, `D112_05082026.zip`, newer than the pinned kit of 22.04.2026, with the schema `d112_06082026.xsd` (`112.html`) | a package for 2027 |
+| D112 | from 07/2026, `D112_03112026.zip`, pinned; for 01–06/2026, `D112_05082026.zip`, newer than the pinned kit of 22.04.2026, with the schema `d112_06082026.xsd`; compared: the rules of its validator (J27.0.1) for those months are those of the pinned one (J26.0.3), which stays (`112.html`) | a package for 2027 |
 | D204 | validator of 16.01.2026, pinned; interactive PDF of 03.02.2026 (`204.html`) | a package for the income of 2026 |
 | D205 | `D205_J905.zip`, pinned; structure of 12.02.2026, before OPANAF 303/2026 (`205.html`) | a package for the year 2026 |
 | D207 | validator of 20.02.2025 and structure of 20.02.2026, pinned (`207.html`) | a package for the year 2026 |
 | D212 | the web form for 2026; no validator after 01.08.2025, pinned (`declaratie_unica.html`) | the form and structure for the income of 2026 |
 | D300 | validator of 11.02.2026, pinned (`300.html`) | a package for 2027 |
-| D301 | validator of 22.10.2020, pinned; structure and interactive PDF of 04.12.2026 (`structura_D301_2026_041226.pdf`), not compared with the writer (`301.html`) | the comparison, and a package for 2027 |
+| D301 | validator of 22.10.2020, pinned; structure and interactive PDF of 04.12.2026 (`structura_D301_2026_041226.pdf`), compared with the writer on 27 December 2026: still `D301_A2.0.0`, and what is written (`d_rec` 0 or 1, `temei` 0) stands; its one change is `d_rec` 2 with `d_recN` 1, the correction after a notificare de conformare, which the pinned schema and validator do not take and the writer does not write (`301.html`) | a validator that takes `d_rec` 2, and a package for 2027 |
 | D390 | validator of 25.06.2025, pinned (`390.html`) | a package for 2027 |
 | D394 | validator of 17.09.2025, pinned (`394.html`) | a package for 2027 |
 | D398 | validator of 29.04.2025, pinned (`398.html`) | a package for 2027 |

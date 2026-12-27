@@ -9,7 +9,7 @@ import { ActorName } from './record-names';
 import { useAccountingData } from './use-data';
 import { treatmentLabels } from './work-model';
 import { useWorkspace, type Workspace, type Year } from './workspace';
-import { formatAmount } from './format';
+import { formatAmount, formatDate } from './format';
 import { Button, MonthField } from './ui';
 
 export type Pair = { debit: string; credit: string };
@@ -171,11 +171,14 @@ async function readJournal(invoke: Workspace['invoke'], from: string, to: string
   return { entries, complete: false };
 }
 
-/** The journal's entries between two days, read whole; `complete` is false past 25,000. */
+/** The journal's entries between two days, read whole and kept while they are read again;
+ * `complete` is false past 25,000. */
 export function useJournalBetween(from: string, to: string, enabled: boolean) {
   const { invoke, version } = useWorkspace();
-  const key = `${from}|${to}|${version}`;
+  const range = `${from}|${to}`;
+  const key = `${range}|${version}`;
   const [state, setState] = useState<{
+    range: string;
     key: string;
     entries: JournalEntry[];
     complete: boolean;
@@ -186,24 +189,25 @@ export function useJournalBetween(from: string, to: string, enabled: boolean) {
     let active = true;
     readJournal(invoke, from, to)
       .then((read) => {
-        if (active) setState({ key, ...read, error: '' });
+        if (active) setState({ range, key, ...read, error: '' });
       })
       .catch((reason: unknown) => {
         if (active)
-          setState({
+          setState((previous) => ({
+            range,
             key,
-            entries: [],
+            entries: previous?.range === range ? previous.entries : [],
             complete: false,
             error: failure(reason, 'Registrul jurnal nu a putut fi citit.'),
-          });
+          }));
       });
     return () => {
       active = false;
     };
   }, [invoke, key, enabled]);
-  const current = enabled && state?.key === key ? state : null;
+  const current = enabled && state?.range === range ? state : null;
   return {
-    loading: enabled && Boolean(from && to) && !current,
+    loading: enabled && Boolean(from && to) && current?.key !== key,
     error: current?.error ?? '',
     entries: current?.entries ?? [],
     complete: current?.complete ?? false,
@@ -395,10 +399,13 @@ export function EntryDetail({
   entryId,
   entryDate,
   month,
+  children,
 }: {
   entryId: string;
   entryDate: string | null;
   month: string;
+  /** What a person may do about the entry, under its lines. */
+  children?: ReactNode;
 }) {
   const { can, year } = useWorkspace();
   const { filter } = useAccountingNavigation();
@@ -420,7 +427,7 @@ export function EntryDetail({
   const proposal = proposalRead.data;
   const amount = (line: JournalLine, side: 'D' | 'C') =>
     line.side !== side ? '' : line.amount === null ? hiddenAmount : formatAmount(line.amount);
-  const where = day ? ` din ${day}` : ' din luna aleasă';
+  const where = day ? ` din ${formatDate(day)}` : ' din luna aleasă';
 
   return (
     <section>
@@ -434,7 +441,7 @@ export function EntryDetail({
         <p className="acc-empty">Rolul dumneavoastră nu poate citi registrul jurnal.</p>
       ) : (
         <State
-          loading={journal.loading || locating}
+          loading={!entry && (journal.loading || locating)}
           error={journal.error}
           empty={!journal.loading && !locating && !journal.error && !entry}
         >
@@ -446,7 +453,7 @@ export function EntryDetail({
       {entry ? (
         <>
           <h2 ref={heading} tabIndex={-1} className="acc-opened-heading">
-            Înregistrarea {entry.number} · {entry.date}
+            Înregistrarea {entry.number} · {formatDate(entry.date)}
           </h2>
           <dl className="acc-work-details">
             <div>
@@ -462,7 +469,8 @@ export function EntryDetail({
                 <dt>Document justificativ</dt>
                 <dd>
                   {entry.document.type}
-                  {entry.document.number ? ` ${entry.document.number}` : ''} · {entry.document.date}
+                  {entry.document.number ? ` ${entry.document.number}` : ''} ·{' '}
+                  {formatDate(entry.document.date)}
                 </dd>
               </div>
             ) : null}
@@ -490,6 +498,7 @@ export function EntryDetail({
               </tbody>
             </table>
           </div>
+          {children}
           <section>
             <h3>Propunere și aprobare</h3>
             {!can('proposals.get') ? (

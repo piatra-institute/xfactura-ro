@@ -216,6 +216,8 @@ export function MoneyField({
 export type Option = { id: string; label: string };
 
 export type SelectProps = FieldBase & {
+  /** `aria` checks nothing at the form's submission: the field only shows what it is told. */
+  validationBehavior?: 'aria' | 'native';
   options: readonly Option[];
   name?: string;
   value?: string | null;

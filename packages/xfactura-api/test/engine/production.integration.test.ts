@@ -1093,4 +1093,39 @@ test('the periodic average leaves the work in progress at its count, and the nex
     'D 711 1500.00',
   ]);
   expect(await month('2026-05', '1')).toEqual(['D 331 1600.00', 'C 711 1600.00']);
+
+  // What April began with is not taken back under the costings and the months after it: booked
+  // again, it would take the later work in progress too.
+  const { items: posted } = await s.invoke<{ items: ProposalView[] }>(s.owner, 'proposals.list', {
+    limit: 200,
+  });
+  const entry = (subject: string) => posted.find((item) => item.subject === subject)!.entry!;
+  const evidenceId = await file('storno.pdf');
+  const storno = (subject: string, date: string) => ({
+    entryId: entry(subject).id,
+    date,
+    method: 'red',
+    reason: 'Calculație de refăcut',
+    evidenceId,
+  });
+  const refused = await s.propose('ledger.reverse', storno('production:wip:2026-04', '2026-04-01'));
+  const named = (subject: string, day: string) => `(nota nr. ${entry(subject).number} din ${day})`;
+  expect(refused.issues.find((issue) => issue.code === 'REVERSAL_ORDER')?.message).toBe(
+    `Producția în curs se calculează de la o lună la alta. Stornați întâi, în această ordine: calculația pentru mai 2026 ${named('production:cost:2026-05', '31.05.2026')}, reluarea producției în curs pentru mai 2026 ${named('production:wip:2026-05', '01.05.2026')}, calculația pentru aprilie 2026 ${named('production:cost:2026-04', '30.04.2026')}. Apoi stornați această înregistrare.`,
+  );
+  await s.invoke(s.owner, 'proposals.withdraw', {
+    proposalId: refused.id,
+    reason: 'Se stornează întâi lunile următoare',
+  });
+  for (const [subject, date] of [
+    ['production:cost:2026-05', '2026-05-31'],
+    ['production:wip:2026-05', '2026-05-01'],
+    ['production:cost:2026-04', '2026-04-30'],
+    ['production:wip:2026-04', '2026-04-01'],
+  ] as const)
+    expect((await s.book('ledger.reverse', storno(subject, date))).status).toBe('posted');
+  expect(lines(await s.book('production.wipReverse', { month: '2026-04' }))).toEqual([
+    'C 331 1000.00',
+    'D 711 1000.00',
+  ]);
 }, 120000);

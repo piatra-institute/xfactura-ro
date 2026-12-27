@@ -7,6 +7,9 @@ export type WireError = {
   error: { code: string; message: string; details?: unknown };
 };
 
+export const lockedByReturnMessage =
+  'Perioada fiscală este blocată de o declarație autorizată. Redeschideți întâi perioada pentru corectare, apoi autorizați declarația care o înlocuiește.';
+
 // Database invariant codes (`inv:<code>`) that callers can act on, with their public form.
 // Others surface as ACCOUNTING_INVARIANT with the code in the details.
 const invariants: Record<string, [code: string, message: string]> = {
@@ -55,10 +58,7 @@ const invariants: Record<string, [code: string, message: string]> = {
     'TAX_OPENING_DEPENDENCY',
     'Stornați întâi preluarea obligațiilor fiscale de la deschidere.',
   ],
-  tax_period_sequence: [
-    'TAX_PERIOD_LOCKED',
-    'Perioada fiscală este blocată de o declarație autorizată. Redeschideți întâi perioada pentru corectare, apoi autorizați declarația care o înlocuiește.',
-  ],
+  tax_period_sequence: ['TAX_PERIOD_LOCKED', lockedByReturnMessage],
   tax_opening_reversal_date: [
     'TAX_OPENING_REVERSAL_DATE',
     'Stornați preluarea obligațiilor fiscale la data deschiderii.',
