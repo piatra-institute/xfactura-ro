@@ -5,6 +5,7 @@ import { eq } from 'drizzle-orm';
 import { documents as documentRows } from '../../source/engine/db/schema';
 import type { Actor } from '../../source/engine/kernel/commands';
 import {
+  cnpCandidates,
   cnpMask,
   cnpsInCode,
   maskCnps,
@@ -12,6 +13,7 @@ import {
   nameWithoutCnps,
 } from '../../source/engine/kernel/personal';
 import type { ProposalView } from '../../source/engine/kernel/views';
+import { isValidCnp } from 'xfactura-core/ro/identifiers';
 import type { DocumentView } from '../../source/engine/modules/documents';
 import { invoiceXml } from './fixtures/invoice';
 import { pdfDocument, show } from './fixtures/pdf';
@@ -1064,8 +1066,14 @@ describe('a counterparty known by CNP', () => {
   });
 
   test('a purchase from a person with a valid CNP names the supplier the same way, read by an agent, corrected or imported', async () => {
-    const { s, agent } = await setup();
+    const { s, agent: narrow } = await setup();
     const code = cnp('290050117002');
+    // An agent that may not read personal data may not say whom a CNP belongs to.
+    expect((await s.refused(read(s, 'purchase', code, '0003', { actor: narrow })))?.code).toBe(
+      'PERSONAL_DATA',
+    );
+    expect(await individuals(s)).toEqual([]);
+    const agent = await reader(s, ['toolset:inbox', 'questions.list']);
     const bought = await read(s, 'purchase', code, '0003', { actor: agent });
     const [supplier, ...others] = await individuals(s);
     expect(others).toEqual([]);
@@ -1381,6 +1389,46 @@ describe('a counterparty known by CNP', () => {
       maskCnps({ taxId: mixed }).taxId === `J40/${cnpMask}`,
       maskCnpText(`Cod: ${mixed}`) === `Cod: ${mixed}`,
     ]).toEqual([true, true, true]);
+
+    // An id whose digits read as a CNP across a hyphen is an id, also in a record of that person.
+    const id = `6de676d2-9ab4-4d03-9ab${person[0]}-${person.slice(1)}`;
+    const item = { subject: `document:${id}`, documentId: id };
+    expect(
+      maskCnpText(id, false, [person]) === id &&
+        !cnpCandidates([item.subject]).length &&
+        JSON.stringify(maskCnps(item, [person])) === JSON.stringify(item) &&
+        maskCnpText(`${id} ${person}`) === `${id} ${cnpMask}`,
+    ).toBe(true);
+    // A CNP written on such a beginning or end is no part of an id.
+    const start = '12345678-1234-1234-1234-';
+    const end = '-9ab4-4d03-9ab1-0123456789ab';
+    expect(
+      maskCnpText(`CNP ${start}${person}`, false, [person]) === `CNP ${start}${cnpMask}` &&
+        maskCnpText(`${person}${end}`, false, [person]) === `${cnpMask}${end}`,
+    ).toBe(true);
+  });
+
+  test('an article code in a text is no CNP: nobody alive was born in the 1800s or is yet to be', () => {
+    const codes = (prefix: string, count: number) => {
+      const found: string[] = [];
+      for (let serial = 0; found.length < count; serial++) {
+        const code = `${prefix}${String(serial * 7919).padStart(12 - prefix.length, '0')}`;
+        const control = [...'0123456789'].find((digit) => isValidCnp(code + digit));
+        const [month, day] = [Number(code.slice(3, 5)), Number(code.slice(5, 7))];
+        if (control && month >= 1 && month <= 12 && day >= 1 && day <= 31)
+          found.push(code + control);
+      }
+      return found;
+    };
+    const masked = (prefix: string) =>
+      codes(prefix, 50).filter((code) => maskCnpText(`Scaun ${code} negru`).includes(cnpMask));
+    // Romania's articles, Germany's and France's.
+    for (const prefix of ['594', '400', '300']) expect(masked(prefix)).toEqual([]);
+    // Someone born in 1994, and in 2004.
+    for (const prefix of ['194', '504']) expect(masked(prefix)).toHaveLength(50);
+    // After a label it is a CNP whatever its date.
+    const [labelled] = codes('594', 1);
+    expect(maskCnpText(`CNP ${labelled}`)).toBe(`CNP ${cnpMask}`);
   });
 
   /** A CNP in groups of these sizes, one separator between them. */
@@ -2009,7 +2057,7 @@ describe('a counterparty known by CNP', () => {
     });
     const readText = () => s.invoke(inbox, 'evidence.read', { id: evidenceId, mode: 'text' });
     expect(await holds(person, readText())).toBe(true);
-    const contract = await s.invoke<Detail>(inbox, 'documents.record', {
+    const contractInput = {
       evidenceId,
       kind: 'contract',
       body: {
@@ -2023,7 +2071,12 @@ describe('a counterparty known by CNP', () => {
         currency: 'RON',
         recurring: { amount: '2000.00', period: 'month' },
       },
-    });
+    };
+    // Whom the CNP belongs to is a person's to say, or an agent's that reads personal data.
+    expect((await s.refused(s.invoke(inbox, 'documents.record', contractInput)))?.code).toBe(
+      'PERSONAL_DATA',
+    );
+    const contract = await s.invoke<Detail>(s.owner, 'documents.record', contractInput);
     expect(contract.partyId).toBe(sale.partyId);
     expect(
       (await s.list<{ id: string; dataClasses: string[] }>(s.owner, 'evidence.list')).find(

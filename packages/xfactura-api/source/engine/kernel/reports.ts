@@ -641,7 +641,7 @@ export class Reports {
         ),
       ];
       // An entry's texts to a reader without personal data, as `ledger.journal` shows them.
-      const reads = positionAccess(this.commands.identities, actor, disclosable);
+      const reads = positionAccess(disclosable);
       const textsOf = (entry: LedgerEntry) => [
         entry.description,
         justifying.get(entry.id)?.number ?? '',
@@ -657,10 +657,7 @@ export class Reports {
         printing.map((entry) => entry.id),
       );
       const masks = new Map(
-        printing.map((entry) => [
-          entry.id,
-          recordTexts(textsOf(entry), named.get(entry.id), reads.identityOf),
-        ]),
+        printing.map((entry) => [entry.id, recordTexts(textsOf(entry), named.get(entry.id))]),
       );
       const view = rows.map((row, index) => {
         const entry = byId.get(row.entryId)!;
@@ -1193,7 +1190,7 @@ export class Reports {
       // reader without personal data, as `ledger.entry` shows them: without the CNPs a text
       // prints, and those of the individuals its lines name glued to other digits too
       // (`recordTexts`, the entry one record).
-      const reads = positionAccess(this.commands.identities, actor, disclosable);
+      const reads = positionAccess(disclosable);
       const textsOf = (entryId: string) => [
         page.find((entry) => entry.id === entryId)!.description,
         justifying.get(entryId)?.number ?? '',
@@ -1214,7 +1211,7 @@ export class Reports {
         entries: page.map((entry) => {
           const masked = reads.personal
             ? undefined
-            : recordTexts(textsOf(entry.id), named.get(entry.id), reads.identityOf);
+            : recordTexts(textsOf(entry.id), named.get(entry.id));
           const text = (value: string) => (masked ? masked(value) : value);
           const shown = linesAsShown(
             rows.filter((row) => row.entryId === entry.id),

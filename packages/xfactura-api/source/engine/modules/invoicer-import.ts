@@ -24,6 +24,7 @@ import type { PartyIdentities } from '../db/identity';
 import type { Actor, Commands, Ids } from '../kernel/commands';
 import {
   cnpNamedBy,
+  holdsNamedCnp,
   cnpsOfCode,
   holdsCnp,
   nameWithoutCnps,
@@ -43,6 +44,10 @@ export const invoicerImportInput = z.object({ evidenceId: z.uuid() }).strict();
  *   (the code says why);
  * - `not_seller`: the company is not the seller;
  * - `existing`: an earlier import already holds this record.
+ *
+ * To a caller who may not read personal data a record whose buyer is named by CNP, or whose number
+ * may be one, is `invalid`, with the code `PERSONAL_DATA`, whether or not the books hold it
+ * (`refuseNamedCnp`).
  */
 export type RecordOutcome = {
   id: string;
@@ -290,6 +295,7 @@ export class InvoicerImport {
         .map(convert)
         .sort((a, b) => (a.date === b.date ? (a.id < b.id ? -1 : 1) : a.date < b.date ? -1 : 1));
       const outcomes: RecordOutcome[] = [];
+      const personal = (await this.commands.readable(tx, actor))(['personal']);
       const groups = Map.groupBy(
         converted.filter((item) => item.body),
         (item) => item.number,
@@ -306,6 +312,10 @@ export class InvoicerImport {
         );
         if (seller !== company!.cui) {
           outcomes.push({ ...base, state: 'not_seller' });
+          continue;
+        }
+        if (!personal && holdsNamedCnp([item.draft.buyer, item.body])) {
+          outcomes.push({ ...base, state: 'invalid', code: 'PERSONAL_DATA' });
           continue;
         }
         const group = groups.get(item.number)!;

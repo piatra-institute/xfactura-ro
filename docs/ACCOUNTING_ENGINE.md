@@ -805,7 +805,7 @@ An agent reads a PDF or a photo (`evidence.read`: text by line, or the image for
 
 The company's own invoices are issued through the books, so the number, the XML and the recognition come from one command.
 
-- **Details.** The company's invoicing details (`sales.seller.record`, owners only) must carry its CUI; a partner's details (`parties.recordDetails`) must match the identifier it was created with. Both are dated versions, and each issued invoice records the versions it used.
+- **Details.** The company's invoicing details (`sales.seller.record`, owners only) must carry its CUI; a partner's details (`parties.recordDetails`) must match the identifier it was created with: an individual known by CNP by the CNP itself, compared by its keyed identity and not kept with the details, from a caller who may read personal data (`PERSONAL_DATA` otherwise). Both are dated versions, and each issued invoice records the versions it used.
 - **Series.** `sales.series.create` fixes a code, a prefix, a counter width, the first number, the document types (380, 381) and the default revenue account. Numbers are the prefix and the padded counter, for example `XF0001`.
 - **Issue.** `sales.issue` is human-only. It takes the next number at the moment of issue, writes the e-Factura with the core writer, keeps the XML as evidence and the document as an issued sale, then proposes its recognition (`invoices.recognize`, or `invoices.credit` for a credit note). A posting policy can post that recognition at once. A refusal after issue leaves the invoice issued and reports why.
 - **Refusals.** `sales.preview` shows the number and every problem without issuing. An issue is refused, with no number used, when:

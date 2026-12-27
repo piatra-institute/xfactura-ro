@@ -465,7 +465,7 @@ test('a payment of either of two items one opening entry opened names its own re
 
 // A ref `nr1<CNP>` reached a viewer and an agent in clear: thirteen digits glued to another digit
 // were read as part of a longer number, the CNP of the person the position names included.
-test('a ref, a reference, a description or a memo printing the CNP of an individual its entry names, glued or in any groups, is masked in every read; thirteen digits inside another number are left', async () => {
+test('a ref, a reference, a description or a memo printing the CNP of an individual its entry names, glued or in any groups, is masked in every read, with any other that may be one; an entry naming no person keeps its numbers', async () => {
   const s = await scenario();
   open.push(s);
   // Synthetic CNPs with valid control digits: the partner's, and two of no partner.
@@ -540,7 +540,9 @@ test('a ref, a reference, a description or a memo printing the CNP of an individ
     expiresAt: s.expiresIn(7),
   });
   const agent = await s.engine.agents.authenticate(grant.token, s.company.id);
-  // Her CNP in any grouping, glued included; the other thirteen digits, inside their number.
+  // Her CNP in any grouping, glued included. Thirteen other digits that may be a CNP are masked with
+  // hers where a person is named, so that hers is not told from a guess; the company's ref names
+  // no one and keeps them.
   const hers = new RegExp([...cnp].join('[\\s.-]*'));
   const entryId = opening.entry!.id;
   for (const actor of [s.owner, s.viewer, agent]) {
@@ -576,7 +578,8 @@ test('a ref, a reference, a description or a memo printing the CNP of an individ
       (item) => item.id === entryId,
     )!;
     // Booleans, so that no failure prints a CNP.
-    const description = `Sold inițial nr1${hidden}-4${other}7, garant ${masked ? hidden : guarantor}`;
+    const beside = masked ? hidden : other;
+    const description = `Sold inițial nr1${hidden}-4${beside}7, garant ${masked ? hidden : guarantor}`;
     const reference = `SI-nr1${hidden} ${masked ? hidden : grouped(cnp)}`;
     for (const entry of [reads.entry as Booked, journaled])
       expect([
@@ -590,9 +593,13 @@ test('a ref, a reference, a description or a memo printing the CNP of an individ
       input?.description === description,
       input?.reference === reference,
     ]).toEqual([true, true, true]);
-    // The refs, as the opening created them and as the payment names them.
-    const shown = [`nr1${masked ? '*************' : cnp}-4${other}7`, refs[1]];
-    for (const proposal of [opening.id, payment.id]) {
+    // The refs, as the opening created them, its texts one record that names her, and as the
+    // payment names them, each a record of its own.
+    for (const [proposal, company] of [
+      [opening.id, `cont-4${beside}7`],
+      [payment.id, refs[1]],
+    ] as const) {
+      const shown = [`nr1${hidden}-4${beside}7`, company];
       const { effect } = await s.invoke<ProposalRead>(actor, 'proposals.get', { id: proposal });
       expect(
         ids.map((id) => (effect?.positions[id] as { ref?: string }).ref === shown[ids.indexOf(id)]),
@@ -890,9 +897,9 @@ test('a cost centre, a project and a reversal’s reason are read as texts, the 
 });
 
 // An agent that may preview a general entry naming a person printed guesses at her CNP, glued to
-// other digits, and learned which one the preview masked. Past `candidateCap` candidates, every
-// one is masked.
-test('a proposal printing more candidates than the cap masks every one, so that no guess at the CNP of a person it names stands out', async () => {
+// other digits, and learned which one the preview masked. Every number that may be a CNP is masked
+// in a record that names a person, hers or not.
+test('a proposal naming a person masks every number that may be a CNP, so that no guess at hers stands out', async () => {
   const s = await scenario();
   open.push(s);
   // Synthetic CNPs with a valid control digit: hers, guesses at it (the third is hers) and other
@@ -943,26 +950,17 @@ test('a proposal printing more candidates than the cap masks every one, so that 
   const glued = (codes: readonly string[]) => codes.map((code) => `nr1${code}`).join(' ');
   // Booleans and counts, so that no failure prints a CNP.
   const masks = (text: string) => text.split('*************').length - 1;
-  // Below the cap a record reads as before: hers is masked, another number glued to digits stands.
-  const usual = await preview(`chitanța nr1${cnp}, contract 9${others[0]}7`);
-  expect([usual.includes(cnp), usual.includes(`contract 9${others[0]}7`), masks(usual)]).toEqual([
-    false,
-    true,
-    1,
-  ]);
-  // At the cap, so does every number glued to digits but hers.
-  const sixteen = await preview(glued([...guesses, ...others.slice(0, 12)]));
-  expect([guesses.map((guess) => sixteen.includes(guess)), masks(sixteen)]).toEqual([
-    [true, true, false, true],
-    1,
-  ]);
-  // Past it, the four guesses and the rest are all masked: none tells which was hers.
+  // One guess, right or wrong, reads the same, and so does any other number that may be a CNP.
+  const each = await Promise.all(guesses.map((guess) => preview(`avans nr1${guess}, contract 7`)));
+  expect([new Set(each).size, each[0] === 'avans nr1*************, contract 7']).toEqual([1, true]);
   const many = await preview(glued([...guesses, ...others]));
   expect([[...guesses, ...others].some((code) => many.includes(code)), masks(many)]).toEqual([
     false,
     17,
   ]);
-  // The refs of the items a preview creates count: four guesses there, the rest in its memo.
+  // A long number that holds no birth date is no one's CNP, and stands.
+  expect(await preview('factura 20260000123456')).toBe('factura 20260000123456');
+  // The refs of the items a preview creates count too.
   const refs = await previewed(
     glued(others),
     guesses.map((guess) => `nr1${guess}`),

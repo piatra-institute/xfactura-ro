@@ -3,7 +3,7 @@ import { derivedId } from 'xfactura-core/hash';
 import type { DataClass } from 'xfactura-core/kernel';
 import { formatMoney } from 'xfactura-core/money';
 import type { Transaction } from '../db/database';
-import { keyedCnpPrefix, type PartyIdentities } from '../db/identity';
+import { keyedCnpPrefix } from '../db/identity';
 import {
   documents,
   entries,
@@ -21,11 +21,9 @@ import {
   maskedCode,
   maskedRef,
   textsOf,
-  theirs,
   mayHoldCnp,
   payClasses,
   personnelAccount,
-  remembered,
 } from './personal';
 import { salaryEntries } from './salaries';
 import type { BookedPosition, Position, ProposalView } from './views';
@@ -72,7 +70,7 @@ export function shownText<Text extends string | null>(
   partner?: Partner | null,
 ): Text {
   if (access.personal || text === null) return text;
-  return maskedRef(text, individualsOf(partner ? [partner] : []), access.identityOf) as Text;
+  return maskedRef(text, individualsOf(partner ? [partner] : [])) as Text;
 }
 
 const chunks = <T>(values: readonly T[]) =>
@@ -83,29 +81,12 @@ const chunks = <T>(values: readonly T[]) =>
 export interface PositionAccess {
   pay: boolean;
   personal: boolean;
-  /** An individual's keyed identity from a CNP, for the actor's company (`PartyIdentities`): how a
-   * ref glued to its partner's CNP is known to print it (`maskedRef`). */
-  identityOf?: ((cnp: string) => string) | undefined;
 }
 
-/** How the company's individuals are known by a CNP (`PartyIdentities.ofCnp`), each CNP's
- * identity computed once in the read (`remembered`). */
-export const identityOf = (
-  identities: PartyIdentities | undefined,
-  actor: Pick<Actor, 'companyId'>,
-) => identities && remembered((cnp) => identities.ofCnp(actor.companyId, cnp));
-
-/** What position reads may show an actor who may read these classes (`Commands.disclosable`),
- * and how the company's individuals are known by a CNP. */
+/** What position reads may show an actor who may read these classes (`Commands.disclosable`). */
 export const positionAccess = (
-  identities: PartyIdentities | undefined,
-  actor: Actor,
   disclosable: (classes: readonly DataClass[]) => boolean,
-): PositionAccess => ({
-  pay: disclosable(payClasses),
-  personal: disclosable(['personal']),
-  identityOf: identityOf(identities, actor),
-});
+): PositionAccess => ({ pay: disclosable(payClasses), personal: disclosable(['personal']) });
 
 /** The keyed identity of each individual among these partners, by partner id: whom the refs of
  * their positions may name (`maskedRef`). */
@@ -153,10 +134,10 @@ type Naming = {
 };
 
 /**
- * The texts of a proposal that `cnpsOfProposals` reads for its people's CNPs and counts against
- * `candidateCap`, the same wherever it is read (`proposals.get`, `proposals.list`, a preview, the
- * worklist's steps): its subject, the texts of its effect, its issues and its input
- * (`entryTextKeys`), and the refs of the open items a preview creates, which its ids carry.
+ * The texts of a proposal that `cnpsOfProposals` reads for its people's CNPs, the same wherever it
+ * is read (`proposals.get`, `proposals.list`, a preview, the worklist's steps): its subject, the
+ * texts of its effect, its issues and its input (`entryTextKeys`), and the refs of the open items a
+ * preview creates, which its ids carry.
  */
 export const proposalTexts = (
   view: {
@@ -175,19 +156,17 @@ export const proposalTexts = (
 const previewItem = 'provisional:openItem:';
 
 /**
- * For each of these proposals, by id, the CNPs of the individuals it names (its lines, the open
+ * For each of these proposals, by id, that names an individual known by CNP (its lines, the open
  * items it creates and those its lines settle, and the partners, open items and entry its input
- * names, a blocked one's included) that its texts print (`cnpsOfPeople`), glued to
- * other digits included (`nr1<CNP>` in a description, a reference or a ref), or all its
- * candidates past `candidateCap` (`theirs`): what `proposals.get`, `proposals.preview` and the
- * worklist's steps mask wherever it stands, to a reader without personal data. Looked up only for
- * a proposal whose texts print thirteen digits that may be a person's CNP (`cnpCandidates`), each
- * one's identity computed once.
+ * names, a blocked one's included): every thirteen digits its texts print that may be a person's
+ * CNP (`cnpsOfPeople`), glued to other digits included (`nr1<CNP>` in a description, a reference or
+ * a ref). `proposals.get`, `proposals.preview` and the worklist's steps mask them wherever they
+ * stand, to a reader without personal data. The people are looked up only for a proposal whose
+ * texts print such digits (`cnpCandidates`).
  */
 export async function cnpsOfProposals(
   tx: Transaction,
   companyId: string,
-  identityOf: ((cnp: string) => string) | undefined,
   named: readonly {
     id: string;
     effect: Naming | null;
@@ -196,7 +175,6 @@ export async function cnpsOfProposals(
   }[],
 ) {
   const found = new Map<string, string[]>();
-  if (!identityOf) return found;
   const candidates = new Map(named.map((item) => [item.id, cnpCandidates(item.texts)]));
   const printing = named.filter((item) => candidates.get(item.id)!.length);
   if (!printing.length) return found;
@@ -231,7 +209,7 @@ export async function cnpsOfProposals(
       ...partiesOf(item).flatMap((id) => individuals.get(id) ?? []),
       ...asked.get(item.id)!.entries.flatMap((id) => [...(entryPeople.get(id) ?? [])]),
     ]);
-    if (people.size) found.set(item.id, theirs(candidates.get(item.id)!, people, identityOf));
+    if (people.size) found.set(item.id, candidates.get(item.id)!);
   }
   return found;
 }
@@ -438,16 +416,13 @@ async function showBookedPositions(
   if (!access.personal) {
     const partners = new Map(rows.map(({ item, party }) => [item.id, party]));
     for (const [item, ref] of typed)
-      typed.set(item, maskedRef(ref, individualsOf([partners.get(item)!]), access.identityOf));
-    const named = access.identityOf
-      ? await individualsByEntry(
-          tx,
-          actor.companyId,
-          [...refs].flatMap(([id, reference]) => (mayHoldCnp(reference) ? [id] : [])),
-        )
-      : new Map<string, Set<string>>();
-    for (const [id, reference] of refs)
-      refs.set(id, maskedRef(reference, named.get(id), access.identityOf));
+      typed.set(item, maskedRef(ref, individualsOf([partners.get(item)!])));
+    const named = await individualsByEntry(
+      tx,
+      actor.companyId,
+      [...refs].flatMap(([id, reference]) => (mayHoldCnp(reference) ? [id] : [])),
+    );
+    for (const [id, reference] of refs) refs.set(id, maskedRef(reference, named.get(id)));
   }
 
   return rows.map(({ item, party, document, origin, bani, minor }) => {

@@ -14,6 +14,7 @@ import type { PartyIdentities } from '../db/identity';
 import { companies, documents, evidence } from '../db/schema';
 import type { ObjectStore } from '../adapters/object-store';
 import type { Actor, Commands, Ids } from '../kernel/commands';
+import { refuseNamedCnp } from '../kernel/personal';
 import { joinIdentityGroup } from '../kernel/sources';
 import { documentViewOf, partyFor } from './documents';
 
@@ -115,11 +116,14 @@ export class Invoices {
         .from(evidence)
         .where(and(eq(evidence.companyId, actor.companyId), eq(evidence.id, input.evidenceId)));
       requireCondition(source, 'EVIDENCE', 'Documentul justificativ nu este disponibil.', 404);
+      const bytes = await this.objects.get(actor.companyId, source.hash);
+      if (!(await this.commands.readable(tx, actor))(['personal']))
+        refuseNamedCnp(false, actor, parseInvoiceXml(bytes));
       const recorded = await recordInvoice(
         tx,
         actor,
         source.id,
-        await this.objects.get(actor.companyId, source.hash),
+        bytes,
         'upload',
         this.commands.ids,
         this.commands.identities,

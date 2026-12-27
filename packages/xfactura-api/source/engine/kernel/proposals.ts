@@ -111,7 +111,6 @@ import {
   bookedPositionsById,
   createdPositions,
   cnpsOfProposals,
-  identityOf,
   positionAccess,
   proposalTexts,
   unavailablePosition,
@@ -2371,7 +2370,7 @@ export class Proposals {
     const disclosable = canReadPositions
       ? await this.commands.disclosable(tx, actor, role)
       : undefined;
-    const access = disclosable && positionAccess(this.commands.identities, actor, disclosable);
+    const access = disclosable && positionAccess(disclosable);
     const booked =
       access &&
       (await bookedPositionsById(
@@ -2597,7 +2596,6 @@ export class Proposals {
       : await cnpsOfProposals(
           tx,
           actor.companyId,
-          identityOf(this.commands.identities, actor),
           views.map((view) => ({
             id: view.id,
             effect: view.effect,

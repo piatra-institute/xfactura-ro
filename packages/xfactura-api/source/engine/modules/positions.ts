@@ -45,7 +45,7 @@ export class Positions {
     return this.commands.read(actor, 'openItems.list', async (tx, access) => {
       const disclosable = await this.commands.disclosable(tx, actor, access.role);
       const prefix = input.documentNumberPrefix;
-      const reads = positionAccess(this.commands.identities, actor, disclosable);
+      const reads = positionAccess(disclosable);
       const rows = await readBookedPositions(
         tx,
         actor,
@@ -82,12 +82,9 @@ export class Positions {
   get(actor: Actor, id: string) {
     return this.commands.read(actor, 'openItems.get', async (tx, access) => {
       const disclosable = await this.commands.disclosable(tx, actor, access.role);
-      const [position] = await readBookedPositions(
-        tx,
-        actor,
-        positionAccess(this.commands.identities, actor, disclosable),
-        [eq(openItems.id, id)],
-      );
+      const [position] = await readBookedPositions(tx, actor, positionAccess(disclosable), [
+        eq(openItems.id, id),
+      ]);
       requireCondition(position, 'NOT_FOUND', 'Poziția nu este disponibilă.', 404);
       return position;
     });

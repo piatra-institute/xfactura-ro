@@ -30,6 +30,7 @@ import {
   type ReverseChargeRule,
 } from 'xfactura-core/ro/receipts';
 import { b2cInvoice, zReportKind, type B2cRule } from 'xfactura-core/ro/retail';
+import { cnpOfCode } from 'xfactura-core/ro/identifiers';
 import { RuleGapError } from 'xfactura-core/rules';
 import type { LocalDate } from 'xfactura-core/time';
 import { formatMoney, parseMoney } from 'xfactura-core/money';
@@ -50,7 +51,14 @@ import {
 } from '../db/schema';
 import { sha256, type ObjectStore } from '../adapters/object-store';
 import type { Actor, Commands } from '../kernel/commands';
-import { cnpMask, maskCnps, maskCnpText } from '../kernel/personal';
+import {
+  cnpMask,
+  holdsCnp,
+  maskCnps,
+  maskCnpText,
+  namesPerson,
+  requirePersonal,
+} from '../kernel/personal';
 import { positionAccess, shownTaxId, shownText } from '../kernel/position-reads';
 import type { Proposals } from '../kernel/proposals';
 import { joinIdentityGroup } from '../kernel/sources';
@@ -297,23 +305,61 @@ export class Sales {
     });
   }
 
-  /** A partner's invoicing details; the identifier must be the one the partner was created with. */
+  /**
+   * A partner's invoicing details; the identifier must be the one the partner was created with. An
+   * individual known by CNP is known by its keyed identity (`PartyIdentities`), so the CNP given is
+   * compared by its own, and the details are kept without it: an invoice opens the sealed one
+   * (`parties.recordCnp`). A caller who may not read personal data is refused such a code before it
+   * is compared, or the answer would confirm a guess.
+   */
   recordPartyDetails(actor: Actor, key: string, input: z.infer<typeof partyDetailsInput>) {
-    return this.commands.run(actor, key, 'parties.recordDetails', input, 'write', async (tx) => {
-      const [party] = await tx
-        .select()
-        .from(parties)
-        .where(and(eq(parties.companyId, actor.companyId), eq(parties.id, input.partyId)));
-      requireCondition(party && party.kind !== 'self', 'NOT_FOUND', 'Partenerul nu există.', 404);
-      requireCondition(
-        party.country === input.details.address.country &&
-          (!party.taxId || normalizedId(input.details) === party.taxId),
-        'PARTY_IDENTITY',
-        'Țara și codul de identificare trebuie să fie cele ale partenerului.',
-      );
-      const version = await appendDetails(tx, actor, party.id, input.details);
-      return { partyId: party.id, version };
-    });
+    return this.commands.run(
+      actor,
+      key,
+      'parties.recordDetails',
+      input,
+      'write',
+      async (tx, access) => {
+        const [party] = await tx
+          .select()
+          .from(parties)
+          .where(and(eq(parties.companyId, actor.companyId), eq(parties.id, input.partyId)));
+        requireCondition(party && party.kind !== 'self', 'NOT_FOUND', 'Partenerul nu există.', 404);
+        const { vatId, legalId, identifier, taxRegistrationId, ...uncoded } = input.details;
+        // Its other identifiers may be a CNP too, or the partner's number in somebody's records.
+        const others = { identifier, taxRegistrationId };
+        const codes = [
+          vatId,
+          legalId,
+          ...Object.values(others).filter((code) => code !== undefined && holdsCnp(code)),
+        ].filter((code) => code !== undefined);
+        const keyed = party.kind === 'ro_individual' && party.taxId !== null;
+        if (keyed ? codes.length : party.taxId && namesPerson(input.details))
+          requirePersonal(
+            (await this.commands.disclosable(tx, actor, access.role))(['personal']),
+            actor,
+            'Datele unui partener identificat prin CNP sunt înregistrate doar de cineva cu acces la datele personale.',
+          );
+        const identityOf = (code: string) => {
+          const cnp = cnpOfCode(code);
+          return cnp && this.commands.identities?.ofCnp(actor.companyId, cnp);
+        };
+        const same = keyed
+          ? codes.length > 0 && codes.every((code) => identityOf(code) === party.taxId)
+          : !party.taxId || normalizedId(input.details) === party.taxId;
+        requireCondition(
+          party.country === input.details.address.country && same,
+          'PARTY_IDENTITY',
+          'Țara și codul de identificare trebuie să fie cele ale partenerului.',
+        );
+        const kept = Object.fromEntries(
+          Object.entries(others).filter(([, code]) => code !== undefined && !holdsCnp(code)),
+        );
+        const details = keyed ? { ...uncoded, ...kept } : input.details;
+        const version = await appendDetails(tx, actor, party.id, details);
+        return { partyId: party.id, version };
+      },
+    );
   }
 
   /**
@@ -333,11 +379,7 @@ export class Sales {
       requireCondition(party, 'NOT_FOUND', 'Partenerul nu există.', 404);
       const details = await latestDetails(tx, actor.companyId, party.id);
       const shown = details?.details ?? null;
-      const reads = positionAccess(
-        this.commands.identities,
-        actor,
-        await this.commands.disclosable(tx, actor, access.role),
-      );
+      const reads = positionAccess(await this.commands.disclosable(tx, actor, access.role));
       const { personal } = reads;
       const stated =
         (await statedAddresses(tx, this.objects, actor.companyId, [party.id])).get(party.id) ??

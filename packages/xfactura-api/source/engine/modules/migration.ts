@@ -476,7 +476,7 @@ export class Migration {
   reconcile(actor: Actor, input: MigrationInput) {
     return this.commands.read(actor, 'migration.reconcile', async (tx, access) => {
       const disclosable = await this.commands.disclosable(tx, actor, access.role);
-      const reads = positionAccess(this.commands.identities, actor, disclosable);
+      const reads = positionAccess(disclosable);
       // Whether a figure's document is one of the books' would tell that they hold its CNP.
       if (documentsOf(input).some(asksAboutCnp))
         requirePersonal(

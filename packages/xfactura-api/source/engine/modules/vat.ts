@@ -51,11 +51,7 @@ export class VatRegisters {
 
   journal(actor: Actor, input: z.infer<typeof vatJournalInput>) {
     return this.commands.read(actor, 'vat.journal', async (tx, access) => {
-      const reads = positionAccess(
-        this.commands.identities,
-        actor,
-        await this.commands.disclosable(tx, actor, access.role),
-      );
+      const reads = positionAccess(await this.commands.disclosable(tx, actor, access.role));
       const rows = await tx
         .select({
           entry: entries.number,

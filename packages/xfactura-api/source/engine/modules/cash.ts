@@ -79,7 +79,7 @@ export function cashRegister(
     // `ledger.journal` shows its entry's: without the CNPs a text prints, and those of the
     // individuals its entry's lines name glued to other digits too (`recordTexts`, its entry's
     // rows one record).
-    const reads = positionAccess(commands.identities, actor, disclosable);
+    const reads = positionAccess(disclosable);
     const named = reads.personal
       ? new Map<string, Set<string>>()
       : await individualsByEntry(
@@ -99,7 +99,6 @@ export function cashRegister(
               recordTexts(
                 entryRows.flatMap((row) => [row.description, row.memo ?? '']),
                 named.get(entryId),
-                reads.identityOf,
               ),
             ]),
     );

@@ -78,7 +78,7 @@ import {
   salaryPayment,
   textsOf,
 } from './personal';
-import { cnpsOfProposals, identityOf, proposalTexts } from './position-reads';
+import { cnpsOfProposals, proposalTexts } from './position-reads';
 import { salaryMovements, salarySubjects } from './salaries';
 import { hashedClasses } from './withheld-hashes';
 import { profileRows } from './state';
@@ -3405,7 +3405,6 @@ export class Work {
     return cnpsOfProposals(
       tx,
       companyId,
-      identityOf(this.commands.identities, { companyId }),
       versions.flatMap((row) => {
         const hint = hinted.get(row.proposalId);
         if (hint?.version !== row.version) return [];

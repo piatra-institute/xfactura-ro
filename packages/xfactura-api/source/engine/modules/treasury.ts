@@ -201,7 +201,7 @@ const settled = (tx: Transaction, companyId: string) =>
 async function movementTexts(
   tx: Transaction,
   companyId: string,
-  reads: { personal: boolean; identityOf?: ((cnp: string) => string) | undefined },
+  reads: { personal: boolean },
   movements: readonly { id: string; reference: string | null; counterparty: string | null }[],
 ) {
   const printing = reads.personal
@@ -246,7 +246,6 @@ async function movementTexts(
           recordTexts(
             [movement.reference ?? '', movement.counterparty ?? ''],
             people.get(movement.id),
-            reads.identityOf,
           ),
         ]),
   );
@@ -938,7 +937,7 @@ export class Treasury {
       const text = await movementTexts(
         tx,
         actor.companyId,
-        positionAccess(this.commands.identities, actor, disclosable),
+        positionAccess(disclosable),
         rows.map(({ movement }) => movement),
       );
       return rows.map(({ movement, settled: isSettled, state }) => {

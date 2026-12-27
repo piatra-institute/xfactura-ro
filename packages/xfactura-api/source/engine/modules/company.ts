@@ -1133,11 +1133,7 @@ export class Configuration {
    * for agents (`maskedTaxId`). */
   parties(actor: Actor) {
     return this.commands.read(actor, 'parties.list', async (tx, access) => {
-      const reads = positionAccess(
-        this.identities,
-        actor,
-        await this.commands.disclosable(tx, actor, access.role),
-      );
+      const reads = positionAccess(await this.commands.disclosable(tx, actor, access.role));
       const rows = await tx
         .select({
           id: parties.id,

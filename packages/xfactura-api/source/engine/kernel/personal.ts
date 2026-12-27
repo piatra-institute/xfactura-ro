@@ -1,3 +1,4 @@
+import { normalizedNumber } from 'xfactura-core/documents/schemas';
 import { requireCondition } from 'xfactura-core/errors';
 import type { DataClass } from 'xfactura-core/kernel';
 import { formatMoney, parseMoney } from 'xfactura-core/money';
@@ -28,6 +29,9 @@ const identifierKeys = new Set([
   'counterpartyTaxId',
   'supplierTaxId',
   'customerTaxId',
+  // A partner's other identifiers in its invoicing details (BT-46, BT-32).
+  'identifier',
+  'taxRegistrationId',
 ]);
 
 const isCnp = (text: string) => cnpOfCode(text) !== null;
@@ -79,12 +83,18 @@ const grouping = (run: string) =>
     .map((group) => group.length)
     .join(' ');
 
-/** Whether a CNP's digits hold a birth date: its month (4th and 5th digits) 01–12, its day (6th
- * and 7th) 01–31. Thirteen digits of some other number pass the check digit one time in eleven,
- * and hold such a date about one time in twenty-seven. */
+/** Whether a CNP's digits hold the birth date of someone who may be alive: its month (4th and 5th
+ * digits) 01–12, its day (6th and 7th) 01–31, and no birth in the 1800s (first digit 3 or 4) or in
+ * a year still to come (5 or 6). Thirteen digits of some other number pass the check digit one time
+ * in eleven, and hold a month and a day about one time in twenty-seven; the century leaves out the
+ * article codes (EAN) of most countries, Romania's 594 among them. */
 const bornOn = (digits: string) => {
+  const sex = digits[0]!;
+  const year = Number(digits.slice(1, 3));
   const month = Number(digits.slice(3, 5));
   const day = Number(digits.slice(5, 7));
+  if (sex === '3' || sex === '4') return false;
+  if ((sex === '5' || sex === '6') && 2000 + year > new Date().getFullYear()) return false;
   return month >= 1 && month <= 12 && day >= 1 && day <= 31;
 };
 
@@ -154,6 +164,13 @@ function joined(spans: Span[]): Span[] {
   return result;
 }
 
+/** A UUID, whose digits are no one's: one in a few thousand reads as a CNP across its last hyphen.
+ * It stands apart: with a digit more at either end it is no id, and may end in a CNP. */
+const uuid = /(?<![0-9a-f])[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(?![0-9a-f])/gi;
+/** A text with the digits of its ids blanked, every other character where it was. */
+const withoutIds = (text: string) =>
+  text.length < 36 ? text : text.replace(uuid, (id) => 'x'.repeat(id.length));
+
 /** Where a text prints a CNP: known, or passing the check digit as `reading` reads it. */
 const cnpSpans = (text: string, known: readonly string[] = [], reading: Reading = 'text') =>
   joined([...validWindows(text, reading), ...knownSpans(text, known)]);
@@ -220,11 +237,8 @@ export function maskCnpText(
 ) {
   if (fewDigits(text)) return text;
   const shown = digits ? text.replace(thirteen, cnpMask) : text;
-  return replaced(
-    shown,
-    joined([...cnpSpans(shown, known), ...subfieldSpans(shown, bank)]),
-    cnpMask,
-  );
+  const read = withoutIds(shown);
+  return replaced(shown, joined([...cnpSpans(read, known), ...subfieldSpans(read, bank)]), cnpMask);
 }
 
 /** Thirteen digits on one line, starting anywhere, inside a longer number too: a zero-width match
@@ -239,7 +253,7 @@ export function cnpCandidates(texts: readonly string[]): string[] {
   const found = new Set<string>();
   for (const text of new Set(texts))
     if (!fewDigits(text))
-      for (const match of text.matchAll(anywhere)) {
+      for (const match of withoutIds(text).matchAll(anywhere)) {
         const digits = digitsOf(match[1]!);
         if (maybeCnp(digits)) found.add(digits);
       }
@@ -254,14 +268,11 @@ export function mayHoldCnp(text: string) {
   return false;
 }
 
-/** A UUID, whose digits are no one's. */
-const uuid = /[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/gi;
-
 /** Whether what a caller asks about (a proposal's subject, a document number to look for) may name
  * a person by CNP (`mayHoldCnp`), the ids in it aside. A caller who may not read personal data is
  * refused such a question before it is looked up: the answer would tell whether the books hold the
  * CNP. */
-export const asksAboutCnp = (text: string) => mayHoldCnp(text.replace(uuid, ' '));
+export const asksAboutCnp = (text: string) => mayHoldCnp(withoutIds(text));
 
 /** Refuses what only a caller who may read personal data may ask or write, with the reason: an
  * agent's grant, or the person's role. */
@@ -272,69 +283,30 @@ export function requirePersonal(personal: boolean, actor: { agentId?: string }, 
   });
 }
 
-/** A keyed identity (`PartyIdentities.ofCnp`) remembered for each CNP it is asked, for one read. */
-export function remembered(identityOf: (cnp: string) => string) {
-  const known = new Map<string, string>();
-  return (cnp: string) => {
-    let identity = known.get(cnp);
-    if (identity === undefined) known.set(cnp, (identity = identityOf(cnp)));
-    return identity;
-  };
-}
-
 /**
- * The most candidates (`cnpCandidates`) a record that names an individual may print before every
- * one is masked: past it, a caller who writes the record (a proposal, its preview) could print
- * guesses at a person's CNP and learn which one the reader masks.
+ * The CNPs these texts, one record's, may print of `people`, the individuals the record names
+ * (their identities), glued to other digits included (`nr1<CNP>`): every candidate they print
+ * (`cnpCandidates`), masked wherever it stands (`maskCnps`, `maskCnpText`). Whoever writes a record
+ * may write guesses at a person's CNP in it, so no candidate is told from another: the one masked
+ * alone would be the right one. A record that names no individual has none.
  */
-export const candidateCap = 16;
-
-/**
- * The CNPs these texts, one record's, print, glued to other digits included (`nr1<CNP>`), whose
- * keyed identity (`identityOf`, the installation's `PartyIdentities`) is one of `people`'s, the
- * individuals the record names (`cnpCandidates`): known to be theirs, so masked wherever they stand
- * (`maskCnps`, `maskCnpText`). Thirteen digits inside a longer number that are no such person's
- * are not, unless the record prints more than `candidateCap` candidates: then all of them are.
- */
-export function cnpsOfPeople(
+export const cnpsOfPeople = (
   texts: readonly string[],
   people: ReadonlySet<string> = new Set(),
-  identityOf?: (cnp: string) => string,
-): string[] {
-  if (!identityOf || !people.size) return [];
-  return theirs(cnpCandidates(texts), people, identityOf);
-}
-
-/** Of a record's candidates, those that are its `people`'s CNPs, or all of them past the cap
- * (`cnpsOfPeople`). */
-export const theirs = (
-  candidates: readonly string[],
-  people: ReadonlySet<string>,
-  identityOf: (cnp: string) => string,
-) =>
-  candidates.length > candidateCap
-    ? [...candidates]
-    : candidates.filter((cnp) => people.has(identityOf(cnp)));
+): string[] => (people.size ? cnpCandidates(texts) : []);
 
 /** The texts of one record (an entry, a cash row's entry, a bank movement, a position's ref) as a
- * reader without personal data reads them (`maskCnpText`), the CNPs of the record's `people` they
- * print known (`cnpsOfPeople`, counted over all of them). */
-export function recordTexts(
-  texts: readonly string[],
-  people: ReadonlySet<string> = new Set(),
-  identityOf?: (cnp: string) => string,
-) {
-  const known = cnpsOfPeople(texts, people, identityOf);
+ * reader without personal data reads them (`maskCnpText`), without what may be the CNPs of the
+ * record's `people` (`cnpsOfPeople`). */
+export function recordTexts(texts: readonly string[], people: ReadonlySet<string> = new Set()) {
+  const known = cnpsOfPeople(texts, people);
   return (text: string) => maskCnpText(text, false, known, true);
 }
 
 /** A ref or a reference, a record of its own, as a reader without personal data reads it
  * (`recordTexts`). */
-export const maskedRef = (
-  text: string,
-  people: ReadonlySet<string> = new Set(),
-  identityOf?: (cnp: string) => string,
-) => recordTexts([text], people, identityOf)(text);
+export const maskedRef = (text: string, people: ReadonlySet<string> = new Set()) =>
+  recordTexts([text], people)(text);
 
 /** A code is one word: its spaces, line breaks included, separate groups of one number. */
 const oneWord = (code: string) => code.replace(/\s+/g, ' ');
@@ -432,19 +404,116 @@ export function cnpsIn(value: unknown): string[] {
   return [...held];
 }
 
+/**
+ * Whether an identifier field of a document names a person by CNP. For a Romanian partner,
+ * thirteen digits that pass the check digit are one, as the books would record it (`partyFor`).
+ * Elsewhere they are also a company's code (Moldova's IDNO, Bosnia's JIB), one in eleven of which
+ * passes the check digit: beside another country, or none, they must hold a birth date too, as
+ * every person's CNP does (`maybeCnp`), so that a CNP given another country is still one.
+ */
+export function namesPerson(document: unknown): boolean {
+  const walk = (item: unknown, key?: string, country?: unknown): boolean => {
+    if (typeof item === 'string')
+      return (
+        key !== undefined &&
+        identifierKeys.has(key) &&
+        cnpsOfCode(item).some((cnp) => country === 'RO' || maybeCnp(cnp))
+      );
+    if (Array.isArray(item)) return item.some((element) => walk(element, key, country));
+    if (!item || typeof item !== 'object') return false;
+    const party = item as { country?: unknown; address?: { country?: unknown } };
+    const own = party.country ?? party.address?.country;
+    return Object.entries(item).some(([name, child]) => walk(child, name, own));
+  };
+  return walk(document);
+}
+
+/** The fields whose text finds another document of the books: a document's number, those of the
+ * invoices it refers to, and the register a receipt's number continues. */
+const identityKeys: ReadonlySet<string> = new Set(['number', 'originalInvoiceNumber', 'register']);
+
+/** Whether a number in a document may be a person's CNP (`asksAboutCnp`), read as documents are
+ * matched by it (`normalizedNumber`). Which documents are copies of one another (`groupId`), and
+ * which invoice a credit note corrects, would tell whether the books hold one numbered so. */
+const numberedByCnp = (document: unknown) =>
+  textsOf(document, identityKeys).some((text) => asksAboutCnp(normalizedNumber(text)));
+
+/** The fields of a document that hold a code and no text: an article's (an EAN has thirteen
+ * digits), an account's, the format it was read in. */
+const codeKeys: ReadonlySet<string> = new Set([
+  'code',
+  'seller',
+  'buyer',
+  'payeeIbans',
+  'parserVersion',
+  'customizationId',
+]);
+/** The fields of a document that hold a text: every other one, a line's description and note, a
+ * name, an address, a title, a payment's reference and a citation's text among them. */
+export const documentTexts: TextFields = { has: (key) => !codeKeys.has(key) };
+
+/** Whether a text of a document prints a CNP, as a reader without personal data would find it
+ * masked (`maskCnpText`): what is refused at recording is what is masked in a read. */
+const printsCnp = (document: unknown) =>
+  textsOf(document, documentTexts).some((text) => maskCnpText(text) !== text);
+
+/** Whether a document is refused to a caller who may not read personal data (`refuseNamedCnp`). */
+export const holdsNamedCnp = (document: unknown) =>
+  namesPerson(document) || numberedByCnp(document) || printsCnp(document);
+
+/**
+ * Refuses a document that names a person by CNP, whose number may be one or whose texts print one,
+ * from a caller who may not read personal data, before anything about it is looked up and in the
+ * same words whether the books know the person or not. The CNP is what the caller sent, so it may
+ * be a guess, and once recorded the books would answer it: beside the name they hold, but also in
+ * what they compute of each partner (whether a D406 can be prepared, which copies are one
+ * document, what a question offers).
+ */
+export function refuseNamedCnp(personal: boolean, actor: { agentId?: string }, document: unknown) {
+  if (personal) return;
+  requirePersonal(
+    !namesPerson(document),
+    actor,
+    'În acest document, o persoană fizică este identificată prin CNP. Documentul poate fi înregistrat doar de cineva cu acces la datele personale.',
+  );
+  requirePersonal(
+    !numberedByCnp(document),
+    actor,
+    'În acest document, un număr conține 13 cifre care pot fi un CNP. Documentul poate fi înregistrat doar de cineva cu acces la datele personale.',
+  );
+  requirePersonal(
+    !printsCnp(document),
+    actor,
+    'În acest document, un text conține 13 cifre care pot fi un CNP. Documentul poate fi înregistrat doar de cineva cu acces la datele personale.',
+  );
+}
+
 /** The fields that hold a document's number, which a supplier may write a CNP in. */
 const documentNumberKeys = ['number', 'documentNumber', 'document'];
 
+/** Which fields hold a text, by name: a set of them, or all but some (`documentTexts`). */
+type TextFields = Pick<ReadonlySet<string>, 'has'>;
+
 /** The fields a JSON value writes a text in: a citation's or a message's text, a party's name, a
- * document's number, a proposal's subject, which holds what a person typed. */
-const textKeys = new Set(['text', 'message', 'detail', 'name', 'subject', ...documentNumberKeys]);
+ * document's number, a line's description and note, the goods a register names, a proposal's
+ * subject, which holds what a person typed. */
+const textKeys: ReadonlySet<string> = new Set([
+  'text',
+  'message',
+  'detail',
+  'name',
+  'subject',
+  'description',
+  'note',
+  'goods',
+  ...documentNumberKeys,
+]);
 
 /** The fields of an entry, a proposal's effect or its input, or a bank movement, that hold a text
  * a person typed or a bank wrote: a description, a reference, an explanation's summary, a line's
  * memo, a position's ref, a movement's counterparty. */
 export const entryTextKeys: ReadonlySet<string> = new Set([
   ...textKeys,
-  'description',
   'reference',
   'summary',
   'memo',
@@ -461,7 +530,7 @@ export const entryTextKeys: ReadonlySet<string> = new Set([
 
 /** The strings a JSON value holds under these keys (`entryTextKeys`), at any depth: its texts, not
  * its ids (a UUID may hold thirteen digits passing the check digit). */
-export function textsOf(value: unknown, keys: ReadonlySet<string> = entryTextKeys): string[] {
+export function textsOf(value: unknown, keys: TextFields = entryTextKeys): string[] {
   const found: string[] = [];
   const walk = (item: unknown, key?: string) => {
     if (typeof item === 'string') {
@@ -487,12 +556,12 @@ export function textsOf(value: unknown, keys: ReadonlySet<string> = entryTextKey
 export function maskCnps<T>(
   value: T,
   known: readonly string[] = [],
-  texts: ReadonlySet<string> = textKeys,
+  texts: TextFields = textKeys,
 ): T {
   const cnps = [...new Set([...known, ...cnpsIn(value)])];
-  // Wider texts than a document's (an entry's, an item's) carry a bank movement's as the bank
-  // wrote it.
-  const bank = texts !== textKeys;
+  // Wider texts than a document's (an entry's, an item's: `entryTextKeys`) carry a bank movement's
+  // as the bank wrote it.
+  const bank = texts !== textKeys && texts !== documentTexts;
   // A text the value repeats (a general entry's ref, in its line and its new item) is read once.
   const read = new Map<string, string>();
   const text = (item: string) => {
@@ -507,7 +576,7 @@ export function maskCnps<T>(
         : key && texts.has(key)
           ? text(item)
           : cnps.length
-            ? replaced(item, joined(knownSpans(item, cnps)), cnpMask)
+            ? replaced(item, joined(knownSpans(withoutIds(item), cnps)), cnpMask)
             : item;
     if (Array.isArray(item)) return item.map((element) => walk(element, key));
     if (item && typeof item === 'object')

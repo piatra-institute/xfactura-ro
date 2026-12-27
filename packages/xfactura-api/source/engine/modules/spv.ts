@@ -29,7 +29,7 @@ import { EFacturaUnavailable, type EFacturaPort, type SpvMessage } from '../adap
 import { sha256, type ObjectStore } from '../adapters/object-store';
 import { appendAudit, type Actor, type Commands } from '../kernel/commands';
 import type { CloseCheck } from '../kernel/periods';
-import { cnpNamedBy, maskCnpText, maskedCode } from '../kernel/personal';
+import { cnpNamedBy, maskCnpText, maskedCode, refuseNamedCnp } from '../kernel/personal';
 import type { Detector, Draft } from '../kernel/work';
 import { cleanIdentifierText, dateLabel, idLabel, textLabel } from '../kernel/work-names';
 import { recordInvoice } from './invoices';
@@ -796,6 +796,12 @@ export class Spv {
         .from(evidence)
         .where(and(eq(evidence.companyId, actor.companyId), eq(evidence.id, input.evidenceId)));
       requireCondition(source, 'EVIDENCE', 'Documentul justificativ nu este disponibil.', 404);
+      const bytes = await this.objects.get(actor.companyId, source.hash);
+      // The archive is the caller's, not ANAF's: whom its invoice names may be a guess.
+      if (!(await this.commands.readable(tx, actor))(['personal'])) {
+        const given = (await parseInvoiceArchive(bytes)).find((item) => item.kind === 'invoice');
+        if (given) refuseNamedCnp(false, actor, parseInvoiceXml(given.bytes));
+      }
       const id = `archive:${source.hash.slice(0, 40)}`;
       const [known] = await tx
         .select()
@@ -809,7 +815,6 @@ export class Spv {
           documentId: known.documentId,
           detail: known.detail,
         };
-      const bytes = await this.objects.get(actor.companyId, source.hash);
       const members = await parseInvoiceArchive(bytes);
       const invoice = members.find((member) => member.kind === 'invoice');
       const [company] = await tx.select().from(companies).where(eq(companies.id, actor.companyId));

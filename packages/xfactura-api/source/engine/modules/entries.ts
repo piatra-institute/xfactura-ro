@@ -170,7 +170,7 @@ export async function ledgerEntry(
       health: disclosable(healthClasses),
     });
     const positionIds = [...new Set(shown.lines.flatMap((line) => line.openItem ?? []))];
-    const reads = positionAccess(commands.identities, actor, disclosable);
+    const reads = positionAccess(disclosable);
     const positions =
       positionIds.length > 0 && (await commands.usable(tx, actor, access.role))('openItems.get')
         ? await bookedPositionsById(tx, actor, reads, positionIds)
@@ -190,7 +190,7 @@ export async function ledgerEntry(
       !reads.personal && texts.some(mayHoldCnp)
         ? (await individualsByEntry(tx, actor.companyId, [entry.id])).get(entry.id)
         : undefined;
-    const masked = reads.personal ? undefined : recordTexts(texts, people, reads.identityOf);
+    const masked = reads.personal ? undefined : recordTexts(texts, people);
     const text = (value: string) => (masked ? masked(value) : value);
     const documentId =
       (typeof posted.documentId === 'string' ? posted.documentId : null) ?? booked!.documentId;

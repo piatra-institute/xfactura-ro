@@ -674,9 +674,9 @@ describe('personal data', () => {
     expect((await capability('books.prepare', {}, { cookie: await viewer() })).status).toBe(403);
   });
 
-  // An agent's own extraction became personal once the document it recorded named an individual
-  // by CNP, and evidence.read refused it without saying why.
-  test('re-reading an extraction over REST: the refusal says which classes and why', async () => {
+  // A file an agent read becomes personal once a document recorded from it names an individual by
+  // CNP, which the agent itself may not record; evidence.read refused it without saying why.
+  test('recording and re-reading a person’s invoice over REST: the refusals say which classes and why', async () => {
     const code = cnpOf('180010112345');
     const agent = await grant(['toolset:inbox']);
     const stored = await ok<{ id: string }>(
@@ -695,27 +695,27 @@ describe('personal data', () => {
     const read = () =>
       capability('evidence.read', { id: stored.id, mode: 'text' }, { token: agent.token });
     expect((await read()).status).toBe(200);
-    await ok(
-      await capability(
-        'documents.record',
-        {
-          evidenceId: stored.id,
-          kind: 'invoice.received',
-          body: {
-            number: 'AF 3',
-            issueDate: '2026-09-05',
-            currency: 'RON',
-            supplier: { name: 'Ion Popescu', taxId: code, country: 'RO' },
-            customer: { name: 'HTTP SRL', taxId: 'RO23456789', country: 'RO' },
-            lines: [{ description: 'Bunuri', net: '300.00', vatCategory: 'O', vatRate: '0' }],
-            taxes: [{ base: '300.00', tax: '0.00', category: 'O', rate: '0' }],
-            totals: { net: '300.00', tax: '0.00', gross: '300.00' },
-          },
-          citations: { 'supplier.taxId': { page: 1, line: 2, text: code } },
-        },
-        { token: agent.token },
-      ),
-    );
+    const invoice = {
+      evidenceId: stored.id,
+      kind: 'invoice.received',
+      body: {
+        number: 'AF 3',
+        issueDate: '2026-09-05',
+        currency: 'RON',
+        supplier: { name: 'Ion Popescu', taxId: code, country: 'RO' },
+        customer: { name: 'HTTP SRL', taxId: 'RO23456789', country: 'RO' },
+        lines: [{ description: 'Bunuri', net: '300.00', vatCategory: 'O', vatRate: '0' }],
+        taxes: [{ base: '300.00', tax: '0.00', category: 'O', rate: '0' }],
+        totals: { net: '300.00', tax: '0.00', gross: '300.00' },
+      },
+      citations: { 'supplier.taxId': { page: 1, line: 2, text: code } },
+    };
+    const own = await capability('documents.record', invoice, { token: agent.token });
+    expect(own.status).toBe(403);
+    expect(await own.json()).toMatchObject({
+      error: { code: 'PERSONAL_DATA', details: { missing: ['personal'], reason: 'grant' } },
+    });
+    await ok(await capability('documents.record', invoice));
     const refused = await read();
     expect(refused.status).toBe(403);
     const body = (await refused.json()) as { error: { message: string } };

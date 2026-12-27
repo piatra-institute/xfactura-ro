@@ -662,16 +662,16 @@ describe('the views writes return', () => {
 });
 
 describe('re-reading an extraction', () => {
-  // An agent read a supplier's PDF, recorded the invoice it read, and could not read the PDF
+  // An agent read a supplier's PDF and, once the invoice in it was recorded, could not read the PDF
   // again: the document named an individual by CNP, so the file became personal. It was refused
-  // without saying why.
+  // without saying why. An agent that may not read personal data does not record such an invoice.
   test('an agent whose grant covers personal data reads its extraction again; another is told why not', async () => {
     const s = await scenario({ cui: '12345674' });
     open.push(s);
     const code = cnp('180010112345');
     const inbox = await agentOf(s, ['toolset:inbox']);
     const wide = await agentOf(s, ['toolset:inbox', 'toolset:reference']);
-    const extract = async (agent: Actor, number: string) => {
+    const extract = async (agent: Actor, number: string, recorder = agent) => {
       const pdf = pdfDocument([
         {
           content: [
@@ -690,7 +690,7 @@ describe('re-reading an extraction', () => {
       });
       const read = () => s.invoke(agent, 'evidence.read', { id, mode: 'text' });
       expect(await holds(code, read())).toBe(true);
-      await s.invoke(agent, 'documents.record', {
+      await s.invoke(recorder, 'documents.record', {
         evidenceId: id,
         kind: 'invoice.received',
         body: {
@@ -713,7 +713,8 @@ describe('re-reading an extraction', () => {
       });
       return { id, read };
     };
-    const narrow = await extract(inbox, '1');
+    expect((await s.refused(extract(inbox, '3')))?.code).toBe('PERSONAL_DATA');
+    const narrow = await extract(inbox, '1', s.owner);
     const refusal = (await s.refused(narrow.read()))!;
     expect(refusal).toMatchObject({
       code: 'EVIDENCE_CLASS',

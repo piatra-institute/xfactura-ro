@@ -6,6 +6,7 @@ import type { ProposalView } from '../../source/engine/kernel/views';
 import type { Prepared } from '../../source/engine/modules/preparation';
 import { camt, camtEntry, iban } from './fixtures/bank';
 import { invoiceXml, type XmlInput } from './fixtures/invoice';
+import { withoutRandomIds } from './reads';
 import { journal, scenario, type Scenario } from './scenario';
 
 /*
@@ -326,7 +327,8 @@ describe('a batch', () => {
       'Altceva, o înregistrez eu',
     ]);
     // Everyone reads a question: it names nobody and no amount.
-    expect(JSON.stringify(question)).not.toMatch(/IONESCU|MARIN|3000|4000/i);
+    // Its ids are random digits, which may spell an amount.
+    expect(withoutRandomIds(question)).not.toMatch(/IONESCU|MARIN|3000|4000/i);
     expect(await of(id)).toBeUndefined();
     await choose(question!, question!.params.options[0]!.value);
     expect(reasons(await prepare(), id)).toEqual(['amount', 'partner_name', 'answer', 'batch']);

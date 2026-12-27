@@ -21,8 +21,8 @@ export interface OperationMetadata {
   /**
    * For a read declaring `personal`, `payroll` or `health`: true when every role may invoke it,
    * because its view withholds by itself what the caller may not read, or holds of a person no
-   * more than every role reads: the name, the place in the company, a member's email. Without it a viewer is
-   * refused (`Commands.authorize`) and not offered the operation.
+   * more than every role reads: the name, the place in the company, a member's email. Without it a
+   * viewer is refused (`Commands.authorize`) and not offered the operation.
    */
   anyRole?: true;
   /**

@@ -43,6 +43,7 @@ import type { PartyIdentities } from '../db/identity';
 import {
   cnpNamedBy,
   cnpsIn,
+  documentTexts,
   cnpsOfCode,
   holdsCnp,
   maskCnps,
@@ -50,6 +51,7 @@ import {
   nameWithoutCnps,
   unnamedPerson,
   refuseMasked,
+  refuseNamedCnp,
 } from '../kernel/personal';
 import { companies, documentLinks, documents, evidence, parties, type Role } from '../db/schema';
 import type { Actor, Commands, Ids } from '../kernel/commands';
@@ -407,14 +409,22 @@ export class Documents {
     });
   }
 
-  /** Refuses facts holding a CNP masked, from a caller who may not read personal data. */
-  private async requireUnmasked(tx: Transaction, actor: Actor, role: Role, body: unknown) {
+  /** Refuses a document's facts and citations holding a CNP, masked or not, from a caller who may not read personal
+   * data (`refuseNamedCnp`). */
+  private async requireNameable(
+    tx: Transaction,
+    actor: Actor,
+    role: Role,
+    { body, citations }: { body: unknown; citations: unknown },
+  ) {
+    const personal = (await this.commands.disclosable(tx, actor, role))(['personal']);
     refuseMasked(
-      (await this.commands.disclosable(tx, actor, role))(['personal']),
+      personal,
       actor,
       body,
       'Documentul conține un CNP mascat, pe care nu îl puteți vedea. Doar cineva cu acces la datele personale îl poate înregistra.',
     );
+    refuseNamedCnp(personal, actor, [body, citations]);
   }
 
   /** `documents.record`: a document an agent read from a PDF or a photo, with its citations. */
@@ -428,7 +438,7 @@ export class Documents {
       input,
       'write',
       async (tx, access) => {
-        await this.requireUnmasked(tx, actor, access.role, input.body);
+        await this.requireNameable(tx, actor, access.role, input);
         const recorded = await this.extracted(tx, actor, {
           kind: input.kind,
           body: input.body,
@@ -497,7 +507,7 @@ export class Documents {
       input,
       'write',
       async (tx, access) => {
-        await this.requireUnmasked(tx, actor, access.role, input.body);
+        await this.requireNameable(tx, actor, access.role, input);
         const [successor] = await tx
           .select({ id: documentLinks.fromId })
           .from(documentLinks)
@@ -748,11 +758,7 @@ export class Documents {
    */
   list(actor: Actor, input: z.infer<typeof listInput>) {
     return this.commands.read(actor, 'documents.list', async (tx, access) => {
-      const reads = positionAccess(
-        this.commands.identities,
-        actor,
-        await this.commands.disclosable(tx, actor, access.role),
-      );
+      const reads = positionAccess(await this.commands.disclosable(tx, actor, access.role));
       const booking = sql<string | null>`(select entryId from (${documentBookingRows(
         q(documents.companyId),
         q(documents.id),
@@ -846,11 +852,7 @@ export class Documents {
       checks: unknown;
     },
   >(tx: Transaction, actor: Actor, role: Role, detail: Detail): Promise<Detail> {
-    const reads = positionAccess(
-      this.commands.identities,
-      actor,
-      await this.commands.disclosable(tx, actor, role),
-    );
+    const reads = positionAccess(await this.commands.disclosable(tx, actor, role));
     if (reads.personal) return detail;
     const [partner] = detail.partyId
       ? await tx
@@ -865,7 +867,7 @@ export class Documents {
       ...detail,
       ...(withheld ? { redacted: true as const } : {}),
       number: shownText(reads, maskedNumber(detail.number, known), partner),
-      body: maskCnps(body, known),
+      body: maskCnps(body, known, documentTexts),
       citations: maskCnps(detail.citations, known),
       checks: maskCnps(detail.checks, known),
     };

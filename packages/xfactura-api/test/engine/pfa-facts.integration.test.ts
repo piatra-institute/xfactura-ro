@@ -4,7 +4,7 @@ import type { Actor } from '../../source/engine/kernel/commands';
 import type { ProposalView } from '../../source/engine/kernel/views';
 import { iban } from './fixtures/bank';
 import { invoiceXml, type XmlInput } from './fixtures/invoice';
-import { everything, plain } from './reads';
+import { everything, plain, withoutRandomIds } from './reads';
 import { scenario, type Scenario } from './scenario';
 
 /**
@@ -1781,7 +1781,8 @@ describe('What a filed D212 carries to the next years', () => {
     expect((await register(s.owner)).contributions.cumulated).toBe('13533.00');
     const shown = await register(reader);
     expect(shown.contributions).toMatchObject({ cumulated: null, cass: { cumulated: null } });
-    expect(JSON.stringify(shown)).not.toMatch(/7777|3333|13533|venituri din salarii/);
+    // The ids and hashes are random digits, which may spell an amount.
+    expect(withoutRandomIds(shown)).not.toMatch(/7777|3333|13533|venituri din salarii/);
   });
 
   test('what stated facts leave blocked is on the worklist', async () => {
