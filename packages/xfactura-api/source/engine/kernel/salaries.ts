@@ -253,6 +253,15 @@ export async function salarySubjects(
   );
 }
 
+/** A subject that is an id alone: a bank movement's, a document's, the entry a reversal undoes. */
+const idSubject = /^(?:movement|document|reverse):[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+
+/** The subject of a proposal that pays pay, to a reader who may not read pay: one that names a
+ * partner or holds a typed reference (`journal:general:<reference>`, `cash:…:<partner>:<number>`)
+ * may say whose pay it is, so the proposal's own id stands for it. */
+export const salarySubject = (subject: string, proposalId: string) =>
+  idSubject.test(subject) ? subject : `proposal:${proposalId}`;
+
 /** The entries of these that pay pay, with how many people each pays, from their lines. */
 export async function salaryEntries(
   tx: Transaction,
@@ -342,6 +351,7 @@ export async function previewWithoutPay(
         return paid
           ? {
               ...member,
+              subject: member.subject && salarySubject(member.subject, member.proposalId),
               description: salaryPayment,
               ...(paid.persons > 1 ? {} : { amount: null }),
               redacted: true,
@@ -366,7 +376,13 @@ export async function previewWithoutPay(
         ...backtest,
         examples: examples.map((example) =>
           payPayment(lines.get(example.proposalId) ?? []) || subjects.has(example.subject)
-            ? { ...example, posted: null, template: null, redacted: true }
+            ? {
+                ...example,
+                subject: salarySubject(example.subject, example.proposalId),
+                posted: null,
+                template: null,
+                redacted: true,
+              }
             : example,
         ),
       },

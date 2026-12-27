@@ -39,6 +39,13 @@ import type { ActionHandler } from '../kernel/actions';
 import type { Actor, Commands } from '../kernel/commands';
 import { entryStands } from '../kernel/ledger';
 import type { Finding } from '../kernel/periods';
+import { asksAboutCnp, maskCnps, requirePersonal } from '../kernel/personal';
+import {
+  individualsById,
+  positionAccess,
+  shownText,
+  type PositionAccess,
+} from '../kernel/position-reads';
 
 /*
  * A company's move into these books (docs/MIGRATION.md): what the outgoing program shows at the
@@ -424,16 +431,70 @@ const manifestHash = (manifest: MigrationManifest) => hashOf(manifest as unknown
 const provenSection = (section: MigrationSectionResult) =>
   section.status === 'equal' || section.status === 'not_applicable';
 
+/** The document numbers the figures name. */
+const documentsOf = (input: MigrationInput) =>
+  [input.receivables, input.payables, input.otherItems, input.cashVat].flatMap((section) =>
+    section && 'rows' in section ? section.rows.flatMap((row) => row.document ?? []) : [],
+  );
+
+/** A manifest as this caller reads it: to one who may not read personal data, without the CNPs its
+ * document numbers and references print, the document's partner's glued to other digits included. */
+async function shownManifest(
+  tx: Transaction,
+  companyId: string,
+  reads: PositionAccess,
+  manifest: MigrationManifest,
+): Promise<MigrationManifest> {
+  if (reads.personal) return manifest;
+  const partners = await individualsById(
+    tx,
+    companyId,
+    manifest.sections.flatMap((section) =>
+      section.differences.flatMap(({ key }) => key.partyId || []),
+    ),
+  );
+  return maskCnps({
+    ...manifest,
+    sections: manifest.sections.map((section) => ({
+      ...section,
+      differences: section.differences.map((difference) => {
+        const { document, partyId = '' } = difference.key;
+        if (!document) return difference;
+        const taxId = partners.get(partyId);
+        const shown = shownText(reads, document, taxId ? { kind: 'ro_individual', taxId } : null);
+        return { ...difference, key: { ...difference.key, document: shown } };
+      }),
+    })),
+  });
+}
+
 /** The reconciliation proof, read from the books each time it is asked. */
 export class Migration {
   constructor(private readonly commands: Commands) {}
 
   reconcile(actor: Actor, input: MigrationInput) {
-    return this.commands.read(actor, 'migration.reconcile', async (tx) => {
+    return this.commands.read(actor, 'migration.reconcile', async (tx, access) => {
+      const reads = positionAccess(
+        this.commands.identities,
+        actor,
+        await this.commands.disclosable(tx, actor, access.role),
+      );
+      // Whether a figure's document is one of the books' would tell that they hold its CNP.
+      if (documentsOf(input).some(asksAboutCnp))
+        requirePersonal(
+          reads.personal,
+          actor,
+          'Situațiile predate conțin un CNP în numărul unui document. Le compară doar cineva cu acces la datele personale.',
+        );
       const manifest = await manifestOf(tx, actor.companyId, input);
       const statements = await statementsOf(tx, actor.companyId, manifest.date, input);
       return {
-        manifest: manifest as unknown as JsonValue,
+        manifest: (await shownManifest(
+          tx,
+          actor.companyId,
+          reads,
+          manifest,
+        )) as unknown as JsonValue,
         manifestHash: manifestHash(manifest),
         statements: statements as unknown as JsonValue,
         proven: manifest.sections.every(provenSection) && !statements.length,

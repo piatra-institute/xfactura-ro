@@ -552,7 +552,7 @@ export class Registrations {
   ) {}
 
   view(actor: Actor, input: z.infer<typeof registrationInput>) {
-    return this.commands.read(actor, 'vat.registration', async (tx) =>
+    return this.commands.readMasked(actor, 'vat.registration', async (tx) =>
       registrationOf(
         tx,
         actor.companyId,

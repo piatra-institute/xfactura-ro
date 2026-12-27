@@ -8,7 +8,7 @@ import type { Transaction } from '../db/database';
 import { actionDecisions, actionExecutions, actionRequests, type Role } from '../db/schema';
 import type { Access, Actor, Commands, Permission } from './commands';
 import { requireActiveApprover, requireSegregated, segregationOn } from './controls';
-import { maskCnps, payClasses, previewWithoutPersons } from './personal';
+import { entryTextKeys, maskCnps, payClasses, previewWithoutPersons } from './personal';
 import { previewWithoutPay } from './salaries';
 
 /**
@@ -318,7 +318,7 @@ export class Actions {
    * accounts' open items and its findings name no employee, `previewWithoutPersons`; a batch's
    * members and a template's backtest show a payment of pay without the person,
    * `previewWithoutPay`), and a caller who may not read personal data in clear no CNP (a finding
-   * quoting a record). The preview hash is the one approved, whatever is shown. */
+   * quoting a record, a figure's document number in the input). The preview hash is the one approved, whatever is shown. */
   private async shown(
     tx: Transaction,
     actor: Actor,
@@ -336,8 +336,9 @@ export class Actions {
         view.operation,
         previewWithoutPersons(view.operation, preview),
       )) as JsonValue;
-    if (!cnps) preview = maskCnps(preview);
-    return pay && cnps ? view : { ...view, preview };
+    if (!cnps) preview = maskCnps(preview, [], entryTextKeys);
+    const input = cnps ? view.input : maskCnps(view.input, [], entryTextKeys);
+    return pay && cnps ? view : { ...view, input, preview };
   }
 
   get(actor: Actor, id: string) {

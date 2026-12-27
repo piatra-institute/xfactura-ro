@@ -277,7 +277,7 @@ export class Trade {
    * delivery terms, mode of transport, country of origin) are listed as missing.
    */
   intrastatData(actor: Actor, input: z.infer<typeof intrastatDataInput>) {
-    return this.commands.read(actor, 'intrastat.data', async (tx) => {
+    return this.commands.readMasked(actor, 'intrastat.data', async (tx) => {
       const from = `${input.month}-01`;
       const to = monthEnd(input.month as Month);
       const rows = (await tradeEntries(tx, actor.companyId)).filter(
@@ -417,7 +417,7 @@ export class Trade {
 
   /** `etransport.list`: the transports of a range of months and their UIT codes. */
   etransportList(actor: Actor, input: z.infer<typeof etransportListInput>) {
-    return this.commands.read(actor, 'etransport.list', async (tx) => ({
+    return this.commands.readMasked(actor, 'etransport.list', async (tx) => ({
       items: (
         await this.transports(tx, actor.companyId, `${input.from}-01`, monthEnd(input.to as Month))
       ).map(({ period: _period, ...row }) => row),

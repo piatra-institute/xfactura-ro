@@ -19,9 +19,24 @@ const digest = (cnp: string) => createHash('sha256').update(cnp, 'utf8').digest(
 
 export class PartyIdentities {
   private readonly key: Buffer;
+  private readonly workKey: Buffer;
 
   constructor(secret: string) {
-    this.key = Buffer.from(hkdfSync('sha256', secret, 'xfactura', 'party identity v1', 32));
+    const derived = (purpose: string) =>
+      Buffer.from(hkdfSync('sha256', secret, 'xfactura', purpose, 32));
+    this.key = derived('party identity v1');
+    this.workKey = derived('work fingerprint v1');
+  }
+
+  /**
+   * A worklist item's fingerprint, from the hash of its facts (hex). That hash covers what the
+   * item withholds from some readers (a salary and its reference), few enough to be guessed from
+   * it, so what leaves the engine is keyed for the company: the same facts keep the same
+   * fingerprint, and it tells nothing else without the secret.
+   */
+  ofWork(companyId: string, hex: string) {
+    const companyKey = createHmac('sha256', this.workKey).update(companyId, 'utf8').digest();
+    return createHmac('sha256', companyKey).update(hex, 'utf8').digest('hex');
   }
 
   /** The identifier of a digest (the CNP's SHA-256, hex) for a company. */

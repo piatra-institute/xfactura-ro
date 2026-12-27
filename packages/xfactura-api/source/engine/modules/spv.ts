@@ -1158,7 +1158,7 @@ export class Spv {
     return {
       id: submission.id,
       documentId: submission.documentId,
-      number,
+      number: mask && number ? maskCnpText(number) : number,
       state: last.state,
       uploadId: steps.findLast((step) => step.uploadId)?.uploadId ?? null,
       downloadId: steps.findLast((step) => step.downloadId)?.downloadId ?? null,

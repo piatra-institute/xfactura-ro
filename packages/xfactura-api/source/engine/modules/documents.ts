@@ -46,12 +46,14 @@ import {
   cnpsOfCode,
   holdsCnp,
   maskCnps,
+  maskCnpText,
   nameWithoutCnps,
   unnamedPerson,
 } from '../kernel/personal';
 import { companies, documentLinks, documents, evidence, parties, type Role } from '../db/schema';
 import type { Actor, Commands, Ids } from '../kernel/commands';
 import { documentBooked, documentBookingRows } from '../kernel/ledger';
+import { positionAccess, shownText } from '../kernel/position-reads';
 import { joinIdentityGroup, placesOf, rootOf, type DocumentPlace } from '../kernel/sources';
 import { q } from '../kernel/work';
 import type { Evidence, TextLayer } from './evidence';
@@ -295,10 +297,18 @@ function viewOf(row: DocumentRow, place: DocumentPlace | undefined): DocumentVie
   };
 }
 
+/** A document's number without the CNPs its record is known by; to a reader without personal data,
+ * `shownText` masks the others. */
+const maskedNumber = (number: string | null, known: readonly string[]) =>
+  number === null || !known.length ? number : maskCnpText(number, false, known);
+
 /** A document's list view, with its group. */
 export async function documentViewOf(tx: Transaction, row: DocumentRow) {
   return viewOf(row, (await placesOf(tx, row.companyId, [row.id])).get(row.id));
 }
+
+/** A document's partner, as its name and its number are shown (`shownText`). */
+const partnerColumns = { name: parties.name, kind: parties.kind, taxId: parties.taxId };
 
 /** The VAT rates the register has in force on a date, as the company's assurance admits them. */
 function ratesFrom(rules: RuleContext): RatesAt {
@@ -725,7 +735,11 @@ export class Documents {
    */
   list(actor: Actor, input: z.infer<typeof listInput>) {
     return this.commands.read(actor, 'documents.list', async (tx, access) => {
-      const clear = (await this.commands.disclosable(tx, actor, access.role))(['personal']);
+      const reads = positionAccess(
+        this.commands.identities,
+        actor,
+        await this.commands.disclosable(tx, actor, access.role),
+      );
       const booking = sql<string | null>`(select entryId from (${documentBookingRows(
         q(documents.companyId),
         q(documents.id),
@@ -733,7 +747,7 @@ export class Documents {
       )}) limit 1)`;
       const [afterDate, afterId] = input.after?.split('|') ?? [];
       const rows = await tx
-        .select({ document: documents, entryId: booking, partyName: parties.name })
+        .select({ document: documents, entryId: booking, partner: partnerColumns })
         .from(documents)
         .leftJoin(
           parties,
@@ -769,16 +783,16 @@ export class Documents {
       );
       const last = page.at(-1)?.document;
       return {
-        items: page.map(({ document, entryId, partyName }) => {
+        items: page.map(({ document, entryId, partner }) => {
           const view = viewOf(document, places.get(document.id));
+          const known = reads.personal ? [] : cnpsIn(JSON.parse(document.body) as unknown);
           return {
             ...view,
-            checks: clear
-              ? view.checks
-              : maskCnps(view.checks, cnpsIn(JSON.parse(document.body) as unknown)),
+            number: shownText(reads, maskedNumber(view.number, known), partner),
+            checks: reads.personal ? view.checks : maskCnps(view.checks, known),
             party:
-              document.partyId && partyName !== null
-                ? { id: document.partyId, name: partyName }
+              document.partyId && partner
+                ? { id: document.partyId, name: shownText(reads, partner.name, partner) }
                 : null,
             booked: entryId !== null,
             entryId,
@@ -806,24 +820,39 @@ export class Documents {
   }
 
   /** A document as this caller reads it, wherever it leaves the engine (`documents.get`, and
-   * what `.record` and `.supersede` return, stored or new): a CNP the body, a citation or a check
+   * what `.record` and `.supersede` return, stored or new): a CNP the number, the body, a citation or a check
    * holds is masked for a caller who may not read personal data, and a person's address and
    * accounts are left out (`withoutPersonalFacts`). A check quotes no CNP now
    * (`TAX_IDS`), but one recorded before quoted a code with a label as it was written. */
-  private async shown<Detail extends { body: unknown; citations: unknown; checks: unknown }>(
-    tx: Transaction,
-    actor: Actor,
-    role: Role,
-    detail: Detail,
-  ): Promise<Detail> {
-    if ((await this.commands.disclosable(tx, actor, role))(['personal'])) return detail;
+  private async shown<
+    Detail extends {
+      partyId: string | null;
+      number: string | null;
+      body: unknown;
+      citations: unknown;
+      checks: unknown;
+    },
+  >(tx: Transaction, actor: Actor, role: Role, detail: Detail): Promise<Detail> {
+    const reads = positionAccess(
+      this.commands.identities,
+      actor,
+      await this.commands.disclosable(tx, actor, role),
+    );
+    if (reads.personal) return detail;
+    const [partner] = detail.partyId
+      ? await tx
+          .select(partnerColumns)
+          .from(parties)
+          .where(and(eq(parties.companyId, actor.companyId), eq(parties.id, detail.partyId)))
+      : [];
     // The CNPs its codes are read as are masked however its citations and checks print them.
     const known = cnpsIn(detail.body);
     const { body, withheld } = withoutPersonalFacts(detail.body);
     return {
       ...detail,
       ...(withheld ? { redacted: true as const } : {}),
-      body: maskCnps(body),
+      number: shownText(reads, maskedNumber(detail.number, known), partner),
+      body: maskCnps(body, known),
       citations: maskCnps(detail.citations, known),
       checks: maskCnps(detail.checks, known),
     };

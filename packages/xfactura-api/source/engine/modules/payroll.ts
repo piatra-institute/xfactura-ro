@@ -917,7 +917,7 @@ export class Payroll {
   }
 
   listEmployees(actor: Actor) {
-    return this.commands.db.read(async (tx) => {
+    return this.commands.readMasked(actor, 'payroll.employees.list', async (tx) => {
       const rows = await tx
         .select({ id: employees.id, partyId: employees.partyId, name: parties.name })
         .from(employees)

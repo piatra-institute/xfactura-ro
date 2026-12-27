@@ -42,7 +42,8 @@ import { pausedScopes } from '../kernel/automation';
 import type { Actor, Commands } from '../kernel/commands';
 import { auditHead } from '../kernel/events';
 import { documentBooked, entryStands } from '../kernel/ledger';
-import { payClasses, payPayment } from '../kernel/personal';
+import { entryTextKeys, maskCnps, maskCnpText, payClasses, payPayment } from '../kernel/personal';
+import { salarySubject } from '../kernel/salaries';
 import type { Projector } from '../kernel/projectors';
 import { basisOf, type Proposals, type TemplateRef } from '../kernel/proposals';
 import { rootOf } from '../kernel/sources';
@@ -990,7 +991,9 @@ export class Templates {
    */
   agentPerformance(actor: Actor, input: { agentId?: string | undefined }) {
     return this.commands.read(actor, 'agents.performance', async (tx, access) => {
-      const pay = (await this.commands.disclosable(tx, actor, access.role))(payClasses);
+      const disclosable = await this.commands.disclosable(tx, actor, access.role);
+      const pay = disclosable(payClasses);
+      const personal = disclosable(['personal']);
       const rows = await tx.all<{
         agent_id: string;
         proposal_id: string;
@@ -1035,6 +1038,20 @@ export class Templates {
           { outcome, row, postedInput: found?.input ?? null, withheld: !pay && !!found?.pays },
         ]);
       }
+      const inputShown = (value: unknown) =>
+        personal ? value : maskCnps(value, [], entryTextKeys);
+      const subjectShown = ({
+        row,
+        withheld,
+      }: {
+        row: (typeof rows)[number];
+        withheld: boolean;
+      }) =>
+        withheld
+          ? salarySubject(row.subject_key, row.proposal_id)
+          : personal
+            ? row.subject_key
+            : maskCnpText(row.subject_key);
       return {
         items: [...byAgent.entries()].map(([agentId, items]) => ({
           agentId,
@@ -1045,11 +1062,11 @@ export class Templates {
             .reverse()
             .map((item) => ({
               proposalId: item.row.proposal_id,
-              subject: item.row.subject_key,
+              subject: subjectShown(item),
               reason: item.outcome.reason,
               month: item.outcome.month,
-              first: item.withheld ? null : (JSON.parse(item.row.first_input) as unknown),
-              posted: item.withheld ? null : item.postedInput,
+              first: item.withheld ? null : inputShown(JSON.parse(item.row.first_input)),
+              posted: item.withheld ? null : inputShown(item.postedInput),
               ...(item.withheld ? { redacted: true as const } : {}),
             })),
         })),

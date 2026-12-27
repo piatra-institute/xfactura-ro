@@ -37,6 +37,7 @@ import type { Transaction } from '../db/database';
 import type { Actor, Commands } from './commands';
 import {
   healthClasses,
+  maskCnpText,
   recordTexts,
   mayHoldCnp,
   payClasses,
@@ -862,7 +863,9 @@ export class Reports {
         .orderBy(asc(lines.account));
       // A caller who may not read pay sees a personnel account's balance, not each person's item
       // on it (as `ledger.inventoryRegister`).
-      const pay = (await this.commands.disclosable(tx, actor, access.role))(payClasses);
+      const disclosable = await this.commands.disclosable(tx, actor, access.role);
+      const pay = disclosable(payClasses);
+      const personal = disclosable(['personal']);
       const items = (
         await tx
           .select({ account: openItems.controlAccount, party: parties.name, bani: net })
@@ -879,7 +882,9 @@ export class Reports {
           .where(and(eq(lines.companyId, actor.companyId), lte(entries.date, date)))
           .groupBy(openItems.id)
           .orderBy(asc(openItems.controlAccount), asc(parties.name))
-      ).filter((row) => pay || !personnelAccount(row.account));
+      )
+        .filter((row) => pay || !personnelAccount(row.account))
+        .map((row) => ({ ...row, party: personal ? row.party : maskCnpText(row.party) }));
       const disposals = new Map(
         (
           await tx
@@ -1331,7 +1336,9 @@ export class Reports {
    */
   inventoryRegister(actor: Actor, input: z.infer<typeof inventoryInput>) {
     return this.commands.read(actor, 'ledger.inventoryRegister', async (tx, access) => {
-      const pay = (await this.commands.disclosable(tx, actor, access.role))(payClasses);
+      const disclosable = await this.commands.disclosable(tx, actor, access.role);
+      const pay = disclosable(payClasses);
+      const personal = disclosable(['personal']);
       const balances = await tx
         .select({
           account: lines.account,
@@ -1399,7 +1406,10 @@ export class Reports {
                   item.bani !== 0n &&
                   (pay || !personnelAccount(item.account)),
               )
-              .map((item) => ({ description: item.party, balance: sides(item.bani) })),
+              .map((item) => ({
+                description: personal ? item.party : maskCnpText(item.party),
+                balance: sides(item.bani),
+              })),
             ...cards
               .filter((card) => card.account === row.account)
               .map((card) => ({

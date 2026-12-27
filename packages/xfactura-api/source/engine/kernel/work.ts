@@ -884,6 +884,10 @@ async function membersFile(tx: Transaction, companyId: string, period: string) {
   return member !== undefined;
 }
 
+/** The fields of an item's details that hold a text: an entry's, and `value`, a document's field as
+ * a copy states it (`document.originsDiffer`), its number among them. */
+const detailTextKeys: ReadonlySet<string> = new Set([...entryTextKeys, 'value']);
+
 const questionsDetector: Detector = {
   id: 'questions',
   kinds: ['question.open'],
@@ -3311,6 +3315,10 @@ function stepCompleteness(
   return unique.length ? { complete: false, missing: unique } : { complete: true };
 }
 
+/** What an item carries inside the engine beside what the caller reads: where its list resumes,
+ * and the hash of its facts, which a disposition keeps. */
+type Internal = { cursor: string; factsHash: string };
+
 export class Work {
   private readonly byKind = new Map<WorkKind, Detector[]>();
 
@@ -3410,11 +3418,12 @@ export class Work {
    * the caller may take each step (and why if not), and whether `inputHint` is complete. A
    * proposal's input in a hint goes only to a caller who may read it, as `proposals.get` decides. */
   private finish(
+    companyId: string,
     drafts: Draft[],
     asOfSeq: number,
     caller: Caller,
     known: ReadonlyMap<string, string[]> = new Map(),
-  ): (WorkItem & { cursor: string })[] {
+  ): (WorkItem & Internal)[] {
     const operations = this.metadata.operations?.();
     const treatmentMap = this.metadata.treatments
       ? new Map(this.metadata.treatments().map((item) => [item.id, item]))
@@ -3424,12 +3433,13 @@ export class Work {
       const { subject = full.subject, next = full.next } = (redacted && full.withheld) || {};
       const draft = { ...full, subject, next };
       const id = itemId(draft.kind, draft.subject);
-      const fingerprint = hashOf({
+      const factsHash = hashOf({
         kind: draft.kind,
         subject: full.subject,
         details: draft.details,
         ...(draft.facts === undefined ? {} : { facts: draft.facts }),
       });
+      const fingerprint = this.fingerprintOf(companyId, factsHash);
       const shown = redacted
         ? {
             ...(draft.withheld!.causes ? { causes: draft.withheld!.causes } : {}),
@@ -3447,7 +3457,7 @@ export class Work {
       // A bank movement's reference and counterparty are texts, read as `bank.movements` reads them.
       const named = caller.names ? shown.details : withoutMember(shown.details);
       const causes = 'causes' in shown ? shown.causes : draft.causes;
-      const details = caller.cnps ? named : maskCnps(named, [], entryTextKeys);
+      const details = caller.cnps ? named : maskCnps(named, [], detailTextKeys);
       return {
         id,
         kind: draft.kind,
@@ -3546,11 +3556,22 @@ export class Work {
         }),
         asOfSeq,
         cursor: draft.cursor,
+        factsHash,
       };
     });
   }
 
-  /** The dispositions of these items' subjects whose fingerprint is the item's. */
+  /** An item's fingerprint as it leaves the engine: its hash, keyed for the company
+   * (`PartyIdentities.ofWork`), since the hash covers what some readers are not shown. */
+  private fingerprintOf(companyId: string, factsHash: string) {
+    const { identities } = this.commands;
+    if (!identities) throw new Error('Worklist fingerprints need the installation secret.');
+    return identities.ofWork(companyId, factsHash);
+  }
+
+  /** The dispositions of these items' subjects made on the item as it stands. A disposition keeps
+   * the item's hash itself (`factsHash`), which the close's checks compare too
+   * (`close-acknowledgement.ts`); it never leaves the engine by the worklist. */
   private async disposed(tx: Transaction, companyId: string, items: WorkItem[]) {
     const candidates = items.filter((item) => disposable[item.kind]);
     if (!candidates.length) return new Map<string, typeof dispositions.$inferSelect>();
@@ -3571,7 +3592,7 @@ export class Work {
           (row) =>
             row.subjectKind === item.subject.kind &&
             row.subjectId === item.subject.id &&
-            row.fingerprint === item.fingerprint,
+            this.fingerprintOf(companyId, row.fingerprint) === item.fingerprint,
         )
         .at(-1);
       if (match) found.set(item.id, match);
@@ -3623,13 +3644,14 @@ export class Work {
             limit: Math.min(200, Math.max(input.limit - items.length, 20)),
           });
           const finished = this.finish(
+            actor.companyId,
             batch.items,
             asOfSeq,
             caller,
             await this.stepCnps(tx, actor.companyId, batch.items, caller),
           );
           const hidden = await this.disposed(tx, actor.companyId, finished);
-          for (const { cursor, ...item } of finished) {
+          for (const { cursor, factsHash: _, ...item } of finished) {
             after = cursor;
             if (!wanted(item) || hidden.has(item.id)) continue;
             items.push(item);
@@ -3682,7 +3704,7 @@ export class Work {
           return counted(`${detector.id}:${after ?? ''}`);
         calls++;
         const batch = await detector.list(context, { after, limit: 200 });
-        const finished = this.finish(batch.items, asOfSeq, caller);
+        const finished = this.finish(actor.companyId, batch.items, asOfSeq, caller);
         const hidden = await this.disposed(tx, actor.companyId, finished);
         for (const item of finished) {
           if (hidden.has(item.id)) continue;
@@ -3708,10 +3730,12 @@ export class Work {
       );
     const asOfSeq = await auditHead(context.tx, context.companyId);
     const known = await this.stepCnps(context.tx, context.companyId, found, caller);
-    const item = this.finish(found, asOfSeq, caller, known).find(
+    const finished = this.finish(context.companyId, found, asOfSeq, caller, known).find(
       (candidate) => candidate.id === id,
     );
-    return { kind, subject, asOfSeq, item: item ? (({ cursor: _, ...rest }) => rest)(item) : null };
+    if (!finished) return { kind, subject, asOfSeq, item: null, factsHash: null };
+    const { cursor: _, factsHash, ...item } = finished;
+    return { kind, subject, asOfSeq, item, factsHash };
   }
 
   get(actor: Actor, input: z.infer<typeof workGetInput>) {
@@ -3732,7 +3756,8 @@ export class Work {
           id: disposition.id,
           disposition: disposition.disposition,
           reason: disposition.reason,
-          fingerprint: disposition.fingerprint,
+          // The item's, which is the one decided on, as the caller reads it.
+          fingerprint: found.item!.fingerprint,
           createdBy: disposition.createdBy,
           agentId: disposition.agentId,
           at: disposition.createdAt,
@@ -3795,7 +3820,7 @@ export class Work {
         subjectId: subject.id,
         disposition: input.disposition,
         reason: input.reason,
-        fingerprint: input.fingerprint,
+        fingerprint: found.factsHash!,
         createdBy: actor.actorId,
         agentId: actor.agentId ?? null,
       });

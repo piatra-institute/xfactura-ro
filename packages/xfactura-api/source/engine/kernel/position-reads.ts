@@ -3,7 +3,7 @@ import { derivedId } from 'xfactura-core/hash';
 import type { DataClass } from 'xfactura-core/kernel';
 import { formatMoney } from 'xfactura-core/money';
 import type { Transaction } from '../db/database';
-import type { PartyIdentities } from '../db/identity';
+import { keyedCnpPrefix, type PartyIdentities } from '../db/identity';
 import {
   documents,
   entries,
@@ -18,6 +18,7 @@ import type { Actor } from './commands';
 import { entryStands } from './ledger';
 import {
   cnpCandidates,
+  maskedCode,
   maskedRef,
   textsOf,
   theirs,
@@ -42,14 +43,37 @@ const documentColumns = {
   date: documents.docDate,
 };
 
+type Partner = Pick<typeof parties.$inferSelect, 'kind' | 'taxId'>;
+
 const showParty = (
   actor: Actor,
-  party: Pick<typeof parties.$inferSelect, 'id' | 'name' | 'kind' | 'taxId'>,
+  access: PositionAccess,
+  party: Partner & Pick<typeof parties.$inferSelect, 'id' | 'name'>,
 ) => ({
   id: party.id,
-  name: party.name,
-  taxId: maskedTaxId(actor, party),
+  name: shownText(access, party.name, party),
+  taxId: shownTaxId(actor, access, party),
 });
+
+/** A partner's identifier as this caller reads it: an individual's as `maskedTaxId` gives it, and,
+ * to one who may not read personal data, a code that is or holds a CNP, recorded before such codes
+ * were refused, masked (`maskedCode`). */
+export function shownTaxId(actor: Actor, access: PositionAccess, party: Partner) {
+  const code = maskedTaxId(actor, party);
+  return access.personal || !code || code.startsWith(keyedCnpPrefix) ? code : maskedCode(code);
+}
+
+/** A partner's name or a document's number, whose partner this is, as this caller reads it: to one
+ * who may not read personal data without the CNPs it prints, the partner's own glued to other
+ * digits included (`maskedRef`). */
+export function shownText<Text extends string | null>(
+  access: PositionAccess,
+  text: Text,
+  partner?: Partner | null,
+): Text {
+  if (access.personal || text === null) return text;
+  return maskedRef(text, individualsOf(partner ? [partner] : []), access.identityOf) as Text;
+}
 
 const chunks = <T>(values: readonly T[]) =>
   Array.from({ length: Math.ceil(values.length / 400) }, (_, index) =>
@@ -265,9 +289,7 @@ export async function individualsByEntry(
 }
 
 /** The individuals among these partners, by their keyed identity: whom a ref may name. */
-export const individualsOf = (
-  partners: readonly Pick<typeof parties.$inferSelect, 'kind' | 'taxId'>[],
-) =>
+export const individualsOf = (partners: readonly Partner[]) =>
   new Set(
     partners.flatMap((party) =>
       party.kind === 'ro_individual' && party.taxId ? [party.taxId] : [],
@@ -438,8 +460,8 @@ async function showBookedPositions(
       dueDate: item.dueDate,
       balance: formatMoney(bani, 'RON'),
       balanceCurrency: formatMoney(minor, item.currency),
-      party: showParty(actor, party),
-      document,
+      party: showParty(actor, access, party),
+      document: document && { ...document, number: shownText(access, document.number, party) },
       origin: origin && { ...origin, reference: refs.get(origin.entryId) ?? null },
     };
     const ref = typed.get(item.id);
@@ -461,6 +483,46 @@ export async function readBookedPositions(
     access,
     await readPositionRows(tx, actor, access, filters, openOnly, limit),
   );
+}
+
+/**
+ * The positions whose document's number, as this caller reads it, starts with `prefix`. To one who
+ * may not read personal data a number printing a CNP is matched masked: matched as it is, a prefix
+ * tried digit by digit would spell the CNP. Only a number of thirteen characters or more can hold
+ * one, so the others are matched in SQL.
+ */
+export async function documentPrefix(
+  tx: Transaction,
+  companyId: string,
+  access: PositionAccess,
+  prefix: string,
+): Promise<SQL> {
+  const starts = sql`substr(${documents.number}, 1, length(${prefix})) = ${prefix}`;
+  if (access.personal) return starts;
+  const long = await tx
+    .select({ id: openItems.id, number: documents.number, party: partyColumns })
+    .from(openItems)
+    .innerJoin(
+      documents,
+      and(eq(documents.companyId, openItems.companyId), eq(documents.id, openItems.documentId)),
+    )
+    .innerJoin(
+      parties,
+      and(eq(parties.companyId, openItems.companyId), eq(parties.id, openItems.partyId)),
+    )
+    .where(and(eq(openItems.companyId, companyId), sql`length(${documents.number}) >= 13`));
+  const masked: string[] = [];
+  const matching: string[] = [];
+  for (const { id, number, party } of long) {
+    const shown = shownText(access, number, party);
+    if (shown === null || shown === number) continue;
+    masked.push(id);
+    if (shown.startsWith(prefix)) matching.push(id);
+  }
+  if (!masked.length) return starts;
+  const among = (ids: string[]) =>
+    sql`${openItems.id} in (select value from json_each(${JSON.stringify(ids)}))`;
+  return sql`((${starts} and not ${among(masked)}) or ${among(matching)})`;
 }
 
 /** The positions by id; those in `named` with their ref (`showBookedPositions`). */
@@ -490,13 +552,13 @@ export async function createdPositions(
   items: readonly Created[],
 ) {
   const visible = items.filter((item) => access.pay || !personnelAccount(item.controlAccount));
-  const partners = new Map<string, Position['party']>();
+  const partners = new Map<string, Partner & { id: string; name: string }>();
   for (const ids of chunks([...new Set(visible.map((item) => item.partyId))]))
     for (const row of await tx
       .select(partyColumns)
       .from(parties)
       .where(and(eq(parties.companyId, actor.companyId), inArray(parties.id, ids))))
-      partners.set(row.id, showParty(actor, row));
+      partners.set(row.id, row);
   const docs = new Map<string, NonNullable<Position['document']>>();
   for (const ids of chunks([...new Set(visible.flatMap((item) => item.documentId ?? []))]))
     for (const row of await tx
@@ -509,6 +571,7 @@ export async function createdPositions(
   for (const item of visible) {
     const party = partners.get(item.partyId);
     if (!party) continue;
+    const document = (item.documentId && docs.get(item.documentId)) || null;
     found.set(item.id, {
       id: item.id,
       kind: item.kind,
@@ -516,8 +579,8 @@ export async function createdPositions(
       currency: item.currency,
       normalSide: item.normalSide,
       dueDate: item.dueDate ?? null,
-      party,
-      document: (item.documentId && docs.get(item.documentId)) || null,
+      party: showParty(actor, access, party),
+      document: document && { ...document, number: shownText(access, document.number, party) },
       origin: null,
     });
   }

@@ -499,6 +499,9 @@ export class Evidence {
           size: bytes.length,
         };
       },
+      // The name is the one the caller sent: the file may be kept already under another, which may
+      // name a person (`evidence.list` gives it to who may read it).
+      async (_tx, _access, recorded) => ({ ...recorded, filename: input.filename }),
     );
   }
 

@@ -107,7 +107,7 @@ export class Profit {
    * booked them in the period (at most 50 per account).
    */
   register(actor: Actor, input: z.infer<typeof profitYearInput>) {
-    return this.commands.read(actor, 'profit.register', async (tx) => {
+    return this.commands.readMasked(actor, 'profit.register', async (tx) => {
       const all = await profitPostings(tx, actor.companyId);
       const mine = all.filter((posting) =>
         isPosition(posting.position)

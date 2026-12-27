@@ -36,7 +36,7 @@ export function findingItem(month: string, check: string, finding: Finding, repe
   };
 }
 
-/** A finding's fingerprint, as its worklist item carries it (`work.ts`). */
+/** The hash of a finding's facts, as a disposition of its worklist item keeps it (`Work.dispose`). */
 const fingerprintOf = (month: string, check: string, finding: Finding) => {
   const { subject, details, facts } = findingItem(month, check, finding);
   return hashOf({

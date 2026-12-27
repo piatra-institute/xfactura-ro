@@ -1,3 +1,4 @@
+import { requireCondition } from 'xfactura-core/errors';
 import type { DataClass } from 'xfactura-core/kernel';
 import { formatMoney, parseMoney } from 'xfactura-core/money';
 import { cnpOfCode, cnpSeparator, isValidCnp } from 'xfactura-core/ro/identifiers';
@@ -253,6 +254,24 @@ export function mayHoldCnp(text: string) {
   return false;
 }
 
+/** A UUID, whose digits are no one's. */
+const uuid = /[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/gi;
+
+/** Whether what a caller asks about (a proposal's subject, a document number to look for) may name
+ * a person by CNP (`mayHoldCnp`), the ids in it aside. A caller who may not read personal data is
+ * refused such a question before it is looked up: the answer would tell whether the books hold the
+ * CNP. */
+export const asksAboutCnp = (text: string) => mayHoldCnp(text.replace(uuid, ' '));
+
+/** Refuses what only a caller who may read personal data may ask or write, with the reason: an
+ * agent's grant, or the person's role. */
+export function requirePersonal(personal: boolean, actor: { agentId?: string }, message: string) {
+  requireCondition(personal, 'PERSONAL_DATA', message, 403, {
+    missing: ['personal'],
+    reason: actor.agentId ? 'grant' : 'role',
+  });
+}
+
 /** A keyed identity (`PartyIdentities.ofCnp`) remembered for each CNP it is asked, for one read. */
 export function remembered(identityOf: (cnp: string) => string) {
   const known = new Map<string, string>();
@@ -413,8 +432,12 @@ export function cnpsIn(value: unknown): string[] {
   return [...held];
 }
 
-/** The fields a JSON value writes a text in: a citation's or a message's text, a party's name. */
-const textKeys = new Set(['text', 'message', 'detail', 'name']);
+/** The fields that hold a document's number, which a supplier may write a CNP in. */
+const documentNumberKeys = ['number', 'documentNumber', 'document'];
+
+/** The fields a JSON value writes a text in: a citation's or a message's text, a party's name, a
+ * document's number, a proposal's subject, which holds what a person typed. */
+const textKeys = new Set(['text', 'message', 'detail', 'name', 'subject', ...documentNumberKeys]);
 
 /** The fields of an entry, a proposal's effect or its input, or a bank movement, that hold a text
  * a person typed or a bank wrote: a description, a reference, an explanation's summary, a line's
@@ -431,6 +454,9 @@ export const entryTextKeys: ReadonlySet<string> = new Set([
   'reason',
   'costCenter',
   'project',
+  // What a question asks and offers, which may quote a document's number.
+  'question',
+  'label',
 ]);
 
 /** The strings a JSON value holds under these keys (`entryTextKeys`), at any depth: its texts, not
@@ -454,8 +480,8 @@ export function textsOf(value: unknown, keys: ReadonlySet<string> = entryTextKey
  * `known` ones of its record (a document's body for its citations and checks, the individuals
  * an entry names, `cnpsOfPeople`), are masked however written wherever they stand: an identifier
  * field that is one is masked whole. Any other CNP is masked in an identifier field and in a text
- * (`texts`: by default a citation's or a message's text or a party's name, which an invoice may
- * print it beside) as a text is read (`maskCnpText`). Thirteen digits elsewhere (an article's
+ * (`texts`: by default a citation's or a message's text, a party's name or a document's number,
+ * which an invoice may print it beside) as a text is read (`maskCnpText`). Thirteen digits elsewhere (an article's
  * EAN) are left as they are.
  */
 export function maskCnps<T>(
@@ -464,8 +490,9 @@ export function maskCnps<T>(
   texts: ReadonlySet<string> = textKeys,
 ): T {
   const cnps = [...new Set([...known, ...cnpsIn(value)])];
-  // An entry's texts carry a bank movement's as the bank wrote it.
-  const bank = texts === entryTextKeys;
+  // Wider texts than a document's (an entry's, an item's) carry a bank movement's as the bank
+  // wrote it.
+  const bank = texts !== textKeys;
   // A text the value repeats (a general entry's ref, in its line and its new item) is read once.
   const read = new Map<string, string>();
   const text = (item: string) => {

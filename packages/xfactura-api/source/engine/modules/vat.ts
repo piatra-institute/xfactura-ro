@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { formatMoney } from 'xfactura-core/money';
 import { documents, entries, parties, taxEntries } from '../db/schema';
 import type { Actor, Commands } from '../kernel/commands';
-import { maskedTaxId } from './company';
+import { positionAccess, shownTaxId, shownText } from '../kernel/position-reads';
 
 // A VAT period: a month (2026-10), or a quarter (2026-Q4) for quarterly payers.
 const month = z.string().regex(/^\d{4}-(0[1-9]|1[0-2]|Q[1-4])$/);
@@ -50,7 +50,12 @@ export class VatRegisters {
   constructor(private readonly commands: Commands) {}
 
   journal(actor: Actor, input: z.infer<typeof vatJournalInput>) {
-    return this.commands.read(actor, 'vat.journal', async (tx) => {
+    return this.commands.read(actor, 'vat.journal', async (tx, access) => {
+      const reads = positionAccess(
+        this.commands.identities,
+        actor,
+        await this.commands.disclosable(tx, actor, access.role),
+      );
       const rows = await tx
         .select({
           entry: entries.number,
@@ -107,25 +112,28 @@ export class VatRegisters {
         direction: input.direction,
         from: input.from,
         to: input.to,
-        rows: rows.map((row) => ({
-          entry: row.entry,
-          date: row.date,
-          taxPeriod: row.taxPeriod ?? '',
-          originalPeriod:
-            (JSON.parse(row.attributes) as { regularizes?: string }).regularizes ?? null,
-          exigibility: row.exigibility,
-          document: row.document,
-          documentDate: row.documentDate,
-          counterparty: row.counterparty,
-          // An individual's identifier (the keyed hash of a CNP) is masked for agents.
-          counterpartyTaxId: row.counterpartyKind
-            ? maskedTaxId(actor, { kind: row.counterpartyKind, taxId: row.counterpartyTaxId })
-            : row.counterpartyTaxId,
-          code: row.code,
-          base: ron(row.base),
-          vat: ron(row.vat),
-          deductible: ron(row.deductible),
-        })),
+        rows: rows.map((row) => {
+          const partner = row.counterpartyKind
+            ? { kind: row.counterpartyKind, taxId: row.counterpartyTaxId }
+            : null;
+          return {
+            entry: row.entry,
+            date: row.date,
+            taxPeriod: row.taxPeriod ?? '',
+            originalPeriod:
+              (JSON.parse(row.attributes) as { regularizes?: string }).regularizes ?? null,
+            exigibility: row.exigibility,
+            document: shownText(reads, row.document, partner),
+            documentDate: row.documentDate,
+            counterparty: shownText(reads, row.counterparty, partner),
+            // An individual's identifier (the keyed hash of a CNP) is masked for agents.
+            counterpartyTaxId: partner ? shownTaxId(actor, reads, partner) : row.counterpartyTaxId,
+            code: row.code,
+            base: ron(row.base),
+            vat: ron(row.vat),
+            deductible: ron(row.deductible),
+          };
+        }),
         totals: [...totals]
           .sort(([a], [b]) => (a < b ? -1 : 1))
           .map(([code, total]) => ({

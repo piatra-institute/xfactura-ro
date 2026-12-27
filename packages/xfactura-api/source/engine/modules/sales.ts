@@ -50,11 +50,11 @@ import {
 } from '../db/schema';
 import { sha256, type ObjectStore } from '../adapters/object-store';
 import type { Actor, Commands } from '../kernel/commands';
-import { cnpMask, maskCnps } from '../kernel/personal';
+import { cnpMask, maskCnps, maskCnpText } from '../kernel/personal';
+import { positionAccess, shownTaxId, shownText } from '../kernel/position-reads';
 import type { Proposals } from '../kernel/proposals';
 import { joinIdentityGroup } from '../kernel/sources';
 import { loadState } from '../kernel/state';
-import { maskedTaxId } from './company';
 import { namesCompany, statedAddresses } from './party-address';
 import type { Sealer } from './payroll';
 
@@ -318,7 +318,7 @@ export class Sales {
 
   /**
    * A partner with its current details. For agents, an individual's identifier and any CNP in the
-   * details are masked (`maskedTaxId`, `maskCnps`); for a viewer, any CNP. An individual's details
+   * details are masked (`shownTaxId`, `maskCnps`); for a viewer, any CNP. An individual's details
    * (address, phone, email: identifying data beyond the name) go only to a caller who may read
    * personal data: otherwise they are null and the view `redacted`. `statedAddress` is the address
    * the partner's own invoices state (`statedAddresses`), under the same rule: a fact beside the
@@ -333,7 +333,12 @@ export class Sales {
       requireCondition(party, 'NOT_FOUND', 'Partenerul nu există.', 404);
       const details = await latestDetails(tx, actor.companyId, party.id);
       const shown = details?.details ?? null;
-      const personal = (await this.commands.disclosable(tx, actor, access.role))(['personal']);
+      const reads = positionAccess(
+        this.commands.identities,
+        actor,
+        await this.commands.disclosable(tx, actor, access.role),
+      );
+      const { personal } = reads;
       const stated =
         (await statedAddresses(tx, this.objects, actor.companyId, [party.id])).get(party.id) ??
         null;
@@ -343,8 +348,8 @@ export class Sales {
         id: party.id,
         kind: party.kind,
         country: party.country,
-        taxId: maskedTaxId(actor, party),
-        name: party.name,
+        taxId: shownTaxId(actor, reads, party),
+        name: shownText(reads, party.name, party),
         version: details?.version ?? null,
         statedAddress: mayRead ? stated : null,
         ...(stated && !mayRead ? { redacted: true as const } : {}),
@@ -407,7 +412,7 @@ export class Sales {
           number: prepared.number,
           invoice: prepared.invoice && {
             ...prepared.invoice,
-            buyer: { name: buyer.name, country: buyer.country },
+            buyer: { name: maskCnpText(buyer.name), country: buyer.country },
           },
           problems: prepared.problems,
           xml: null,

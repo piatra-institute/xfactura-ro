@@ -48,7 +48,8 @@ import {
 } from '../db/schema';
 import { appendAudit, commandKey, type Actor, type Commands, type Ids } from '../kernel/commands';
 import { entryStands } from '../kernel/ledger';
-import { cnpMask } from '../kernel/personal';
+import { cnpMask, cnpsOfCode, nameWithoutCnps, requirePersonal } from '../kernel/personal';
+import { positionAccess, shownTaxId, shownText } from '../kernel/position-reads';
 import { loadState, profileRows } from '../kernel/state';
 import {
   axisName,
@@ -300,6 +301,9 @@ export const profileCurrentView = z.object({
   /** The groups in the order shown, with their Romanian names. */
   groups: z.array(z.object({ group: z.enum(profileGroups), name: z.string() })),
 });
+/** The order the database lists texts in. */
+const compared = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+
 /** A partner's identifier as a caller sees it: an individual's (the keyed hash of a CNP) is
  * masked for agents, to whom it is no use and who never read a CNP. */
 export const maskedTaxId = (
@@ -1124,33 +1128,61 @@ export class Configuration {
   /** The company's partners; an individual's identifier (the keyed hash of a CNP) is masked
    * for agents (`maskedTaxId`). */
   parties(actor: Actor) {
-    return this.commands.read(actor, 'parties.list', async (tx) =>
-      (
-        await tx
-          .select({
-            id: parties.id,
-            kind: parties.kind,
-            country: parties.country,
-            taxId: parties.taxId,
-            name: parties.name,
-          })
-          .from(parties)
-          .where(eq(parties.companyId, actor.companyId))
-          .orderBy(asc(parties.name), asc(parties.id))
-      ).map((row) => ({ ...row, taxId: maskedTaxId(actor, row) })),
-    );
+    return this.commands.read(actor, 'parties.list', async (tx, access) => {
+      const reads = positionAccess(
+        this.identities,
+        actor,
+        await this.commands.disclosable(tx, actor, access.role),
+      );
+      const rows = await tx
+        .select({
+          id: parties.id,
+          kind: parties.kind,
+          country: parties.country,
+          taxId: parties.taxId,
+          name: parties.name,
+        })
+        .from(parties)
+        .where(eq(parties.companyId, actor.companyId))
+        .orderBy(asc(parties.name), asc(parties.id));
+      let masked = false;
+      const shown = rows.map((row) => {
+        const name = shownText(reads, row.name, row);
+        masked ||= name !== row.name;
+        return { ...row, name, taxId: shownTaxId(actor, reads, row) };
+      });
+      // In the order of the names shown: that of the stored ones would tell a masked CNP's digits.
+      return masked
+        ? shown.sort((a, b) => compared(a.name, b.name) || compared(a.id, b.id))
+        : shown;
+    });
   }
 
   /**
    * A partner. An individual's identifier, when given, is a CNP, kept only as its keyed hash
    * (`PartyIdentities`), the identity an employee who is this person has; the CNP itself is
    * recorded sealed with `parties.recordCnp`. A partner of the same country and identifier as one
-   * already recorded is refused (`PARTY_EXISTS`, naming it).
+   * already recorded is refused (`PARTY_EXISTS`, naming it). A caller who may not read personal
+   * data gives no CNP: that refusal would tell whose a guessed one is, so theirs comes before the
+   * lookup, whether the person is known or not. A name is recorded without the CNPs it prints.
    */
   createParty(actor: Actor, key: string, input: z.infer<typeof partyInput>) {
-    return this.commands.run(actor, key, 'parties.create', input, 'write', async (tx) => {
+    return this.commands.run(actor, key, 'parties.create', input, 'write', async (tx, access) => {
       const code = input.taxId?.replace(/^RO/i, '').replace(/\s+/g, '') ?? null;
       const individual = input.kind === 'ro_individual';
+      const held = input.taxId ? cnpsOfCode(input.taxId) : [];
+      if (code && (individual || held.length))
+        requirePersonal(
+          (await this.commands.disclosable(tx, actor, access.role))(['personal']),
+          actor,
+          'Un partener identificat prin CNP este înregistrat doar de cineva cu acces la datele personale. Înregistrați-l fără CNP sau cereți unei persoane să o facă.',
+        );
+      const name = nameWithoutCnps(input.name, held);
+      requireCondition(
+        name,
+        'PARTY_NAME',
+        'Denumirea partenerului conține doar un CNP. Completați numele persoanei.',
+      );
       requireCondition(
         !individual || code === null || isValidCnp(code),
         'CNP',
@@ -1177,15 +1209,20 @@ export class Configuration {
         );
       }
       const id = this.commands.ids();
-      await tx
-        .insert(parties)
-        .values({ id, companyId: actor.companyId, ...input, taxId, createdBy: actor.actorId });
+      await tx.insert(parties).values({
+        id,
+        companyId: actor.companyId,
+        ...input,
+        name,
+        taxId,
+        createdBy: actor.actorId,
+      });
       return {
         id,
         kind: input.kind,
         country: input.country,
         taxId: maskedTaxId(actor, { kind: input.kind, taxId }),
-        name: input.name,
+        name,
       };
     });
   }

@@ -175,7 +175,7 @@ export class EnterpriseMembers {
 
   /** The agreements with their members; no CNP is read. */
   list(actor: Actor) {
-    return this.commands.read(actor, 'if.members.list', async (tx) => {
+    return this.commands.readMasked(actor, 'if.members.list', async (tx) => {
       const all = await agreements(tx, actor.companyId);
       const names = new Map(
         (

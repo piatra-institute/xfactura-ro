@@ -16,7 +16,7 @@ import { RuleContext, type ParameterRegister } from 'xfactura-core/rules';
 import { iban } from './fixtures/bank';
 import { invoiceXml, type XmlInput } from './fixtures/invoice';
 import { everything, plain } from './reads';
-import { scenario, type Scenario } from './scenario';
+import { scenario, type Scenario, type WorkPage } from './scenario';
 import { formatsThrough2026 } from './fixtures/formats';
 import type { Actor } from '../../source/engine/kernel/commands';
 import { pitFixtures } from './fixtures/pit-register';
@@ -896,6 +896,23 @@ describe('family enterprise members', () => {
     expect(JSON.stringify(shown)).not.toMatch(new RegExp(`${ion.id}|\\d[.,]\\d{2}\\b|PIT_FILED`));
     const { item } = await s.invoke<{ item: unknown }>(s.viewer, 'work.get', { id: shown.id });
     expect(item).toEqual(shown);
+    // Read an item at a time, the list is the same, and no cursor names the member.
+    const cursors: string[] = [];
+    const paged: string[] = [];
+    for (let after: string | null = null; ;) {
+      const page: WorkPage = await s.invoke<WorkPage>(s.viewer, 'work.list', {
+        kinds: ['pit.open', 'yearend.review'],
+        limit: 1,
+        ...(after === null ? {} : { after }),
+      });
+      paged.push(...page.items.map((found) => found.id));
+      if (page.next === null) break;
+      cursors.push((after = page.next));
+    }
+    const whole = await s.work(s.viewer, { kinds: ['pit.open', 'yearend.review'] });
+    expect(paged).toEqual(whole.map((found) => found.id));
+    expect(paged).toContain(shown.id);
+    expect(cursors.some((cursor) => cursor.includes(ion.id))).toBe(false);
     const read = async (of: Scenario) => plain(await everything(of, of.viewer));
     expect(await read(other.s)).toBe(await read(s));
   });

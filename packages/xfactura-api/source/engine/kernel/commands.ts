@@ -8,7 +8,7 @@ import type { Database, Transaction } from '../db/database';
 import type { PartyIdentities } from '../db/identity';
 import { agentGrants, audit, commands, memberships, type Role } from '../db/schema';
 import { auditRefs, refsOf } from './events';
-import type { Seal } from './personal';
+import { entryTextKeys, maskCnps, type Seal } from './personal';
 import { SYSTEM_PRINCIPAL, systemOperations } from './principals';
 
 export type Permission = 'read' | 'write' | 'review' | 'manage';
@@ -291,6 +291,22 @@ export class Commands {
     return (classes) =>
       readable(classes) &&
       (roleAllows(role, 'write') || !classes.some((kind) => recorded.includes(kind)));
+  }
+
+  /** A `read` that gives a principal who may not read personal data what it returns without the
+   * CNPs its texts, names and document numbers print (`maskCnps`): for the registers that quote a
+   * document's number or a partner's name beside their figures. */
+  async readMasked<T>(
+    actor: Actor,
+    operation: string,
+    read: (tx: Transaction, access: Access) => Promise<T>,
+  ): Promise<T> {
+    return this.read(actor, operation, async (tx, access) => {
+      const value = await read(tx, access);
+      return (await this.disclosable(tx, actor, access.role))(['personal'])
+        ? value
+        : maskCnps(value, [], entryTextKeys);
+    });
   }
 
   /** The data classes an operation declares; undefined for one the engine does not know. */

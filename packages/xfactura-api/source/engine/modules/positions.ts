@@ -1,10 +1,10 @@
-import { eq, gt, sql } from 'drizzle-orm';
+import { eq, gt } from 'drizzle-orm';
 import { z } from 'zod';
 import { requireCondition } from 'xfactura-core/errors';
 import { openItemKinds } from 'xfactura-core/kernel';
-import { documents, openItems } from '../db/schema';
+import { openItems } from '../db/schema';
 import type { Actor, Commands } from '../kernel/commands';
-import { positionAccess, readBookedPositions } from '../kernel/position-reads';
+import { documentPrefix, positionAccess, readBookedPositions } from '../kernel/position-reads';
 import { bookedPositionView } from '../kernel/views';
 
 export const positionQuery = z
@@ -45,14 +45,15 @@ export class Positions {
     return this.commands.read(actor, 'openItems.list', async (tx, access) => {
       const disclosable = await this.commands.disclosable(tx, actor, access.role);
       const prefix = input.documentNumberPrefix;
+      const reads = positionAccess(this.commands.identities, actor, disclosable);
       const rows = await readBookedPositions(
         tx,
         actor,
-        positionAccess(this.commands.identities, actor, disclosable),
+        reads,
         [
           input.partyId ? eq(openItems.partyId, input.partyId) : undefined,
           input.kind ? eq(openItems.kind, input.kind) : undefined,
-          prefix ? sql`substr(${documents.number}, 1, length(${prefix})) = ${prefix}` : undefined,
+          prefix ? await documentPrefix(tx, actor.companyId, reads, prefix) : undefined,
           input.after ? gt(openItems.id, input.after) : undefined,
         ],
         input.openOnly,

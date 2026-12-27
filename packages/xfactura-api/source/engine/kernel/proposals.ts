@@ -55,10 +55,12 @@ import {
   healthClasses,
   maskCnpText,
   maskCnps,
+  asksAboutCnp,
   openAnswer,
   payClasses,
   payPayment,
   personnelAccount,
+  requirePersonal,
   salaryPayment,
   sickClaimWithoutHealth,
   singlePayroll,
@@ -66,7 +68,7 @@ import {
   type Seal,
 } from './personal';
 import { originalIssue, withOriginal } from './credit-original';
-import { salarySubjects } from './salaries';
+import { salarySubject, salarySubjects } from './salaries';
 import {
   requireActiveApprover,
   requireSegregated,
@@ -1149,6 +1151,14 @@ export class Proposals {
         { missing: ['personal'], reason: 'grant' },
       );
     const declared = treatment.subject(input);
+    // A subject may hold a typed reference: whether another proposal holds the same one would tell
+    // a caller who may not read personal data that the CNP it tried is in the books.
+    if (asksAboutCnp(declared))
+      requirePersonal(
+        (await this.commands.disclosable(tx, actor, role))(['personal']),
+        actor,
+        'Referința sau numărul indicat conține un CNP. Doar cineva cu acces la datele personale poate propune o înregistrare cu o asemenea referință; folosiți o referință fără CNP.',
+      );
     const subjectKey = declared.startsWith('document:')
       ? `document:${await rootOf(tx, actor.companyId, declared.slice('document:'.length))}`
       : declared;
@@ -2442,6 +2452,7 @@ export class Proposals {
       if (paysPay(view))
         return {
           ...view,
+          subject: salarySubject(view.subject, view.id),
           effect: null,
           issues: view.issues.map((issue) => ({
             code: issue.code,

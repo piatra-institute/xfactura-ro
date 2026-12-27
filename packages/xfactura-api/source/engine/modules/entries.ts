@@ -28,6 +28,7 @@ import {
   bookedPositionsById,
   individualsByEntry,
   positionAccess,
+  shownText,
   unavailablePosition,
 } from '../kernel/position-reads';
 import { justifyingDocuments, linesAsShown } from '../kernel/reports';
@@ -212,10 +213,15 @@ export async function ledgerEntry(
       partyIds.length
         ? (
             await tx
-              .select({ id: parties.id, name: parties.name })
+              .select({
+                id: parties.id,
+                name: parties.name,
+                kind: parties.kind,
+                taxId: parties.taxId,
+              })
               .from(parties)
               .where(and(eq(parties.companyId, actor.companyId), inArray(parties.id, partyIds)))
-          ).map((row) => [row.id, row.name])
+          ).map((row) => [row.id, shownText(reads, row.name, row)])
         : [],
     );
 
