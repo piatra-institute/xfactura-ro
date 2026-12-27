@@ -13,6 +13,7 @@ import {
   distanceWatch,
   type DistanceSale,
 } from '../oss/determine';
+import { lei } from '../texts';
 import { determineIntrastat, intrastatWatches, type IntrastatMonth } from '../trade/intrastat';
 import type {
   MicroEmployee,
@@ -212,13 +213,7 @@ export interface Determination {
 const CODE = 'ANAF/Cod-fiscal-consolidat';
 const code = (clause: string) => `${CODE}:${clause}`;
 
-/** Amounts as a Romanian reader writes them: 1.234,56. */
-export function lei(bani: bigint): string {
-  const negative = bani < 0n;
-  const digits = (negative ? -bani : bani).toString().padStart(3, '0');
-  const whole = digits.slice(0, -2).replace(/\B(?=(\d{3})+(?!\d))/g, '.');
-  return `${negative ? '-' : ''}${whole},${digits.slice(-2)}`;
-}
+export { lei };
 const money = (bani: bigint) =>
   `${bani < 0n ? '-' : ''}${(bani < 0n ? -bani : bani) / 100n}.${String((bani < 0n ? -bani : bani) % 100n).padStart(2, '0')}`;
 

@@ -16,6 +16,8 @@ import { useLoad, useWorkspace } from './workspace';
 import { treatmentLabels, type WorkStepView } from './work-model';
 export { treatmentLabels } from './work-model';
 import { SectionLink } from './navigation';
+import { previewNotices } from './pfa-model';
+import { FactAnswer } from './register-items';
 import { useAccountingData } from './use-data';
 import { WorkDetails } from './work-details';
 import { formatAmount, formatDate, formatMoney } from './format';
@@ -38,19 +40,40 @@ import {
 export function ReviewedDeclarationAction({
   id,
   disabled = false,
+  onRenew,
 }: {
   id: string;
   disabled?: boolean;
+  /** Asks for a new preview, which takes this one's place; false when it could not be made. */
+  onRenew?: () => Promise<boolean>;
 }) {
   const { can, invoke, act } = useWorkspace();
   const action = useAccountingData<ActionView>('actions.get', { id }, can('actions.get'));
   const [busy, setBusy] = useState(false);
   const [stale, setStale] = useState(false);
+  // An answer to a notice changes what the preview says: the one shown can no longer be approved.
+  const [renewal, setRenewal] = useState<'asked' | 'failed' | null>(null);
+  const renew = async () => {
+    setRenewal('asked');
+    if (!(await onRenew?.())) setRenewal('failed');
+  };
   const request = action.data;
   const preview = request?.preview;
   const findings =
     preview && typeof preview === 'object' && !Array.isArray(preview) ? preview.findings : null;
   const blocking = !Array.isArray(findings) || findings.length > 0;
+  /** What the return was prepared from changed: no preview of it can be approved. */
+  const outdated =
+    Array.isArray(findings) &&
+    findings.some(
+      (finding) =>
+        !!finding &&
+        typeof finding === 'object' &&
+        !Array.isArray(finding) &&
+        finding.code === 'STALE',
+    );
+  // What the engine says before the approval and stops nothing, each with the way to answer it.
+  const { notices, rest } = previewNotices(preview);
   const authorization = request?.operation === 'declarations.authorize';
   const run = async (operation: 'actions.approve' | 'actions.execute') => {
     if (!request) return;
@@ -93,15 +116,49 @@ export function ReviewedDeclarationAction({
       ) : null}
       {request ? (
         <>
-          <WorkDetails value={preview} technical={{ previewHash: request.previewHash }} />
+          {notices.length ? (
+            <ul className="acc-register-issues" aria-label="De știut înainte de autorizare">
+              {notices.map(({ message, question }, index) => (
+                <li key={index} className="acc-notice">
+                  <p>{message}</p>
+                  {question ? (
+                    <FactAnswer question={question} onStated={() => void renew()} />
+                  ) : null}
+                </li>
+              ))}
+            </ul>
+          ) : null}
+          <WorkDetails value={rest} technical={{ previewHash: request.previewHash }} />
           <p className="acc-hint">
             {authorization
               ? 'Autorizarea blochează perioada fiscală pentru acest XML. PDF-ul se semnează și se depune în afara aplicației.'
               : 'Redeschiderea permite corectarea perioadei fiscale. Declarația rectificativă se pregătește și se autorizează separat.'}
           </p>
+          {renewal === 'asked' ? (
+            <p className="acc-hint" aria-live="polite" aria-busy="true">
+              Răspunsul a schimbat previzualizarea. Se pregătește una nouă; până apare, nu puteți
+              aproba.
+            </p>
+          ) : renewal === 'failed' ? (
+            <div role="alert">
+              <p className="acc-error">
+                Răspunsul a schimbat previzualizarea, iar cea nouă nu a putut fi pregătită. Fără ea
+                nu puteți aproba.
+              </p>
+              <Button size="small" isDisabled={disabled} onPress={() => void renew()}>
+                Cereți din nou previzualizarea
+              </Button>
+            </div>
+          ) : null}
+          {outdated && authorization ? (
+            <p role="alert" className="acc-error">
+              Declarația nu mai corespunde datelor înregistrate. Pregătiți o versiune nouă, apoi
+              autorizați-o pe aceea.
+            </p>
+          ) : null}
           {stale ? (
             <p role="alert" className="acc-error">
-              Previzualizarea este depășită. Solicită o previzualizare nouă înainte de a continua.
+              Previzualizarea este depășită. Solicitați o previzualizare nouă înainte de a continua.
             </p>
           ) : null}
           {request.status === 'rejected' ? (
@@ -112,7 +169,7 @@ export function ReviewedDeclarationAction({
           <div className="acc-actions">
             {request.status === 'requested' && can('actions.approve') ? (
               <button
-                disabled={disabled || busy || stale || action.unavailable || blocking}
+                disabled={disabled || busy || stale || !!renewal || action.unavailable || blocking}
                 onClick={() => run('actions.approve')}
               >
                 {authorization ? 'Aprobă autorizarea acestui XML' : 'Aprobă redeschiderea'}
@@ -120,7 +177,7 @@ export function ReviewedDeclarationAction({
             ) : null}
             {request.status === 'approved' && can('actions.execute') ? (
               <button
-                disabled={disabled || busy || stale || action.unavailable || blocking}
+                disabled={disabled || busy || stale || !!renewal || action.unavailable || blocking}
                 onClick={() => run('actions.execute')}
               >
                 {authorization ? 'Autorizează declarația' : 'Redeschide perioada'}

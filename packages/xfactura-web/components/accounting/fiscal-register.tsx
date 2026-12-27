@@ -2,19 +2,12 @@
 
 import { useState } from 'react';
 import { useIncomeSources } from './activity';
-import { ApiError } from './api';
 import { formatAmount, formatDate, formatMoney } from './format';
 import { useAccountingNavigation } from './navigation';
-import {
-  refusedItems,
-  registerInput,
-  type IncomeSource,
-  type RegisterIssue,
-  type RegisterItemKind,
-} from './pfa-model';
+import { hiddenText, memberName, sourcesOfYear, type RegisterIssue } from './pfa-model';
 import { State } from './register-common';
 import { RegisterIssues } from './register-issues';
-import { itemLine, RegisterItems, useRegisterItems } from './register-items';
+import { RegisterItems, type OpenEntry } from './register-items';
 import { useAccountingData } from './use-data';
 import { Chip, LinkButton } from './ui';
 import { useWorkspace } from './workspace';
@@ -39,90 +32,57 @@ export type FiscalSource = {
     carried: { year: number; amount: string }[];
     expired: { year: number; amount: string }[];
   } | null;
-  norm?: { yearly: string; adjusted: string; tax: string; from: string; to: string };
+  norm?: { yearly: string; adjusted: string; tax: string | null; from: string; to: string };
 };
 export type FiscalRegisterRead = {
   year: number;
   final: boolean;
+  /** Personal data is withheld from this person: what is null may not be read, not missing. */
+  redacted?: true;
   sources: FiscalSource[];
   excluded: Amounts[];
   enterprise: {
     members: {
       partyId: string;
-      name: string;
+      name: string | null;
       quota: string;
       net: string | null;
       loss: string | null;
+      redacted?: true;
     }[];
   } | null;
   contributions: {
-    cas: { base: string; due: string; deductible: string; threshold: string };
-    cass: { base: string; due: string; deductible: string; minimumDifference: string };
-    /** `plus` is what is still owed after the CASS withheld. */
-    cassOther: { base: string; due: string; withheld: string; plus: string } | null;
+    cas: { base: string | null; due: string | null } | null;
+    cass: { base: string | null; due: string | null } | null;
+    /** `plus` is what is still owed after the CASS withheld, `minus` what is given back. */
+    cassOther: {
+      base: string | null;
+      due: string | null;
+      withheld: string | null;
+      plus: string | null;
+      minus?: string | null;
+    } | null;
   } | null;
-  tax: { recalculated: string; taxable: string; real: string; norma: string; total: string } | null;
+  tax: { taxable: string | null; real: string | null; norma: string | null } | null;
   issues: RegisterIssue[];
 };
 
-/** The activities of a year: those started by its end and not ended before it. */
-export const sourcesOfYear = (sources: readonly IncomeSource[], year: number) =>
-  sources.filter((source) => {
-    const last = source.versions.at(-1)!;
-    return last.startedOn <= `${year}-12-31` && !(last.endedOn && last.endedOn < `${year}-01-01`);
-  });
-
-/** The engine read the request and refused what it says, rather than who asks or when. */
-const refusesInput = (reason: unknown): reason is ApiError =>
-  reason instanceof ApiError &&
-  reason.status >= 400 &&
-  reason.status < 500 &&
-  ![401, 403, 408, 429].includes(reason.status);
-
-/**
- * The year's register with what the person typed. A refusal of a typed item does not take the
- * register away: it is read again without the items the refusal names, or without any of them when
- * it names none, and those are said to be left out.
- */
-function useFiscalRegister(year: number, enabled: boolean) {
-  const { items } = useRegisterItems(year);
-  const whole = useAccountingData<FiscalRegisterRead>(
-    'pfa.fiscalRegister',
-    { year, ...registerInput(items) },
-    enabled,
-  );
-  const reason = refusesInput(whole.reason) ? whole.reason : null;
-  const named = reason
-    ? refusedItems(
-        items,
-        reason.fields.map((field) => field.path),
-      )
-    : [];
-  const out = reason ? (named.length ? named : items) : [];
-  const rest = useAccountingData<FiscalRegisterRead>(
-    'pfa.fiscalRegister',
-    { year, ...registerInput(items.filter((item) => !out.includes(item))) },
-    enabled && out.length > 0,
-  );
-  const read = out.length ? rest : whole;
-  return {
-    register: read.data,
-    loading: read.loading,
-    error: read.error,
-    refused: rest.data || named.length ? out : [],
-    /** The refusal, when it names no item. */
-    refusal: rest.data && !named.length ? whole.error : '',
-  };
-}
+/** An amount; „ascuns” for one this person may not read, and nothing where there is none. */
+const shown = (value: string | null | undefined, redacted: boolean, money = formatAmount) =>
+  value === null || value === undefined ? (redacted ? hiddenText : '') : money(value);
 
 /** Registrul de evidență fiscală of the year, with the income tax, CAS and CASS it leads to. */
 export default function FiscalRegister() {
-  const { year } = useWorkspace();
+  const { year, form } = useWorkspace();
   const { href } = useAccountingNavigation();
   const income = Number(year?.to.slice(0, 4));
   const sources = useIncomeSources();
-  const [open, setOpen] = useState<RegisterItemKind | null>(null);
-  const { register, loading, error, refused, refusal } = useFiscalRegister(income, !!year);
+  const [open, setOpen] = useState<OpenEntry | null>(null);
+  const {
+    data: register,
+    loading,
+    error,
+  } = useAccountingData<FiscalRegisterRead>('pfa.fiscalRegister', { year: income }, !!year);
   const own = sourcesOfYear(sources.data ?? [], income);
   const normed = own.some((source) =>
     source.versions.some(
@@ -134,8 +94,13 @@ export default function FiscalRegister() {
       <div className="acc-activity-head">
         <h2>Registrul de evidență fiscală</h2>
         {register ? (
-          <Chip tone={register.final && !refused.length ? 'success' : 'warning'}>
-            {register.final && !refused.length ? 'Complet' : 'Incomplet'}
+          // Whoever may not read the personal data is told of the books alone.
+          <Chip tone={!register.final ? 'warning' : register.redacted ? 'neutral' : 'success'}>
+            {!register.final
+              ? 'Incomplet'
+              : register.redacted
+                ? `Complet fără partea ${form === 'if' ? 'membrilor' : 'titularului'}`
+                : 'Complet'}
           </Chip>
         ) : null}
         <LinkButton
@@ -150,36 +115,25 @@ export default function FiscalRegister() {
         </LinkButton>
       </div>
       <State loading={loading && !register} error={error} />
-      {refused.length ? (
-        <p role="alert" className="acc-error">
-          {refusal
-            ? `${refusal} Registrul este afișat fără ce ai adăugat din afara registrelor.`
-            : `Nu intră în calcul: ${refused.map((item) => itemLine(item, own)).join('; ')}. Scoate și adaugă din nou, cu valorile corectate.`}
-        </p>
-      ) : null}
       {error && sources.data && !own.length ? (
         <LinkButton href={href('activity')} variant="primary" size="small">
           Adaugă activitatea
         </LinkButton>
       ) : null}
-      {register ? <RegisterIssues issues={register.issues} onItem={setOpen} /> : null}
-      <RegisterItems
-        year={income}
-        sources={own}
-        norm={normed}
-        open={open}
-        onOpen={setOpen}
-        refused={refused}
-      />
+      {register ? <RegisterIssues issues={register.issues} year={income} onItem={setOpen} /> : null}
+      <RegisterItems year={income} sources={own} norm={normed} open={open} onOpen={setOpen} />
       {register?.sources.map((source) => (
-        <Source key={source.sourceId} source={source} />
+        <Source key={source.sourceId} source={source} redacted={!!register.redacted} />
       ))}
-      {register?.enterprise ? <Shares members={register.enterprise.members} /> : null}
-      {register?.contributions && register.tax ? (
+      {register?.enterprise ? (
+        <Shares members={register.enterprise.members} redacted={!!register.redacted} />
+      ) : null}
+      {register && (register.contributions || register.tax) ? (
         <Due
           contributions={register.contributions}
           tax={register.tax}
-          without={refused.map((item) => itemLine(item, own))}
+          redacted={!!register.redacted}
+          norm={register.sources.some((source) => source.norm)}
         />
       ) : null}
       {register?.excluded.length ? (
@@ -225,7 +179,7 @@ function Rows({ caption, rows }: { caption: string; rows: RegisterRows }) {
   );
 }
 
-function Source({ source }: { source: FiscalSource }) {
+function Source({ source, redacted }: { source: FiscalSource; redacted: boolean }) {
   const spent = source.expenses ?? [];
   return (
     <section>
@@ -254,7 +208,7 @@ function Source({ source }: { source: FiscalSource }) {
           </div>
           <div>
             <dt>Impozit pe normă</dt>
-            <dd>{formatMoney(source.norm.tax)}</dd>
+            <dd>{shown(source.norm.tax, redacted, formatMoney)}</dd>
           </div>
         </dl>
       ) : null}
@@ -355,8 +309,10 @@ function AmountsTable({ title, rows }: { title: string; rows: Amounts[] }) {
 
 function Shares({
   members,
+  redacted,
 }: {
   members: NonNullable<FiscalRegisterRead['enterprise']>['members'];
+  redacted: boolean;
 }) {
   return (
     <section>
@@ -375,18 +331,14 @@ function Shares({
             </tr>
           </thead>
           <tbody>
-            {members.map((member) => (
+            {members.map((member, index) => (
               <tr key={member.partyId}>
                 <td className="acc-text acc-row-name" data-label="Membru">
-                  {member.name}
+                  {memberName(member.name, index)}
                 </td>
                 <td data-label="Cota">{member.quota.replace('.', ',')}%</td>
-                <td data-label="Venit net">
-                  {member.net === null ? '' : formatAmount(member.net)}
-                </td>
-                <td data-label="Pierdere">
-                  {member.loss === null ? '' : formatAmount(member.loss)}
-                </td>
+                <td data-label="Venit net">{shown(member.net, redacted || !!member.redacted)}</td>
+                <td data-label="Pierdere">{shown(member.loss, redacted || !!member.redacted)}</td>
               </tr>
             ))}
           </tbody>
@@ -400,44 +352,56 @@ function Shares({
 function Due({
   contributions,
   tax,
-  without,
+  redacted,
+  norm,
 }: {
-  contributions: NonNullable<FiscalRegisterRead['contributions']>;
-  tax: NonNullable<FiscalRegisterRead['tax']>;
-  /** The items refused, which these figures do not count. */
-  without: readonly string[];
+  contributions: FiscalRegisterRead['contributions'];
+  tax: FiscalRegisterRead['tax'];
+  redacted: boolean;
+  /** An activity of the year is on a norm. */
+  norm: boolean;
 }) {
-  // The columns of what a payer withheld appear when something was.
-  const withheld = contributions.cassOther && contributions.cassOther.withheld !== '0.00';
-  const rows: {
+  const other = contributions?.cassOther;
+  // The columns of what a payer withheld appear when something was, or may have been.
+  const withheld = !!other && other.withheld !== '0.00';
+  const returned = !!other?.minus && other.minus !== '0.00';
+  type Row = {
     label: string;
-    base: string | null;
-    due: string;
-    withheld?: string;
-    plus?: string;
-  }[] = [
-    { label: 'CAS', base: contributions.cas.base, due: contributions.cas.due },
-    { label: 'CASS', base: contributions.cass.base, due: contributions.cass.due },
-    ...(contributions.cassOther
+    base?: string | null;
+    due: string | null;
+    withheld?: string | null;
+    plus?: string | null;
+    minus?: string | null;
+  };
+  const rows: Row[] = [
+    ...(contributions
       ? [
           {
-            label: 'CASS pentru alte venituri',
-            base: contributions.cassOther.base,
-            due: contributions.cassOther.due,
-            withheld: contributions.cassOther.withheld,
-            plus: contributions.cassOther.plus,
+            label: 'CAS',
+            base: contributions.cas?.base ?? null,
+            due: contributions.cas?.due ?? null,
+          },
+          {
+            label: 'CASS',
+            base: contributions.cass?.base ?? null,
+            due: contributions.cass?.due ?? null,
           },
         ]
       : []),
-    { label: 'Impozit pe venit', base: tax.taxable, due: tax.real },
-    ...(tax.norma !== '0.00' ? [{ label: 'Impozit pe normă', base: null, due: tax.norma }] : []),
+    ...(other
+      ? [{ label: 'CASS pentru alte venituri', ...other }]
+      : contributions && redacted
+        ? [{ label: 'CASS pentru alte venituri', base: null, due: null }]
+        : []),
+    ...(tax ? [{ label: 'Impozit pe venit', base: tax.taxable, due: tax.real }] : []),
+    ...(tax && norm ? [{ label: 'Impozit pe normă', due: tax.norma }] : []),
   ];
+  /** A cell the row has no figure for stays empty; one withheld says so. */
+  const cell = (value: string | null | undefined) =>
+    value === undefined ? '' : shown(value, redacted);
   return (
     <section>
       <h3>De plată de titular</h3>
-      {without.length ? (
-        <p className="acc-hint">Calculat fără ce a fost refuzat: {without.join('; ')}.</p>
-      ) : null}
       <div className="acc-table-scroll">
         <table className="acc-register-table">
           <caption>Sume în RON</caption>
@@ -454,6 +418,7 @@ function Due({
                   <th scope="col">Diferență de plată</th>
                 </>
               ) : null}
+              {returned ? <th scope="col">De recuperat</th> : null}
             </tr>
           </thead>
           <tbody>
@@ -462,16 +427,15 @@ function Due({
                 <td className="acc-text acc-row-name" data-label="Obligația">
                   {row.label}
                 </td>
-                <td data-label="Baza">{row.base === null ? '' : formatAmount(row.base)}</td>
-                <td data-label="Datorat">{formatAmount(row.due)}</td>
+                <td data-label="Baza">{cell(row.base)}</td>
+                <td data-label="Datorat">{cell(row.due)}</td>
                 {withheld ? (
                   <>
-                    <td data-label="Reținut">{row.withheld ? formatAmount(row.withheld) : ''}</td>
-                    <td data-label="Diferență de plată">
-                      {row.plus ? formatAmount(row.plus) : ''}
-                    </td>
+                    <td data-label="Reținut">{cell(row.withheld)}</td>
+                    <td data-label="Diferență de plată">{cell(row.plus)}</td>
                   </>
                 ) : null}
+                {returned ? <td data-label="De recuperat">{cell(row.minus)}</td> : null}
               </tr>
             ))}
           </tbody>

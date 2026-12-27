@@ -2,6 +2,7 @@
 import { describe, expect, test } from 'bun:test';
 import { d700Kinds } from 'xfactura-core/ro/return-names';
 import {
+  checkLabels,
   arrangeWork,
   isFactItem,
   itemTitle,
@@ -431,4 +432,36 @@ test('a badge says none only of a complete count', () => {
   // The engine stopped before it found any: not known.
   expect(shownCount({ count: null, more: true })).toBe('?');
   expect(shownCount({ count: 0, more: true })).toBe('?');
+});
+
+test('the check of what was stated for the year is named in Romanian', () => {
+  expect(checkLabels['pit.facts']).toBe('Datele anului pentru declarația unică');
+});
+
+test('a member’s part a person may not read is told in the engine’s words and leads to no form', () => {
+  const part = item('part', {
+    subject: { kind: 'memberPart', id: '2025/00000000-0000-4000-8000-000000000001/1' },
+    message: 'Partea unui membru din rezultatul anului 2025 așteaptă o clarificare.',
+    details: { year: 2025 },
+    next: [
+      {
+        operation: 'questions.answer',
+        by: 'human',
+        allowed: false,
+        complete: false,
+        inputHint: {},
+      },
+    ],
+  });
+  expect(itemTitle(part)).toBe(part.message);
+  for (const allowed of [true, false])
+    expect(
+      rowAction({
+        kind: 'item',
+        key: part.id,
+        who: 'person',
+        item: { ...part, next: [{ ...part.next[0]!, allowed }] },
+        fact: null,
+      }),
+    ).toEqual({ kind: 'expand', label: 'Verifică' });
 });

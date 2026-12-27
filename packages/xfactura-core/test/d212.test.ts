@@ -3,6 +3,8 @@ import {
   calculateD212,
   checkD212,
   d212Format,
+  normCriteria,
+  normCriterionNames,
   writeD212,
   type D212,
   type D212Activity,
@@ -43,6 +45,13 @@ const declaration = (overrides: Partial<D212> = {}): D212 => ({
   cass: { base: 120_000, due: 12_000, minimumDifference: 0 },
   tax: { deductibleCas: 24_300, deductibleCass: 12_000, due: 8370 },
   ...overrides,
+});
+
+test('every criterion of a norm has its name in the web form’s nomenclator', () => {
+  expect(Object.keys(normCriterionNames).sort()).toEqual([...normCriteria]);
+  expect(normCriterionNames['01']).toBe('Vadul comercial');
+  expect(normCriterionNames['10']).toBe('Desfășurarea activității cu salariați');
+  expect(normCriterionNames['13']).toBe('Alte criterii specifice');
 });
 
 /** An element's attributes in document order. */

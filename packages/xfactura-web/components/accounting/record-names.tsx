@@ -61,8 +61,31 @@ const profileLabels: Record<string, string> = {
   'books.assurance': 'Regim de lucru',
 };
 
+/** The parts of a subject about a year: an activity's losses in an IF name the member too. */
+const yearParts = ({ kind, id }: { kind: string; id: string }) => {
+  const [first = '', second, third] = id.split(/[|/]/);
+  if (kind === 'sourceYear') return { year: first, sourceId: second, partyId: third };
+  if (kind === 'memberYear') return { year: first, partyId: second };
+  // A return of one member's: `D212/<year>/<partyId>`.
+  if (kind === 'obligation' && third?.match(uuid)) return { partyId: third };
+  return {};
+};
+
 export function useSubjectName(subject: { kind: string; id: string }) {
   const { company, evidence, can } = useWorkspace();
+  const of: { year?: string; sourceId?: string; partyId?: string } = yearParts(subject);
+  const sources = useAccountingData<{ sourceId: string; versions: { name: string }[] }[]>(
+    'pfa.sources.list',
+    {},
+    !!of.sourceId && can('pfa.sources.list'),
+    true,
+  );
+  const member = useAccountingData<NamedRecord>(
+    'parties.get',
+    { partyId: of.partyId },
+    !!of.partyId && can('parties.get'),
+  );
+  const activity = sources.data?.find((source) => source.sourceId === of.sourceId)?.versions.at(-1);
   let operation = '';
   let input: Record<string, unknown> = {};
   let paged = false;
@@ -143,14 +166,25 @@ export function useSubjectName(subject: { kind: string; id: string }) {
   if (subject.kind === 'annual') name = 'Situații financiare anuale';
   if (subject.kind === 'obligation') {
     const [kind, ...rest] = subject.id.split(/[|/]/);
-    name = [returnPhrase(kind ?? ''), ...rest].join(' · ');
+    name = [
+      returnPhrase(kind ?? ''),
+      ...(of.partyId ? [rest[0], member.data?.name ?? 'Membru'] : rest),
+    ].join(' · ');
   }
+  if (of.year)
+    name = [
+      `An ${of.year}`,
+      of.sourceId ? (activity?.name ?? 'Activitate') : null,
+      of.partyId ? (member.data?.name ?? 'Membru') : null,
+    ]
+      .filter(Boolean)
+      .join(' · ');
   if (subject.kind === 'supplierItem') name = `Produsul furnizorului: ${subject.id}`;
   return {
     name: withoutIds(
       name ?? (read.loading ? 'Se încarcă obiectul…' : 'Obiect cu nume indisponibil'),
     ),
-    error: read.error,
+    error: read.error || sources.error || member.error,
   };
 }
 

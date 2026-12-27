@@ -175,7 +175,20 @@ describe('a vehicle’s costs (art. 68 alin. (7) lit. k))', () => {
     expect(together[0]!.details).toMatchObject({
       question: {
         subject: { kind: 'company', id: 'company' },
-        params: { account: '6022, 611, 613, 628', amount: '2400.00', covers: 'costs' },
+        params: {
+          account: '6022, 611, 613, 628',
+          amount: '2400.00',
+          covers: 'costs',
+          // The entries it is about, so a person sees what they answer for.
+          entries: [
+            { account: '6022', amount: '100.00' },
+            { account: '6022', amount: '200.00' },
+            { account: '6022', amount: '300.00' },
+            { account: '613', amount: '900.00' },
+            { account: '628', amount: '200.00' },
+            { account: '611', amount: '700.00' },
+          ],
+        },
       },
     });
     // What the common answer leaves out is asked about by itself.

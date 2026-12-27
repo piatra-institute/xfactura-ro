@@ -324,6 +324,7 @@ import { d100Declaration, unstatedTaxNotes } from './modules/d100';
 import { d101Declaration } from './modules/d101';
 import { Profit, profitWork, profitYearInput } from './modules/profit';
 import { pitWork } from './modules/pit-work';
+import { factsInput, factsView, holderView, PitFacts } from './modules/pit-stated';
 import {
   positionInput,
   reconcileInput,
@@ -404,13 +405,9 @@ import {
 } from './modules/retail';
 import { assetInput, Assets, disposalInput, fiscalInput } from './modules/assets';
 import { EnterpriseMembers, membersInput } from './modules/enterprise';
-import {
-  fiscalRegister,
-  fiscalRegisterInput,
-  IncomeSources,
-  incomeSourceInput,
-  pitChecks,
-} from './modules/pit';
+import { fiscalRegisterInput, IncomeSources, incomeSourceInput, pitChecks } from './modules/pit';
+import { registerFor } from './modules/pit-personal';
+import { maskCnpText } from './kernel/personal';
 import { Etva, etvaInput } from './modules/etva';
 import { partyAddressFact } from './modules/party-address';
 import { AnafConnections, connectFinishInput } from './modules/anaf-connection';
@@ -678,6 +675,7 @@ export class Engine {
   readonly anaf: AnafConnections | null;
   readonly partyStatuses: PartyStatuses;
   readonly incomeSources: IncomeSources;
+  readonly pitFacts: PitFacts;
   readonly enterpriseMembers: EnterpriseMembers;
   /** Every month-close check beside the kernel's, shared by the close and the worklist. */
   readonly closeChecks: CloseCheck[];
@@ -1009,6 +1007,7 @@ export class Engine {
     this.assets = new Assets(this.commands);
     this.financing = new Financing(this.commands);
     this.incomeSources = new IncomeSources(this.commands);
+    this.pitFacts = new PitFacts(this.commands, this.clock);
     this.enterpriseMembers = new EnterpriseMembers(this.commands);
     this.etva = new Etva(this.commands, (tx, companyId) =>
       this.proposals.ruleContext(tx, companyId),
@@ -1901,6 +1900,42 @@ export class Engine {
         run: (actor) => whole(this.incomeSources.list(actor)),
       }),
       define({
+        id: 'pfa.facts',
+        description:
+          'Datele unui an pe care le declară o persoană pentru o PFA, II sau IF: cursul mediu al euro, normele de venit, venitul brut și pierderile din afara registrelor, ajustările, repartizarea pe surse, alte venituri, opțiunile și situația fiecărui membru pentru CAS și CASS.',
+        summary:
+          'Returns the facts people stated about a year of a PFA, II or IF that no register holds (euro rate, norms, losses, adjustments, attribution, other income, CAS and CASS choices), as answered to its `pit.*` questions.',
+        toolset: 'tax',
+        dataClasses: ['tax'],
+        reversible: true,
+        externalEffect: false,
+        permission: 'read',
+        agent: true,
+        effect: 'read',
+        approval: 'none',
+        input: factsInput,
+        output: factsView,
+        run: (actor, _, input) => this.pitFacts.facts(actor, input),
+      }),
+      define({
+        id: 'pfa.holder',
+        description:
+          'Titularul unei PFA sau II ori membrii unei IF, ca parteneri, și dacă fiecare are CNP-ul înregistrat. CNP-ul nu se afișează.',
+        summary:
+          'Returns who holds a PFA or II, or the members of an IF, by partner id, and whether the CNP of each is recorded, sealed; never the number.',
+        toolset: 'tax',
+        dataClasses: ['tax', 'personal'],
+        reversible: true,
+        externalEffect: false,
+        permission: 'read',
+        agent: true,
+        effect: 'read',
+        approval: 'none',
+        input: z.object({}).strict(),
+        output: holderView,
+        run: (actor) => this.pitFacts.holder(actor),
+      }),
+      define({
         id: 'if.members.record',
         description:
           'Înregistrează membrii unei întreprinderi familiale după acordul de constituire sau un act adițional: fiecare membru (persoană fizică cu CNP înregistrat), cota din venitul net și din pierdere și reprezentantul.',
@@ -2011,12 +2046,16 @@ export class Engine {
           parameters: z.array(z.string()),
         }),
         run: (actor, _, input) =>
-          this.commands.read(actor, 'pfa.fiscalRegister', async (tx) =>
-            fiscalRegister(
+          this.commands.read(actor, 'pfa.fiscalRegister', async (tx, access) =>
+            registerFor(
               tx,
               actor.companyId,
               input,
               await this.proposals.ruleContext(tx, actor.companyId),
+              {
+                personal: (await this.commands.disclosable(tx, actor, access.role))(['personal']),
+                names: await this.commands.namesMembers(tx, actor, access.role),
+              },
             ),
           ),
       }),
@@ -3239,7 +3278,25 @@ export class Engine {
               input.today ?? new Date(this.clock()).toISOString().slice(0, 10),
               (kind, period, written) => this.formatGaps.gap(kind, period, written),
             );
-            return { items: health ? items : items.map(d112WithoutHealth), next: null };
+            const cnps = (await this.commands.disclosable(tx, actor, access.role))(['personal']);
+            const names = await this.commands.namesMembers(tx, actor, access.role);
+            const named = items.map((item) =>
+              item.members
+                ? {
+                    ...item,
+                    members: item.members.map((member) => ({
+                      ...member,
+                      name:
+                        !names || !member.name
+                          ? null
+                          : cnps
+                            ? member.name
+                            : maskCnpText(member.name, true),
+                    })),
+                  }
+                : item,
+            );
+            return { items: health ? named : named.map(d112WithoutHealth), next: null };
           }),
       }),
       define({

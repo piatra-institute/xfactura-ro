@@ -6,4 +6,5 @@ export * from './sources';
 export * from './doubts';
 export * from './cars';
 export * from './questions';
+export * from './stated';
 export * from './owner';

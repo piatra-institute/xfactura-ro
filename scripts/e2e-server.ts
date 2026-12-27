@@ -49,17 +49,30 @@ const engineEnv: Record<string, string> = {
   ACCOUNTING_CLOCK: e2eClock,
   ACCOUNTING_OBJECT_DIR: join(directory, 'objects'),
 };
+/** The engine with the income tax values of 2024, which only its tests have. */
+const preload = ['--preload', resolve('scripts/testing/e2e-rules-preload.ts')];
 const children = [
-  Bun.spawn([process.execPath, '--no-env-file', 'packages/xfactura-api/source/index.ts'], {
-    env: { ...engineEnv, PORT: String(e2ePorts.api) },
-    stdout: 'inherit',
-    stderr: 'inherit',
-  }),
-  Bun.spawn([process.execPath, '--no-env-file', 'packages/xfactura-api/source/engine/worker.ts'], {
-    env: engineEnv,
-    stdout: 'inherit',
-    stderr: 'inherit',
-  }),
+  Bun.spawn(
+    [process.execPath, '--no-env-file', ...preload, 'packages/xfactura-api/source/index.ts'],
+    {
+      env: { ...engineEnv, PORT: String(e2ePorts.api) },
+      stdout: 'inherit',
+      stderr: 'inherit',
+    },
+  ),
+  Bun.spawn(
+    [
+      process.execPath,
+      '--no-env-file',
+      ...preload,
+      'packages/xfactura-api/source/engine/worker.ts',
+    ],
+    {
+      env: engineEnv,
+      stdout: 'inherit',
+      stderr: 'inherit',
+    },
+  ),
   Bun.spawn(
     [
       process.execPath,

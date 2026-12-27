@@ -241,6 +241,14 @@ export class Commands {
     };
   }
 
+  /** Whether this principal may read who the members of a family enterprise are: any person of the
+   * company, and an agent whose grant names one of the reads that list them. */
+  async namesMembers(tx: Pick<Transaction, 'select'>, actor: Actor, role: Role) {
+    if (!actor.agentId) return true;
+    const usable = await this.usable(tx, actor, role);
+    return usable('if.members.list') || usable('pfa.holder');
+  }
+
   /**
    * Whether this principal may read data of every class given, as the change feed decides
    * (`events.since`): a person always (roles carry data-class rules only where the engine holds

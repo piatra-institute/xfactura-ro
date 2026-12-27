@@ -2,6 +2,7 @@ import type { Issue, JsonValue } from '../../kernel';
 import { formatMoney } from '../../money';
 import { questionIssue, type QuestionKindId } from '../../questions/kinds';
 import type { LocalDate } from '../../time';
+import { lei as leiText, roAmount, roDate } from '../texts';
 import {
   commonVehicleCost,
   dueToAuthority,
@@ -97,12 +98,14 @@ export function pitDoubts(
     last: LocalDate;
     accounts: Set<string>;
     seqs: Set<number>;
+    entries: { entryId: string; date: LocalDate; account: string; amount: string }[];
   };
+  const named = (accounts: Set<string>) => [...accounts].sort().join(', ').slice(0, 200);
   let unplaced: Together | undefined;
   const years = new Map<string, Together>();
   const together = (
     held: Together | undefined,
-    { date, seq }: Pick<DoubtEntry, 'date' | 'seq'>,
+    { id, date, seq }: Pick<DoubtEntry, 'id' | 'date' | 'seq'>,
     about: readonly { account: string; bani: bigint }[],
   ): Together => {
     const bani = about.reduce((sum, cost) => sum + cost.bani, 0n);
@@ -113,9 +116,17 @@ export function pitDoubts(
       last: held && held.last > date ? held.last : date,
       accounts: new Set([...(held?.accounts ?? []), ...about.map((cost) => cost.account)]),
       seqs: new Set([...(held?.seqs ?? []), seq]),
+      entries: [
+        ...(held?.entries ?? []),
+        {
+          entryId: id,
+          date,
+          account: named(new Set(about.map((cost) => cost.account))),
+          amount: lei(bani),
+        },
+      ],
     };
   };
-  const named = (accounts: Set<string>) => [...accounts].sort().join(', ').slice(0, 200);
   const uses = new Set<string>();
   for (const entry of entries) {
     // The holder paying for the business is a payment of the business.
@@ -147,7 +158,7 @@ export function pitDoubts(
       const params: { [key: string]: JsonValue } = { account, amount, date: entry.date };
       doubts.push({
         concern,
-        issue: questionIssue(code, message(amount, account), {
+        issue: questionIssue(code, message(roAmount(amount), account), {
           kind,
           subject: { kind: 'entry', id: entry.id },
           params,
@@ -164,7 +175,7 @@ export function pitDoubts(
         concern: 'use',
         issue: questionIssue(
           'PIT_VEHICLE_USE',
-          `Cheltuielile vehiculului ${vehicle.plate} se deduc integral doar dacă este folosit exclusiv în activitate, cu foaie de parcurs, sau dacă se află între excepțiile legii; altfel jumătate din ele nu se deduc (Codul fiscal art. 68 alin. (7) lit. k)). Nu este înregistrat cum era folosit la ${entry.date}.`,
+          `Cheltuielile vehiculului ${vehicle.plate} se deduc integral doar dacă este folosit exclusiv în activitate, cu foaie de parcurs, sau dacă se află între excepțiile legii; altfel jumătate din ele nu se deduc (Codul fiscal art. 68 alin. (7) lit. k)). Nu este înregistrat cum era folosit la ${roDate(entry.date)}.`,
           {
             kind: 'vehicle.use',
             subject: vehicleSubject(vehicle.plate),
@@ -218,7 +229,7 @@ export function pitDoubts(
       'pit.payment',
       owners,
       (amount, account) =>
-        `Plata de ${amount} lei din ${entry.date}, înregistrată ca o cheltuială (contul ${account}), poate fi a contribuțiilor sau a impozitului pe venit ale titularului, care nu sunt cheltuieli ale activității (Codul fiscal art. 68 alin. (7) lit. c); CAS și CASS se deduc prin declarația unică, art. 118 alin. (2) lit. b)).`,
+        `Plata de ${amount} lei din ${roDate(entry.date)}, înregistrată ca o cheltuială (contul ${account}), poate fi a contribuțiilor sau a impozitului pe venit ale titularului, care nu sunt cheltuieli ale activității (Codul fiscal art. 68 alin. (7) lit. c); CAS și CASS se deduc prin declarația unică, art. 118 alin. (2) lit. b)).`,
     );
     ask(
       'vehicle',
@@ -227,7 +238,7 @@ export function pitDoubts(
       // Whether it is an asset comes first: a machine of 9,000 lei is asked about once.
       like.filter((cost) => !shared.includes(cost) && !(least !== null && assets.includes(cost))),
       (amount, account) =>
-        `Cheltuiala de ${amount} lei din ${entry.date} (contul ${account}) pare să privească un vehicul, dar vehiculul nu este indicat: jumătate din ea nu se deduce dacă vehiculul nu este folosit exclusiv în activitate (Codul fiscal art. 68 alin. (7) lit. k)).`,
+        `Cheltuiala de ${amount} lei din ${roDate(entry.date)} (contul ${account}) pare să privească un vehicul, dar vehiculul nu este indicat: jumătate din ea nu se deduce dacă vehiculul nu este folosit exclusiv în activitate (Codul fiscal art. 68 alin. (7) lit. k)).`,
     );
     if (entry.asset !== false) {
       const about = assets;
@@ -237,7 +248,7 @@ export function pitDoubts(
           issue: {
             code: 'PIT_ASSET_EXPENSED',
             severity: 'block',
-            message: `Achiziția de ${lei(about.reduce((sum, cost) => sum + cost.bani, 0n))} lei din ${entry.date} (contul ${[...new Set(about.map((cost) => cost.account))].join(', ')}) este un mijloc fix, după răspunsul primit, dar este înregistrată ca o cheltuială: stornați înregistrarea, refaceți-o pe un cont de imobilizări (21x) și întocmiți fișa mijlocului fix.`,
+            message: `Achiziția de ${leiText(about.reduce((sum, cost) => sum + cost.bani, 0n))} lei din ${roDate(entry.date)} (contul ${[...new Set(about.map((cost) => cost.account))].join(', ')}) este un mijloc fix, după răspunsul primit, dar este înregistrată ca o cheltuială: stornați înregistrarea, refaceți-o pe un cont de imobilizări (21x) și întocmiți fișa mijlocului fix.`,
             details: { entryId: entry.id },
           },
         });
@@ -247,23 +258,31 @@ export function pitDoubts(
       } else if (least !== null || entry.yearAsset)
         ask('asset', 'PIT_ASSET_EXPENSE', 'pit.asset', about, (amount, account) =>
           least === null
-            ? `Achiziția de ${amount} lei din ${entry.date} (contul ${account}) poate fi un mijloc fix: aplicația nu are, pentru acea dată, valoarea de la care un bun folosit peste un an se amortizează (Codul fiscal art. 28 alin. (2) lit. b)), așa că nu o poate compara. Costul unui mijloc fix se deduce prin amortizare, nu la plată (art. 68 alin. (7) lit. h)).`
-            : `Achiziția de ${amount} lei din ${entry.date} (contul ${account}) atinge valoarea de ${lei(least)} lei de la care un bun folosit peste un an este mijloc fix (Codul fiscal art. 28 alin. (2) lit. b)): costul lui se deduce prin amortizare, nu la plată (art. 68 alin. (7) lit. h)).`,
+            ? `Achiziția de ${amount} lei din ${roDate(entry.date)} (contul ${account}) poate fi un mijloc fix: aplicația nu are, pentru acea dată, valoarea de la care un bun folosit peste un an se amortizează (Codul fiscal art. 28 alin. (2) lit. b)), așa că nu o poate compara. Costul unui mijloc fix se deduce prin amortizare, nu la plată (art. 68 alin. (7) lit. h)).`
+            : `Achiziția de ${amount} lei din ${roDate(entry.date)} (contul ${account}) atinge valoarea de ${leiText(least)} lei de la care un bun folosit peste un an este mijloc fix (Codul fiscal art. 28 alin. (2) lit. b)): costul lui se deduce prin amortizare, nu la plată (art. 68 alin. (7) lit. h)).`,
         );
     }
   }
   if (unplaced) {
-    const { bani, date } = unplaced;
+    const { bani, date, entries: about } = unplaced;
+    const listed = 200;
     const account = named(unplaced.accounts);
     doubts.push({
       concern: 'vehicle',
       issue: questionIssue(
         'PIT_VEHICLE_UNNAMED',
-        `Cheltuielile de ${lei(bani)} lei (conturile ${account}, prima din ${date}) par să privească un vehicul, dar vehiculul nu este indicat: jumătate din ele nu se deduce dacă vehiculul nu este folosit exclusiv în activitate (Codul fiscal art. 68 alin. (7) lit. k)).`,
+        `Cheltuielile de ${leiText(bani)} lei (conturile ${account}, prima din ${roDate(date)}) par să privească un vehicul, dar vehiculul nu este indicat: jumătate din ele nu se deduce dacă vehiculul nu este folosit exclusiv în activitate (Codul fiscal art. 68 alin. (7) lit. k)).`,
         {
           kind: 'pit.vehicle',
           subject: { kind: 'company', id: 'company' },
-          params: { account, amount: lei(bani), date, covers: 'costs' },
+          params: {
+            account,
+            amount: lei(bani),
+            date,
+            covers: 'costs',
+            entries: about.slice(0, listed),
+            ...(about.length > listed ? { more: about.length - listed } : {}),
+          },
         },
       ),
     });
@@ -273,7 +292,7 @@ export function pitDoubts(
       concern: 'asset',
       issue: questionIssue(
         'PIT_ASSET_EXPENSE',
-        `Achizițiile înregistrate drept cheltuieli ${last === date ? `la ${date}` : `între ${date} și ${last}`} (conturile ${named(accounts)}, în total ${lei(bani)} lei, cea mai mare de ${lei(largest)} lei) pot cuprinde mijloace fixe: aplicația nu are, pentru aceste date, valoarea de la care un bun folosit peste un an se amortizează (Codul fiscal art. 28 alin. (2) lit. b)), așa că nu le poate compara. Costul unui mijloc fix se deduce prin amortizare, nu la plată (art. 68 alin. (7) lit. h)).`,
+        `Achizițiile înregistrate drept cheltuieli ${last === date ? `la ${roDate(date)}` : `între ${roDate(date)} și ${roDate(last)}`} (conturile ${named(accounts)}, în total ${leiText(bani)} lei, cea mai mare de ${leiText(largest)} lei) pot cuprinde mijloace fixe: aplicația nu are, pentru aceste date, valoarea de la care un bun folosit peste un an se amortizează (Codul fiscal art. 28 alin. (2) lit. b)), așa că nu le poate compara. Costul unui mijloc fix se deduce prin amortizare, nu la plată (art. 68 alin. (7) lit. h)).`,
         {
           kind: 'pit.asset',
           subject: { kind: 'year', id: income },

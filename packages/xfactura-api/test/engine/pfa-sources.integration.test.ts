@@ -663,7 +663,7 @@ describe('a change of method within the year, and 2026', () => {
       expect.objectContaining({
         code: 'PIT_CEID_PENSIONER',
         severity: 'block',
-        message: expect.stringContaining('500.00 lei'),
+        message: expect.stringContaining('500,00 lei'),
       }),
     );
     // Given back: nothing late is left to deduct.

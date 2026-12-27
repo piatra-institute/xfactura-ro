@@ -1,8 +1,9 @@
 import type { Issue } from '../../kernel';
-import { allocate, formatMoney } from '../../money';
+import { allocate } from '../../money';
 import { addDays, type LocalDate } from '../../time';
 import { natureOf, type LimitKey, type LineMark, type NatureCode } from './natures';
 import type { SourcesRule } from './parameters';
+import { lei as leiText } from '../texts';
 
 /**
  * Several sources of independent income of one person in a year, and a change of how a source's
@@ -19,7 +20,6 @@ import type { SourcesRule } from './parameters';
 
 const block = (code: string, message: string): Issue => ({ code, severity: 'block', message });
 const info = (code: string, message: string): Issue => ({ code, severity: 'info', message });
-const lei = (bani: bigint) => formatMoney(bani < 0n ? -bani : bani, 'RON');
 
 export type Method = 'sistem_real' | 'norma';
 
@@ -170,7 +170,7 @@ export function attributeSources(input: {
       issues.push(
         block(
           'PIT_NATURE_MISSING',
-          `Încasări și plăți de ${lei(part.flow)} lei nu au o natură (${part.nature}): clasificați-le înainte de a stabili venitul net.`,
+          `Încasări și plăți de ${leiText(part.flow < 0n ? -part.flow : part.flow)} lei nu au o natură (${part.nature}): clasificați-le înainte de a stabili venitul net.`,
         ),
       );
       continue;
@@ -194,7 +194,7 @@ export function attributeSources(input: {
     issues.push(
       block(
         'PIT_SOURCE_UNATTRIBUTED',
-        `Mai multe surse de venit în același an: ${[...unplaced].map(([account, bani]) => `${account} (${lei(bani)} lei)`).join(', ')} nu sunt atribuite unei surse; indicați sursa fiecărui cont (attribution.accounts) sau cheia de repartizare a cheltuielilor comune (attribution.shared), cu documentul ei (OMFP nr. 3.254/2017 art. 3–5).`,
+        `Mai multe surse de venit în același an: ${[...unplaced].map(([account, bani]) => `${account} (${leiText(bani < 0n ? -bani : bani)} lei)`).join(', ')} nu sunt atribuite unei surse; indicați sursa fiecărui cont sau cheia de repartizare a cheltuielilor comune, cu documentul ei (OMFP nr. 3.254/2017 art. 3–5).`,
       ),
     );
 
@@ -213,7 +213,7 @@ export function attributeSources(input: {
       issues.push(
         block(
           'PIT_SHARED_KEY',
-          `Cheia „${key.kind}” pentru cheltuielile comune de pe ${part.account} nu este admisă în registrul de reguli (ro.pit.sources).`,
+          `Împărțirea ${key.kind === 'gross' ? 'după venitul brut' : 'în cote fixe'} a cheltuielilor comune de pe ${part.account} nu este admisă de regulile anului.`,
         ),
       );
       continue;
@@ -268,7 +268,7 @@ export function attributeSources(input: {
     issues.push(
       info(
         'PIT_SHARED_EXPENSE',
-        'Cheltuielile comune mai multor surse sunt repartizate după cheia indicată de persoană; niciun text nu stabilește cheia (întrebare pentru expertul contabil, ro.pit.sources).',
+        'Cheltuielile comune mai multor surse sunt repartizate după cheia indicată de persoană; niciun text nu stabilește cheia (întrebare pentru expertul contabil).',
       ),
     );
 

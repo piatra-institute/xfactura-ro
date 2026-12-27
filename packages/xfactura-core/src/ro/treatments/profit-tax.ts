@@ -380,7 +380,7 @@ function minimumTaxIssues(
       {
         code: 'PROFIT_MINIMUM_TAX',
         severity: 'ack',
-        message: `Impozitul minim pe cifra de afaceri (art. 18^1) se aplică celor cu o cifră de afaceri în anul precedent de peste ${minimum.turnoverEur} euro; registrele nu cuprind anul ${period.year - 1}: confirmați că cifra lui de afaceri nu a depășit pragul, sau citați răspunsul despre cifrele anului (year.figures, turnover).`,
+        message: `Impozitul minim pe cifra de afaceri (art. 18^1) se aplică celor cu o cifră de afaceri în anul precedent de peste ${minimum.turnoverEur} euro; registrele nu cuprind anul ${period.year - 1}: confirmați că cifra lui de afaceri nu a depășit pragul, sau citați răspunsul despre cifrele anului.`,
         details: { clause: `${CODE}:art.18^1(1),(17)` },
       },
     ];

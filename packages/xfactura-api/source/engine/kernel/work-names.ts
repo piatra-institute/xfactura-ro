@@ -390,6 +390,15 @@ export const questionKindNames: Record<string, string> = {
   'pit.car': 'cine folosește vehiculul',
   'pit.origin': 'proveniența mijlocului fix',
   'pit.holder': 'datele titularului',
+  'pit.eurRate': 'cursul mediu anual al euro',
+  'pit.norm': 'norma de venit',
+  'pit.gross': 'venitul brut din anul anterior',
+  'pit.losses': 'pierderile de recuperat',
+  'pit.adjustments': 'sumele care nu apar în încasări și plăți',
+  'pit.attribution': 'repartizarea conturilor pe surse de venit',
+  'pit.income': 'alte venituri ale titularului',
+  'pit.choices': 'opțiunile pentru CAS și CASS',
+  'pit.member': 'situația membrului pentru CAS și CASS',
 };
 
 export const questionKindName = (kind: string) => questionKindNames[kind] ?? kind;
@@ -402,6 +411,8 @@ export const subjectKindNames: Record<string, string> = {
   employee: 'salariatul',
   profile: 'profilul companiei',
   year: 'anul',
+  sourceYear: 'sursa de venit în anul respectiv',
+  memberYear: 'membrul în anul respectiv',
   assetCards: 'fișele mijloacelor fixe',
   vehicles: 'autoturismele folosite',
   account: 'contul',

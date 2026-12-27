@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { requireCondition } from 'xfactura-core/errors';
 import { formatMoney } from 'xfactura-core/money';
 import { booksSystemOf } from 'xfactura-core/ro/entity';
+import { lei as leiText, roAmount } from 'xfactura-core/ro/texts';
 import {
   isTreasury,
   journalRows,
@@ -679,7 +680,7 @@ export class Reports {
               message:
                 part.nature === 'unattributed'
                   ? `${described}: factura decontată nu are o compoziție din care să se citească natura.`
-                  : `${described}: contul ${part.account} nu are o natură în catalog (ro.pit.natures).`,
+                  : `${described}: contul ${part.account} nu are o natură în catalog.`,
               entryId: row.entryId,
             });
           return {
@@ -691,7 +692,7 @@ export class Reports {
           };
         });
         const foreign = row.currency
-          ? ` (${formatMoney(row.currency.minor < 0n ? -row.currency.minor : row.currency.minor, row.currency.code)} ${row.currency.code} la cursul ${row.currency.rate})`
+          ? ` (${roAmount(formatMoney(row.currency.minor < 0n ? -row.currency.minor : row.currency.minor, row.currency.code))} ${row.currency.code} la cursul ${roAmount(row.currency.rate)})`
           : '';
         return {
           nr: index + 1,
@@ -706,7 +707,7 @@ export class Reports {
           explanation: `${text(entry.description)}${partners.length ? ` – ${partners.join(', ')}` : ''}: ${row.parts
             .map(
               (part, p) =>
-                `${natures[p]!.label.toLowerCase()} ${ron(row.direction === 'receipt' ? part.flow : -part.flow)}`,
+                `${natures[p]!.label.toLowerCase()} ${leiText(row.direction === 'receipt' ? part.flow : -part.flow)} lei`,
             )
             .join('; ')}${foreign}`,
           receipts: {
@@ -820,11 +821,7 @@ export class Reports {
       let date: string;
       if (input.occasion === 'year_end') date = `${input.year}-12-31`;
       else if (input.occasion === 'start') {
-        requireCondition(
-          latest.length,
-          'INCOME_SOURCE',
-          'Înregistrați sursa de venit (pfa.sources.record).',
-        );
+        requireCondition(latest.length, 'INCOME_SOURCE', 'Înregistrați sursa de venit.');
         date = latest.map((row) => row.startedOn).sort()[0]!;
       } else {
         requireCondition(

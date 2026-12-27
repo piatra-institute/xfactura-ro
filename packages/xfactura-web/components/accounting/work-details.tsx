@@ -8,6 +8,7 @@ import {
   operationLabel,
   returnChips,
   treatmentLabels,
+  checkLabels,
   type WorkItem,
 } from './work-model';
 import { useList, useLoad, useWorkspace } from './workspace';
@@ -508,6 +509,7 @@ function shownValue(
   if (typeof value === 'number') return formatCount(value);
   if (typeof value === 'string') {
     if (key === 'treatment') return treatmentLabels[value] ?? null;
+    if (key === 'check' && checkLabels[value]) return checkLabels[value];
     if (key === 'operation') return operationLabel(value) ?? null;
     if (valueLabels[value]) return valueLabels[value];
     return uuid.test(value) || internalCode.test(value) ? null : value;

@@ -8,9 +8,9 @@ import {
   type VehicleUseAnswer,
 } from 'xfactura-core/questions/kinds';
 import {
-  holderDetails,
+  holderAnswer,
   isTreasury,
-  type HolderDetails,
+  type HolderAnswer,
   type LedgerEntry,
   type LedgerLine,
   type LineMark,
@@ -144,7 +144,7 @@ export async function pitAnswers(tx: Transaction, companyId: string): Promise<Pi
 }
 
 /** The holder of a PFA or II as last stated (`pit.holder`), or null. */
-export async function holderOf(tx: Transaction, companyId: string): Promise<HolderDetails | null> {
+export async function holderOf(tx: Transaction, companyId: string): Promise<HolderAnswer | null> {
   const [row] = await tx
     .select({ value: questionAnswers.value })
     .from(questionAnswers)
@@ -162,7 +162,7 @@ export async function holderOf(tx: Transaction, companyId: string): Promise<Hold
       desc(questionAnswers.seq),
     )
     .limit(1);
-  return row ? holderDetails.parse(JSON.parse(row.value)) : null;
+  return row ? holderAnswer.parse(JSON.parse(row.value)) : null;
 }
 
 /** What people stated that the income tax return of a year is computed from: an answer given

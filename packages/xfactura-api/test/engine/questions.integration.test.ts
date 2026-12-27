@@ -116,6 +116,8 @@ describe('questions to people', () => {
       {
         operation: 'questions.ask',
         by: 'agent',
+        // A person may ask it themselves.
+        person: true,
         allowed: true,
         complete: true,
         inputHint: (blocked.issues[0]!.details as { question: Record<string, unknown> }).question,

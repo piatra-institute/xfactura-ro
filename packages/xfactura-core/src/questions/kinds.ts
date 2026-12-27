@@ -15,6 +15,7 @@ import {
   pitPayment,
   pitVehicle,
 } from '../ro/pit/questions';
+import { statedKinds } from '../ro/pit/stated';
 import { isLocalDate } from '../time';
 
 /*
@@ -75,6 +76,9 @@ export interface QuestionKind<Params = Record<string, unknown>, Answer = unknown
    * as well). A caller who may not read them reads the question without its answer's value.
    */
   dataClasses?: readonly DataClass[];
+  /** The same, for a kind whose answers differ by who the subject is about: read instead of
+   * `dataClasses` where the subject is known (`answerClasses`). */
+  classesOf?(subject: QuestionSubject): readonly DataClass[];
   /**
    * What an `untilChanged` answer is about beyond its subject: it holds only for a request about
    * the same, and another is a question of its own. Without it, for every request on the subject.
@@ -479,11 +483,22 @@ const figureValue: Record<YearFigureName, z.ZodType<string>> = {
   cashVatCeilingDay: day,
 };
 
-/** What a figure takes in, where a person could leave a part out. */
-const figureNotes: Partial<Record<YearFigureName, string>> = {
-  turnover: ' (cifra de afaceri netă, cu subvențiile de exploatare din 7411)',
-  netTurnover: ' (cifra de afaceri netă din F20 rd. 01, cu subvențiile de exploatare din 7411)',
-  cashVatCeilingDay: ' (ziua în care cifra de afaceri cumulată a depășit plafonul TVA la încasare)',
+/** Each figure as the prompt names it, with what it takes in where a person could leave a part
+ * out. */
+export const yearFigureLabels: Record<YearFigureName, string> = {
+  turnover: 'cifra de afaceri netă, cu subvențiile de exploatare din 7411',
+  netTurnover: 'cifra de afaceri netă din F20 rd. 01, cu subvențiile de exploatare din 7411',
+  totalRevenue: 'veniturile totale',
+  vatTurnover: 'cifra de afaceri pentru perioada fiscală de TVA',
+  exemptionTurnover: 'cifra de afaceri pentru plafonul de scutire de TVA',
+  totalAssets: 'totalul activelor la sfârșitul anului',
+  averageEmployees: 'numărul mediu de salariați',
+  euGoodsAcquisitions: 'dacă s-au cumpărat bunuri din alte state membre UE',
+  distanceTurnover:
+    'vânzările la distanță și serviciile electronice către consumatori din alte state membre UE, fără TVA',
+  intrastatArrivals: 'achizițiile de bunuri din alte state membre UE, fără TVA',
+  intrastatDispatches: 'livrările de bunuri către alte state membre UE, fără TVA',
+  cashVatCeilingDay: 'ziua în care cifra de afaceri cumulată a depășit plafonul TVA la încasare',
 };
 
 const yearFigures = define({
@@ -521,7 +536,7 @@ const yearFigures = define({
       })
       .strict(),
   prompt: (_subject, params) =>
-    `Registrele nu cuprind anul ${params.year}. Indicați din situațiile financiare și declarațiile depuse pentru ${params.year}: ${params.figures.map((name) => `${name}${figureNotes[name] ?? ''}`).join(', ')}, și atașați documentele.`,
+    `Registrele nu cuprind anul ${params.year}. Indicați din situațiile financiare și declarațiile depuse pentru ${params.year}: ${params.figures.map((name) => yearFigureLabels[name]).join('; ')}. Atașați documentele.`,
   evidence: (answer) => answer.evidenceIds,
 });
 
@@ -760,6 +775,8 @@ const obligationFiled = define({
           'Declarație necunoscută.',
         ),
       period: z.string().regex(/^\d{4}(-(0[1-9]|1[0-2]|Q[1-4]))?$/),
+      /** The member of an IF whose D212 it is: the subject is then `D212/<year>/<partyId>`. */
+      partyId: z.uuid().optional(),
     })
     .strict(),
   answer: () =>
@@ -772,7 +789,7 @@ const obligationFiled = define({
       })
       .strict(),
   prompt: (_subject, params) =>
-    `Declarația ${mentions[params.kind] ?? params.kind} pentru ${params.period} se depune sau a fost depusă în afara aplicației (portalul ANAF, ori INS pentru Intrastat). Indicați numărul de înregistrare, data depunerii și atașați recipisa.`,
+    `Declarația ${mentions[params.kind] ?? params.kind}${params.partyId ? ' a membrului întreprinderii familiale' : ''} pentru ${params.period} se depune sau a fost depusă în afara aplicației (portalul ANAF, ori INS pentru Intrastat). Indicați numărul de înregistrare, data depunerii și atașați recipisa.`,
   evidence: (value) => [value.evidenceId],
   retired: (params) =>
     params.kind === 'D700'
@@ -1191,9 +1208,16 @@ export const questionKinds = {
   'pit.car': pitCar,
   'pit.origin': pitOrigin,
   'pit.holder': pitHolder,
+  ...statedKinds,
 } as const;
 export type QuestionKindId = keyof typeof questionKinds;
 export const questionKindIds = Object.keys(questionKinds) as [QuestionKindId, ...QuestionKindId[]];
+
+/** The data classes of an answer to a question of this kind about this subject. */
+export const answerClasses = (kind: string, subject: QuestionSubject): readonly DataClass[] => {
+  const known = questionKind(kind);
+  return known?.classesOf?.(subject) ?? known?.dataClasses ?? [];
+};
 
 /** A kind erased to what the engine handles generically. */
 export function questionKind(id: string): QuestionKind | undefined {

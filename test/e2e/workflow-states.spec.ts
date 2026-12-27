@@ -588,7 +588,7 @@ test('a stale declaration authorization cannot be approved again until a new pre
   await approve.click();
   await expect(
     page.getByText(
-      'Previzualizarea este depășită. Solicită o previzualizare nouă înainte de a continua.',
+      'Previzualizarea este depășită. Solicitați o previzualizare nouă înainte de a continua.',
       { exact: true },
     ),
   ).toBeVisible();

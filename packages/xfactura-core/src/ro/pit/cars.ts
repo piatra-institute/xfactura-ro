@@ -3,6 +3,7 @@ import { questionIssue } from '../../questions/kinds';
 import { addDays, type LocalDate } from '../../time';
 import { vehicleSubject } from '../vehicles';
 import type { PitCarAnswer } from './questions';
+import { roDate } from '../texts';
 
 /*
  * One car a person (Codul fiscal art. 68 alin. (5) lit. j)): the running costs of the passenger
@@ -101,7 +102,7 @@ export function carsPerPerson(
         const date = unknown(vehicle) ?? [...vehicle.costs].sort()[0]!;
         return questionIssue(
           'PIT_VEHICLE_PERSON',
-          `Se deduc cheltuieli pentru mai multe vehicule, iar pentru ${plate} nu se știe cine îl folosea la ${date}, dacă este autoturism și în ce perioadă${persons > 1 ? ' (la o întreprindere familială, și care membru)' : ''}: cheltuielile autoturismelor folosite de titular sau de un membru sunt deductibile limitat pentru cel mult un autoturism de persoană (Codul fiscal art. 68 alin. (5) lit. j)).`,
+          `Se deduc cheltuieli pentru mai multe vehicule, iar pentru ${plate} nu se știe cine îl folosea la ${roDate(date)}, dacă este autoturism și în ce perioadă${persons > 1 ? ' (la o întreprindere familială, și care membru)' : ''}: cheltuielile autoturismelor folosite de titular sau de un membru sunt deductibile limitat pentru cel mult un autoturism de persoană (Codul fiscal art. 68 alin. (5) lit. j)).`,
           {
             kind: 'pit.car',
             subject: vehicleSubject(plate),
@@ -123,7 +124,7 @@ export function carsPerPerson(
         {
           code: 'PIT_VEHICLES_PER_PERSON',
           severity: 'block',
-          message: `La ${day}, autoturismele ${shared
+          message: `La ${roDate(day)}, autoturismele ${shared
             .map((use) => use.plate)
             .sort()
             .join(

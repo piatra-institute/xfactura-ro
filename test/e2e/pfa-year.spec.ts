@@ -1,14 +1,17 @@
+import { existsSync } from 'node:fs';
 import type { Locator, Page, TestInfo } from '@playwright/test';
+import { e2eClock } from '../../playwright.config';
 import { camt, camtEntry, iban } from '../../packages/xfactura-api/test/engine/fixtures/bank';
 import type { ProposalView } from '../../packages/xfactura-api/source/engine/contracts';
 import { capability, evidence } from './support/books';
 import { approveInPlace, choose, select } from './support/entry';
 import { signInWithCompany } from './support/session';
 import {
-  chooseCompany,
+  chooseOption,
+  chooseYear,
   createCompany,
+  currentCompany,
   expectTheme,
-  openAccount,
   openSection,
   openTab,
   typeDate,
@@ -48,6 +51,7 @@ async function recordActivity(
     caen = '7022',
     method = 'Sistem real, obligatoriu',
     another = false,
+    authorizedOn = '20.12.2024',
   } = {},
 ) {
   await expect(page).toHaveURL(/section=activity/);
@@ -60,7 +64,7 @@ async function recordActivity(
   await form.getByRole('textbox', { name: 'Sediu' }).fill('Cluj-Napoca');
   await form.getByRole('textbox', { name: 'Județ (prescurtat)' }).fill('CJ');
   await form.getByRole('textbox', { name: 'Autorizație, număr' }).fill('F12/345/2025');
-  await typeDate(form, 'Autorizație, data', '20.12.2024');
+  await typeDate(form, 'Autorizație, data', authorizedOn);
   await select(form, 'Mod de impunere', method);
   await choose(form, 'Document', 'certificat.pdf');
   await form.getByRole('button', { name: 'Salvează activitatea', exact: true }).click();
@@ -288,10 +292,16 @@ const pfaOf2025 = {
   'cass.exception': 'none',
 };
 
-/** The setup's answers a year's return needs, and one receipt of 60.000 lei in October 2025. */
-async function yearOf2025(page: Page, facts: Record<string, string>) {
+/** The setup's answers a year's return needs, and one movement in October: a receipt of 60.000 lei
+ * unless another is given. */
+async function yearOf(
+  page: Page,
+  facts: Record<string, string>,
+  { year = '2025', amount = '60000.00', account = '704' } = {},
+) {
+  const paid = amount.startsWith('-');
   for (const [axis, value] of Object.entries(facts))
-    await capability(page, 'profile.record', { axis, value, effectiveFrom: '2025-01-01' });
+    await capability(page, 'profile.record', { axis, value, effectiveFrom: `${year}-01-01` });
   await evidence(page, 'certificat.pdf', 'Certificat sintetic de înregistrare');
   await evidence(page, 'recipisa.pdf', 'Recipisă sintetică');
   await capability(page, 'treasury.createAccount', {
@@ -300,29 +310,29 @@ async function yearOf2025(page: Page, facts: Record<string, string>) {
     iban,
     currency: 'RON',
     ledgerAccount: '5121',
-    openedOn: '2025-01-01',
+    openedOn: `${year}-01-01`,
   });
   const { items: years } = await capability<{ items: { id: string }[] }>(page, 'years.list');
   const file = await evidence(
     page,
     'extras.xml',
     camt({
-      from: '2025-10-01',
-      to: '2025-10-31',
-      opening: '0.00',
-      closing: '60000.00',
+      from: `${year}-10-01`,
+      to: `${year}-10-31`,
+      opening: paid ? amount.slice(1) : '0.00',
+      closing: paid ? '0.00' : amount,
       entries: camtEntry({
-        amount: '60000.00',
-        text: 'Încasare servicii',
-        direction: 'CRDT',
+        amount: amount.replace('-', ''),
+        text: paid ? 'Comision bancar' : 'Încasare servicii',
+        direction: paid ? 'DBIT' : 'CRDT',
         bankRef: 'Y25-1',
-        date: '2025-10-06',
+        date: `${year}-10-06`,
       }),
     }),
     'application/xml',
   );
   await capability(page, 'bank.import', { evidenceId: file.id, financialYearId: years[0]!.id });
-  await settle(page, '60000.00', '704');
+  await settle(page, amount, account);
   await page.reload();
   await openSection(page, 'Setări');
   await openTab(
@@ -336,7 +346,7 @@ test('the D212 of 2025 is prepared, corrected and recorded as filed', async ({ p
   const suffix = info.project.name;
   const errors = await signInWithCompany(page, info, 'accounting', `Întâi PFA ${suffix}`);
   await createCompany(page, `Anul 2025 PFA ${suffix}`, '12345674', '2025');
-  await yearOf2025(page, pfaOf2025);
+  await yearOf(page, pfaOf2025);
   await recordHolder(page);
   await recordActivity(page);
   await openSection(page, 'Registre');
@@ -363,6 +373,7 @@ test('the D212 of 2025 is prepared, corrected and recorded as filed', async ({ p
   await choose(dialog, 'Document', 'certificat.pdf');
   await dialog.getByRole('button', { name: 'Adaugă', exact: true }).click();
   await expect(dialog).toHaveCount(0);
+  await expect(page.locator('.acc-register-item-list')).toContainText('din 2023');
   await form.getByRole('button', { name: 'Pregătește versiunea nouă', exact: true }).click();
   await expect(page.getByRole('status').first()).toContainText('Noua versiune');
   await expect(page.locator('td[data-label="Versiunea anterioară"]').first()).toBeVisible();
@@ -377,6 +388,24 @@ test('the D212 of 2025 is prepared, corrected and recorded as filed', async ({ p
   await expect(page.getByRole('status').first()).toContainText('Depunerea a fost înregistrată.');
   await expect(page.getByText('INTERNT-1-2026', { exact: true })).toBeVisible();
   await shown(page, info, '24-d212-depusa');
+
+  // What the filed return used is not said otherwise: the engine refuses, in its own words.
+  const { items: activities } = await capability<{ items: { sourceId: string }[] }>(
+    page,
+    'pfa.sources.list',
+  );
+  const losses = await openQuestion(page, 'pit.losses', `2025/${activities[0]!.sourceId}`, {});
+  await losses.getByRole('button', { name: 'Pierdere din anii anteriori', exact: true }).click();
+  await dialog.getByRole('textbox', { name: 'Anul pierderii', exact: true }).fill('2025');
+  await dialog.getByRole('textbox', { name: 'Sumă', exact: true }).fill('500,00');
+  await choose(dialog, 'Document', 'certificat.pdf');
+  await dialog.getByRole('button', { name: 'Adaugă', exact: true }).click();
+  await expect(dialog.getByRole('alert')).toContainText(
+    'Declarația unică depusă pentru 2025 cuprinde altceva',
+  );
+  await shown(page, info, '25-pierdere-refuzata');
+  await dialog.getByRole('button', { name: 'Renunță', exact: true }).click();
+  await expect(losses.locator('.acc-register-item-list')).toHaveCount(0);
   expect(errors).toEqual([]);
 });
 
@@ -385,13 +414,19 @@ test('each member of an IF has a D212 of their own', async ({ page }, info) => {
   const suffix = info.project.name;
   const errors = await signInWithCompany(page, info, 'accounting', `Întâi IF ${suffix}`);
   await createCompany(page, `Familia Ionescu IF ${suffix}`, '12345674', '2025');
-  await yearOf2025(page, {
+  await yearOf(page, {
     'entity.form': 'if',
     'vat.status': 'non_vat',
     'vat.eu': 'none',
     employer: 'no',
     'activity.goods': 'no',
     'regime.excluded': 'none',
+  });
+  // A question from before the members were recorded, which does not say whose return it is about.
+  const nameless = await capability<{ id: string }>(page, 'questions.ask', {
+    kind: 'obligation.filed',
+    subject: { kind: 'obligation', id: 'D212/2025' },
+    params: { kind: 'D212', period: '2025' },
   });
   const agreement = page.getByRole('form', { name: 'Acordul de constituire' });
   const people = [
@@ -422,15 +457,48 @@ test('each member of an IF has a D212 of their own', async ({ page }, info) => {
   await form.getByRole('textbox', { name: 'Nume', exact: true }).fill('Ionescu');
   await form.getByRole('textbox', { name: 'Prenume', exact: true }).fill('Dan');
   await form.getByRole('textbox', { name: 'Domiciliul fiscal' }).fill('Str. Exemplu 2, Cluj');
-  await select(form, 'Situația pentru CAS', 'Datorează CAS');
-  await select(form, 'CASS minimă', 'Fără excepție de la CASS minimă');
   await form.getByRole('textbox', { name: 'Acordul înregistrat la ANAF, număr' }).fill('15');
   await typeDate(form, 'Acordul înregistrat la ANAF, data', '10.01.2025');
+  // The member's situation is stated for the year, not with the return.
+  const prepare = form.getByRole('button', { name: 'Pregătește declarația', exact: true });
+  await prepare.click();
+  await expect(form.getByRole('alert')).toHaveText('Adaugă situația membrului pentru CAS și CASS.');
+  const dan = page.getByRole('region', { name: /^Parcursul declarației.*Ionescu Dan$/ });
+  const situation = dan.getByRole('button', {
+    name: 'Situația membrului pentru CAS și CASS',
+    exact: true,
+  });
+  await situation.click();
+  const stated = page.getByRole('dialog', { name: 'Din afara registrelor' });
+  await select(stated, 'Situația pentru CAS', 'Datorează CAS');
+  await select(stated, 'CASS minimă', 'Fără excepție de la CASS minimă');
+  await stated.getByRole('button', { name: 'Adaugă', exact: true }).click();
+  await expect(stated).toHaveCount(0);
+  await expect(situation).toHaveCount(0);
+  await expect(dan.locator('.acc-register-item-list')).toContainText('Ionescu Dan · Datorează CAS');
   await shown(page, info, '32-d212-membri');
-  await form.getByRole('button', { name: 'Pregătește declarația', exact: true }).click();
+  await prepare.click();
   await expect(page.getByRole('status').first()).toContainText('Declarația a fost pregătită.');
   await expect(page.getByRole('link', { name: 'D212-2025.xml', exact: true })).toHaveCount(1);
   await shown(page, info, '33-d212-membru-pregatita');
+
+  // Each member's filing is their own.
+  const filing = page.getByRole('form', { name: 'Depunerea la ANAF, Ionescu Dan', exact: true });
+  await filing.getByRole('textbox', { name: 'Număr de înregistrare' }).fill('INTERNT-2-2026');
+  await typeDate(filing, 'Data depunerii', '20.05.2026');
+  await choose(filing, 'Recipisa', 'recipisa.pdf');
+  await filing.getByRole('button', { name: 'Înregistrează depunerea', exact: true }).click();
+  await expect(page.getByText('Depusă: Ionescu Dan', { exact: true })).toBeVisible();
+  await expect(page.getByText('Nedepusă: Ionescu Ana', { exact: true })).toBeVisible();
+  await shown(page, info, '33b-depunerile-membrilor');
+
+  // The question that names no member is only withdrawn.
+  const old = await openQuestionById(page, nameless.id);
+  await expect(old).toContainText('nu spune despre declarația cărui membru');
+  await expect(old.getByRole('button', { name: 'Păstrează răspunsul' })).toHaveCount(0);
+  await old.getByLabel('Motivul retragerii').fill('Se înregistrează pentru fiecare membru');
+  await old.getByRole('button', { name: 'Retrage întrebarea fără răspuns', exact: true }).click();
+  await expect(old.getByText('Retrasă', { exact: true })).toBeVisible();
 
   // The car question names the members to choose from.
   const car = await openQuestion(page, 'pit.car', 'CJ02DEF', { date: '2025-10-06' });
@@ -483,7 +551,11 @@ test('a CNP that could not be kept the first time is kept for the same person', 
   const form = page.getByRole('form', { name: 'Titular', exact: true });
   await form.getByRole('textbox', { name: 'Nume', exact: true }).fill('Popescu');
   await form.getByRole('textbox', { name: 'Prenume', exact: true }).fill('Ion');
-  await form.getByRole('textbox', { name: 'CNP', exact: true }).fill('2800911170044');
+  const number = form.getByRole('textbox', { name: 'CNP', exact: true });
+  await expect(number).toHaveAccessibleDescription(
+    'După înregistrare, CNP-ul nu mai poate fi schimbat.',
+  );
+  await number.fill('2800911170044');
   await form.getByRole('textbox', { name: 'Domiciliul fiscal' }).fill('Str. Exemplu 1, Cluj');
   const save = form.getByRole('button', { name: 'Salvează titularul', exact: true });
   await save.click();
@@ -497,19 +569,14 @@ test('a CNP that could not be kept the first time is kept for the same person', 
   const { items } = await capability<{ items: { name: string }[] }>(page, 'parties.list');
   expect(items.filter((party) => party.name === 'Popescu Ion')).toHaveLength(1);
 
-  // For a person already kept, a CNP can be added later; the one kept before stays.
-  const offer = page.getByRole('button', { name: 'Adaugă CNP-ul', exact: true });
-  await offer.click();
-  const cnp = page.getByRole('form', { name: 'CNP', exact: true });
-  const field = cnp.getByRole('textbox', { name: 'CNP-ul titularului', exact: true });
-  await expect(field).toBeFocused();
-  await field.fill('2800911170044');
-  await cnp.getByRole('button', { name: 'Salvează CNP-ul', exact: true }).click();
-  await expect(page.getByRole('status')).toContainText(
-    'CNP-ul era deja înregistrat și a rămas neschimbat.',
-  );
-  await expect(cnp).toHaveCount(0);
-  await expect(offer).toBeFocused();
+  // The CNP is said to be kept, never shown, and asked for no more, by whoever opens the page.
+  await page.reload();
+  const holder = page.getByRole('region', { name: 'Titular', exact: true });
+  await expect(holder).toContainText('CNPÎnregistrat');
+  await expect(holder).not.toContainText('2800911170044');
+  await expect(page.getByRole('button', { name: 'Adaugă CNP-ul', exact: true })).toHaveCount(0);
+  // Which partner the holder is can still be changed.
+  await expect(page.getByRole('button', { name: 'Schimbă partenerul', exact: true })).toBeVisible();
   expect(created).toBe(1);
   expect(errors).toEqual([]);
 });
@@ -558,10 +625,24 @@ test('a customer with the holder’s name is not taken for the holder', async ({
     'Alege dacă partenerul cu acest nume este titularul.',
   );
   expect(sealed).toEqual([]);
-  await no.check();
+
+  // The wrong one is chosen first, without a CNP: the partner can still be changed.
+  await yes.check();
+  await form.getByRole('textbox', { name: 'CNP (dacă nu este înregistrat)', exact: true }).fill('');
   await save.click();
   await expect(page.getByRole('status')).toContainText('Titularul a fost înregistrat.');
   await expect(form).toHaveCount(0);
+  await page.getByRole('button', { name: 'Schimbă partenerul', exact: true }).click();
+  const change = page.getByRole('form', { name: 'CNP', exact: true });
+  await expect(change.getByRole('radio', { checked: true })).toHaveCount(0);
+  await change.getByRole('radio', { name: 'Nu, altă persoană', exact: true }).check();
+  await change
+    .getByRole('textbox', { name: 'CNP-ul titularului', exact: true })
+    .fill('2800911170044');
+  await shown(page, info, '3c-alt-partener');
+  await change.getByRole('button', { name: 'Salvează partenerul', exact: true }).click();
+  await expect(page.getByRole('status')).toContainText('CNP-ul a fost înregistrat.');
+  await expect(change).toHaveCount(0);
 
   // The CNP is on the new partner; the customer has none, so one can still be recorded there.
   const { items } = await capability<{ items: { id: string; name: string }[] }>(
@@ -573,13 +654,14 @@ test('a customer with the holder’s name is not taken for the holder', async ({
   expect(sealed).toEqual([holder.id]);
   await capability(page, 'parties.recordCnp', { partyId: customer.id, cnp: '2800911170052' });
 
-  // Opened again, the page assumes nobody: the person says which partner is the holder.
+  // Opened again, the page knows which partner is the holder, and asks no more.
   await page.reload();
-  await page.getByRole('button', { name: 'Alege partenerul titularului', exact: true }).click();
-  const link = page.getByRole('form', { name: 'CNP', exact: true });
-  await expect(link.getByRole('radio')).toHaveCount(3);
-  await expect(link.getByRole('radio', { checked: true })).toHaveCount(0);
-  await shown(page, info, '3c-doi-omonimi');
+  await expect(page.getByRole('region', { name: 'Titular', exact: true })).toContainText(
+    'CNPÎnregistrat',
+  );
+  await expect(page.getByRole('button', { name: 'Schimbă partenerul', exact: true })).toBeVisible();
+  const kept = await capability<{ holder: { partyId: string } }>(page, 'pfa.holder');
+  expect(kept.holder.partyId).toBe(holder.id);
   expect(errors).toEqual([]);
 });
 
@@ -607,7 +689,7 @@ test('an activity on a norm takes its norm from the decision the person cites', 
   const suffix = info.project.name;
   const errors = await signInWithCompany(page, info, 'accounting', `Întâi normă ${suffix}`);
   await createCompany(page, `Croitorie PFA ${suffix}`, '12345674', '2025');
-  await yearOf2025(page, pfaOf2025);
+  await yearOf(page, pfaOf2025);
   await recordHolder(page);
   await recordActivity(page, { name: 'Croitorie', caen: '9529', method: 'Normă de venit' });
   await openSection(page, 'Registre');
@@ -620,7 +702,6 @@ test('an activity on a norm takes its norm from the decision the person cites', 
   await choose(dialog, 'Document', 'certificat.pdf');
   const increase = dialog.getByRole('textbox', { name: 'Majorare (%)', exact: true });
   const add = dialog.getByRole('button', { name: 'Adaugă', exact: true });
-  await expect(dialog).toContainText('Se păstrează doar cât timp pagina este deschisă.');
   await select(dialog, 'Criteriul majorării', 'Criteriul 01');
   for (const refused of ['05', '100']) {
     await increase.fill(refused);
@@ -632,6 +713,11 @@ test('an activity on a norm takes its norm from the decision the person cites', 
   await add.click();
   await expect(dialog.getByRole('alert')).toHaveText('Alege criteriul majorării.');
   await select(dialog, 'Criteriul majorării', 'Criteriul 01');
+  await typeDate(dialog, 'Data deciziei DGRFP', '10.01.2026');
+  await add.click();
+  await expect(dialog.getByRole('alert')).toHaveText(
+    'Data deciziei DGRFP nu poate fi după sfârșitul anului 2025.',
+  );
   await typeDate(dialog, 'Data deciziei DGRFP', '10.12.2024');
   await shown(page, info, '40-norma');
   await addFact(dialog);
@@ -643,58 +729,52 @@ test('an activity on a norm takes its norm from the decision the person cites', 
   await expect(source.locator('dl')).toContainText('Venit net din normă55.000,00 RON');
   await shown(page, info, '41-evidenta-norma');
 
-  // An item the engine refuses is named, the register stays, and the item can be taken out. The
-  // register is made complete here, so only the refusal can make it incomplete.
-  await page.route('**/capabilities/pfa.fiscalRegister', async (route) => {
-    const input = route.request().postDataJSON() as { casIncome?: string };
-    if (!input.casIncome) {
-      const response = await route.fetch();
-      return route.fulfill({ response, json: { ...(await response.json()), final: true } });
-    }
-    return route.fulfill({
-      status: 422,
-      json: {
-        error: {
-          code: 'INPUT',
-          message: 'Datele nu sunt valide.',
-          fields: [{ path: 'casIncome', message: 'valoare nevalidă' }],
-        },
-      },
-    });
-  });
-  const chosen = await outsideFact(page, 'Venitul ales pentru CAS');
-  await chosen.getByRole('textbox', { name: 'Sumă', exact: true }).fill('60.000,00');
-  await chosen.getByRole('button', { name: 'Adaugă', exact: true }).click();
-  await expect(chosen).toHaveCount(0);
-  await expect(page.getByRole('main').getByRole('alert')).toContainText(
-    'Nu intră în calcul: Venitul ales pentru CAS',
+  // The norm is the company's, not the page's: it is there after a reload, and is corrected.
+  await page.reload();
+  const items = page.locator('.acc-register-item-list');
+  await expect(items).toContainText('50.000,00');
+  await expect(missing).toHaveCount(0);
+  await items.getByRole('button', { name: /^Corectează: Norma de venit/ }).click();
+  await expect(dialog.getByRole('textbox', { name: 'Majorare (%)', exact: true })).toHaveValue(
+    '10',
   );
-  await expect(page.getByText('Refuzat', { exact: true })).toHaveCount(1);
-  await expect(page.getByText('Incomplet', { exact: true })).toBeVisible();
-  await expect(page.getByText('Complet', { exact: true })).toHaveCount(0);
-  const due = page
-    .locator('.acc-year-register > section')
-    .filter({ has: page.getByRole('heading', { name: 'De plată de titular', exact: true }) });
-  await expect(due).toContainText('Calculat fără ce a fost refuzat: Venitul ales pentru CAS.');
-  await expect(source.locator('dl')).toContainText('Venit net din normă55.000,00 RON');
-  await shown(page, info, '45-refuzat');
-  await page.getByRole('button', { name: 'Scoate: Venitul ales pentru CAS', exact: true }).click();
-  await expect(page.getByText('Refuzat', { exact: true })).toHaveCount(0);
+  await dialog.getByRole('textbox', { name: 'Norma anuală', exact: true }).fill('60.000,00');
+  await shown(page, info, '45-corectura');
+  await dialog.getByRole('button', { name: 'Salvează corectura', exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(items).toContainText('60.000,00');
+  await expect(items).not.toContainText('50.000,00');
+  await expect(source.locator('dl')).toContainText('Venit net din normă66.000,00 RON');
+
+  // One the engine refuses stays in the form with its reason, and the register as it was.
+  await page.route('**/capabilities/questions.answer', (route) =>
+    route.fulfill({
+      status: 422,
+      json: { error: { code: 'INPUT', message: 'Datele nu sunt valide.' } },
+    }),
+  );
+  const chosen = await outsideFact(page, 'Opțiunile pentru CAS și CASS');
+  await chosen
+    .getByRole('textbox', { name: 'Venitul ales pentru CAS (opțional)', exact: true })
+    .fill('60.000,00');
+  await chosen.getByRole('button', { name: 'Adaugă', exact: true }).click();
+  await expect(chosen.getByRole('alert')).toHaveText('Datele nu sunt valide.');
+  await chosen.getByRole('button', { name: 'Renunță', exact: true }).click();
+  await expect(items).not.toContainText('Opțiunile pentru CAS și CASS');
   await expect(page.getByRole('main').getByRole('alert')).toHaveCount(0);
   await expect(source).toBeVisible();
-  await expect(page.getByText('Complet', { exact: true })).toBeVisible();
-  await expect(due).not.toContainText('Calculat fără');
   expect(errors).toEqual([]);
 });
 
 test('two activities share the books by account, and income from elsewhere counts for CASS', async ({
   page,
+  browser,
 }, info) => {
   test.setTimeout(180_000);
   const suffix = info.project.name;
   const errors = await signInWithCompany(page, info, 'accounting', `Întâi două ${suffix}`);
   await createCompany(page, `Două activități PFA ${suffix}`, '12345674', '2025');
-  await yearOf2025(page, pfaOf2025);
+  await yearOf(page, pfaOf2025);
   await recordHolder(page);
   await recordActivity(page);
   await recordActivity(page, { name: 'Traduceri', caen: '7430', another: true });
@@ -744,41 +824,319 @@ test('two activities share the books by account, and income from elsewhere count
   );
   await dialog.getByRole('button', { name: 'Renunță', exact: true }).click();
 
-  // What was typed goes with the person who typed it: nobody finds it after signing out.
-  await openAccount(page);
-  await page.getByRole('menuitem', { name: 'Deconectare', exact: true }).click();
-  await expect(page.getByRole('heading', { name: 'Autentificare', exact: true })).toBeVisible();
-  await page
-    .getByLabel('Email', { exact: true })
-    .fill(`accounting-${info.project.name}@example.test`);
-  await page.getByLabel('Parolă', { exact: true }).fill('synthetic-browser-password');
-  await page.getByRole('button', { name: 'Intră în cont', exact: true }).click();
-  await expect(page.locator('.acc-app')).toBeVisible();
-  await chooseCompany(page, `Două activități PFA ${suffix}`);
-  await openSection(page, 'Registre');
-  await openTab(page, 'Evidența fiscală');
-  await expect(page.getByRole('heading', { name: 'Din afara registrelor' })).toBeVisible();
-  await expect(unattributed.first()).toBeVisible();
-  await expect(page.locator('.acc-register-item-list')).toHaveCount(0);
+  await expect(page.getByText('Complet', { exact: true })).toBeVisible();
+
+  // Someone who may only look finds that the income was stated, not what it is.
+  const invited = `bank-${suffix}@example.test`;
+  await openSection(page, 'Setări');
+  await openTab(page, 'Membri');
+  await page.getByLabel('Email', { exact: true }).fill(invited);
+  await chooseOption(page.locator('.acc-invite-form'), 'Rol', 'Vizitator');
+  await page.getByRole('button', { name: 'Invită', exact: true }).click();
+  const address = await page
+    .getByRole('textbox', { name: `Link de invitație pentru ${invited}` })
+    .inputValue();
+  const { viewport, userAgent, deviceScaleFactor, isMobile, hasTouch } = info.project.use;
+  const other = await browser.newContext({
+    viewport,
+    userAgent,
+    deviceScaleFactor,
+    isMobile,
+    hasTouch,
+  });
+  await other.clock.setFixedTime(e2eClock);
+  const guest = await other.newPage();
+  await guest.goto(address);
+  await guest.getByLabel('Email', { exact: true }).fill(invited);
+  await guest.getByLabel('Parolă', { exact: true }).fill('synthetic-browser-password');
+  await guest.getByRole('button', { name: 'Intră în cont', exact: true }).click();
+  await expect(currentCompany(guest)).toHaveText(`Două activități PFA ${suffix}`);
+  await openSection(guest, 'Registre');
+  await openTab(guest, 'Evidența fiscală');
+  const seen = guest.locator('.acc-register-item-list');
+  await expect(seen).toContainText('Alte venituri ale titularului');
+  await expect(seen).toContainText('ascuns');
+  await expect(seen.getByRole('button')).toHaveCount(0);
+  await expect(guest.locator('main')).not.toContainText('Apartament');
+  await expect(guest.getByText('Complet fără partea titularului', { exact: true })).toBeVisible();
+  const hidden = guest
+    .locator('tr')
+    .filter({ has: guest.locator('td', { hasText: 'CASS pentru alte venituri' }) });
+  await expect(hidden.locator('td[data-label="Datorat"]')).toHaveText('ascuns');
+  const due = guest.locator('td[data-label="Datorat"]');
+  await expect(due).toHaveText(['ascuns', 'ascuns', 'ascuns', 'ascuns']);
+  await shown(guest, info, '46-vizitator');
+  await other.close();
   expect(errors).toEqual([]);
 });
 
+test('of two people with the holder’s name none is chosen in advance, and a CNP kept stays', async ({
+  page,
+}, info) => {
+  const errors = await signInWithCompany(
+    page,
+    info,
+    'accounting',
+    `Doi omonimi PFA ${info.project.name}`,
+    '12345674',
+  );
+  const person = () =>
+    capability<{ id: string }>(page, 'parties.create', {
+      kind: 'ro_individual',
+      country: 'RO',
+      name: 'Popescu Ion',
+    });
+  const people = [await person(), await person()];
+  await capability(page, 'profile.record', {
+    axis: 'entity.form',
+    value: 'pfa',
+    effectiveFrom: '2026-01-01',
+  });
+  await page.reload();
+  await openSection(page, 'Setări');
+  await openTab(page, 'Titular și activități');
+  const form = page.getByRole('form', { name: 'Titular', exact: true });
+  await form.getByRole('textbox', { name: 'Nume', exact: true }).fill('Popescu');
+  await form.getByRole('textbox', { name: 'Prenume', exact: true }).fill('Ion');
+  await form.getByRole('textbox', { name: 'Domiciliul fiscal' }).fill('Str. Exemplu 1, Cluj');
+  const asked = form.getByRole('group', { name: /Există deja mai mulți parteneri cu acest nume/ });
+  await expect(asked.getByRole('radio')).toHaveCount(3);
+  await expect(asked.getByRole('radio', { checked: true })).toHaveCount(0);
+  await expect(asked).toContainText('nu pot fi deosebiți aici');
+  await shown(page, info, '3d-doi-omonimi');
+
+  // Each has a CNP by now, recorded elsewhere: the one chosen keeps it.
+  for (const [index, cnp] of ['2800911170044', '2800911170052'].entries())
+    await capability(page, 'parties.recordCnp', { partyId: people[index]!.id, cnp });
+  await page.reload();
+  await form.getByRole('textbox', { name: 'Nume', exact: true }).fill('Popescu');
+  await form.getByRole('textbox', { name: 'Prenume', exact: true }).fill('Ion');
+  await form.getByRole('textbox', { name: 'Domiciliul fiscal' }).fill('Str. Exemplu 1, Cluj');
+  await expect(asked.getByRole('radio', { checked: true })).toHaveCount(0);
+  await asked.getByRole('radio').first().check();
+  await form
+    .getByRole('textbox', { name: 'CNP (dacă nu este înregistrat)', exact: true })
+    .fill('1781105170030');
+  await form.getByRole('button', { name: 'Salvează titularul', exact: true }).click();
+  await expect(page.getByRole('status')).toContainText(
+    'CNP-ul era deja înregistrat și a rămas neschimbat.',
+  );
+  const { holder } = await capability<{ holder: { partyId: string; cnpRecorded: boolean } }>(
+    page,
+    'pfa.holder',
+  );
+  expect(people.map(({ id }) => id)).toContain(holder.partyId);
+  expect(holder.cnpRecorded).toBe(true);
+  expect(errors).toEqual([]);
+});
+
+/** ANAF's own validator of the D212, which the development tools install. */
+const officialValidator =
+  existsSync('.validators/anaf-saft/duk_SAFT_an_luna/dist/lib/D212Validator.jar') &&
+  !!process.env.PATH?.split(':').some((folder) => existsSync(`${folder}/java`));
+
+test('an answer to a notice brings a new preview, and only that one is approved', async ({
+  page,
+}, info) => {
+  test.skip(!officialValidator, 'ANAF’s D212 validator or Java is not installed.');
+  test.setTimeout(240_000);
+  const suffix = info.project.name;
+  const errors = await signInWithCompany(page, info, 'accounting', `Întâi 2024 ${suffix}`);
+  await createCompany(page, `Anul 2024 PFA ${suffix}`, '12345674', '2024');
+  await yearOf(page, pfaOf2025, { year: '2024' });
+  await recordHolder(page);
+  await recordActivity(page, { authorizedOn: '20.12.2023' });
+  await openSection(page, 'Registre');
+  await openTab(page, 'Evidența fiscală');
+  await page.getByRole('link', { name: 'Declarația unică', exact: true }).click();
+  const form = page.getByRole('form', { name: 'Declarația unică' });
+  await form.getByRole('button', { name: 'Pregătește declarația', exact: true }).click();
+  const ask = page.getByRole('button', { name: 'Cere previzualizarea autorizării', exact: true });
+  await ask.click({ timeout: 60_000 });
+  const notices = page.getByRole('list', { name: 'De știut înainte de autorizare' });
+  const notice = (text: string) => notices.locator('.acc-notice', { hasText: text });
+  const approve = page.getByRole('button', { name: 'Aprobă autorizarea acestui XML', exact: true });
+  await expect(notices.locator('.acc-notice')).toHaveCount(3);
+  await expect(approve).toBeEnabled();
+  await expect(
+    notice('alte venituri').getByRole('button', { name: 'Nu există', exact: true }),
+  ).toBeVisible();
+  await shown(page, info, '60-nespus');
+
+  type Asked = { id: string; previewHash: string; status: string };
+  const requests = async () =>
+    (await capability<{ items: Asked[] }>(page, 'actions.list', { limit: 200 })).items;
+  const [first] = await requests();
+  await notice('nu trec prin încasări').getByRole('button', { name: 'Nu există' }).click();
+  // The new preview takes the old one's place, without the notice that was answered.
+  await expect(notices.locator('.acc-notice')).toHaveCount(2);
+  await expect(notice('nu trec prin încasări')).toHaveCount(0);
+  await expect(approve).toBeEnabled();
+  expect(await requests()).toHaveLength(2);
+  // The old one is refused, as it says what no longer holds.
+  const company = new URL(page.url()).searchParams.get('company')!;
+  const refused = await page.request.post(
+    `/api/accounting/v1/companies/${company}/capabilities/actions.approve`,
+    {
+      headers: { Origin: new URL(page.url()).origin, 'Idempotency-Key': crypto.randomUUID() },
+      data: { id: first!.id, previewHash: first!.previewHash },
+    },
+  );
+  expect(refused.status()).toBe(409);
+  expect(await refused.json()).toMatchObject({ error: { code: 'STALE' } });
+
+  // An income changes the return itself: it is prepared again before any approval.
+  await notice('alte venituri')
+    .getByRole('button', { name: 'Alt venit al titularului', exact: true })
+    .click();
+  const dialog = page.getByRole('dialog', { name: 'Din afara registrelor' });
+  await select(dialog, 'Felul venitului', 'Dividende');
+  await dialog.getByRole('textbox', { name: 'Sumă', exact: true }).fill('10.000,00');
+  await select(dialog, 'Impozit reținut integral la sursă', 'Da');
+  await dialog.getByRole('textbox', { name: 'Descriere', exact: true }).fill('Dividende 2024');
+  await addFact(dialog);
+  await expect(
+    page.getByText('Declarația nu mai corespunde datelor înregistrate.', { exact: false }),
+  ).toBeVisible();
+  await expect(approve).toBeDisabled();
+  await shown(page, info, '61-de-pregatit-din-nou');
+  // The structure of 2024 has no place for that income here, so it is taken back as none.
+  await page.getByText('Pregătește o versiune nouă', { exact: true }).click();
+  await page.getByRole('button', { name: /^Scoate: Alt venit al titularului/ }).click();
+  const last = page.getByRole('dialog', { name: 'Scoți ultima înregistrare?' });
+  await expect(last).toContainText('în 2024 titularul nu a avut alte venituri');
+  await last.getByRole('button', { name: 'Scoate și declară că nu există', exact: true }).click();
+  await expect(last).toHaveCount(0);
+
+  // A base chosen for CAS changes the return too, and the new version carries it.
+  await notice('CASS prin opțiune')
+    .getByRole('button', { name: 'Opțiunile pentru CAS și CASS', exact: true })
+    .click();
+  await dialog
+    .getByRole('textbox', { name: 'Venitul ales pentru CAS (opțional)', exact: true })
+    .fill('50.000,00');
+  await dialog.getByRole('button', { name: 'Adaugă', exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(notices).toHaveCount(0);
+  await expect(approve).toBeDisabled();
+  await form.getByRole('button', { name: 'Pregătește versiunea nouă', exact: true }).click();
+  await expect(page.locator('td[data-label="Versiunea anterioară"]').first()).toBeVisible({
+    timeout: 60_000,
+  });
+
+  await ask.click();
+  await expect(approve).toBeEnabled();
+  await approve.click();
+  await expect(page.getByRole('status').first()).toContainText(
+    'Previzualizarea exactă a fost aprobată.',
+  );
+  await page.getByRole('button', { name: 'Autorizează declarația', exact: true }).click();
+  await expect(page.getByRole('status').first()).toContainText(
+    'Declarația a fost autorizată pe XML-ul verificat.',
+  );
+  const { items: returns } = await capability<{ items: { state: string }[] }>(
+    page,
+    'declarations.list',
+  );
+  expect(returns.map((item) => item.state).sort()).toEqual(['authorized', 'superseded']);
+  await shown(page, info, '62-autorizata');
+  expect(errors).toEqual([]);
+});
+
+test('the list of losses keeps those of the books, says what it replaces and asks before the last goes', async ({
+  page,
+}, info) => {
+  test.setTimeout(180_000);
+  const suffix = info.project.name;
+  const errors = await signInWithCompany(page, info, 'accounting', `Întâi pierderi ${suffix}`);
+  await createCompany(page, `Pierderi PFA ${suffix}`, '12345674', '2025');
+  await yearOf(page, pfaOf2025, { year: '2025', amount: '-4000.00', account: '627' });
+  await recordHolder(page);
+  await recordActivity(page, { authorizedOn: '20.12.2024' });
+  await capability(page, 'years.create', {
+    kind: 'financial',
+    label: '2026',
+    from: '2026-01-01',
+    to: '2026-12-31',
+  });
+  await page.reload();
+  await openSection(page, 'Registre');
+  await openTab(page, 'Evidența fiscală');
+  await chooseYear(page, '2026');
+  const main = page.locator('.acc-year-register');
+  await expect(main.locator('dl').first()).toContainText('Pierderi reportate4.000,00 RON');
+
+  let dialog = await outsideFact(page, 'Pierdere din anii anteriori');
+  await expect(dialog).toContainText('Scrie toate pierderile rămase la sfârșitul anului 2025');
+  await expect(dialog).toContainText('pierdere din 2025 · 4.000,00 RON');
+  await dialog.getByRole('textbox', { name: 'Anul pierderii', exact: true }).fill('2023');
+  await dialog.getByRole('textbox', { name: 'Sumă', exact: true }).fill('10.000,00');
+  await dialog.getByRole('button', { name: 'Adaugă-le în listă', exact: true }).click();
+  await shown(page, info, '70-pierderi');
+  await addFact(dialog);
+  const items = page.locator('.acc-register-item-list');
+  await expect(items).toContainText('din 2023');
+  await expect(items).toContainText('din 2025');
+  await expect(main.locator('dl').first()).toContainText('Pierderi reportate14.000,00 RON');
+
+  // A second loss of one year takes the first's place only after that is said.
+  dialog = await outsideFact(page, 'Pierdere din anii anteriori');
+  await dialog.getByRole('textbox', { name: 'Anul pierderii', exact: true }).fill('2023');
+  await dialog.getByRole('textbox', { name: 'Sumă', exact: true }).fill('6.000,00');
+  await dialog.getByRole('button', { name: 'Adaugă', exact: true }).click();
+  await expect(dialog).toContainText('Înlocuiește ce este înregistrat: din 2023 · 10.000,00 RON');
+  await shown(page, info, '71-inlocuieste');
+  await dialog.getByRole('button', { name: 'Înlocuiește', exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(items).toContainText('6.000,00');
+  await expect(items).not.toContainText('10.000,00');
+
+  // One of two is taken out at once; the last one is asked about.
+  await items.getByRole('button', { name: /^Scoate: .*din 2023/ }).click();
+  await expect(items).not.toContainText('din 2023');
+  await items.getByRole('button', { name: /^Scoate: .*din 2025/ }).click();
+  const last = page.getByRole('dialog', { name: 'Scoți ultima înregistrare?' });
+  await expect(last).toContainText(
+    'rămâne declarat că la sfârșitul anului 2025 nu mai era nicio pierdere de recuperat',
+  );
+  await shown(page, info, '72-ultima');
+  await last.getByRole('button', { name: 'Renunță', exact: true }).click();
+  await expect(items).toContainText('din 2025');
+  await items.getByRole('button', { name: /^Scoate: .*din 2025/ }).click();
+  await last.getByRole('button', { name: 'Scoate și declară că nu există', exact: true }).click();
+  await expect(items).toContainText('Nicio pierdere de recuperat');
+
+  // The other activities are one total: a second one says what it replaces.
+  const others = 'Toate celelalte activități independente';
+  dialog = await outsideFact(page, others);
+  await expect(dialog).toContainText('Scrie totalul pentru toate celelalte activități');
+  await dialog.getByRole('textbox', { name: 'Venitul total', exact: true }).fill('10.000,00');
+  await addFact(dialog);
+  dialog = await outsideFact(page, others);
+  await expect(dialog).toContainText('Înlocuiește ce este înregistrat: 10.000,00 RON');
+  await dialog.getByRole('button', { name: 'Renunță', exact: true }).click();
+  expect(errors).toEqual([]);
+});
+
+const subjectKinds: Record<string, string> = { 'pit.car': 'vehicle', 'pit.losses': 'sourceYear' };
 /** Asks a question as the engine or an agent would, and opens it. */
 async function openQuestion(page: Page, kind: string, id: string, params: object) {
-  const subject = { kind: kind === 'pit.car' ? 'vehicle' : 'year', id };
   const question = await capability<{ id: string }>(page, 'questions.ask', {
     kind,
-    subject,
+    subject: { kind: subjectKinds[kind] ?? 'year', id },
     params,
   });
+  return openQuestionById(page, question.id);
+}
+async function openQuestionById(page: Page, id: string) {
   const url = new URL(page.url());
   url.search = new URLSearchParams({
     company: url.searchParams.get('company')!,
     view: 'questions',
-    question: question.id,
+    question: id,
   }).toString();
   await page.goto(url.toString());
-  return page.locator(`[data-question-id="${question.id}"]`);
+  return page.locator(`[data-question-id="${id}"]`);
 }
 async function answerQuestion(page: Page, card: Locator) {
   await card.getByRole('button', { name: 'Păstrează răspunsul', exact: true }).click();
@@ -804,7 +1162,7 @@ test('figures of an earlier year, the user of a car and a year of purchases are 
     figures: ['totalRevenue', 'averageEmployees', 'euGoodsAcquisitions'],
   });
   // The figures are asked by their names, not by the engine's codes.
-  await expect(figures).toContainText('venituri totale, număr mediu de salariați');
+  await expect(figures).toContainText('veniturile totale; numărul mediu de salariați');
   await figures.getByLabel('Venituri totale', { exact: true }).fill('120.000,50');
   await figures.getByLabel('Număr mediu de salariați', { exact: true }).fill('0');
   await figures

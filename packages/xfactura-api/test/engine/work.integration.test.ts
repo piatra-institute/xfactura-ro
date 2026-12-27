@@ -1181,6 +1181,8 @@ describe('returns, the closure and the months on the worklist', () => {
       ['questions.ask', 'agent', true],
       ['profile.record', 'human', false],
     ]);
+    // A person may ask it too: the step says so, and only that one.
+    expect(seen.next.map((step) => step.person)).toEqual([true, undefined]);
     // The person records it without a file: their statement is kept as the evidence, and the
     // need leaves.
     const recorded = await s.invoke<{ id: string; evidenceId: string }>(s.owner, 'profile.record', {

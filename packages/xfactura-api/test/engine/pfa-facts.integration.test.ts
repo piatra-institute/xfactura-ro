@@ -1,8 +1,10 @@
-import { afterAll, describe, expect, test } from 'bun:test';
+import { afterAll, describe, expect, spyOn, test } from 'bun:test';
+import { RuleContext, RuleGapError } from 'xfactura-core/rules';
 import type { Actor } from '../../source/engine/kernel/commands';
 import type { ProposalView } from '../../source/engine/kernel/views';
 import { iban } from './fixtures/bank';
 import { invoiceXml, type XmlInput } from './fixtures/invoice';
+import { everything, plain } from './reads';
 import { scenario, type Scenario } from './scenario';
 
 /**
@@ -393,7 +395,7 @@ test('an expense report against an advance shows its date, not the text of its e
   await b.card('214', '7200.00', { name: 'Laptop 2800911170044' });
   const register = await b.register();
   expect(register.sources[0]).toMatchObject({
-    nonCash: [{ label: 'Decont de cheltuieli, 2026-03-10', amount: '-1000.00' }],
+    nonCash: [{ label: 'Decont de cheltuieli, 10.03.2026', amount: '-1000.00' }],
   });
   const [asked] = register.issues;
   await b.answer('pit.origin', question(asked!).subject, question(asked!).params, {
@@ -972,8 +974,8 @@ describe('A year and the ones after it', () => {
     const which = question((await b.register({ year: 2026 })).issues[0]!);
     const { options } = which.params as { options: { value: string; label: string }[] };
     expect(options.map((item) => item.label)).toEqual([
-      'Versiunea 1, cu pierdere de 15000.00 lei',
-      'Versiunea 2, cu pierdere de 19000.00 lei',
+      'Versiunea 1, cu pierdere de 15.000,00 lei',
+      'Versiunea 2, cu pierdere de 19.000,00 lei',
     ]);
     const version = (index: number) =>
       b.answer(which.kind, which.subject, which.params, { value: options[index]!.value });
@@ -1011,6 +1013,16 @@ describe('A year and the ones after it', () => {
           year: 2025,
           filed: { net: '0.00', loss: '19000.00' },
           computed: { net: '0.00', loss: '19700.00' },
+          // What each carries to the next year, by year of loss.
+          carried: {
+            filed: [{ year: 2025, amount: '19000.00' }],
+            computed: [{ year: 2025, amount: '19700.00' }],
+          },
+          question: {
+            kind: 'pit.losses',
+            subject: { kind: 'sourceYear', id: `2025/${b.sourceId}` },
+            params: { name: 'Consultanță' },
+          },
         },
       }),
     ]);
@@ -1021,6 +1033,152 @@ describe('A year and the ones after it', () => {
     };
     expect(await losses(chosen)).toEqual([true, [], '19000.00']);
     expect(codes(await b.register())).toEqual(['PIT_FILED_DIFFERS']);
+    // Stated as a fact, it is what the return filed says or a rectifying return says otherwise.
+    const state = (amount: string) =>
+      b.answer(
+        'pit.losses',
+        { kind: 'sourceYear', id: `2025/${b.sourceId}` },
+        {},
+        { losses: [{ year: 2025, amount }], evidenceId: b.certificate },
+      );
+    const refused = await s.refused(state('19700.00'));
+    expect(refused?.code).toBe('PIT_LOSS_CONTRADICTED');
+    expect(refused?.message).toContain('19.000,00 lei din 2025');
+    await state('19000.00');
+    expect(await losses()).toEqual([true, [], '19000.00']);
+    // A return filed afterwards with another loss contradicts what was stated before it.
+    await prepare('4000.00');
+    await file('INTERNT-30', '2026-01-19');
+    expect(await losses()).toEqual([false, ['PIT_LOSS_CONTRADICTED'], '19000.00']);
+  });
+
+  test('a D212 is the same from the year’s stated facts as from the options', async () => {
+    const b = await start(2025);
+    const { s } = b;
+    await b.bank(2025, [{ date: '2025-02-01', amount: '120000.00', text: 'Incasari' }]);
+    await b.line('120000.00', ['704', '120000.00']);
+    await s.invoke(s.owner, 'parties.recordCnp', { partyId: b.holder, cnp: '1781105170030' });
+    const holder = { lastName: 'Popescu', firstName: 'Ion', address: 'Str. Zorilor 1' };
+    const company = { kind: 'company', id: 'company' };
+    await b.answer('pit.holder', company, {}, holder);
+    const evidenceId = b.certificate;
+    const read = () => s.invoke<{ holder: unknown }>(s.owner, 'pfa.holder', {});
+    expect((await read()).holder).toMatchObject({ partyId: null, cnpRecorded: false });
+    expect(
+      (await s.refused(b.answer('pit.holder', company, {}, { ...holder, partyId: b.sourceId })))
+        ?.code,
+    ).toBe('PIT_HOLDER_PARTY');
+    await b.answer('pit.holder', company, {}, { ...holder, partyId: b.holder });
+    expect(await read()).toEqual({
+      form: 'pfa',
+      holder: { partyId: b.holder, lastName: 'Popescu', firstName: 'Ion', cnpRecorded: true },
+      members: [],
+    } as never);
+
+    const adjustment = {
+      sourceId: b.sourceId,
+      kind: 'in_kind',
+      amount: '2000.00',
+      description: 'Servicii primite în natură',
+      evidenceId,
+    };
+    const rent = {
+      kind: 'rent',
+      amount: '30000.00',
+      cassWithheld: '0',
+      taxSettled: true,
+      description: 'Chirie apartament',
+      evidenceId,
+    };
+    const eurAnnualRate = { rate: '5.0400', evidenceId };
+    const register = {
+      eurAnnualRate,
+      casIncome: '100000.00',
+      adjustments: [adjustment],
+      declaredIncome: [rent],
+      openingLosses: [{ sourceId: b.sourceId, year: 2024, amount: '10000.00', evidenceId }],
+    };
+    const prepare = (options: Record<string, unknown> = {}) =>
+      s.invoke<Id & { xmlHash: string }>(s.owner, 'declarations.prepare', {
+        kind: 'D212',
+        period: '2025',
+        options: { holderPartyId: b.holder, ...options },
+      });
+    const xml = async (artifact: { xmlHash: string }) =>
+      new TextDecoder().decode(await s.objects.get(s.company.id, artifact.xmlHash));
+    const before = await xml(await prepare());
+    const passed = await prepare({ register });
+    const read2025 = await b.register(register);
+
+    const year = { kind: 'year', id: '2025' };
+    const losses = { kind: 'sourceYear', id: `2024/${b.sourceId}` };
+    await b.answer('pit.eurRate', year, {}, eurAnnualRate);
+    await b.answer('pit.adjustments', year, {}, { items: [adjustment] });
+    await b.answer('pit.income', year, {}, { declared: [rent] });
+    await b.answer('pit.choices', year, {}, { casIncome: '100000.00' });
+    const lost = (amount: string) => ({ losses: [{ year: 2024, amount }], evidenceId });
+    await b.answer('pit.losses', losses, {}, lost('9000.00'));
+    await b.answer('pit.losses', losses, {}, lost('10000.00'));
+    const stored = await prepare();
+    expect(await xml(stored)).toBe(await xml(passed));
+    expect(await xml(stored)).not.toBe(before);
+    expect(await b.register()).toEqual(read2025);
+    // What the caller gives comes first.
+    const { sources } = await b.register({
+      openingLosses: [{ sourceId: b.sourceId, year: 2024, amount: '1.00', evidenceId }],
+    });
+    expect(sources[0]!.losses.available).toBe('1.00');
+
+    // Every answer is kept: the last is in force.
+    const facts = await s.invoke<{ items: { kind: string; value: unknown; versions: number }[] }>(
+      s.owner,
+      'pfa.facts',
+      { year: 2024 },
+    );
+    expect(facts.items).toEqual([
+      expect.objectContaining({
+        kind: 'pit.losses',
+        subject: losses,
+        sourceId: b.sourceId,
+        partyId: null,
+        value: lost('10000.00'),
+        versions: 2,
+      }),
+    ]);
+    const stale = async () =>
+      (
+        await s.invoke<{ preview: { findings: Issue[] } }>(
+          s.owner,
+          'declarations.authorize.request',
+          { artifactId: stored.id },
+        )
+      ).preview.findings.some((item) => item.code === 'STALE');
+    // A fact of the next year does not reach this return; a changed one of its own does.
+    await b.answer('pit.eurRate', { kind: 'year', id: '2026' }, {}, eurAnnualRate);
+    expect(await stale()).toBe(false);
+    await b.answer('pit.choices', year, {}, { casIncome: '105000.00' });
+    expect(await stale()).toBe(true);
+
+    // What does not fit is refused.
+    for (const [kind, subject, value, code] of [
+      [
+        'pit.norm',
+        { kind: 'sourceYear', id: `2025/${b.holder}` },
+        { norm: '1', evidenceId },
+        'INCOME_SOURCE',
+      ],
+      ['pit.eurRate', { kind: 'year', id: '25' }, eurAnnualRate, 'QUESTION_SUBJECT'],
+      [
+        'pit.losses',
+        losses,
+        { losses: [{ year: 2025, amount: '1' }], evidenceId },
+        'PIT_LOSS_YEAR',
+      ],
+    ] as const)
+      expect([kind, (await s.refused(b.answer(kind, subject, {}, value)))?.code]).toEqual([
+        kind,
+        code,
+      ]);
   });
 
   test('an unexplained settlement of an earlier year blocks its loss too', async () => {
@@ -1057,6 +1215,11 @@ describe('A year and the ones after it', () => {
     expect(codes(register)).toEqual(['PIT_NONCASH_SETTLEMENT']);
     expect(register.issues[0]!.message).not.toContain('GEORGESCU');
     expect(codes(await b.register({ year: 2026 }))).toEqual(['PIT_PRIOR_YEAR']);
+    // Nothing of 2025 is listed, so the year after says what it waits for.
+    const waiting = (await b.s.work(b.s.owner)).filter((item) => item.kind === 'pit.open');
+    expect(waiting.map((item) => (item.details as { code: string }).code)).toEqual([
+      'PIT_PRIOR_YEAR',
+    ]);
   });
 
   test('a passenger car of 2025 depreciates within 1,500 lei a month', async () => {
@@ -1174,4 +1337,777 @@ describe('A year and the ones after it', () => {
     });
     expect(codes(await b.register({ year: 2026 }))).toEqual(['PIT_FILED_DIFFERS']);
   });
+});
+
+describe('What a filed D212 carries to the next years', () => {
+  type Year = { year: number; from: string };
+  /** Books of 2025 and 2026: a net income of 10,000 lei, then one of 100,000. */
+  async function twoYears() {
+    const b = await start(2025);
+    const { s } = b;
+    await s.invoke(s.owner, 'years.create', {
+      kind: 'financial',
+      label: '2026',
+      from: '2026-01-01',
+      to: '2026-12-31',
+    } satisfies Partial<Year> & Record<string, unknown>);
+    await b.bank(2025, [{ date: '2025-02-01', amount: '10000.00', text: 'Incasari' }]);
+    await b.line('10000.00', ['704', '10000.00']);
+    await b.bank(2026, [{ date: '2026-02-01', amount: '100000.00', text: 'Incasari' }], 10_000);
+    await b.line('100000.00', ['704', '100000.00']);
+    await s.invoke(s.owner, 'parties.recordCnp', { partyId: b.holder, cnp: '1781105170030' });
+    await b.answer(
+      'pit.holder',
+      { kind: 'company', id: 'company' },
+      {},
+      { lastName: 'Popescu', firstName: 'Ion', address: 'Str. Zorilor 1' },
+    );
+    const evidenceId = b.certificate;
+    let filings = 0;
+    return {
+      ...b,
+      evidenceId,
+      prepare: (options: Record<string, unknown> = {}) =>
+        s.invoke<Id>(s.owner, 'declarations.prepare', {
+          kind: 'D212',
+          period: '2025',
+          options: { holderPartyId: b.holder, ...options },
+        }),
+      given: (amount: string) => ({
+        register: { openingLosses: [{ sourceId: b.sourceId, year: 2024, amount, evidenceId }] },
+      }),
+      file: () =>
+        b.answer(
+          'obligation.filed',
+          { kind: 'obligation', id: 'D212/2025' },
+          { kind: 'D212', period: '2025' },
+          {
+            registrationNumber: `INTERNT-${++filings}`,
+            submittedOn: `2026-01-${10 + filings}`,
+            evidenceId,
+          },
+        ),
+      state: (at: number, ...losses: [year: number, amount: string][]) =>
+        b.answer(
+          'pit.losses',
+          { kind: 'sourceYear', id: `${at}/${b.sourceId}` },
+          {},
+          { losses: losses.map(([year, amount]) => ({ year, amount })), evidenceId },
+        ),
+      async next(input: Record<string, unknown> = {}) {
+        const read = (await b.register({ year: 2026, ...input })) as Register & {
+          tax: { total: string };
+        };
+        const blocks = read.issues.filter((issue) => issue.severity === 'block');
+        return [read.sources[0]!.losses.available, read.tax.total, blocks.map((i) => i.code)];
+      },
+    };
+  }
+
+  test('a loss given to the return of 2025 is recovered in 2026 without being given again', async () => {
+    const b = await twoYears();
+    await b.prepare(b.given('40000.00'));
+    await b.file();
+    expect(await b.next()).toEqual(['33000.00', '3270.00', []]);
+    // Given for 2026 as it was for 2025, it is the same; otherwise both figures are named.
+    const again = (amount: string) => b.given(amount).register;
+    expect(await b.next(again('40000.00'))).toEqual(['33000.00', '3270.00', []]);
+    expect(await b.next(again('60000.00'))).toEqual(['33000.00', '3270.00', ['PIT_FILED_DIFFERS']]);
+    const { issues } = await b.register({ year: 2026, ...again('60000.00') });
+    const [differs] = issues.filter((issue) => issue.code === 'PIT_FILED_DIFFERS');
+    expect(differs!.message).toContain('33.000,00 lei din 2024');
+    expect(differs!.message).toContain('53.000,00 lei din 2024');
+    expect(differs!.details).toMatchObject({
+      carried: {
+        filed: [{ year: 2024, amount: '33000.00' }],
+        computed: [{ year: 2024, amount: '53000.00' }],
+      },
+      question: { kind: 'pit.losses', subject: { id: `2025/${b.sourceId}` } },
+    });
+  });
+
+  test('a loss stated again for the year before a filed return is refused; a rectifying return changes it', async () => {
+    const b = await twoYears();
+    await b.state(2024, [2024, '40000.00']);
+    await b.prepare();
+    await b.file();
+    expect(await b.next()).toEqual(['33000.00', '3270.00', []]);
+    const refused = await b.s.refused(b.state(2024, [2024, '60000.00']));
+    expect(refused?.code).toBe('PIT_LOSS_CONTRADICTED');
+    expect(refused?.message).toContain('33.000,00 lei din 2024');
+    expect(refused?.message).toContain('53.000,00 lei din 2024');
+    expect(refused?.message).toContain('declarație rectificativă pentru 2025');
+    expect(await b.next()).toEqual(['33000.00', '3270.00', []]);
+    // The same loss again changes nothing the return carries.
+    await b.state(2024, [2024, '40000.00']);
+    // Out of it: the rectifying return is given the right loss and filed, then the fact follows.
+    await b.prepare(b.given('60000.00'));
+    await b.file();
+    expect(await b.next()).toEqual(['53000.00', '1270.00', ['PIT_FILED_DIFFERS']]);
+    await b.state(2024, [2024, '60000.00']);
+    expect(await b.next()).toEqual(['53000.00', '1270.00', []]);
+  });
+
+  test('a loss is stated, or refused, without a rule of the year: the filed return holds what it needs', async () => {
+    const b = await twoYears();
+    await b.state(2024, [2024, '40000.00']);
+    await b.prepare();
+    await b.file();
+    const read: string[] = [];
+    const missing = spyOn(RuleContext.prototype, 'param').mockImplementation((key, axis, date) => {
+      read.push(key);
+      throw new RuleGapError({ key, axis, date, scope: {}, reason: 'NO_VERSION' });
+    });
+    try {
+      const refused = await b.s.refused(b.state(2024, [2024, '60000.00']));
+      expect(refused?.code).toBe('PIT_LOSS_CONTRADICTED');
+      expect(refused?.message).toContain('33.000,00 lei din 2024');
+      expect(refused?.message).toContain('53.000,00 lei din 2024');
+      await b.state(2024, [2024, '40000.00']);
+      // A loss of a year the return does not reach.
+      await b.state(2026, [2026, '500.00']);
+      expect(read).toEqual([]);
+    } finally {
+      missing.mockRestore();
+    }
+    expect(await b.next()).toEqual(['33000.00', '3270.00', []]);
+  });
+
+  test('a loss of before a year the books hold but nobody filed is taken, though that year has no rules', async () => {
+    const b = await start(2024);
+    const { s, certificate: evidenceId } = b;
+    for (const year of [2025, 2026])
+      await s.invoke(s.owner, 'years.create', {
+        kind: 'financial',
+        label: String(year),
+        from: `${year}-01-01`,
+        to: `${year}-12-31`,
+      });
+    await s.invoke(s.owner, 'parties.recordCnp', { partyId: b.holder, cnp: '1781105170030' });
+    const state = (amount: string) =>
+      b.answer(
+        'pit.losses',
+        { kind: 'sourceYear', id: `2023/${b.sourceId}` },
+        {},
+        { losses: [{ year: 2023, amount }], evidenceId },
+      );
+    await s.invoke(s.owner, 'declarations.prepare', {
+      kind: 'D212',
+      period: '2025',
+      options: {
+        holderPartyId: b.holder,
+        // The return was told what 2024 left to recover.
+        register: {
+          openingLosses: [{ sourceId: b.sourceId, year: 2024, amount: '40000.00', evidenceId }],
+        },
+        taxpayer: { lastName: 'Popescu', firstName: 'Ion', address: 'Str. Zorilor 1' },
+      },
+    });
+    await b.answer(
+      'obligation.filed',
+      { kind: 'obligation', id: 'D212/2025' },
+      { kind: 'D212', period: '2025' },
+      { registrationNumber: 'I-1', submittedOn: '2026-01-10', evidenceId },
+    );
+    const next = async () => {
+      const read = await b.register({ year: 2026 });
+      const blocks = read.issues.filter((issue) => issue.severity === 'block');
+      return [read.sources[0]!.losses.available, blocks.map((issue) => issue.code)];
+    };
+    expect(await next()).toEqual(['40000.00', []]);
+    await state('60000.00');
+    expect(await next()).toEqual(['40000.00', []]);
+  });
+
+  test('a loss stated again before the return was recorded as filed blocks the next year', async () => {
+    const b = await twoYears();
+    await b.state(2024, [2024, '40000.00']);
+    await b.prepare();
+    await b.state(2024, [2024, '60000.00']);
+    await b.file();
+    expect(await b.next()).toEqual(['33000.00', '3270.00', ['PIT_FILED_DIFFERS']]);
+    const items = (await b.s.work(b.s.owner)).filter((item) => item.kind === 'pit.open');
+    expect(items.map((item) => (item.details as { code: string }).code)).toContain(
+      'PIT_FILED_DIFFERS',
+    );
+    // What the return says is confirmed by year of loss.
+    await b.state(2025, [2024, '33000.00']);
+    expect(await b.next()).toEqual(['33000.00', '3270.00', []]);
+    expect((await b.s.work(b.s.owner)).filter((item) => item.kind === 'pit.open')).toEqual([]);
+  });
+
+  test('a return goes stale from the facts it reads, and an answer that there is none ends its notice', async () => {
+    const b = await twoYears();
+    const { id: artifactId } = await b.prepare();
+    const preview = async () =>
+      (
+        await b.s.invoke<{
+          preview: {
+            findings: Issue[];
+            notices?: { code: string; details: { question: { kind: string } } }[];
+          };
+        }>(b.s.owner, 'declarations.authorize.request', { artifactId })
+      ).preview;
+    const stale = async () =>
+      (await preview()).findings.some((finding) => finding.code === 'STALE');
+    const unstated = async () =>
+      (await preview()).notices?.map((notice) => notice.details.question.kind);
+    expect(await unstated()).toEqual(['pit.income', 'pit.adjustments', 'pit.choices']);
+    const year = (of: number) => ({ kind: 'year', id: String(of) });
+    const rate = { rate: '4.9465', evidenceId: b.evidenceId };
+    await b.answer('pit.eurRate', year(2023), {}, rate);
+    await b.answer('pit.eurRate', year(2024), {}, rate);
+    expect(await stale()).toBe(false);
+    // Nobody had other income, adjustments or choices: the return is the same, and says so.
+    await b.answer('pit.income', year(2025), {}, { declared: [] });
+    await b.answer('pit.adjustments', year(2025), {}, { items: [] });
+    expect(await unstated()).toEqual(['pit.choices']);
+    await b.answer('pit.choices', year(2025), {}, {});
+    expect(await unstated()).toBeUndefined();
+    expect(await stale()).toBe(false);
+    await b.state(2024, [2024, '1000.00']);
+    expect(await stale()).toBe(true);
+  });
+
+  test('a loss whose years ran out, or whose source closed, is said', async () => {
+    const b = await twoYears();
+    const notes = async (input: Record<string, unknown>) =>
+      (await b.register(input)).issues
+        .filter((issue) => issue.code.startsWith('PIT_LOSS_'))
+        .map((issue) => [issue.code, issue.severity, issue.message]);
+    const old = {
+      openingLosses: [
+        { sourceId: b.sourceId, year: 2018, amount: '40000.00', evidenceId: b.evidenceId },
+      ],
+    };
+    expect(await notes(old)).toEqual([
+      ['PIT_LOSS_EXPIRED', 'info', expect.stringContaining('33.000,00 lei din 2018')],
+    ]);
+    expect(await notes(b.given('5000.00').register)).toEqual([]);
+    await b.s.invoke(b.s.owner, 'pfa.sources.record', {
+      sourceId: b.sourceId,
+      effectiveFrom: '2025-11-01',
+      name: 'Consultanță',
+      caen: '7022',
+      place: 'Cluj-Napoca',
+      county: 'CJ',
+      authorization: { number: 'F12/345', date: '2024-12-20' },
+      startedOn: '2025-01-01',
+      endedOn: '2025-11-30',
+      liberal: false,
+      method: 'sistem_real',
+      realBasis: 'required',
+      evidenceId: b.evidenceId,
+    });
+    expect(await notes(b.given('40000.00').register)).toEqual([
+      ['PIT_LOSS_SOURCE_CLOSED', 'info', expect.stringContaining('33.000,00 lei din 2024')],
+    ]);
+  });
+
+  test('what the holder said of themselves is withheld from who may not read it, with what is due on it', async () => {
+    const b = await twoYears();
+    const { s, evidenceId } = b;
+    const cnp = '1781105170030';
+    const year = { kind: 'year', id: '2025' };
+    const rent = {
+      kind: 'rent',
+      amount: '30000.00',
+      cassWithheld: '101.00',
+      taxSettled: true,
+      description: `Chirie ${cnp}`,
+      evidenceId,
+    };
+    await b.answer('pit.income', year, {}, { declared: [rent] });
+    await b.answer(
+      'pit.adjustments',
+      year,
+      {},
+      {
+        items: [
+          {
+            sourceId: b.sourceId,
+            kind: 'in_kind',
+            amount: '200.00',
+            description: `Primit de la ${cnp}`,
+            evidenceId,
+          },
+        ],
+      },
+    );
+    await b.prepare();
+    const agent = async (...scopes: string[]) => {
+      const { token } = await s.invoke<{ token: string }>(s.owner, 'agents.issue', {
+        name: 'Asistent',
+        scopes,
+        expiresAt: s.expiresIn(7),
+      });
+      return s.engine.agents.authenticate(token, s.company.id);
+    };
+    const reader = await agent('pfa.fiscalRegister', 'pfa.facts', 'declarations.list');
+    type Read = Register & {
+      declared: unknown[];
+      redacted?: true;
+      tax: { total: string };
+      contributions: {
+        cumulated: string | null;
+        cas: { due: string };
+        cass: { due: string; cumulated: string | null };
+        cassOther: Record<string, unknown> | null;
+      };
+    };
+    const register = (actor: Actor) => s.invoke<Read>(actor, 'pfa.fiscalRegister', { year: 2025 });
+    const summary = async (actor: Actor) => {
+      const [artifact] = await s.list<{ steps: { state: string; detail: string }[] }>(
+        actor,
+        'declarations.list',
+      );
+      return JSON.parse(artifact!.steps[0]!.detail) as Record<string, unknown>;
+    };
+    const full = await register(s.owner);
+    expect(full.declared).toHaveLength(1);
+    expect(JSON.stringify(full)).not.toContain(cnp);
+    expect(full.contributions.cassOther).toMatchObject({
+      cumulated: '30000.00',
+      due: '2430.00',
+      withheld: '101.00',
+      plus: '2329.00',
+    });
+    const declared = await summary(s.owner);
+    expect(declared).toMatchObject({
+      cassOther: '2430.00',
+      cassOtherWithheld: '101.00',
+      cassOtherToPay: '2329.00',
+    });
+    for (const actor of [reader, s.viewer]) {
+      const shown = await register(actor);
+      const text = JSON.stringify([shown, await summary(actor)]);
+      for (const secret of [cnp, '30000.00', '101.00', '2329.00', 'Chirie'])
+        expect([secret, text.includes(secret)]).toEqual([secret, false]);
+      // The figures the rent enters could give it away; the business's own stay.
+      expect(shown).toMatchObject({ declared: [], redacted: true, tax: { total: null } });
+      expect(shown.contributions).toMatchObject({ cassOther: null, cass: { due: null } });
+      expect(await summary(actor)).toMatchObject({
+        net: declared.net,
+        ...Object.fromEntries(['tax', 'cas', 'cass', 'cassOther'].map((key) => [key, null])),
+        redacted: true,
+      });
+      const facts = await s.invoke<{ items: { kind: string; value: unknown }[] }>(
+        actor,
+        'pfa.facts',
+        { year: 2025 },
+      );
+      expect(JSON.stringify(facts)).not.toContain(cnp);
+      expect(facts.items.find((item) => item.kind === 'pit.income')!.value).toBeNull();
+      expect(facts.items.find((item) => item.kind === 'pit.adjustments')!.value).toMatchObject({
+        items: [{ amount: '200.00' }],
+      });
+    }
+    // Other activities and rights, with the holder's salaries: neither the amounts nor the status.
+    await b.answer(
+      'pit.income',
+      year,
+      {},
+      {
+        declared: [{ ...rent, kind: 'intellectual_property', amount: '7777.00' }],
+        activities: { amount: '3333.00', evidenceId },
+        status: { salaries: true, pension: false },
+      },
+    );
+    expect((await register(s.owner)).contributions.cumulated).toBe('13533.00');
+    const shown = await register(reader);
+    expect(shown.contributions).toMatchObject({ cumulated: null, cass: { cumulated: null } });
+    expect(JSON.stringify(shown)).not.toMatch(/7777|3333|13533|venituri din salarii/);
+  });
+
+  test('what stated facts leave blocked is on the worklist', async () => {
+    const b = await twoYears();
+    const { s, evidenceId } = b;
+    const waiting = async () =>
+      (await s.work(s.owner))
+        .filter((item) => item.kind === 'pit.open')
+        .map((item) => [(item.details as { code: string }).code, item.subject.id]);
+    expect(await waiting()).toEqual([]);
+    const income = (status?: Record<string, boolean>) =>
+      b.answer(
+        'pit.income',
+        { kind: 'year', id: '2026' },
+        {},
+        {
+          declared: [
+            {
+              kind: 'intellectual_property',
+              amount: '5000.00',
+              cassWithheld: '0',
+              taxSettled: true,
+              description: 'Drepturi de autor',
+              evidenceId,
+            },
+          ],
+          ...(status ? { status } : {}),
+        },
+      );
+    await income();
+    expect(await waiting()).toEqual([['PIT_IP_STATUS', '2026']]);
+    await income({ salaries: false, pension: false });
+    expect(await waiting()).toEqual([]);
+    // A loss stated before the return that says otherwise was filed.
+    await b.state(2025, [2024, '1.00']);
+    await b.prepare(b.given('40000.00'));
+    await b.file();
+    expect(await waiting()).toEqual([['PIT_LOSS_CONTRADICTED', `2025/${b.sourceId}`]]);
+  });
+});
+
+test('a norm set in a month whose minimum wage is not held is checked on the wage a person states', async () => {
+  const b = await start(2025, {}, { method: 'norma' });
+  const { s, certificate: evidenceId } = b;
+  const state = (more: Record<string, unknown>) =>
+    b.answer(
+      'pit.norm',
+      { kind: 'sourceYear', id: `2025/${b.sourceId}` },
+      {},
+      { norm: '44000.00', evidenceId, ...more },
+    );
+  const blocks = async () =>
+    (await b.register()).issues.filter((issue) => issue.severity === 'block');
+  const waiting = async () =>
+    (await s.work(s.owner))
+      // The year that runs asks for its own norm.
+      .filter((item) => item.kind === 'pit.open' && item.period === '2025')
+      .map((item) => (item.details as { code: string }).code);
+  await state({});
+  expect((await blocks()).map((issue) => issue.code)).toEqual(['PIT_NORM_SET_DATE']);
+  expect(await waiting()).toEqual(['PIT_NORM_SET_DATE']);
+  await state({ setOn: '2024-12-16' });
+  const [wage, ...others] = await blocks();
+  expect(others).toEqual([]);
+  expect(wage!.code).toBe('PIT_NORM_WAGE');
+  expect(wage!.message).toContain('16.12.2024');
+  expect(wage!.message).not.toMatch(/NO_VERSION|ro\.payroll/);
+  expect(question(wage!)).toMatchObject({ kind: 'pit.norm', params: { name: 'Consultanță' } });
+  expect(await waiting()).toEqual(['PIT_NORM_WAGE']);
+  // 12 wages of 3,700 lei are 44,400 lei.
+  const minimumWage = { amount: '3700.00', evidenceId };
+  await state({ setOn: '2024-12-16', minimumWage });
+  expect((await blocks()).map((issue) => issue.code)).toEqual(['PIT_NORM_FLOOR']);
+  expect(await waiting()).toEqual(['PIT_NORM_FLOOR']);
+  await state({ setOn: '2024-12-16', minimumWage, norm: '44400.00' });
+  expect(await blocks()).toEqual([]);
+  // A month the engine holds is not taken from the answer: 12 wages of 4,050 lei are 48,600 lei.
+  await state({ setOn: '2025-01-10', minimumWage, norm: '44400.00' });
+  expect((await blocks()).map((issue) => issue.code)).toEqual(['PIT_NORM_FLOOR']);
+});
+
+describe('What a reader without personal data can work out', () => {
+  const period = { kind: 'year', id: '2025' };
+  /** A PFA with a net income of 90,000 lei in its books, and what its holder stated. */
+  async function holder(income: unknown, choices: unknown, prepared: boolean) {
+    const b = await start(2025);
+    const { s, certificate: evidenceId } = b;
+    await b.bank(2025, [{ date: '2025-02-01', amount: '90000.00', text: 'Incasari' }]);
+    await b.line('90000.00', ['704', '90000.00']);
+    await s.invoke(s.owner, 'parties.recordCnp', { partyId: b.holder, cnp: '1781105170030' });
+    await b.answer(
+      'pit.holder',
+      { kind: 'company', id: 'company' },
+      {},
+      { lastName: 'Popescu', firstName: 'Ion', address: 'Str. Zorilor 1' },
+    );
+    const cited = JSON.parse(
+      JSON.stringify(income ?? null).replaceAll('"doc"', `"${evidenceId}"`),
+    ) as unknown;
+    if (cited) await b.answer('pit.income', period, {}, cited);
+    if (choices) await b.answer('pit.choices', period, {}, choices);
+    const { token } = await s.invoke<{ token: string }>(s.owner, 'agents.issue', {
+      name: 'Asistent',
+      scopes: ['pfa.fiscalRegister', 'pfa.facts', 'declarations.list', 'declarations.prepare'],
+      expiresAt: s.expiresIn(7),
+    });
+    const agent = await s.engine.agents.authenticate(token, s.company.id);
+    const tried = async (supersedesId?: string) => {
+      const input = {
+        kind: 'D212',
+        period: '2025',
+        options: { holderPartyId: b.holder },
+        ...(supersedesId ? { supersedesId } : {}),
+      };
+      try {
+        return await s.invoke(agent, 'declarations.prepare', input);
+      } catch (error) {
+        return s.refused(Promise.reject(error));
+      }
+    };
+    const answer = await tried();
+    if (prepared)
+      await s.invoke(s.owner, 'declarations.authorize.request', {
+        artifactId: (answer as Id).id,
+      });
+    return {
+      b,
+      viewer: plain({ answer, read: await everything(s, s.viewer) }),
+      agent: plain({ answer, read: await everything(s, agent) }),
+    };
+  }
+  const declared = (kind: string, amount: string, cassWithheld = '0') => ({
+    kind,
+    amount,
+    cassWithheld,
+    taxSettled: true,
+    description: 'Venit declarat',
+    evidenceId: 'doc',
+  });
+  const incomes: Record<
+    string,
+    { states: [income: unknown, choices?: unknown][]; prepared: boolean }
+  > = {
+    // Below 6 minimum wages, between 6 and 12, 12 and 24, and above, some with CASS withheld.
+    'rent and dividends': {
+      states: [
+        [{ declared: [declared('rent', '1000.00')] }],
+        [{ declared: [declared('rent', '24299.00', '500.00')] }],
+        [{ declared: [declared('rent', '30000.00')] }],
+        [{ declared: [declared('rent', '60000.00', '7000.00')] }],
+        [{ declared: [declared('dividends', '400000.00')] }],
+      ],
+      prepared: true,
+    },
+    'other activities': {
+      states: ['1.00', '12345.00', '500000.00'].map((amount) => [
+        { declared: [], activities: { amount, evidenceId: 'doc' } },
+      ]),
+      prepared: false,
+    },
+    'intellectual property': {
+      states: [
+        ['100.00', false],
+        ['23456.00', false],
+        ['23456.00', true],
+        ['300000.00', false],
+      ].map(([amount, salaries]) => [
+        {
+          declared: [declared('intellectual_property', amount as string)],
+          status: { salaries, pension: false },
+        },
+      ]),
+      prepared: false,
+    },
+    'an income chosen for CAS': {
+      states: ['97200.00', '97201.00', '150000.00'].map((casIncome) => [null, { casIncome }]),
+      prepared: true,
+    },
+  };
+  for (const [name, { states, prepared }] of Object.entries(incomes))
+    test(`${name}: every read is the same whatever the amount`, async () => {
+      const [first, ...others] = await Promise.all(
+        states.map(([income, choices]) => holder(income, choices, prepared)),
+      );
+      expect(first!.viewer).toContain('"redacted": true');
+      for (const other of others) {
+        expect(other.viewer).toBe(first!.viewer);
+        expect(other.agent).toBe(first!.agent);
+      }
+    });
+
+  test('the figures a stated amount enters are withheld; those of the books stay', async () => {
+    const { b } = await holder(
+      { declared: [], activities: { amount: '12345.00', evidenceId: 'doc' } },
+      null,
+      false,
+    );
+    const { s } = b;
+    const read = (actor: Actor, more: Record<string, unknown> = {}) =>
+      s.invoke<Record<string, unknown>>(actor, 'pfa.fiscalRegister', { year: 2025, ...more });
+    const withheld = {
+      redacted: true,
+      declared: [],
+      contributions: {
+        cumulated: null,
+        cas: { status: 'liable', base: null, due: null, deductible: null },
+        cass: { cumulated: null, base: null, due: null, minimumDifference: null, deductible: null },
+        cassOther: null,
+      },
+      tax: { recalculated: '90000.00', taxable: null, real: null, norma: '0.00', total: null },
+      sources: [{ totals: { gross: '90000.00', net: '90000.00' } }],
+    };
+    expect(await read(s.owner)).toMatchObject({
+      contributions: { cass: { base: '102345.00' } },
+    });
+    expect(await read(s.viewer)).toMatchObject(withheld);
+    const zero = { otherIncome: { amount: '0', evidenceId: b.certificate } };
+    expect(await read(s.viewer, zero)).toMatchObject(withheld);
+    // An empty answer states nothing: the figures are the books' alone.
+    await b.answer('pit.income', period, {}, { declared: [] });
+    const shown = await read(s.viewer);
+    expect(shown).toMatchObject({ contributions: { cass: { base: '90000.00' } } });
+    expect(shown.redacted).toBeUndefined();
+    // What the reader gives is theirs, when nothing was stated.
+    expect(
+      await read(s.viewer, { otherIncome: { amount: '10.00', evidenceId: b.certificate } }),
+    ).toMatchObject({ contributions: { cass: { base: '90010.00' } } });
+  });
+
+  test('CASS to recover is in the summary, and a description’s CNP is not given with its file', async () => {
+    const { b } = await holder({ declared: [declared('rent', '24299.00', '500.00')] }, null, true);
+    const { s } = b;
+    const summary = async (actor: Actor) => {
+      const [artifact] = await s.list<{ steps: { detail: string }[] }>(actor, 'declarations.list');
+      return JSON.parse(artifact!.steps[0]!.detail) as Record<string, unknown>;
+    };
+    expect(await summary(s.owner)).toMatchObject({
+      cassOther: '0.00',
+      cassOtherWithheld: '500.00',
+      cassOtherToPay: '0.00',
+      cassOtherToRecover: '500.00',
+    });
+    expect(await summary(s.viewer)).toMatchObject({
+      cas: null,
+      cass: null,
+      tax: null,
+      cassOther: null,
+      cassOtherWithheld: null,
+      cassOtherToPay: null,
+      cassOtherToRecover: null,
+      net: '90000.00',
+      redacted: true,
+    });
+    const file = async (description: string) => {
+      const items = [
+        {
+          sourceId: b.sourceId,
+          kind: 'in_kind',
+          amount: '200.00',
+          description,
+          evidenceId: b.certificate,
+        },
+      ];
+      await b.answer('pit.adjustments', period, {}, { items });
+      const facts = await s.invoke<{ items: { kind: string; evidenceId: string }[] }>(
+        s.owner,
+        'pfa.facts',
+        { year: 2025 },
+      );
+      return facts.items.find((item) => item.kind === 'pit.adjustments')!.evidenceId;
+    };
+    const named = await file('Primit de la 1781105170030');
+    expect((await s.refused(s.engine.evidence.read(s.viewer, named)))?.code).toBe('EVIDENCE_CLASS');
+    expect(await s.engine.evidence.read(s.owner, named)).toBeDefined();
+    const bare = await file('Primit de la un client');
+    expect(await s.engine.evidence.read(s.viewer, bare)).toBeDefined();
+  });
+});
+
+describe('Which version a corrected filing was', () => {
+  test('the same number and date again are the version they were first recorded for', async () => {
+    const b = await filedYears();
+    await b.file('I-1', '2026-01-10');
+    expect(await b.next()).toEqual(['33000.00', '3270.00', []]);
+    await b.prepare('60000.00');
+    await b.file('I-2', '2026-01-12');
+    expect(await b.next()).toEqual(['53000.00', '1270.00', []]);
+    await b.file('I-1', '2026-01-10');
+    expect(await b.next()).toEqual(['33000.00', '3270.00', []]);
+    // And forth again.
+    await b.file('I-2', '2026-01-12');
+    expect(await b.next()).toEqual(['53000.00', '1270.00', []]);
+  });
+
+  test('a number known with another date asks which version it is', async () => {
+    const b = await filedYears();
+    await b.file('I-1', '2026-01-10');
+    await b.prepare('60000.00');
+    await b.file('I-1', '2026-01-11');
+    expect(await b.next()).toEqual(['33000.00', '3270.00', ['PIT_FILED_VERSION']]);
+    const { issues } = await b.register({ year: 2026 });
+    const asked = issues.find((issue) => issue.code === 'PIT_FILED_VERSION')!;
+    const { params, subject } = (
+      asked.details as {
+        question: {
+          params: { options: { value: string }[] };
+          subject: { kind: string; id: string };
+        };
+      }
+    ).question;
+    await b.answer('choice', subject, params, { value: params.options[1]!.value });
+    expect(await b.next()).toEqual(['53000.00', '1270.00', []]);
+  });
+});
+
+/** Books of 2025 (a net income of 10,000 lei) and 2026 (100,000), with a D212 of 2025 prepared with
+ * a loss of 40,000 lei of 2024, to be recorded as filed. */
+async function filedYears() {
+  const b = await start(2025);
+  const { s, certificate: evidenceId } = b;
+  await s.invoke(s.owner, 'years.create', {
+    kind: 'financial',
+    label: '2026',
+    from: '2026-01-01',
+    to: '2026-12-31',
+  });
+  await b.bank(2025, [{ date: '2025-02-01', amount: '10000.00', text: 'Incasari' }]);
+  await b.line('10000.00', ['704', '10000.00']);
+  await b.bank(2026, [{ date: '2026-02-01', amount: '100000.00', text: 'Incasari' }], 10_000);
+  await b.line('100000.00', ['704', '100000.00']);
+  await s.invoke(s.owner, 'parties.recordCnp', { partyId: b.holder, cnp: '1781105170030' });
+  await b.answer(
+    'pit.holder',
+    { kind: 'company', id: 'company' },
+    {},
+    { lastName: 'Popescu', firstName: 'Ion', address: 'Str. Zorilor 1' },
+  );
+  const prepare = (amount: string) =>
+    s.invoke<Id>(s.owner, 'declarations.prepare', {
+      kind: 'D212',
+      period: '2025',
+      options: {
+        holderPartyId: b.holder,
+        register: { openingLosses: [{ sourceId: b.sourceId, year: 2024, amount, evidenceId }] },
+      },
+    });
+  await prepare('40000.00');
+  return {
+    ...b,
+    prepare,
+    file: (registrationNumber: string, submittedOn: string) =>
+      b.answer(
+        'obligation.filed',
+        { kind: 'obligation', id: 'D212/2025' },
+        { kind: 'D212', period: '2025' },
+        { registrationNumber, submittedOn, evidenceId },
+      ),
+    async next() {
+      const read = (await b.register({ year: 2026 })) as Register & { tax: { total: string } };
+      const blocks = read.issues.filter((issue) => issue.severity === 'block');
+      return [read.sources[0]!.losses.available, read.tax.total, blocks.map((i) => i.code)];
+    },
+  };
+}
+
+test('a norm set after its year, or a minimum wage of zero, is not accepted', async () => {
+  const b = await start(2025, {}, { method: 'norma' });
+  const { s, certificate: evidenceId } = b;
+  const state = (more: Record<string, unknown>) =>
+    b.answer(
+      'pit.norm',
+      { kind: 'sourceYear', id: `2025/${b.sourceId}` },
+      {},
+      { norm: '48600.00', evidenceId, ...more },
+    );
+  const wage = (amount: string) => ({ minimumWage: { amount, evidenceId } });
+  for (const amount of ['0', '0.00'])
+    expect((await s.refused(state({ setOn: '2024-12-16', ...wage(amount) })))?.code).toBe(
+      'VALIDATION',
+    );
+  const late = await s.refused(state({ setOn: '2030-12-20', ...wage('1.00') }));
+  expect(late?.code).toBe('PIT_NORM_SET_DATE');
+  expect(late?.message).toContain('31.12.2025');
+  // Given with the call, the same.
+  const register = await b.register({
+    norms: [
+      { sourceId: b.sourceId, norm: '48600.00', evidenceId, setOn: '2030-12-20', ...wage('1.00') },
+    ],
+  });
+  expect(register.final).toBe(false);
+  expect(codes(register)).toContain('PIT_NORM_SET_DATE');
+  await state({ setOn: '2025-12-31' });
+  expect((await b.register()).issues.filter((issue) => issue.severity === 'block')).toEqual([]);
 });

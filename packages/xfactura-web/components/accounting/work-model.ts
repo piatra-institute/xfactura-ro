@@ -493,6 +493,11 @@ const operationLabels: Record<string, string> = {
   'declarations.authorize': 'Autorizează declarația',
 };
 
+/** The year-end checks named to people beside the engine's message; the others are its codes. */
+export const checkLabels: Record<string, string> = {
+  'pit.facts': 'Datele anului pentru declarația unică',
+};
+
 export const treatmentLabels: Record<string, string> = {
   'ledger.general': 'Notă contabilă',
   'ledger.reverse': 'Stornare',

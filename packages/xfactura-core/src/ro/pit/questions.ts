@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { addDays, type LocalDate } from '../../time';
 import type { QuestionKind } from '../../questions/kinds';
+import { roAmount, roDate } from '../texts';
 
 /*
  * What a PFA, II or IF is asked (agent-ready, `pit/agent.ts`): who its holder is (`pit.holder`),
@@ -24,7 +25,27 @@ export type EntryParams = z.infer<typeof entryParams>;
 const note = z.string().trim().min(3).max(500);
 
 /** The doubtful amount of one entry, or of every cost that looks like a vehicle's. */
-const vehicleParams = entryParams.extend({ covers: z.literal('costs').optional() }).strict();
+const vehicleParams = entryParams
+  .extend({
+    covers: z.literal('costs').optional(),
+    /** The costs a question about all of them (`covers: costs`) is about, in the order booked: the
+     * first 200, and how many more there are. Its answer covers later ones too. */
+    entries: z
+      .array(
+        z
+          .object({
+            entryId: z.uuid(),
+            date: day,
+            account: z.string().max(200),
+            amount: entryParams.shape.amount,
+          })
+          .strict(),
+      )
+      .max(200)
+      .optional(),
+    more: z.number().int().positive().optional(),
+  })
+  .strict();
 export type VehicleParams = z.infer<typeof vehicleParams>;
 
 const vehicleFields = z
@@ -56,15 +77,15 @@ export type PitVehicleAnswer = z.infer<typeof vehicleFields> & { from?: string }
 export const pitVehicle: QuestionKind<VehicleParams, PitVehicleAnswer> = {
   id: 'pit.vehicle',
   summary:
-    "Which road vehicle a cost booked without one is for (its registration), or why it is no vehicle's: half of a vehicle's costs are not deductible unless it is used only for the business (Codul fiscal art. 68 alin. (7) lit. k)). Asked once of the company (`covers: costs`) about all the costs that look like a vehicle's, from a day on: fuel, insurance, inspection, tolls, parking, tax, repairs. One entry is asked about alone when its texts name another registration, or only suggest a vehicle (a bare «mașină», what merely looks like a registration, a payment to an authority that names more than the vehicle's tax), or when the common answer says the fuel is no vehicle's and the entry is no fuel; an entry's own answer comes first.",
+    "Which road vehicle a cost booked without one is for (its registration), or why it is no vehicle's: half of a vehicle's costs are not deductible unless it is used only for the business (Codul fiscal art. 68 alin. (7) lit. k)). Asked once of the company (`covers: costs`, with the `entries` it is about) about all the costs that look like a vehicle's, from a day on: fuel, insurance, inspection, tolls, parking, tax, repairs. One entry is asked about alone when its texts name another registration, or only suggest a vehicle (a bare «mașină», what merely looks like a registration, a payment to an authority that names more than the vehicle's tax), or when the common answer says the fuel is no vehicle's and the entry is no fuel; an entry's own answer comes first.",
   holds: 'untilChanged',
   subjects: ['entry', 'company'],
   params: vehicleParams,
   answer: (params) => (params.covers === 'costs' ? costsVehicle : entryVehicle),
   prompt: (_subject, params) =>
     params.covers === 'costs'
-      ? `Pentru ce vehicul sunt cheltuielile de ${params.amount} lei care par să privească un vehicul (conturile ${params.account}, prima din ${params.date})? Indicați numărul de înmatriculare și ziua de la care răspunsul este valabil: el acoperă, de la acea zi, carburantul, asigurarea, ITP-ul, rovinieta, parcarea, impozitul auto și reparațiile auto, până îl schimbați. Se întreabă separat o cheltuială pe care scrie alt număr de înmatriculare, una despre care documentul spune doar „mașină” și o plată către stat sau primărie care nu cuprinde numai impozitul auto. Dacă nu este vorba de un vehicul, explicați la ce folosește carburantul; celelalte cheltuieli se întreabă apoi pe rând. Dacă vehiculul nu este folosit exclusiv în activitate, jumătate din cheltuieli nu se deduc (Codul fiscal art. 68 alin. (7) lit. k)).`
-      : `Cheltuiala de ${params.amount} lei din ${params.date} (contul ${params.account}) pare să privească un vehicul. Pentru ce vehicul s-a făcut? Indicați numărul de înmatriculare; dacă nu privește un vehicul, explicați ce s-a cumpărat. Dacă vehiculul nu este folosit exclusiv în activitate, jumătate din cheltuială nu se deduce (Codul fiscal art. 68 alin. (7) lit. k)).`,
+      ? `Pentru ce vehicul sunt cheltuielile de ${roAmount(params.amount)} lei care par să privească un vehicul (conturile ${params.account}, prima din ${roDate(params.date)})? Indicați numărul de înmatriculare și ziua de la care răspunsul este valabil: el acoperă, de la acea zi, carburantul, asigurarea, ITP-ul, rovinieta, parcarea, impozitul auto și reparațiile auto, până îl schimbați. Se întreabă separat o cheltuială pe care scrie alt număr de înmatriculare, una despre care documentul spune doar „mașină” și o plată către stat sau primărie care nu cuprinde numai impozitul auto. Dacă nu este vorba de un vehicul, explicați la ce folosește carburantul; celelalte cheltuieli se întreabă apoi pe rând. Dacă vehiculul nu este folosit exclusiv în activitate, jumătate din cheltuieli nu se deduc (Codul fiscal art. 68 alin. (7) lit. k)).`
+      : `Cheltuiala de ${roAmount(params.amount)} lei din ${roDate(params.date)} (contul ${params.account}) pare să privească un vehicul. Pentru ce vehicul s-a făcut? Indicați numărul de înmatriculare; dacă nu privește un vehicul, explicați ce s-a cumpărat. Dacă vehiculul nu este folosit exclusiv în activitate, jumătate din cheltuială nu se deduce (Codul fiscal art. 68 alin. (7) lit. k)).`,
   evidence: () => [],
 };
 
@@ -91,7 +112,7 @@ export const pitPayment: QuestionKind<EntryParams, PitPaymentAnswer> = {
   params: entryParams,
   answer: () => paymentAnswer,
   prompt: (_subject, params) =>
-    `Ce s-a achitat prin plata de ${params.amount} lei din ${params.date} (contul ${params.account}): contribuțiile proprii ale titularului (CAS, CASS), impozitul pe venit al titularului, dobânzi sau penalități ori un impozit sau o contribuție a afacerii (de exemplu impozitul pe clădiri sau contribuțiile pentru salariați)? Contribuțiile și impozitul titularului nu sunt cheltuieli ale activității; CAS și CASS se deduc o singură dată, prin declarația unică (Codul fiscal art. 118 alin. (2) lit. b)).`,
+    `Ce s-a achitat prin plata de ${roAmount(params.amount)} lei din ${roDate(params.date)} (contul ${params.account}): contribuțiile proprii ale titularului (CAS, CASS), impozitul pe venit al titularului, dobânzi sau penalități ori un impozit sau o contribuție a afacerii (de exemplu impozitul pe clădiri sau contribuțiile pentru salariați)? Contribuțiile și impozitul titularului nu sunt cheltuieli ale activității; CAS și CASS se deduc o singură dată, prin declarația unică (Codul fiscal art. 118 alin. (2) lit. b)).`,
   evidence: () => [],
 };
 
@@ -132,8 +153,8 @@ export const pitAsset: QuestionKind<AssetParams, PitAssetAnswer> = {
   answer: (params) => (params.covers === 'year' ? yearAssetAnswer : assetAnswer),
   prompt: (_subject, params) =>
     params.covers === 'year'
-      ? `Este vreuna dintre achizițiile înregistrate drept cheltuieli ${params.last === params.date ? `la ${params.date}` : `între ${params.date} și ${params.last}`} (conturile ${params.account}, în total ${params.amount} lei, cea mai mare de ${params.largest} lei) un mijloc fix: un bun folosit mai mult de un an, cu o valoare cel puțin egală cu cea stabilită de lege la data achiziției? Aplicația nu are această valoare pentru perioada respectivă. Costul unui mijloc fix se recuperează prin amortizare, nu la plată (Codul fiscal art. 28 alin. (2) și art. 68 alin. (7) lit. h)). Dacă nu este niciuna, explicați ce s-a cumpărat și indicați ziua până la care ați verificat. Dacă este vreuna, achizițiile se întreabă apoi pe rând.`
-      : `Achiziția de ${params.amount} lei din ${params.date} (contul ${params.account}) poate fi un mijloc fix: un bun folosit mai mult de un an, cu o valoare cel puțin egală cu cea stabilită de lege. Este? Dacă da, costul lui se recuperează prin amortizare, nu la plată (Codul fiscal art. 28 alin. (2) și art. 68 alin. (7) lit. h)). Dacă nu, explicați ce s-a cumpărat.`,
+      ? `Este vreuna dintre achizițiile înregistrate drept cheltuieli ${params.last === params.date ? `la ${roDate(params.date)}` : `între ${roDate(params.date)} și ${roDate(params.last!)}`} (conturile ${params.account}, în total ${roAmount(params.amount)} lei, cea mai mare de ${roAmount(params.largest!)} lei) un mijloc fix: un bun folosit mai mult de un an, cu o valoare cel puțin egală cu cea stabilită de lege la data achiziției? Aplicația nu are această valoare pentru perioada respectivă. Costul unui mijloc fix se recuperează prin amortizare, nu la plată (Codul fiscal art. 28 alin. (2) și art. 68 alin. (7) lit. h)). Dacă nu este niciuna, explicați ce s-a cumpărat și indicați ziua până la care ați verificat. Dacă este vreuna, achizițiile se întreabă apoi pe rând.`
+      : `Achiziția de ${roAmount(params.amount)} lei din ${roDate(params.date)} (contul ${params.account}) poate fi un mijloc fix: un bun folosit mai mult de un an, cu o valoare cel puțin egală cu cea stabilită de lege. Este? Dacă da, costul lui se recuperează prin amortizare, nu la plată (Codul fiscal art. 28 alin. (2) și art. 68 alin. (7) lit. h)). Dacă nu, explicați ce s-a cumpărat.`,
   evidence: () => [],
 };
 
@@ -222,7 +243,7 @@ export const pitOrigin: QuestionKind<
     .strict(),
   answer: () => originAnswer,
   prompt: (_subject, params) =>
-    `De unde provine mijlocul fix ${params.number} ${params.name}, de ${params.value} lei: a fost cumpărat sau realizat pentru activitate (chiar dacă l-a plătit titularul din banii lui) ori era deja în patrimoniul personal al titularului? Amortizarea bunurilor din patrimoniul personal nu se deduce (Codul fiscal art. 68 alin. (7) lit. k1)).`,
+    `De unde provine mijlocul fix ${params.number} ${params.name}, de ${roAmount(params.value)} lei: a fost cumpărat sau realizat pentru activitate (chiar dacă l-a plătit titularul din banii lui) ori era deja în patrimoniul personal al titularului? Amortizarea bunurilor din patrimoniul personal nu se deduce (Codul fiscal art. 68 alin. (7) lit. k1)).`,
   evidence: () => [],
 };
 
@@ -241,14 +262,18 @@ export const holderDetails = z
   .strict();
 export type HolderDetails = z.infer<typeof holderDetails>;
 
-export const pitHolder: QuestionKind<Record<string, never>, HolderDetails> = {
+/** The holder as a person states them: with the partner record that holds their CNP. */
+export const holderAnswer = holderDetails.extend({ partyId: z.uuid().optional() }).strict();
+export type HolderAnswer = z.infer<typeof holderAnswer>;
+
+export const pitHolder: QuestionKind<Record<string, never>, HolderAnswer> = {
   id: 'pit.holder',
   summary:
-    "Who holds the PFA or II: the name and the fiscal domicile their D212 declares. The return takes them from the answer; the CNP is never asked here (parties.recordCnp seals it on the holder's partner record).",
+    "Who holds the PFA or II: the name and the fiscal domicile their D212 declares. The return takes them from the answer; the CNP is never asked here (parties.recordCnp seals it on the holder's partner record, which `partyId` names; `pfa.holder` reads both back).",
   holds: 'untilChanged',
   subjects: ['company'],
   params: z.object({}).strict(),
-  answer: () => holderDetails,
+  answer: () => holderAnswer,
   prompt: () =>
     'Cine este titularul? Indicați numele, prenumele și domiciliul fiscal, așa cum apar în declarația unică. CNP-ul nu se scrie aici: se înregistrează separat, criptat, în fișa partenerului.',
   evidence: () => [],

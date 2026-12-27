@@ -1,8 +1,9 @@
 import type { Issue } from '../../kernel';
 import type { LocalDate } from '../../time';
-import { allocate, divRound, formatMoney, parseScaled } from '../../money';
+import { allocate, divRound, parseScaled } from '../../money';
 import { natureOf, type LimitKey, type NatureCode } from './natures';
 import type { CasRule, CassOtherRule, CassRule, LossRule, PitLimits } from './parameters';
+import { lei as leiText, roDate } from '../texts';
 
 /**
  * The Registrul de evidență fiscală (OMFP nr. 3.254/2017) and the annual tax and contributions of
@@ -24,7 +25,6 @@ export interface Rounding {
 const sum = (values: readonly bigint[]) => values.reduce((total, value) => total + value, 0n);
 const min = (a: bigint, b: bigint) => (a < b ? a : b);
 const max = (a: bigint, b: bigint) => (a > b ? a : b);
-const lei = (bani: bigint) => formatMoney(bani, 'RON');
 const block = (code: string, message: string): Issue => ({ code, severity: 'block', message });
 const info = (code: string, message: string): Issue => ({ code, severity: 'info', message });
 
@@ -135,7 +135,7 @@ export function realSourceIncome(amounts: SourceAmounts, params: RealParams): Re
       issues.push(
         block(
           'PIT_NATURE_MISSING',
-          `Încasări și plăți de ${lei(flow < 0n ? -flow : flow)} lei nu au o natură (${nature}): clasificați-le înainte de a stabili venitul net.`,
+          `Încasări și plăți de ${leiText(flow < 0n ? -flow : flow)} lei nu au o natură (${nature}): clasificați-le înainte de a stabili venitul net.`,
         ),
       );
       continue;
@@ -144,14 +144,14 @@ export function realSourceIncome(amounts: SourceAmounts, params: RealParams): Re
       issues.push(
         info(
           'PIT_CEID_CONDITIONS',
-          `${known.label}: ${lei(-flow)} lei sunt deduși integral. Deducerea cere un cont de tip CEID (Legea nr. 202/2026 art. 3), contribuții plătite până la deschiderea drepturilor de pensie, dar nu mai târziu de împlinirea vârstei de 65 de ani (art. 5 alin. (2)), și documentul justificativ eliberat de furnizorul contului (art. 7 alin. (1) lit. c)). Textul legii nu este încă înregistrat printre sursele aplicației: verificați condițiile înainte de depunerea declarației.`,
+          `${known.label}: ${leiText(-flow)} lei sunt deduși integral. Deducerea cere un cont de tip CEID (Legea nr. 202/2026 art. 3), contribuții plătite până la deschiderea drepturilor de pensie, dar nu mai târziu de împlinirea vârstei de 65 de ani (art. 5 alin. (2)), și documentul justificativ eliberat de furnizorul contului (art. 7 alin. (1) lit. c)). Textul legii nu este încă înregistrat printre sursele aplicației: verificați condițiile înainte de depunerea declarației.`,
         ),
       );
     else if (nature === 'excluded.ceid')
       issues.push(
         info(
           'PIT_LIMIT_NOT_IN_FORCE',
-          `${known.label}: ${lei(-flow)} lei nu se deduc, pentru că deducerea nu era prevăzută de lege pentru acest an (Legea nr. 202/2026 se aplică din 01.01.2027).`,
+          `${known.label}: ${leiText(-flow)} lei nu se deduc, pentru că deducerea nu era prevăzută de lege pentru acest an (Legea nr. 202/2026 se aplică din 01.01.2027).`,
         ),
       );
     if (known.kind === 'income') income.push({ nature, label: known.label, bani: flow });
@@ -213,7 +213,7 @@ export function realSourceIncome(amounts: SourceAmounts, params: RealParams): Re
         issues.push(
           block(
             'PIT_LIMIT_DATE',
-            `${line.label}: ${lei(undated < 0n ? -undated : undated)} lei nu au data plății, iar deducerea se aplică numai plăților făcute începând cu ${early!.split('-').reverse().join('.')}. Înregistrați plata cu data ei.`,
+            `${line.label}: ${leiText(undated < 0n ? -undated : undated)} lei nu au data plății, iar deducerea se aplică numai plăților făcute începând cu ${roDate(early!)}. Înregistrați plata cu data ei.`,
           ),
         );
       if (eur === null || before > 0n)
@@ -221,8 +221,8 @@ export function realSourceIncome(amounts: SourceAmounts, params: RealParams): Re
           info(
             'PIT_LIMIT_NOT_IN_FORCE',
             eur === null
-              ? `${line.label}: ${lei(line.bani)} lei nu se deduc, pentru că deducerea nu era prevăzută de lege pentru acest an.`
-              : `${line.label}: ${lei(before)} lei plătiți înainte de ${early!.split('-').reverse().join('.')} nu se deduc, pentru că deducerea se aplică numai plăților făcute de la această dată.`,
+              ? `${line.label}: ${leiText(line.bani)} lei nu se deduc, pentru că deducerea nu era prevăzută de lege pentru acest an.`
+              : `${line.label}: ${leiText(before)} lei plătiți înainte de ${roDate(early!)} nu se deduc, pentru că deducerea se aplică numai plăților făcute de la această dată.`,
           ),
         );
       if (eur === null) cap(line, 0n);
@@ -297,7 +297,7 @@ export function adjustedNorm(input: NormInput, rounding: Rounding) {
     issues.push(
       block(
         'PIT_NORM_FLOOR',
-        `Norma de venit (${lei(input.norm)} lei) este sub 12 salarii minime brute pe țară (${lei(input.floor)} lei, art. 69 alin. (3)).`,
+        `Norma de venit (${leiText(input.norm)} lei) este sub 12 salarii minime brute pe țară (${leiText(input.floor)} lei, art. 69 alin. (3)).`,
       ),
     );
   const increase = input.increasePercent ? percentOf(input.norm, input.increasePercent) : 0n;
@@ -390,7 +390,7 @@ export function casDue(
     issues.push(
       block(
         'CAS_BASE',
-        `Venitul ales pentru CAS (${lei(input.chosen)} lei) este sub baza minimă de ${lei(minimumBase)} lei (art. 148 alin. (2)).`,
+        `Venitul ales pentru CAS (${leiText(input.chosen)} lei) este sub baza minimă de ${leiText(minimumBase)} lei (art. 148 alin. (2)).`,
       ),
     );
   const base = max(input.chosen ?? minimumBase, minimumBase);

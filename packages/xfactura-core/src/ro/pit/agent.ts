@@ -19,14 +19,14 @@ export const documentTypes: readonly AgentDocumentType[] = [
     title: 'Normele de venit publicate de DGRFP (decizia, cu data ei)',
     summary:
       "The norm of an activity and place and its correction coefficients; for 2025 the decision's date sets the minimum wage of the floor (art. 69 alin. (3) before Legea nr. 239/2025).",
-    evidenceFor: ['pfa.fiscalRegister.norms'],
+    evidenceFor: ['pit.norm', 'pfa.fiscalRegister.norms'],
   },
   {
     id: 'pfa.attribution',
     title: 'Nota de repartizare pe surse (conturi și cheia cheltuielilor comune)',
     summary:
       "The person's statement of which accounts are each source's and how an expense serving several sources is split (by gross income or fixed shares): no text sets a key (`ro.pit.sources`).",
-    evidenceFor: ['pfa.fiscalRegister.attribution'],
+    evidenceFor: ['pit.attribution', 'pfa.fiscalRegister.attribution'],
   },
   {
     id: 'income.statement',
@@ -34,7 +34,7 @@ export const documentTypes: readonly AgentDocumentType[] = [
       'Documente pentru veniturile din afara activității (chirii, dividende, dobânzi, drepturi de proprietate intelectuală)',
     summary:
       'Contracts, broker or bank statements and the payer’s certificates of the income the person declares for the CASS of art. 170 alin. (2)–(3), with the CASS and tax withheld.',
-    evidenceFor: ['pfa.fiscalRegister.declaredIncome'],
+    evidenceFor: ['pit.income', 'pfa.fiscalRegister.declaredIncome'],
   },
   {
     id: 'pfa.double_entry.option',
@@ -54,11 +54,67 @@ export const questions: readonly AgentQuestion[] = [
       "The person's facts the books cannot compute: the legal form, the books system, the CAS status with the date it changed, and the CASS exception at 31 December.",
   },
   {
-    kind: 'evidence.missing',
+    kind: 'pit.norm',
     answeredBy: 'owner',
-    evidence: ['pfa.attribution', 'dgrfp.norms', 'income.statement'],
+    evidence: ['dgrfp.norms'],
     summary:
-      "What the fiscal register needs and only the person has: each source's accounts and the key of shared expenses, a norm and its decision's date, income from outside the books.",
+      'The norm of a source for a year, with its coefficients and the decision it comes from.',
+  },
+  {
+    kind: 'pit.eurRate',
+    answeredBy: 'owner',
+    evidence: [],
+    summary:
+      "BNR's average euro rate of a year, from its publication: the register of the next year reads it too.",
+  },
+  {
+    kind: 'pit.gross',
+    answeredBy: 'owner',
+    evidence: ['the fiscal register or the return of that year'],
+    summary:
+      "A source's gross income of a year before these books, for the 25,000 euro threshold of a norm.",
+  },
+  {
+    kind: 'pit.losses',
+    answeredBy: 'owner',
+    evidence: ['the last D212 filed'],
+    summary:
+      "The losses of a source still to recover at the end of a year before these books, or after a year whose register gives no figure; an IF's are each member's. Never of a year whose D212 was filed here.",
+  },
+  {
+    kind: 'pit.adjustments',
+    answeredBy: 'owner',
+    evidence: ['the document of each item'],
+    summary:
+      "A year's items the books do not hold: income in kind, assets taken over, debts forgiven, the undepreciated value of assets sold.",
+  },
+  {
+    kind: 'pit.attribution',
+    answeredBy: 'owner',
+    evidence: ['pfa.attribution'],
+    summary:
+      "Each source's accounts and the key of the shared expenses, for a year with several sources.",
+  },
+  {
+    kind: 'pit.income',
+    answeredBy: 'owner',
+    evidence: ['income.statement'],
+    summary:
+      "The holder's income from outside the books: rent, investments, dividends, intellectual property, other activities.",
+  },
+  {
+    kind: 'pit.choices',
+    answeredBy: 'owner',
+    evidence: [],
+    summary:
+      'The income a holder chooses for CAS above the minimum, and the option for CASS after a loss or a zero income.',
+  },
+  {
+    kind: 'pit.member',
+    answeredBy: 'owner',
+    evidence: [],
+    summary:
+      "Each family enterprise member's own situation and options for CAS and CASS in a year.",
   },
   {
     kind: 'vehicle.use',

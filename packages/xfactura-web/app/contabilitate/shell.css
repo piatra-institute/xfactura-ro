@@ -302,6 +302,7 @@ a.acc-nav-link[aria-current='page']::before {
 }
 .acc-stack > .acc-error {
   margin: 0;
+  color: var(--acc-danger);
 }
 .acc-company-form {
   max-width: 520px;

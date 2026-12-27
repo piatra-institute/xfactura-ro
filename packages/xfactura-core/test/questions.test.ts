@@ -1,3 +1,5 @@
+import { memberSubject, sourceSubject, statedAbout, yearSubject } from '../src/ro/pit';
+import { lei, roAmount, roDate } from '../src/ro/texts';
 import { describe, expect, test } from 'bun:test';
 import {
   questionIssue,
@@ -5,6 +7,9 @@ import {
   questionKindIds,
   questionKinds,
   questionOf,
+  answerClasses,
+  yearFigureLabels,
+  yearFigureNames,
 } from '../src/questions/kinds';
 import { d700Kinds } from '../src/ro/return-names';
 
@@ -31,9 +36,18 @@ describe('question kinds', () => {
       'obligation.filed',
       'payroll.absences',
       'payroll.benefits',
+      'pit.adjustments',
       'pit.asset',
+      'pit.attribution',
       'pit.car',
+      'pit.choices',
+      'pit.eurRate',
+      'pit.gross',
       'pit.holder',
+      'pit.income',
+      'pit.losses',
+      'pit.member',
+      'pit.norm',
       'pit.origin',
       'pit.payment',
       'pit.vehicle',
@@ -237,5 +251,103 @@ describe('question kinds', () => {
       false,
       false,
     ]);
+  });
+});
+
+test('the figures of a year are asked for in words, not by their codes', () => {
+  const figures = [...yearFigureNames];
+  const prompt = questionKinds['year.figures'].prompt(yearSubject(2025), { year: 2025, figures });
+  for (const name of figures) {
+    expect([name, prompt.includes(yearFigureLabels[name])]).toEqual([name, true]);
+    expect([name, prompt.includes(name)]).toEqual([name, false]);
+  }
+});
+
+describe('what a person states about a year', () => {
+  test('the prompts cite the law and say which figure each income is', () => {
+    const asked = (kind: 'pit.income' | 'pit.choices' | 'pit.adjustments') =>
+      questionKinds[kind].prompt(yearSubject(2025), {});
+    const has = (prompt: string, ...said: string[]) => {
+      for (const text of said) expect([text, prompt.includes(text)]).toEqual([text, true]);
+    };
+    // Art. 170 alin. (4): rent and gains net; dividends and interest as paid, less the tax.
+    has(
+      asked('pit.income'),
+      'Pentru chirii, indicați venitul net',
+      'pentru dividende și dobânzi, suma plătită, după scăderea impozitului reținut',
+      'pentru alte investiții, câștigul net',
+      'pentru drepturi de proprietate intelectuală, venitul net, după cheltuielile forfetare',
+      'pentru alte activități independente, venitul net sau norma de venit',
+      'CASS reținută',
+      'impozitul reținut la sursă este final',
+      'salarii sau pensie',
+      'art. 148 și art. 170 alin. (4)',
+    );
+    has(
+      asked('pit.choices'),
+      'pierdere fiscală în 2025 (situația B)',
+      'venit net zero (situația C)',
+      'art. 148 alin. (2) și art. 180',
+    );
+    has(asked('pit.adjustments'), 'venituri în natură', 'Codul fiscal art. 68');
+    const norm = questionKinds['pit.norm'].prompt(sourceSubject(2025, source), {});
+    has(norm, 'indicați data ei', 'Codul fiscal art. 69; norme pct. 8');
+    has(
+      questionKinds['pit.losses'].prompt(sourceSubject(2025, source), {}),
+      'ultimei declarații unice depuse',
+      'Codul fiscal art. 118',
+    );
+    has(
+      questionKinds['pit.member'].prompt(memberSubject(2025, member), {}),
+      'art. 148, art. 150, art. 174 și art. 180',
+    );
+    has(
+      questionKinds['pit.eurRate'].prompt(yearSubject(2025), {}),
+      'art. 68 alin. (5), art. 69 alin. (9)',
+    );
+  });
+
+  test('a member’s losses are theirs, a source’s are the business’s', () => {
+    const about = (partyId?: string) =>
+      answerClasses('pit.losses', sourceSubject(2025, source, partyId));
+    expect(about()).toEqual([]);
+    expect(about(member)).toEqual(['tax', 'personal']);
+    expect(answerClasses('pit.income', yearSubject(2025))).toEqual(['tax', 'personal']);
+  });
+
+  const source = '6f1d2c3b-4a59-4e6f-8a7b-9c0d1e2f3a4b';
+  const member = '7a2e3d4c-5b6a-4f7e-9b8c-0d1e2f3a4b5c';
+
+  test('a subject names its year, its source and its member, each where it belongs', () => {
+    expect(statedAbout('pit.eurRate', yearSubject(2026))).toEqual({
+      year: 2026,
+      sourceId: null,
+      partyId: null,
+    });
+    expect(statedAbout('pit.losses', sourceSubject(2025, source, member))).toEqual({
+      year: 2025,
+      sourceId: source,
+      partyId: member,
+    });
+    expect(statedAbout('pit.member', memberSubject(2025, member))).toEqual({
+      year: 2025,
+      sourceId: null,
+      partyId: member,
+    });
+    // Only the losses are a member's own; a year alone names no source.
+    expect(statedAbout('pit.norm', sourceSubject(2025, source, member))).toBeNull();
+    expect(statedAbout('pit.norm', { kind: 'sourceYear', id: '2025' })).toBeNull();
+    expect(statedAbout('pit.eurRate', { kind: 'year', id: '25' })).toBeNull();
+    expect(statedAbout('pit.norm', { kind: 'sourceYear', id: '2025/x' })).toBeNull();
+  });
+
+  test('amounts and dates read as a Romanian writes them', () => {
+    expect([lei(650_000n), roAmount('6500.00'), roAmount(6500), roAmount('-1234567.5')]).toEqual([
+      '6.500,00',
+      '6.500,00',
+      '6.500',
+      '-1.234.567,5',
+    ]);
+    expect(roDate('2026-10-07')).toBe('07.10.2026');
   });
 });

@@ -517,7 +517,7 @@ test('1. PFA in the real system, not registered for VAT', async () => {
     // The car's limit is applied and said, with its articles; it leaves the register final.
     expect(register.final).toBe(true);
     expect(codes(register)).toEqual(['PIT_CAR_LIMIT']);
-    expect(register.issues[0]!.message).toContain('9187.50 lei');
+    expect(register.issues[0]!.message).toContain('9.187,50 lei');
     expect(register.issues[0]!.message).toContain('art. 68 alin. (4) lit. d)');
     // The car: 1,500 lei a month for 9 months, 13,500.00 (121,000 / 48 x 9 would be 22,687.50);
     // the laptop: 7,260 / 36 x 9 = 1,815.00; half of the fuel, 302.50; phone 72.60 and fee 15.00.
@@ -623,7 +623,7 @@ test('1. PFA in the real system, not registered for VAT', async () => {
         depreciation ? ['PIT_CAR_LIMIT'] : ['RULE_GAP'],
       );
       expect(next.issues[0]!.message).toContain(
-        depreciation ? '12250.00 lei' : 'ro.profit.depreciation la 2027-01-01',
+        depreciation ? '12.250,00 lei' : 'ro.profit.depreciation la 2027-01-01',
       );
       expect(next.final).toBe(depreciation);
       note('Fiscal register of 2027', 'automatic', 'pfa.fiscalRegister');
@@ -910,7 +910,7 @@ describe('Probes on small books', () => {
     expect(open.issues).toEqual([
       expect.objectContaining({ code: 'PIT_CARDS_YEAR_END', severity: 'info' }),
     ]);
-    expect(open.issues[0]!.message).toContain('968.00 lei');
+    expect(open.issues[0]!.message).toContain('968,00 lei');
     expect(open.issues[0]!.message).toContain('art. 282 pct. 26 alin. (12)');
     expect(open.issues[0]!.message).toContain('OMFP nr. 170/2015 cap. III pct. 19');
     expect(row(open, '1')).toBe('1200.00');
@@ -1110,7 +1110,27 @@ describe('2. PFA on a norm (norma de venit)', () => {
     expect(without.final).toBe(false);
     expect(codes(without)).toContain('PIT_NORM_MISSING');
     const norms = [{ sourceId, norm: '50000', evidenceId: certificate }];
-    const register = await b.register({ norms });
+    const given = await b.register({ norms });
+    // Stated once, as the register asks: every later reading has it.
+    const asked = without.issues.find((issue) => issue.code === 'PIT_NORM_MISSING') as unknown as {
+      details: { question: Record<string, unknown> };
+    };
+    expect(asked.details.question).toEqual({
+      kind: 'pit.norm',
+      subject: { kind: 'sourceYear', id: `2026/${sourceId}` },
+      params: { name: 'Croitorie' },
+    });
+    const { id: questionId } = await s.invoke<{ id: string }>(
+      s.owner,
+      'questions.ask',
+      asked.details.question,
+    );
+    await s.invoke(s.owner, 'questions.answer', {
+      questionId,
+      value: { norm: '50000', evidenceId: certificate },
+    });
+    const register = await b.register();
+    expect(register).toEqual(given);
     expect(register.final).toBe(true);
     expect(codes(register)).toEqual(['PIT_EUR_RATE']);
     expect(register.sources[0]!.norm!.tax).toBe('5000.00');
@@ -1118,13 +1138,11 @@ describe('2. PFA on a norm (norma de venit)', () => {
       cas: { base: '48600.00', due: '12150.00' },
       cass: { due: '5000.00' },
     });
-    // GAP: the norm is an input of each reading, not a fact kept with the source.
-    expect(codes(await b.register())).toContain('PIT_NORM_MISSING');
     note(
       'Norm, corrections, average euro rate',
       'person',
-      'pfa.fiscalRegister (norms, eurAnnualRate)',
-      'at every reading and again in D212; not stored',
+      'questions.answer (pit.norm, pit.eurRate)',
+      'once a year',
     );
     note('Income part of the fiscal register, CAS, CASS, tax', 'automatic', 'pfa.fiscalRegister');
 

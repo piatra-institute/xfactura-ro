@@ -99,7 +99,7 @@ export class EnterpriseMembers {
       requireCondition(
         entityFormOf(loaded.profile, input.effectiveFrom as LocalDate) === 'if',
         'ENTERPRISE_MEMBER_FORM',
-        'Membrii se înregistrează pentru o întreprindere familială (entity.form if la data acordului).',
+        'Membrii se înregistrează pentru o întreprindere familială: la data acordului, forma juridică nu este IF.',
       );
       const [file] = await tx
         .select({ id: evidence.id })
@@ -138,7 +138,7 @@ export class EnterpriseMembers {
       requireCondition(
         !missing.length,
         'ENTERPRISE_MEMBER_CNP',
-        'Fiecare membru este un partener persoană fizică cu CNP-ul înregistrat (parties.recordCnp).',
+        'Fiecare membru este un partener persoană fizică cu CNP-ul înregistrat.',
       );
       const last = (await agreements(tx, actor.companyId)).at(-1);
       requireCondition(

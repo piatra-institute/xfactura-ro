@@ -126,6 +126,7 @@
     "./ro/treatments/mixed-closing": "./src/ro/treatments/mixed-closing.ts",
     "./ro/treatments/tax-rounds": "./src/ro/treatments/tax-rounds.ts",
     "./ro/declarations/d101": "./src/ro/declarations/d101.ts",
+    "./ro/texts": "./src/ro/texts.ts",
     "./ro/taxaccount": "./src/ro/taxaccount/index.ts",
     "./ro/taxaccount/agent": "./src/ro/taxaccount/agent.ts",
     "./ro/receipts": "./src/ro/receipts/index.ts",

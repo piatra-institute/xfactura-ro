@@ -11,6 +11,7 @@ import {
   questionSubjectSchema,
   type QuestionKind,
   type QuestionSubject,
+  answerClasses,
 } from 'xfactura-core/questions/kinds';
 import type { Transaction } from '../db/database';
 import { evidence, questionAnswers, questions, questionWithdrawals } from '../db/schema';
@@ -20,6 +21,8 @@ import { openAnswer, sealAnswer } from '../kernel/personal';
 import { q } from '../kernel/work';
 import { keepStatement, profileFactInput, writeProfileFact } from './company';
 import type { Rules } from './headcount';
+import { entryTextKeys, maskCnps } from '../kernel/personal';
+import { checkStated } from './pit-stated';
 
 /*
  * Questions to people. An agent asks (`questions.ask`) what the books depend on and nobody
@@ -163,8 +166,10 @@ export function shownQuestion<View extends QuestionView>(
   question: View,
   disclosable: Disclosable,
   open: (kind: string, value: unknown) => unknown = (_, value) => value,
+  names = true,
 ): View {
-  const classes = questionKind(question.kind)?.dataClasses ?? [];
+  const classes = answerClasses(question.kind, question.subject);
+  question = withoutPeople(question, disclosable(['personal']), names);
   if (!question.answer) return question;
   if (disclosable(classes))
     return {
@@ -172,6 +177,37 @@ export function shownQuestion<View extends QuestionView>(
       answer: { ...question.answer, value: open(question.kind, question.answer.value) },
     };
   return { ...question, answer: { ...question.answer, value: null, redacted: true } };
+}
+
+/** A question whose parameters name someone, or a source as a person typed it, as a caller reads
+ * it: a member's name only for one who may read the members (`Commands.namesMembers`), and no CNP for one
+ * who may not read personal data; nor in the texts of the facts stated about a year. */
+function withoutPeople<View extends QuestionView>(
+  question: View,
+  personal: boolean,
+  names: boolean,
+): View {
+  if (!question.kind.startsWith('pit.') || (personal && names)) return question;
+  const kind = kindOf(question.kind);
+  const hidden = question.kind === 'pit.member' && !names;
+  const params = hidden
+    ? {}
+    : personal
+      ? question.params
+      : maskCnps(question.params, [], entryTextKeys);
+  return {
+    ...question,
+    params,
+    prompt: kind.prompt(question.subject, kind.params.parse(params)),
+    ...(question.answer && !personal
+      ? {
+          answer: {
+            ...question.answer,
+            value: maskCnps(question.answer.value, [], entryTextKeys),
+          },
+        }
+      : {}),
+  };
 }
 
 function view(asked: Asked): QuestionView {
@@ -278,6 +314,7 @@ export class Questions {
         question,
         await this.commands.disclosable(tx, actor, access.role),
         this.opener(actor.companyId),
+        await this.commands.namesMembers(tx, actor, access.role),
       );
   }
 
@@ -324,6 +361,7 @@ export class Questions {
           { subjects: [...kind.subjects] },
         );
         const found = await standing(tx, actor.companyId, { ...input, subject });
+        await checkStated(tx, actor.companyId, { kind: kind.id, subject, params: found.params });
         if (found.answered) return { ...view(found.answered), reused: true };
         refuseRetired(kind, found.params);
         if (found.open) {
@@ -377,6 +415,16 @@ export class Questions {
         const params = kind.params.parse(JSON.parse(asked.row.params));
         refuseRetired(kind, params);
         const value = kind.answer(params).parse(input.value);
+        await checkStated(
+          tx,
+          actor.companyId,
+          {
+            kind: kind.id,
+            subject: { kind: asked.row.subjectKind, id: asked.row.subjectId },
+            params,
+          },
+          value,
+        );
         // Kinds whose answers record company facts (`profile.fact`, `determination.confirm`).
         const recordsFact = kind.facts !== undefined;
         requireCondition(
@@ -545,9 +593,10 @@ export class Questions {
         .limit(input.limit + 1);
       const page = rows.slice(0, input.limit);
       const disclosable = await this.commands.disclosable(tx, actor, access.role);
+      const names = await this.commands.namesMembers(tx, actor, access.role);
       return {
         items: (await load(tx, actor.companyId, page)).map((asked) =>
-          shownQuestion(view(asked), disclosable, this.opener(actor.companyId)),
+          shownQuestion(view(asked), disclosable, this.opener(actor.companyId), names),
         ),
         next: rows.length > input.limit ? page.at(-1)!.id : null,
       };

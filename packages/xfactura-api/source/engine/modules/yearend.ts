@@ -71,6 +71,7 @@ import type { Actor, Commands } from '../kernel/commands';
 import { documentBooked, entryStands, holdsSubject, linesUnder } from '../kernel/ledger';
 import {
   differencesWithoutPersons,
+  maskCnpText,
   payClasses,
   personnelAccount,
   personnelConfirmations,
@@ -92,6 +93,7 @@ import {
   type WorkCause,
 } from '../kernel/work-names';
 import { missingOverYear } from './missing-work';
+import { openYearFacts } from './pit-work';
 import { standing } from './questions';
 
 /*
@@ -653,6 +655,8 @@ export interface ReviewItem {
   next: WorkStep[];
   /** What a caller who may not read these classes reads instead (`Withheld`). */
   withheld?: Withheld;
+  /** The message without the name of a family enterprise's member (`Draft.unnamed`). */
+  unnamed?: string;
 }
 
 const employmentIn = async (tx: Transaction, companyId: string, year: Year) => {
@@ -909,7 +913,29 @@ export async function yearEndReview(
     });
   }
 
-  if (single) return items;
+  if (single) {
+    // What only a person can state about the year (its norms, the members' situation): its D212
+    // waits for it, the close of its books does not.
+    for (const { message, unnamed, request, withheld } of await openYearFacts(
+      tx,
+      companyId,
+      rules,
+      Number(end.slice(0, 4)),
+    ))
+      push({
+        check: 'pit.facts',
+        // A member's part is told apart by their place: their losses are personal.
+        about: `${request.kind}|${withheld?.subject.id ?? request.subject.id}`,
+        severity: 'warn',
+        message,
+        ...(unnamed === undefined ? {} : { unnamed }),
+        ...(withheld ? { withheld } : {}),
+        causes: [causeFromQuestion(request, message)],
+        details: { year: Number(end.slice(0, 4)) },
+        next: [agent('questions.ask', { ...request }), human('questions.answer')],
+      });
+    return items;
+  }
 
   // Impairment of receivables (pct. 89, 332, 353), under the company's policy.
   const receivables = all.filter(
@@ -1438,7 +1464,7 @@ export function yearCloseHandler(
         findings.push({
           code: `YEAR_END_${item.check.replace(/\W+/g, '_').toUpperCase()}`,
           severity: item.severity,
-          message: item.withheld?.message ?? item.message,
+          message: item.withheld?.message ?? item.unnamed ?? item.message,
         });
       const closing = await closingSnapshot(tx, companyId, year);
       return {
@@ -1636,14 +1662,32 @@ export class YearEnd {
         await this.rules(tx, actor.companyId),
       );
       const disclosable = await this.commands.disclosable(tx, actor, access.role);
+      const personal = disclosable(['personal']);
+      const names = await this.commands.namesMembers(tx, actor, access.role);
       return {
         year,
         closed: !!(await yearLock(tx, actor.companyId, year.id)),
-        items: items.map(({ next: _, withheld, ...item }) =>
-          withheld && !disclosable(withheld.classes)
-            ? { ...item, message: withheld.message, details: withheld.details, redacted: true }
-            : item,
-        ),
+        items: items.map(({ next: _, withheld, unnamed, ...item }) => {
+          if (withheld && !disclosable(withheld.classes))
+            return {
+              ...item,
+              ...(withheld.causes ? { causes: withheld.causes } : {}),
+              message: withheld.message,
+              details: withheld.details,
+              redacted: true,
+            };
+          const read = (text: string) => {
+            const known = unnamed !== undefined && !names ? unnamed : text;
+            return personal ? known : maskCnpText(known);
+          };
+          return {
+            ...item,
+            message: read(item.message),
+            ...(item.causes
+              ? { causes: item.causes.map((c) => ({ ...c, message: read(c.message) })) }
+              : {}),
+          };
+        }),
         next: null,
       };
     });
@@ -2001,6 +2045,7 @@ export async function yearEndWork(
         severity: item.severity === 'block' && !ended ? 'warn' : item.severity,
         period: year.to.slice(0, 4),
         message: item.message,
+        ...(item.unnamed === undefined ? {} : { unnamed: item.unnamed }),
         ...(item.causes ? { causes: item.causes } : {}),
         details: { check: item.check, ...item.details },
         ...(item.labels ? { labels: { check: textLabel('Verificare'), ...item.labels } } : {}),
@@ -2008,7 +2053,8 @@ export async function yearEndWork(
         ...(item.withheld
           ? {
               withheld: {
-                ...item.withheld,
+                // The item's subject is the check's, for every reader.
+                ...(({ subject: _, ...withheld }) => withheld)(item.withheld),
                 details: { check: item.check, ...item.withheld.details },
                 labels: {
                   check: textLabel('Verificare'),

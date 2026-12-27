@@ -1,9 +1,11 @@
 /*
  * What the screens of a PFA, an II or an IF need to know without a screen: the legal form in the
- * profile, the facts typed for the fiscal register in the shape `pfa.fiscalRegister` takes them,
- * the step that ends each of its issues, and two versions of a D212 side by side. No amount is
- * computed here: every figure is the engine's.
+ * profile, the step that ends each issue of the fiscal register, and two versions of a D212 side by
+ * side. No amount is computed here: every figure is the engine's. What people state about a year
+ * is in `pit-facts.ts`.
  */
+
+import { statedKindIds, type StatedKind } from 'xfactura-core/ro/pit';
 
 export type EntityForm = 'srl' | 'pfa' | 'ii' | 'if';
 
@@ -76,13 +78,20 @@ export const methodInput = (choice: MethodChoice) =>
 export const versionOn = (source: IncomeSource, day: string) =>
   source.versions.filter((version) => version.effectiveFrom <= day).at(-1) ?? source.versions[0]!;
 
+/** The activities of a year: those started by its end and not ended before it. */
+export const sourcesOfYear = (sources: readonly IncomeSource[], year: number) =>
+  sources.filter((source) => {
+    const last = source.versions.at(-1)!;
+    return last.startedOn <= `${year}-12-31` && !(last.endedOn && last.endedOn < `${year}-01-01`);
+  });
+
 /** Someone in the family enterprise, as `if.members.list` states an agreement. */
 export type MemberAgreement = {
   version: number;
   effectiveFrom: string;
   effectiveTo: string | null;
   evidenceId: string;
-  members: { partyId: string; name: string; quota: string; representative: boolean }[];
+  members: { partyId: string; name: string | null; quota: string; representative: boolean }[];
 };
 /** The agreement in force on a day: the latest version that applies by then. */
 export const agreementOn = (agreements: readonly MemberAgreement[], day: string) =>
@@ -92,214 +101,6 @@ export const agreementOn = (agreements: readonly MemberAgreement[], day: string)
     .at(-1) ??
   agreements[0] ??
   null;
-
-const percentText = (text: string) => text.trim().replace(/\s*%$/, '').replace(',', '.');
-/** `33,5` as the engine writes a share of a whole (`33.5`), at most 100; null when it is not one. */
-export function percentInput(text: string) {
-  const value = percentText(text);
-  return /^(100(\.0{1,2})?|[1-9]?\d(\.\d{1,2})?)$/.test(value) ? value : null;
-}
-/** A coefficient or a first year's deduction as the engine writes it: a percent below 100. */
-export function coefficientInput(text: string) {
-  const value = percentText(text);
-  return /^(0|[1-9]\d?)(\.\d{1,2})?$/.test(value) ? value : null;
-}
-/** What is wrong with a coefficient and the criterion it comes from, one without the other
- * included; null when nothing is. */
-export function coefficientProblem(name: 'majorare' | 'reducere', text: string, criterion: string) {
-  const of = name === 'majorare' ? 'majorării' : 'reducerii';
-  if (text.trim() && coefficientInput(text) === null)
-    return `Scrie procentul ${of} ca 10 sau 12,5.`;
-  if (text.trim() && !criterion) return `Alege criteriul ${of}.`;
-  return !text.trim() && criterion ? `Completează procentul ${of}.` : null;
-}
-/** An exchange rate as the engine writes it, at most four decimals. */
-export function rateInput(text: string) {
-  const value = text.trim().replace(',', '.');
-  return /^\d{1,3}\.\d{1,4}$/.test(value) ? value : null;
-}
-
-/** What the person tells the fiscal register besides the books, one item at a time. */
-export type RegisterItem = { id: string } & (
-  | {
-      kind: 'norm';
-      sourceId: string;
-      norm: string;
-      increasePercent?: string;
-      increaseCriterion?: string;
-      reductionPercent?: string;
-      reductionCriterion?: string;
-      setOn?: string;
-      evidenceId: string;
-    }
-  | { kind: 'loss'; sourceId: string; year: number; amount: string; evidenceId: string }
-  | {
-      kind: 'adjustment';
-      sourceId: string;
-      adjustment: AdjustmentKind;
-      amount: string;
-      description: string;
-      evidenceId: string;
-    }
-  | { kind: 'account'; match: string; sourceId: string; evidenceId: string }
-  | {
-      kind: 'shared';
-      match: string;
-      /** Null shares the account by each activity's gross income. */
-      shares: { sourceId: string; percent: string }[] | null;
-      evidenceId: string;
-    }
-  | {
-      kind: 'declared';
-      income: DeclaredKind;
-      amount: string;
-      cassWithheld: string;
-      taxSettled: boolean;
-      description: string;
-      evidenceId: string;
-      /** Only with intellectual property: salaries or a pension that year. */
-      salaries?: boolean;
-      pension?: boolean;
-    }
-  | { kind: 'other'; amount: string; evidenceId: string }
-  | { kind: 'casIncome'; amount: string }
-  | { kind: 'rate'; rate: string; evidenceId: string }
-  | { kind: 'previousRate'; rate: string; evidenceId: string }
-  | { kind: 'previousGross'; sourceId: string; amount: string; evidenceId: string }
-);
-export type RegisterItemKind = RegisterItem['kind'];
-export type AdjustmentKind =
-  'in_kind' | 'withdrawn_assets' | 'forgiven_debts' | 'undepreciated_sold';
-export type DeclaredKind = 'rent' | 'investment' | 'dividends' | 'intellectual_property';
-
-export const adjustmentLabels: Record<AdjustmentKind, string> = {
-  in_kind: 'Venituri în natură',
-  withdrawn_assets: 'Bunuri trecute în patrimoniul personal',
-  forgiven_debts: 'Datorii anulate sau scutite',
-  undepreciated_sold: 'Valoarea rămasă a bunurilor vândute',
-};
-export const declaredLabels: Record<DeclaredKind, string> = {
-  rent: 'Chirii',
-  investment: 'Investiții (dobânzi, câștiguri)',
-  dividends: 'Dividende',
-  intellectual_property: 'Drepturi de proprietate intelectuală',
-};
-export const itemKindLabels: Record<RegisterItemKind, string> = {
-  norm: 'Norma de venit',
-  loss: 'Pierdere din anii anteriori',
-  adjustment: 'Ajustare',
-  account: 'Contul unei activități',
-  shared: 'Cont folosit de mai multe activități',
-  declared: 'Alt venit al titularului',
-  other: 'Alte activități independente',
-  casIncome: 'Venitul ales pentru CAS',
-  rate: 'Cursul mediu BNR al anului',
-  previousRate: 'Cursul mediu BNR al anului precedent',
-  previousGross: 'Venitul brut din anul precedent',
-};
-/** Facts of the person, not of a family enterprise. */
-const personal: ReadonlySet<RegisterItemKind> = new Set(['declared', 'other', 'casIncome']);
-/** Facts the engine takes once a year; adding one again replaces it. */
-const single: ReadonlySet<RegisterItemKind> = new Set([
-  'other',
-  'casIncome',
-  'rate',
-  'previousRate',
-]);
-/** Facts that make sense only with several activities in the year. */
-const several: ReadonlySet<RegisterItemKind> = new Set(['account', 'shared']);
-/** Facts only an activity on a norm needs. */
-const normed: ReadonlySet<RegisterItemKind> = new Set(['norm', 'previousRate', 'previousGross']);
-
-/** The kinds of facts the form offers for the year. */
-export function itemKinds(form: EntityForm, sources: number, norm: boolean) {
-  return (Object.keys(itemKindLabels) as RegisterItemKind[]).filter(
-    (kind) =>
-      (form !== 'if' || !personal.has(kind)) &&
-      (sources > 1 || !several.has(kind)) &&
-      (norm || !normed.has(kind)),
-  );
-}
-
-/** Whether two items state the same fact, so the later one replaces the earlier. */
-function sameFact(a: RegisterItem, b: RegisterItem) {
-  if (a.kind !== b.kind) return false;
-  if (single.has(a.kind)) return true;
-  if (a.kind === 'norm' && b.kind === 'norm') return a.sourceId === b.sourceId;
-  if (a.kind === 'previousGross' && b.kind === 'previousGross') return a.sourceId === b.sourceId;
-  if (a.kind === 'loss' && b.kind === 'loss') return a.sourceId === b.sourceId && a.year === b.year;
-  if (a.kind === 'account' && b.kind === 'account') return a.match === b.match;
-  if (a.kind === 'shared' && b.kind === 'shared') return a.match === b.match;
-  return false;
-}
-/** What the engine takes once for several items follows the last one typed: the document of the
- * accounts' attribution, and whether the holder had salaries or a pension. */
-function shareFacts(item: RegisterItem, added: RegisterItem): RegisterItem {
-  if (item.kind === 'account' && added.kind === 'account')
-    return { ...item, evidenceId: added.evidenceId };
-  if (
-    item.kind === 'declared' &&
-    added.kind === 'declared' &&
-    item.salaries !== undefined &&
-    added.salaries !== undefined
-  )
-    return { ...item, salaries: added.salaries, pension: added.pension };
-  return item;
-}
-export const withItem = (items: readonly RegisterItem[], added: RegisterItem) => [
-  ...items
-    .filter((item) => item.id !== added.id && !sameFact(item, added))
-    .map((item) => shareFacts(item, added)),
-  added,
-];
-
-/** Values kept by key while the page is open, never in the browser's storage. */
-function sessionStore<T>(empty: T) {
-  const kept = new Map<string, T>();
-  const listeners = new Set<() => void>();
-  const told = () => {
-    for (const listener of listeners) listener();
-  };
-  return {
-    read: (key: string) => kept.get(key) ?? empty,
-    write: (key: string, value: T) => {
-      kept.set(key, value);
-      told();
-    },
-    clear: () => {
-      kept.clear();
-      told();
-    },
-    subscribe: (listener: () => void) => {
-      listeners.add(listener);
-      return () => {
-        listeners.delete(listener);
-      };
-    },
-  };
-}
-
-/**
- * What each person typed for a company's year: the register and the D212 read the same facts. The
- * engine takes them with each reading and keeps them only in a prepared return.
- */
-export const typedItems = {
-  key: (personId: string, companyId: string, year: number) =>
-    JSON.stringify([personId, companyId, year]),
-  ...sessionStore<readonly RegisterItem[]>([]),
-};
-
-/** The partner a person confirmed, or created here, as a company's holder of that name. */
-export const holderLinks = {
-  key: (personId: string, companyId: string) => JSON.stringify([personId, companyId]),
-  ...sessionStore<{ name: string; partyId: string } | null>(null),
-};
-
-/** Signing out forgets what the person typed and confirmed. */
-export function clearSession() {
-  typedItems.clear();
-  holderLinks.clear();
-}
 
 /** A name without case, diacritics and the order of its words. */
 const nameKey = (name: string) =>
@@ -319,102 +120,6 @@ export function namesakesAmong(people: readonly { id: string; name: string }[]) 
   return new Set(
     [...byName.values()].flatMap((group) => (group.length > 1 ? group.map(({ id }) => id) : [])),
   );
-}
-
-const ofKind = <K extends RegisterItemKind>(items: readonly RegisterItem[], kind: K) =>
-  items.filter((item): item is Extract<RegisterItem, { kind: K }> => item.kind === kind);
-
-/** The items as `pfa.fiscalRegister` takes them, without the year (`declarations.prepare` for the
- * D212 takes the same under `register`). The engine takes one document for the whole attribution
- * and one answer about salaries and pension; `withItem` keeps those the same on every item. */
-export function registerInput(items: readonly RegisterItem[]) {
-  const of = <K extends RegisterItemKind>(kind: K) => ofKind(items, kind);
-  const input: Record<string, unknown> = {};
-  const norms = of('norm').map(({ id: _, kind: _kind, ...norm }) => norm);
-  if (norms.length) input.norms = norms;
-  const losses = of('loss').map(({ id: _, kind: _kind, ...loss }) => loss);
-  if (losses.length) input.openingLosses = losses;
-  const adjustments = of('adjustment').map(({ sourceId, adjustment, amount, ...rest }) => ({
-    sourceId,
-    kind: adjustment,
-    amount,
-    description: rest.description,
-    evidenceId: rest.evidenceId,
-  }));
-  if (adjustments.length) input.adjustments = adjustments;
-  const accounts = of('account');
-  const shared = of('shared');
-  const cited = accounts[0] ?? shared[0];
-  if (cited)
-    input.attribution = {
-      accounts: accounts.map(({ match, sourceId }) => ({ match, sourceId })),
-      shared: shared.map(({ match, shares, evidenceId }) => ({
-        match,
-        key: shares ? { kind: 'fixed', shares } : { kind: 'gross' },
-        evidenceId,
-      })),
-      evidenceId: cited.evidenceId,
-    };
-  const declared = of('declared');
-  if (declared.length)
-    input.declaredIncome = declared.map((item) => ({
-      kind: item.income,
-      amount: item.amount,
-      cassWithheld: item.cassWithheld,
-      taxSettled: item.taxSettled,
-      description: item.description,
-      evidenceId: item.evidenceId,
-    }));
-  const status = declared.findLast((item) => item.salaries !== undefined);
-  if (status)
-    input.otherStatus = { salaries: status.salaries === true, pension: status.pension === true };
-  const [other] = of('other');
-  if (other) input.otherIncome = { amount: other.amount, evidenceId: other.evidenceId };
-  const [cas] = of('casIncome');
-  if (cas) input.casIncome = cas.amount;
-  const [rate] = of('rate');
-  if (rate) input.eurAnnualRate = { rate: rate.rate, evidenceId: rate.evidenceId };
-  const [previous] = of('previousRate');
-  if (previous)
-    input.previousEurAnnualRate = { rate: previous.rate, evidenceId: previous.evidenceId };
-  const gross = of('previousGross').map(({ sourceId, amount, evidenceId }) => ({
-    sourceId,
-    amount,
-    evidenceId,
-  }));
-  if (gross.length) input.previousGross = gross;
-  return input;
-}
-
-/** The items the engine's refusal names, by the paths of `registerInput` (`norms.0.norm`). */
-export function refusedItems(items: readonly RegisterItem[], paths: readonly string[]) {
-  const lists: Record<string, RegisterItemKind> = {
-    norms: 'norm',
-    openingLosses: 'loss',
-    adjustments: 'adjustment',
-    declaredIncome: 'declared',
-    previousGross: 'previousGross',
-    otherIncome: 'other',
-    casIncome: 'casIncome',
-    eurAnnualRate: 'rate',
-    previousEurAnnualRate: 'previousRate',
-  };
-  const refused = paths.flatMap((path): RegisterItem[] => {
-    const [field = '', at, place] = path.split('.');
-    if (field === 'attribution') {
-      if (at === 'accounts')
-        return ofKind(items, 'account').slice(Number(place), Number(place) + 1);
-      if (at === 'shared') return ofKind(items, 'shared').slice(Number(place), Number(place) + 1);
-      return [...ofKind(items, 'account'), ...ofKind(items, 'shared')];
-    }
-    if (field === 'otherStatus')
-      return ofKind(items, 'declared').filter((item) => item.salaries !== undefined);
-    const kind = lists[field];
-    if (!kind) return [];
-    const own = ofKind(items, kind);
-    return at !== undefined && /^\d+$/.test(at) ? own.slice(Number(at), Number(at) + 1) : own;
-  });
-  return items.filter((item) => refused.includes(item));
 }
 
 /** An issue of the engine's single-entry reads (`pfa.fiscalRegister`, `pfa.journal`). */
@@ -444,24 +149,21 @@ export function askInput(value: unknown): AskInput | null {
   };
 }
 
-/** What ends an issue: a question to answer, a fact to type here, or the screen that holds it. */
+/** Whether a question is about a fact of the year people state, which has a form of its own. */
+export const isStatedKind = (kind: string): kind is StatedKind =>
+  (statedKindIds as readonly string[]).includes(kind);
+
+/** What ends an issue: a fact of the year to state, another question, or the screen that holds it. */
 export type IssueStep =
+  | { kind: 'fact'; question: AskInput; wage: boolean }
   | { kind: 'ask'; question: AskInput }
-  | { kind: 'item'; item: RegisterItemKind }
+  | { kind: 'adjustment' }
   | { kind: 'entry'; entryId: string }
   | { kind: 'asset'; assetId: string }
   | { kind: 'section'; section: 'activity' | 'settings' | 'registers' };
 
-const itemSteps: Record<string, RegisterItemKind> = {
-  PIT_NORM_MISSING: 'norm',
-  PIT_NORM_SET_DATE: 'norm',
-  PIT_NORMA_PREVIOUS_GROSS: 'previousGross',
-  PIT_SOURCE_UNATTRIBUTED: 'account',
-  PIT_ASSET_DISPOSED: 'adjustment',
-  PIT_LAND_SOLD: 'adjustment',
-  PIT_NONCASH_SETTLEMENT: 'adjustment',
-  PIT_IP_STATUS: 'declared',
-};
+/** Issues settled by an item outside receipts and payments. */
+const adjusted = new Set(['PIT_ASSET_DISPOSED', 'PIT_LAND_SOLD', 'PIT_NONCASH_SETTLEMENT']);
 const sectionSteps: Record<string, 'activity' | 'settings'> = {
   INCOME_SOURCE: 'activity',
   PIT_NORMA_MIXED: 'activity',
@@ -475,14 +177,14 @@ const sectionSteps: Record<string, 'activity' | 'settings'> = {
 export function issueStep(issue: RegisterIssue): IssueStep | null {
   const details = issue.details ?? {};
   const question = askInput(details.question);
-  if (question) return { kind: 'ask', question };
+  if (question)
+    return isStatedKind(question.kind)
+      ? // The minimum wage is asked for with the norm it limits.
+        { kind: 'fact', question, wage: issue.code === 'PIT_NORM_WAGE' }
+      : { kind: 'ask', question };
   if (typeof details.assetId === 'string') return { kind: 'asset', assetId: details.assetId };
   if (issue.code === 'PIT_ASSETS_UNCARDED') return { kind: 'asset', assetId: '' };
-  // The rate is this year's as an information and last year's when it blocks a norm.
-  if (issue.code === 'PIT_EUR_RATE')
-    return { kind: 'item', item: issue.severity === 'block' ? 'previousRate' : 'rate' };
-  const item = itemSteps[issue.code];
-  if (item) return { kind: 'item', item };
+  if (adjusted.has(issue.code)) return { kind: 'adjustment' };
   const section = sectionSteps[issue.code];
   if (section) return { kind: 'section', section };
   if (issue.code.startsWith('ENTERPRISE_') || issue.code.startsWith('PIT_IF_MEMBERS'))
@@ -491,28 +193,66 @@ export function issueStep(issue: RegisterIssue): IssueStep | null {
   return typeof entryId === 'string' ? { kind: 'entry', entryId } : null;
 }
 
+/** An authorization's preview without its notices, and the notices with the question each asks. */
+export function previewNotices(preview: unknown) {
+  if (!isRecord(preview)) return { notices: [], rest: preview };
+  const { notices, ...rest } = preview;
+  return {
+    notices: Array.isArray(notices)
+      ? notices.flatMap((notice) =>
+          isRecord(notice) && typeof notice.message === 'string'
+            ? [
+                {
+                  message: notice.message,
+                  question: askInput(isRecord(notice.details) ? notice.details.question : null),
+                },
+              ]
+            : [],
+        )
+      : [],
+    rest,
+  };
+}
+
 /** The issues that keep a year from being final first, in the engine's order. */
 export const issuesByWeight = (issues: readonly RegisterIssue[]) => [
   ...issues.filter((issue) => issue.severity === 'block'),
   ...issues.filter((issue) => issue.severity !== 'block'),
 ];
 
+/** What stands for a figure or a name this person may not read: never 0, never an empty place. */
+export const hiddenText = 'ascuns';
+
+/** A member as this person may read them; one whose name is withheld by their place. */
+export const memberName = (name: string | null, index: number) =>
+  name ?? `Membrul ${index + 1} (nume ascuns)`;
+
+export const d212Figures = [
+  { key: 'net', label: 'Venit net' },
+  { key: 'loss', label: 'Pierdere fiscală' },
+  { key: 'tax', label: 'Impozit pe venit' },
+  { key: 'cas', label: 'CAS' },
+  { key: 'cass', label: 'CASS' },
+  { key: 'cassOther', label: 'CASS pentru alte venituri' },
+  { key: 'cassOtherWithheld', label: 'CASS reținută pentru alte venituri' },
+  { key: 'cassOtherToPay', label: 'CASS de plată pentru alte venituri' },
+  { key: 'cassOtherToRecover', label: 'CASS de recuperat pentru alte venituri' },
+  { key: 'cassOption', label: 'CASS prin opțiune' },
+] as const;
+type FigureKey = (typeof d212Figures)[number]['key'];
+
 /** What a prepared D212 declares, from the summary its first step keeps. */
-export type D212Summary = {
+export type D212Summary = Record<FigureKey, string | null> & {
   structure: string | null;
   /** Whether ANAF publishes a validator for the year's structure. */
   validator: boolean;
   partyId: string | null;
-  net: string | null;
-  loss: string | null;
-  cas: string | null;
-  cass: string | null;
-  tax: string | null;
-  cassOption: string | null;
-  /** CASS on the holder's other income, where the engine gives it. */
-  cassOther: string | null;
-  /** Other income is declared and the summary does not give its CASS. */
-  cassOtherUnlisted: boolean;
+  /** The holder's personal data is withheld from this person. */
+  redacted: boolean;
+  /** The figures withheld: null, though the return has them. */
+  hidden: readonly FigureKey[];
+  /** The figures of other income a summary written before they were kept does not give. */
+  unlisted: readonly FigureKey[];
   notes: { code: string; message: string }[];
 };
 const text = (value: unknown) => (typeof value === 'string' ? value : null);
@@ -524,6 +264,9 @@ const messages = (value: unknown) =>
           : [],
       )
     : [];
+/** Every return has these, so a null one is withheld. */
+const always: readonly FigureKey[] = ['tax', 'cas', 'cass'];
+const ofOther: readonly FigureKey[] = ['cassOtherWithheld', 'cassOtherToPay', 'cassOtherToRecover'];
 export function d212Summary(artifact: {
   steps: { state: string; detail: string | null }[];
 }): D212Summary | null {
@@ -532,21 +275,30 @@ export function d212Summary(artifact: {
   try {
     const value: unknown = JSON.parse(detail);
     if (!isRecord(value)) return null;
+    const redacted = value.redacted === true;
+    const declares = Array.isArray(value.declared) && value.declared.length > 0;
+    const figures = Object.fromEntries(
+      d212Figures.map(({ key }) => [key, text(value[key])]),
+    ) as Record<FigureKey, string | null>;
     return {
+      ...figures,
       structure: text(value.structure),
       validator: typeof value.validator === 'string',
       partyId: isRecord(value.member) ? text(value.member.partyId) : null,
-      net: text(value.net),
-      loss: text(value.loss),
-      cas: text(value.cas),
-      cass: text(value.cass),
-      tax: text(value.tax),
-      cassOption: text(value.cassOption),
-      cassOther: text(value.cassOther),
-      cassOtherUnlisted:
-        text(value.cassOther) === null &&
-        Array.isArray(value.declared) &&
-        value.declared.length > 0,
+      redacted,
+      hidden: redacted
+        ? // With the contributions withheld, so is whether there was other income; the option for
+          // CASS is withheld on its own too.
+          [
+            ...(value.cas === null ? [...always, 'cassOther' as const, ...ofOther] : []),
+            'cassOption' as const,
+          ].filter((key) => (value[key] ?? null) === null)
+        : [],
+      unlisted: declares
+        ? (['cassOther', ...ofOther] as const).filter(
+            (key) => value[key] === undefined || (key === 'cassOther' && value[key] === null),
+          )
+        : [],
       notes: [...messages(value.warnings), ...messages(value.notes)],
     };
   } catch {
@@ -554,30 +306,22 @@ export function d212Summary(artifact: {
   }
 }
 
-export const d212Figures = [
-  { key: 'net', label: 'Venit net' },
-  { key: 'loss', label: 'Pierdere fiscală' },
-  { key: 'tax', label: 'Impozit pe venit' },
-  { key: 'cas', label: 'CAS' },
-  { key: 'cass', label: 'CASS' },
-  { key: 'cassOther', label: 'CASS pentru alte venituri' },
-  { key: 'cassOption', label: 'CASS prin opțiune' },
-] as const;
-
 /** A return's figures, beside those of the version before it when there is one. Figures neither
- * version has are left out. */
+ * version has are left out. One withheld from this person, or not listed by a version, is not known
+ * to have changed. */
 export function compareD212(later: D212Summary, earlier: D212Summary | null) {
+  const known = (summary: D212Summary, key: FigureKey) =>
+    !summary.hidden.includes(key) && !summary.unlisted.includes(key);
+  const shown = (summary: D212Summary | null, key: FigureKey) =>
+    summary?.hidden.includes(key) ? hiddenText : (summary?.[key] ?? null);
   return d212Figures
     .map(({ key, label }) => ({
       key,
       label,
-      after: later[key],
-      before: earlier?.[key] ?? null,
-      // A figure one of the two summaries does not list is not known to have changed.
+      after: shown(later, key),
+      before: shown(earlier, key),
       changed:
-        earlier !== null &&
-        earlier[key] !== later[key] &&
-        !(key === 'cassOther' && (earlier.cassOtherUnlisted || later.cassOtherUnlisted)),
+        earlier !== null && known(earlier, key) && known(later, key) && earlier[key] !== later[key],
     }))
     .filter((row) => row.after !== null || row.before !== null);
 }

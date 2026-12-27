@@ -572,10 +572,10 @@ describe('PFA registers as projections of the ledger', () => {
       [8, '2026-04-22', 'DP-2', '-200.00', ['excluded.fines -200.00']],
     ]);
     expect(register.rows[2]?.explanation).toContain(
-      'venituri din activitate 50000.00; tva 10500.00',
+      'venituri din activitate 50.000,00 lei; tva 10.500,00 lei',
     );
     expect(register.rows[6]?.explanation).toContain(
-      'cheltuieli cu vehicule neutilizate exclusiv în activitate 552.50; tva 52.50',
+      'cheltuieli cu vehicule neutilizate exclusiv în activitate 552,50 lei; tva 52,50 lei',
     );
     expect(register.months).toEqual([
       {
@@ -1232,7 +1232,7 @@ describe('PFA foreign currency', () => {
       'income.activity 4994.20',
       'vat 1043.70',
     ]);
-    expect(register.rows[0]!.explanation).toContain('1210.00 EUR la cursul 4.9900');
+    expect(register.rows[0]!.explanation).toContain('1.210,00 EUR la cursul 4,9900');
   });
 });
 
@@ -1795,7 +1795,7 @@ describe('D212 from the books', () => {
     const { s, options } = await run();
     // For 2025 the floor is 12 minimum wages in force when the DGRFP set the norm (art. 69 alin.
     // (3) before Legea nr. 239/2025): its date is needed, and a date the register has no wage for
-    // is a rule gap, never a guess.
+    // asks for that wage with its act, never a guess.
     const { setOn: _setOn, ...undated } = options.register.norms[0]!;
     const withoutDate = { ...options, register: { norms: [undated] } };
     expect((await s.refused(prepare(s, '2025', withoutDate)))?.code).toBe('PIT_NORM_SET_DATE');
@@ -1803,7 +1803,7 @@ describe('D212 from the books', () => {
       ...options,
       register: { norms: [{ ...options.register.norms[0]!, setOn: '2024-11-20' }] },
     };
-    expect((await s.refused(prepare(s, '2025', before)))?.code).toBe('RULE_GAP');
+    expect((await s.refused(prepare(s, '2025', before)))?.code).toBe('PIT_NORM_WAGE');
     // Set on 10 January 2025 (4,050 lei): 50,000 lei +10% −20% = 44,000 lei, no CAS, CASS 4,400,
     // tax 4,400.
     const prepared = await prepare(s, '2025', options);

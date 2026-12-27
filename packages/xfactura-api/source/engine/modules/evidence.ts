@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { requireCondition } from 'xfactura-core/errors';
 import { hashOf } from 'xfactura-core/hash';
 import type { DataClass } from 'xfactura-core/kernel';
-import { questionKind, questionKindIds } from 'xfactura-core/questions/kinds';
+import { answerClasses, questionKind, questionKindIds } from 'xfactura-core/questions/kinds';
 import { isValidCnp } from 'xfactura-core/ro/identifiers';
 import { retailVersions, type B2cRule } from 'xfactura-core/ro/retail';
 import type { Transaction } from '../db/database';
@@ -183,6 +183,10 @@ type EvidenceRecord = typeof evidence.$inferSelect;
  * them, as `evidence.read` and `evidence.get` then refuse it. */
 export const evidenceListItem = evidenceView.extend({
   filename: z.string().nullable(),
+  /** Null for a redacted file the engine wrote, an answer or a return's XML: they would tell what
+   * it says. */
+  hash: z.string().nullable(),
+  size: z.number().nullable(),
   /** What the file holds: `evidence`, and the classes of the records that use it (below). */
   dataClasses: z.array(z.string()),
   redacted: z.literal(true).optional(),
@@ -272,12 +276,18 @@ export async function evidenceClasses(
       add(row.id, ['payroll', 'personal']);
   // An answer holding data beyond the books (a month's benefits, its sick leave): its file and
   // the files it cites (the medical certificates, the benefits' documents) hold it too.
-  const classed = questionKindIds.filter((kind) => questionKind(kind)?.dataClasses?.length);
+  const classed = questionKindIds.filter((id) => {
+    const kind = questionKind(id);
+    return id.startsWith('pit.') || kind?.dataClasses?.length || kind?.classesOf;
+  });
   const wanted = ids ? new Set(ids) : null;
   for (const row of await tx
     .select({
       id: questionAnswers.evidenceId,
       kind: questions.kind,
+      subjectKind: questions.subjectKind,
+      subjectId: questions.subjectId,
+      params: questions.params,
       value: questionAnswers.value,
     })
     .from(questionAnswers)
@@ -290,9 +300,16 @@ export async function evidenceClasses(
     )
     .where(and(eq(questionAnswers.companyId, companyId), inArray(questions.kind, classed)))) {
     const kind = questionKind(row.kind)!;
+    const held = answerClasses(row.kind, { kind: row.subjectKind, id: row.subjectId });
+    if (!held.length) {
+      // A fact of the business whose texts print a CNP (`pit.adjustments`): its own file does too.
+      const typed = `${row.params} ${row.value}`;
+      if ((!wanted || wanted.has(row.id)) && maskCnpText(typed, true) !== typed)
+        add(row.id, ['personal']);
+      continue;
+    }
     const cited = kind.evidence(JSON.parse(row.value) as never);
-    for (const id of [row.id, ...cited])
-      if (!wanted || wanted.has(id)) add(id, kind.dataClasses ?? []);
+    for (const id of [row.id, ...cited]) if (!wanted || wanted.has(id)) add(id, held);
   }
   // The documents a payroll run's benefits in kind were valued from, and those of the decisions
   // a person gave it.
@@ -501,12 +518,30 @@ export class Evidence {
         .where(eq(evidence.companyId, actor.companyId))
         .orderBy(asc(evidence.createdAt), asc(evidence.id));
       const classes = await evidenceClasses(tx, actor.companyId);
+      const written = new Set(
+        (
+          await tx
+            .select({ id: artifacts.evidenceId })
+            .from(artifacts)
+            .where(eq(artifacts.companyId, actor.companyId))
+        ).map((item) => item.id),
+      );
       const disclosable = await this.commands.disclosable(tx, actor, access.role);
       return rows.map((row): z.infer<typeof evidenceListItem> => {
         const held: DataClass[] = ['evidence', ...(classes.get(row.id) ?? [])];
         return disclosable(held)
           ? { ...row, dataClasses: held }
-          : { ...row, filename: null, dataClasses: held, redacted: true };
+          : {
+              ...row,
+              filename: null,
+              // A file the engine wrote, an answer or a return's XML, holds little besides the
+              // figures withheld: its hash and its size tell them.
+              ...(row.mediaType === 'application/vnd.xfactura.answer+json' || written.has(row.id)
+                ? { hash: null, size: null }
+                : {}),
+              dataClasses: held,
+              redacted: true,
+            };
       });
     });
   }

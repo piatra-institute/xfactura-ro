@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { Fragment, useState } from 'react';
 import type { ActionView } from 'xfactura-api/contracts';
 import { ApiError, companyPath } from './api';
 import { SectionLink, useAccountingNavigation } from './navigation';
@@ -16,15 +16,15 @@ import {
   D212Preparation,
   FiledByHand,
   FiscalRegisterLink,
-  useD212People,
   versionsOf,
   type D212Person,
 } from './d212';
 import { clausesInWords } from './citation';
 import { formatDate, formatInterval, formatMonth, formatPeriod } from './format';
 import { obligationGap, returnTitle } from './work-model';
-import { activityLabel, d212Summary } from './pfa-model';
-import { DateField, MonthField } from './ui';
+import { activityLabel, d212Summary, memberName } from './pfa-model';
+import { useReturnPeople } from './activity';
+import { Chip, DateField, MonthField } from './ui';
 import { ObligationGapNote } from './obligation-gap';
 
 type Obligation = {
@@ -43,6 +43,8 @@ type Obligation = {
   basis: { rule: string; facts: string[]; clauses: string[] };
   blockers: string[];
   waiting: number | null;
+  /** An IF's D212: whose each one is, and whether it is filed. */
+  members?: { partyId: string; name: string | null; filed: boolean }[];
 };
 export type Declaration = {
   id: string;
@@ -377,10 +379,17 @@ function PersonalReturns({
   artifacts: Declaration[];
   unavailable: boolean;
 }) {
-  const { people, error, loading } = useD212People(item.period, true);
+  const { form } = useWorkspace();
+  const enterprise = form === 'if';
+  const recorded = useReturnPeople(item.period, enterprise && !item.members);
+  const { error, loading } = recorded;
+  const people: D212Person[] = enterprise
+    ? (item.members ?? recorded.people).map(({ partyId, name }, index) => ({
+        partyId,
+        name: memberName(name, index),
+      }))
+    : [null];
   const waiting = obligationGap(item.gap).format !== null;
-  // A year with ANAF's validator files its return here, step by step; any other on ANAF's site.
-  const official = artifacts.some((artifact) => d212Summary(artifact)?.validator);
   return (
     <>
       <p>
@@ -399,27 +408,41 @@ function PersonalReturns({
       ) : null}
       {people.map((person) => {
         const own = versionsOf(artifacts, person);
-        if (waiting && !own.length) return null;
+        const filed = item.members?.find((member) => member.partyId === person?.partyId)?.filed;
+        // A year with ANAF's validator files its return here, step by step; any other on ANAF's site.
+        const official = own.some((artifact) => d212Summary(artifact)?.validator);
         return (
-          <ReturnLife
-            key={person?.partyId ?? 'holder'}
-            item={
-              person
-                ? {
-                    ...item,
-                    artifactId:
-                      own.findLast((artifact) => artifact.state !== 'superseded')?.id ?? null,
-                  }
-                : item
-            }
-            artifacts={own}
-            unavailable={unavailable}
-            person={person}
-            waiting={waiting}
-          />
+          <Fragment key={person?.partyId ?? 'holder'}>
+            {waiting && !own.length ? null : (
+              <ReturnLife
+                item={
+                  person
+                    ? {
+                        ...item,
+                        artifactId:
+                          own.findLast((artifact) => artifact.state !== 'superseded')?.id ?? null,
+                      }
+                    : item
+                }
+                artifacts={own}
+                unavailable={unavailable}
+                person={person}
+                waiting={waiting}
+              />
+            )}
+            {person && filed !== undefined ? (
+              <p>
+                <Chip tone={filed ? 'success' : 'neutral'}>
+                  {filed ? `Depusă: ${person.name}` : `Nedepusă: ${person.name}`}
+                </Chip>
+              </p>
+            ) : null}
+            {!official ? (
+              <FiledByHand kind={item.kind} period={item.period} person={person} />
+            ) : null}
+          </Fragment>
         );
       })}
-      {!official ? <FiledByHand kind={item.kind} period={item.period} /> : null}
     </>
   );
 }
@@ -501,6 +524,7 @@ function ReturnLife({
     }, success);
     if (!succeeded) refresh();
     setBusy(false);
+    return succeeded;
   };
   const request = (operation: string, input: Record<string, unknown>) =>
     run(async () => {
@@ -648,6 +672,7 @@ function ReturnLife({
           key={authorization.id}
           id={authorization.id}
           disabled={disabled}
+          onRenew={() => request('declarations.authorize.request', { artifactId: current.id })}
         />
       ) : null}
       {current &&
@@ -910,7 +935,7 @@ function DeclarationPreparation({
   kind: string;
   disabled: boolean;
   replacement?: boolean;
-  submit: (options: Record<string, unknown>) => Promise<void>;
+  submit: (options: Record<string, unknown>) => Promise<unknown>;
 }) {
   if (!preparations.has(kind)) return null;
   return (

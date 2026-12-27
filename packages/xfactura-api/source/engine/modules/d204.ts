@@ -7,10 +7,12 @@ import { LEDGER_CURRENCY, parseMoney } from 'xfactura-core/money';
 import { checkD204, d204Format, writeD204, type D204 } from 'xfactura-core/ro/declarations/d204';
 import { entityFormOf } from 'xfactura-core/ro/entity';
 import type { RuleContext } from 'xfactura-core/rules';
+import { roAmount } from 'xfactura-core/ro/texts';
 import type { LocalDate } from 'xfactura-core/time';
 import type { Transaction } from '../db/database';
 import { companies, enterpriseMembers, incomeSources, partyCnps } from '../db/schema';
 import { pitInputs } from '../kernel/pit-marks';
+import { statedFacts, statedInputs } from '../kernel/pit-stated';
 import { loadState } from '../kernel/state';
 import { returnFormats, type ReturnFormats } from 'xfactura-core/ro/declarations/formats';
 import { verifiedFormat, type DeclarationKind, type DeclarationProblem } from './declarations';
@@ -51,7 +53,12 @@ export const d204Options = z
   })
   .strict();
 
-async function inputsOf(tx: Transaction, companyId: string, year: string) {
+async function inputsOf(
+  tx: Transaction,
+  companyId: string,
+  year: string,
+  read: readonly string[] | undefined,
+) {
   // The year's lines (the register), the profile, the asset register (fiscal depreciation), the
   // income sources, the agreements, and what people stated.
   const { readSet } = await loadState(tx, companyId, {
@@ -80,6 +87,7 @@ async function inputsOf(tx: Transaction, companyId: string, year: string) {
     { kind: 'profile', id: 'income-sources', version: hashOf(sources) },
     { kind: 'profile', id: 'enterprise-members', version: hashOf(members) },
     ...(await pitInputs(tx, companyId, year)),
+    ...(await statedInputs(tx, companyId, year, null, read)),
   ];
   return inputs;
 }
@@ -113,13 +121,14 @@ export function d204Declaration(
       }),
     officialValidation: (year) => d204Format(Number(year)) !== null,
     options: d204Options,
-    inputs: (tx, companyId, year) => inputsOf(tx, companyId, year),
+    inputs: (tx, companyId, year, summary) =>
+      inputsOf(tx, companyId, year, (summary as { read?: string[] } | null | undefined)?.read),
     async prepare(tx, companyId, year, raw) {
       const options = d204Options.parse(raw);
       const income = Number(year);
       const problems: DeclarationProblem[] = [];
-      const inputs = await inputsOf(tx, companyId, year);
-      const fail = () => ({ xml: '', inputs, problems, summary: null });
+      const stated = await statedFacts(tx, companyId);
+      const fail = () => ({ xml: '', inputs: [], problems, summary: null });
       const start = `${year}-01-01` as LocalDate;
       const end = `${year}-12-31` as LocalDate;
       /** A register amount in whole lei. */
@@ -128,7 +137,7 @@ export function d204Declaration(
         if (bani % 100n !== 0n)
           problems.push({
             code: 'D204_BANI',
-            message: `${what} (${amount} lei) are subdiviziuni de leu: declarația are sume în lei întregi.`,
+            message: `${what} (${roAmount(amount)} lei) are subdiviziuni de leu: declarația are sume în lei întregi.`,
           });
         return Number(bani / 100n);
       };
@@ -138,7 +147,7 @@ export function d204Declaration(
         problems.push({
           code: 'D204_FORM',
           message:
-            'Declarația 204 se pregătește aici pentru o întreprindere familială (entity.form if); alte asocieri nu sunt încă disponibile.',
+            'Declarația 204 se pregătește aici pentru o întreprindere familială; alte asocieri nu sunt încă disponibile.',
         });
       if (
         loaded.profile.some(
@@ -179,6 +188,7 @@ export function d204Declaration(
           companyId,
           { ...options.register, year: income },
           await rules(tx, companyId),
+          stated,
         );
       } catch (error) {
         if (!(error instanceof DomainError)) throw error;
@@ -282,6 +292,7 @@ export function d204Declaration(
         members,
       };
       if (problems.length) return fail();
+      const inputs = await inputsOf(tx, companyId, year, stated.read);
       const checks = checkD204(model);
       problems.push(
         ...checks
@@ -300,6 +311,8 @@ export function d204Declaration(
           deductible: source.totals.deductible,
           net: source.totals.net,
           loss: source.totals.loss,
+          // The stated facts it was computed from, for its inputs to be read again.
+          read: stated.read,
           agreement: enterprise.version,
           members: enterprise.members.map((member) => ({
             partyId: member.partyId,

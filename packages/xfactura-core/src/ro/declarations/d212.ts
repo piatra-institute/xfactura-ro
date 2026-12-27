@@ -1,6 +1,7 @@
 import { DomainError } from '../../errors';
 import { element, serializeXml, type XmlNode } from '../../xml/write';
 import { isValidCnp, isValidIban } from '../identifiers';
+import { roAmount } from '../texts';
 
 /**
  * The Declarația unică (formular 212, "Declarație unică privind impozitul pe venit și
@@ -190,6 +191,24 @@ export const normCriteria = [
   '13',
 ] as const;
 export type NormCriterion = (typeof normCriteria)[number];
+
+/** Their names in the nomenclator of ANAF's web form (D212 V-1.8.10), with Romanian diacritics
+ * where the form lost them; 13 is «Alte criterii specifice». */
+export const normCriterionNames: Readonly<Record<NormCriterion, string>> = {
+  '01': 'Vadul comercial',
+  '02': 'Vârsta contribuabililor',
+  '03': 'Timpul acordat desfășurării activității',
+  '04': 'Gradul de handicap sau de invaliditate a contribuabilului',
+  '05': 'Activitatea se desfășoară într-un spațiu proprietate a contribuabilului sau închiriat',
+  '06': 'Realizarea de lucrări, prestarea de servicii și obținerea de produse cu materialul propriu sau al clientului',
+  '07': 'Folosirea de mașini, dispozitive și scule, acționate manual sau de forța motrice',
+  '08': 'Caracterul sezonier al unor activități',
+  '09': 'Durata concediului legal de odihnă',
+  '10': 'Desfășurarea activității cu salariați',
+  '11': 'Contribuția fiecărui asociat în cazul activităților desfășurate în cadrul unei asocieri',
+  '12': 'Informații cuprinse în declarația depusă în scop de TVA potrivit prevederilor art. 324 din Codul fiscal',
+  '13': 'Alte criterii specifice',
+};
 
 /** Chapter I, Section 1, Subsection 2: one place of an activity whose net income is a norm
  * (Codul fiscal art. 69). Dates are YYYY-MM-DD. */
@@ -1164,9 +1183,14 @@ export function checkD212(model: D212): D212Check[] {
       warning(
         'D212_ROUNDING',
         path,
-        `${label}: ${given} lei, după rotunjirea Codului fiscal (art. 66: până la 50 de bani se neglijează); formularul rotunjește 50 de bani în sus (${expected.value} lei). De confirmat cu expertul contabil.`,
+        `${label}: ${roAmount(given)} lei, după rotunjirea Codului fiscal (art. 66: până la 50 de bani se neglijează); formularul rotunjește 50 de bani în sus (${roAmount(expected.value)} lei). De confirmat cu expertul contabil.`,
       );
-    else error(code, path, `${label}: ${given} lei, iar structura dă ${expected.value} lei.`);
+    else
+      error(
+        code,
+        path,
+        `${label}: ${roAmount(given)} lei, iar structura dă ${roAmount(expected.value)} lei.`,
+      );
   };
 
   /** A tax or contribution is exactly what the structure computes. */
@@ -1252,9 +1276,14 @@ export function checkD212(model: D212): D212Check[] {
         warning(
           'D212_ROUNDING',
           path,
-          `${label}: ${given} lei față de ${expected} lei calculați de formular: diferență de rotunjire, de confirmat cu expertul contabil.`,
+          `${label}: ${roAmount(given)} lei față de ${roAmount(expected)} lei calculați de formular: diferență de rotunjire, de confirmat cu expertul contabil.`,
         );
-      else error('D212_NORMA', path, `${label}: ${given} lei, iar calculul dă ${expected} lei.`);
+      else
+        error(
+          'D212_NORMA',
+          path,
+          `${label}: ${roAmount(given)} lei, iar calculul dă ${roAmount(expected)} lei.`,
+        );
     };
     if (!checks.some((check) => check.severity === 'error' && check.path.startsWith(path))) {
       const bp = (percent: string | undefined) => BigInt(Math.round(Number(percent ?? 0) * 100));
@@ -1317,7 +1346,7 @@ export function checkD212(model: D212): D212Check[] {
       error(
         'D212_CAS',
         'cas.base',
-        `Baza CAS este cel puțin ${least} lei (${band === 2 ? controls.casWages[1] : controls.casWages[0]} salarii minime).`,
+        `Baza CAS este cel puțin ${roAmount(least)} lei (${band === 2 ? controls.casWages[1] : controls.casWages[0]} salarii minime).`,
       );
     asComputed(
       'D212_CAS',
@@ -1330,7 +1359,7 @@ export function checkD212(model: D212): D212Check[] {
     error(
       'D212_CAS',
       'cas',
-      `Venitul net de ${net} lei atinge plafonul CAS de ${wages(controls.casWages[0])} lei: CAS este datorată.`,
+      `Venitul net de ${roAmount(net)} lei atinge plafonul CAS de ${roAmount(wages(controls.casWages[0]))} lei: CAS este datorată.`,
     );
 
   // CASS (Section 3.2.1): the net income, at least the minimum unless an exception applies, at
@@ -1349,7 +1378,7 @@ export function checkD212(model: D212): D212Check[] {
       error(
         'D212_CASS',
         'cass.base',
-        `Baza CASS este ${base} lei: venitul net, între ${model.cassException ? 0 : minimum} și ${cap} lei.`,
+        `Baza CASS este ${roAmount(base)} lei: venitul net, între ${roAmount(model.cassException ? 0 : minimum)} și ${roAmount(cap)} lei.`,
       );
     asComputed(
       'D212_CASS',
@@ -1364,9 +1393,10 @@ export function checkD212(model: D212): D212Check[] {
       error(
         'D212_CASS',
         'cass.minimumDifference',
-        `Diferența până la CASS minimă este ${difference} lei.`,
+        `Diferența până la CASS minimă este ${roAmount(difference)} lei.`,
       );
-  } else if (net > 0) error('D212_CASS', 'cass', `Pe venitul net de ${net} lei se datorează CASS.`);
+  } else if (net > 0)
+    error('D212_CASS', 'cass', `Pe venitul net de ${roAmount(net)} lei se datorează CASS.`);
 
   // Section 4: the register's deductions and tax against the structure's rows.
   if (!checks.some((check) => check.severity === 'error')) {
@@ -1387,13 +1417,13 @@ export function checkD212(model: D212): D212Check[] {
         error(
           'D212_SECTION4',
           'tax',
-          `Venitul net impozabil al registrului (${registered} lei) diferă de cel dat de ponderile formularului (${weighed} lei).`,
+          `Venitul net impozabil al registrului (${roAmount(registered)} lei) diferă de cel dat de ponderile formularului (${roAmount(weighed)} lei).`,
         );
       else if (registered !== weighed)
         warning(
           'D212_ROUNDING',
           'tax',
-          `Venitul net impozabil al registrului (${registered} lei) diferă cu un leu de cel dat de ponderile formularului (${weighed} lei), din rotunjirea contribuțiilor deductibile.`,
+          `Venitul net impozabil al registrului (${roAmount(registered)} lei) diferă cu un leu de cel dat de ponderile formularului (${roAmount(weighed)} lei), din rotunjirea contribuțiilor deductibile.`,
         );
       // The tax follows the register's taxable income, which may be one leu from the form's.
       const tax = owedOf(section4.taxable, controls.taxPercent);
@@ -1429,7 +1459,7 @@ export function checkD212(model: D212): D212Check[] {
         error(
           'D212_CASS_OTHER',
           'cassOther.base',
-          `Baza CASS pentru veniturile de ${total} lei este ${base} lei (${band ? `${controls.cassOtherWages[band - 1]} salarii minime` : 'sub pragul de 6 salarii minime'}).`,
+          `Baza CASS pentru veniturile de ${roAmount(total)} lei este ${roAmount(base)} lei (${band ? `${controls.cassOtherWages[band - 1]} salarii minime` : 'sub pragul de 6 salarii minime'}).`,
         );
       else if (base > 0)
         asComputed(
@@ -1463,7 +1493,7 @@ export function checkD212(model: D212): D212Check[] {
       error(
         'D212_CASS_OPTION',
         'cassOption',
-        `Baza CASS a opțiunii este ${controls.option.base} lei și contribuția ${controls.option.due} lei în această structură.`,
+        `Baza CASS a opțiunii este ${roAmount(controls.option.base)} lei și contribuția ${roAmount(controls.option.due)} lei în această structură.`,
       );
   }
   if (model.rectifies?.option && !option)

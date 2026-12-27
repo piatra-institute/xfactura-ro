@@ -5,21 +5,16 @@ import type { ProposalView } from 'xfactura-api/contracts';
 import { canonical } from 'xfactura-core/hash';
 import { questionKind } from 'xfactura-core/questions/kinds';
 import { SectionLink, useAccountingNavigation } from './navigation';
-import {
-  answerFields,
-  answerVariants,
-  enteredAnswer,
-  promptWithNames,
-  questionLabels,
-} from './question-schema';
+import { answerFields, answerVariants, enteredAnswer, questionLabels } from './question-schema';
 import { ActorName, RecordNames, StockItemName, useSubjectName, withoutIds } from './record-names';
 import { AccountingTime, useOpenedHeading } from './presentation';
 import { readPages, useAccountingData } from './use-data';
 import { DocumentName, EvidenceName, WorkDetails } from './work-details';
 import { recordedNotice, returnPhrase, treatmentLabels, type WorkItem } from './work-model';
-import { useAgreements } from './activity';
+import { useAgreements, usePeople, usePersonOptions } from './activity';
 import { formatDate, formatMoney } from './format';
-import { agreementOn } from './pfa-model';
+import { agreementOn, isStatedKind, memberName } from './pfa-model';
+import { FactAnswer } from './register-items';
 import { EntryLink, useJournalBetween } from './register-common';
 import { DateField, MoneyField, MonthField } from './ui';
 import { useWorkspace } from './workspace';
@@ -205,14 +200,22 @@ function QuestionCard({
   proposals: ProposalView[] | null;
   work: WorkItem[] | null;
 }) {
-  const { can, invoke, act } = useWorkspace();
+  const { can, invoke, act, form } = useWorkspace();
   const { filter } = useAccountingNavigation();
   const subject = useSubjectName(question.subject);
   const heading = useOpenedHeading(selected);
   const [busy, setBusy] = useState(false);
   const [answerError, setAnswerError] = useState('');
+  // A fact of a year has its own form, which corrects it in place.
+  const stated = isStatedKind(question.kind);
+  // Each member of an IF files a D212 of their own: a question that names none takes no answer.
+  const nameless =
+    form === 'if' &&
+    question.kind === 'obligation.filed' &&
+    question.params.kind === 'D212' &&
+    typeof question.params.partyId !== 'string';
   // One its kind no longer takes is only withdrawn.
-  const retired = !!questionKind(question.kind)?.retired?.(question.params as never);
+  const retired = nameless || !!questionKind(question.kind)?.retired?.(question.params as never);
   const [impact, setImpact] = useState<ProposalView[] | null>(null);
   const [impactError, setImpactError] = useState('');
   const variants = answerVariants(question.kind, question.params);
@@ -294,7 +297,7 @@ function QuestionCard({
         </h3>
         <span className="acc-status">{statuses[question.status]}</span>
       </div>
-      <p>{promptWithNames(question.kind, prompt)}</p>
+      <p>{prompt}</p>
       <dl className="acc-work-details">
         <div>
           <dt>Despre</dt>
@@ -413,7 +416,7 @@ function QuestionCard({
               </p>
               {question.answer.redacted ? (
                 <p>Răspunsul conține date cu acces restricționat.</p>
-              ) : (
+              ) : stated ? null : (
                 <AnswerValue question={question} />
               )}
               <p>
@@ -425,11 +428,21 @@ function QuestionCard({
               />
             </>
           ) : null}
-          {question.status !== 'withdrawn' &&
+          {stated && question.status !== 'withdrawn' && !question.answer?.redacted ? (
+            <FactAnswer question={question} />
+          ) : null}
+          {!stated &&
+          question.status !== 'withdrawn' &&
           !question.answer?.redacted &&
           can('questions.answer') ? (
             retired ? (
-              <p className="acc-hint">Întrebarea nu mai primește răspuns: retrageți-o.</p>
+              <p className="acc-hint">
+                {nameless
+                  ? question.answer
+                    ? 'Răspunsul nu spune despre declarația cărui membru este vorba. Înregistrează depunerea pentru fiecare membru, în Declarații.'
+                    : 'Întrebarea nu spune despre declarația cărui membru este vorba. Retrage-o și înregistrează depunerea pentru fiecare membru, în Declarații.'
+                  : 'Întrebarea nu mai primește răspuns: retrage-o.'}
+              </p>
             ) : variants ? (
               <>
                 <h4>{question.answer ? 'Înlocuiește răspunsul' : 'Răspunsul persoanei'}</h4>
@@ -440,6 +453,11 @@ function QuestionCard({
                   busy={busy || unavailable}
                   error={answerError}
                   answer={answer}
+                  person={
+                    question.kind === 'pit.holder' && record(question.answer?.value)
+                      ? String(question.answer.value.partyId ?? '')
+                      : ''
+                  }
                 />
                 {variants.some((variant) =>
                   variant.fields.some((field) => ['evidence', 'evidenceIds'].includes(field.type)),
@@ -553,12 +571,15 @@ function AnswerForm({
   busy,
   answer,
   error,
+  person,
 }: {
   kind: string;
   variants: NonNullable<ReturnType<typeof answerVariants>>;
   busy: boolean;
   answer: (value: Record<string, unknown>) => Promise<void>;
   error: string;
+  /** The partner the answer replaced names, kept unless another is chosen. */
+  person: string;
 }) {
   const { evidence, can, form, year } = useWorkspace();
   const errorId = useId();
@@ -579,6 +600,7 @@ function AnswerForm({
   const facts = useAccountingData<
     { id: string; axis: string; value: string; effectiveFrom: string }[]
   >('profile.read', {}, fields.some((field) => field.type === 'fact') && can('profile.read'), true);
+  const people = usePersonOptions(fields.some((field) => field.type === 'person'));
   const items = useAccountingData<{ id: string; name: string }[]>(
     'stock.items.list',
     {},
@@ -616,7 +638,7 @@ function AnswerForm({
               members && field.name === 'member'
                 ? (agreement?.members ?? []).map((member, index) => ({
                     value: String(index + 1),
-                    label: member.name,
+                    label: memberName(member.name, index),
                   }))
                 : field.type === 'evidence' || field.type === 'evidenceIds'
                   ? evidence.map((file) => ({ value: file.id, label: file.filename }))
@@ -627,7 +649,9 @@ function AnswerForm({
                       }))
                     : field.type === 'item'
                       ? (items.data ?? []).map((item) => ({ value: item.id, label: item.name }))
-                      : field.options;
+                      : field.type === 'person'
+                        ? people.map(({ id, name }) => ({ value: id, label: name }))
+                        : field.options;
             const label = `${field.label}${!field.required ? ` (${field.condition ?? 'opțional'})` : ''}`;
             if (field.type === 'date')
               return (
@@ -665,11 +689,19 @@ function AnswerForm({
                 {label}
                 {options ? (
                   <select
-                    key={field.name === 'member' ? agreement?.version : undefined}
+                    key={
+                      field.type === 'person'
+                        ? `people:${people.length}`
+                        : field.name === 'member'
+                          ? agreement?.version
+                          : undefined
+                    }
                     name={field.name}
                     required={field.required}
                     multiple={field.type === 'evidenceIds'}
-                    defaultValue={field.type === 'evidenceIds' ? [] : ''}
+                    defaultValue={
+                      field.type === 'evidenceIds' ? [] : field.type === 'person' ? person : ''
+                    }
                   >
                     {field.type !== 'evidenceIds' ? <option value="">Alege</option> : null}
                     {options.map((option) => (
@@ -718,6 +750,11 @@ function AnswerForm({
   );
 }
 
+function PersonName({ id }: { id: string }) {
+  const { people } = usePeople();
+  return <>{people?.find((person) => person.id === id)?.name ?? 'Partener indisponibil'}</>;
+}
+
 function AnswerValue({ question }: { question: Question }) {
   const { evidence } = useWorkspace();
   const variants = answerVariants(question.kind, question.params);
@@ -740,6 +777,8 @@ function AnswerValue({ question }: { question: Question }) {
               <dd className={field.decimal ? 'acc-decimal-input' : undefined}>
                 {field.type === 'item' ? (
                   <StockItemName id={String(entry)} />
+                ) : field.type === 'person' ? (
+                  <PersonName id={String(entry)} />
                 ) : field.type === 'evidence' ? (
                   <EvidenceName id={String(entry)} />
                 ) : field.type === 'evidenceIds' && Array.isArray(entry) ? (

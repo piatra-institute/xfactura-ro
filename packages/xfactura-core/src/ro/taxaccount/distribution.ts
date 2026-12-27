@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { allocate, formatMoney, LEDGER_CURRENCY } from '../../money';
 import type { LocalDate } from '../../time';
+import { roDate } from '../texts';
 import {
   budgetLabels,
   budgets,
@@ -73,8 +74,7 @@ export interface Distribution {
   trace: string[];
 }
 
-/** zz.ll.aaaa. */
-export const roDate = (date: string) => date.split('-').reverse().join('.');
+export { roDate };
 const lei = (bani: bigint) => `${formatMoney(bani, LEDGER_CURRENCY)} lei`;
 const label = (obligation: Obligation) =>
   `${obligation.type === 'fine' ? 'amendă' : obligation.type === 'other' ? obligation.account : taxTypeLabels[obligation.type]}${obligation.period ? ` ${obligation.period}` : ''}${obligation.category === 'accessory' ? ' (accesorii)' : ''}`;

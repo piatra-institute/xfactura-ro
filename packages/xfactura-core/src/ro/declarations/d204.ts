@@ -1,6 +1,7 @@
 import { DomainError } from '../../errors';
 import { element, serializeXml } from '../../xml/write';
 import { isValidCnp, isValidCui } from '../identifiers';
+import { roAmount } from '../texts';
 
 /**
  * The Declarație anuală de venit pentru asocieri fără personalitate juridică (formular 204) of an
@@ -304,7 +305,7 @@ export function checkD204(model: D204): D204Check[] {
       error(
         'D204_TOTALS',
         'activity.net',
-        `Venitul net este ${net} lei și pierderea ${loss} lei: venitul brut minus cheltuielile deductibile.`,
+        `Venitul net este ${roAmount(net)} lei și pierderea ${roAmount(loss)} lei: venitul brut minus cheltuielile deductibile.`,
       );
   }
 
@@ -339,7 +340,7 @@ export function checkD204(model: D204): D204Check[] {
         error(
           'D204_DISTRIBUTION',
           `${path}.${key}`,
-          `${key === 'net' ? 'Venitul net distribuit' : 'Pierderea distribuită'} asociatului ${index + 1} (${member[key]} lei) nu corespunde cotei de ${quotaText(member.quotaBp)}% din ${activity[key]} lei.`,
+          `${key === 'net' ? 'Venitul net distribuit' : 'Pierderea distribuită'} asociatului ${index + 1} (${roAmount(member[key])} lei) nu corespunde cotei de ${quotaText(member.quotaBp)}% din ${roAmount(activity[key])} lei.`,
         );
     }
   });
@@ -356,7 +357,7 @@ export function checkD204(model: D204): D204Check[] {
         warning(
           'D204_DISTRIBUTION',
           'members',
-          `${key === 'net' ? 'Veniturile nete distribuite' : 'Pierderile distribuite'} însumează ${sum} lei, iar asocierea are ${activity[key]} lei.`,
+          `${key === 'net' ? 'Veniturile nete distribuite' : 'Pierderile distribuite'} însumează ${roAmount(sum)} lei, iar asocierea are ${roAmount(activity[key])} lei.`,
         );
     }
   return checks;

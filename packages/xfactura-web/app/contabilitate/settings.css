@@ -812,6 +812,11 @@
 .acc-register-issues > li > :is(.acc-chip, .acc-button, a) {
   flex-shrink: 0;
 }
+/* What the engine says before an authorization, over the way to answer it */
+.acc-register-issues > li.acc-notice {
+  display: grid;
+  justify-items: start;
+}
 /* A register of the year: its tables one under another, each under its own heading. */
 .accounting .acc-year-register h3 {
   margin-top: 28px;
@@ -828,6 +833,18 @@
 .acc-d212-prepare,
 .acc-d212-figures {
   margin: 16px 0;
+}
+/* The losses the books give, over the button that lists them too */
+.acc-books-losses {
+  display: grid;
+  gap: 8px;
+  justify-items: start;
+}
+.acc-books-losses > p {
+  margin: 0;
+}
+.acc-d212-prepare > .acc-form-actions {
+  margin-block: 12px 20px;
 }
 
 @media (max-width: 899px) {

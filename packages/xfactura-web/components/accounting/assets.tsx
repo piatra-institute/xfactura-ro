@@ -4,7 +4,7 @@ import { useState, type FormEvent } from 'react';
 import { FormFoot } from './activity';
 import { EvidenceField, useEvidenceChoice } from './evidence-field';
 import { useAccountingNavigation } from './navigation';
-import { coefficientInput } from './pfa-model';
+import { coefficientInput } from './pit-facts';
 import { useFormFocus, useOpenedHeading } from './presentation';
 import { accountOptions, useAccounts } from './reference-data';
 import { failure, State } from './register-common';

@@ -1,18 +1,17 @@
 'use client';
 
-import { useId, useMemo, useRef, useState, useSyncExternalStore, type FormEvent } from 'react';
+import { useId, useMemo, useRef, useState, type FormEvent } from 'react';
 import { isValidCnp } from 'xfactura-core/ro/identifiers';
 import { ApiError, companyPath } from './api';
 import { EvidenceField, useEvidenceChoice } from './evidence-field';
 import { formatDate, todayInRomania } from './format';
 import {
   agreementOn,
-  holderLinks,
+  memberName,
   methodChoices,
   methodInput,
   methodOf,
   namesakesAmong,
-  percentInput,
   sameName,
   versionOn,
   type IncomeSource,
@@ -20,6 +19,7 @@ import {
   type MethodChoice,
   type SourceVersion,
 } from './pfa-model';
+import { percentInput } from './pit-facts';
 import { useFormFocus } from './presentation';
 import type { Question } from './questions';
 import { useParties, type Party } from './reference-data';
@@ -63,6 +63,26 @@ export function useAgreements(enabled = true) {
     true,
   );
 }
+/** Someone who files a D212 of their own: a member of an IF. A name is null for who may not read it. */
+export type ReturnPerson = { partyId: string; name: string | null };
+
+/** The members of an IF in a year, by the agreement in force at its end; no one otherwise. */
+export function useReturnPeople(period: string, enabled: boolean) {
+  const agreements = useAgreements(enabled);
+  const people = useMemo(
+    () =>
+      (agreementOn(agreements.data ?? [], `${period}-12-31`)?.members ?? []).map(
+        ({ partyId, name }): ReturnPerson => ({ partyId, name }),
+      ),
+    [agreements.data, period],
+  );
+  return {
+    people,
+    error: agreements.error,
+    loading: enabled && !agreements.data && !agreements.error,
+  };
+}
+
 /** The people a return or the owner's account may name. */
 export function usePeople() {
   const { parties, error } = useParties();
@@ -73,45 +93,48 @@ export function usePeople() {
   return { people, error };
 }
 
+type HolderRead = {
+  holder: { partyId: string | null; cnpRecorded: boolean } | null;
+};
+
 /**
  * The holder as recorded (`pit.holder`), and the partner who is this person. A name alone never
- * says who a partner is (a private buyer may have the holder's): the partner is the one confirmed
- * or created as the holder in this session, and null until then.
+ * says who a partner is (a private buyer may have the holder's): the partner is the one the answer
+ * names, and null until it names one.
  */
 export function useHolder(enabled = true) {
-  const { can, company, personId } = useWorkspace();
-  const linkKey = holderLinks.key(personId, company.id);
-  const readLink = () => holderLinks.read(linkKey);
-  const link = useSyncExternalStore(holderLinks.subscribe, readLink, readLink);
+  const { can } = useWorkspace();
   const questions = useAccountingData<Question[]>(
     'questions.list',
     { limit: 200 },
     enabled && can('questions.list'),
     true,
   );
+  const holder = useAccountingData<HolderRead>('pfa.holder', {}, enabled && can('pfa.holder'));
   const { people, error } = usePeople();
   const answer =
     questions.data?.findLast((item) => item.kind === 'pit.holder' && item.status !== 'withdrawn')
       ?.answer ?? null;
   const known = answer && !answer.redacted ? (answer.value as HolderAnswer) : null;
-  const name = known ? holderName(known) : '';
   return {
     answer,
     known,
-    name,
+    name: known ? holderName(known) : '',
     /** Null until read; also when this person may not read the partners. */
     people,
-    partyId: known && link?.name === name ? link.partyId : null,
-    /** Keeps the partner confirmed or created as the holder of this name. */
-    link: (partyId: string, name: string) => holderLinks.write(linkKey, { partyId, name }),
-    error: questions.error || error,
-    loading: (can('questions.list') && !questions.data) || (can('parties.list') && !people),
+    partyId: holder.data?.holder?.partyId ?? null,
+    cnpRecorded: holder.data?.holder?.cnpRecorded ?? false,
+    error: questions.error || holder.error || error,
+    loading:
+      (can('questions.list') && !questions.data) ||
+      (can('pfa.holder') && !holder.data) ||
+      (can('parties.list') && !people),
   };
 }
 
 type PartyDocument = { number: string | null; date: string; party: { id: string } | null };
 
-/** What tells people of one name apart: whether their CNP is known, and their last document. */
+/** What tells people of one name apart, as far as the documents say. */
 function usePersonDetail(enabled: boolean) {
   const { can } = useWorkspace();
   const documents = useAccountingData<PartyDocument[]>(
@@ -129,25 +152,33 @@ function usePersonDetail(enabled: boolean) {
     }
     return byPerson;
   }, [documents.data]);
-  return (person: Party) => {
-    const last = latest.get(person.id);
-    return [
-      person.taxId ? 'cu cod fiscal' : 'fără cod fiscal',
-      last
-        ? `ultimul document: ${[last.number, formatDate(last.date)].filter(Boolean).join(' din ')}`
-        : documents.data
-          ? 'fără documente'
-          : '',
-    ]
-      .filter(Boolean)
-      .join(', ');
+  const failed = !can('documents.list') || (!!documents.error && !documents.data);
+  return {
+    loading: enabled && !failed && !documents.data,
+    failed,
+    detail: (person: Party) => {
+      const last = latest.get(person.id);
+      return [
+        person.taxId ? 'cu cod fiscal' : '',
+        last
+          ? `ultimul document: ${[last.number, formatDate(last.date)].filter(Boolean).join(' din ')}`
+          : documents.data
+            ? 'fără documente'
+            : failed
+              ? 'documentele nu au putut fi citite'
+              : 'se încarcă documentele…',
+      ]
+        .filter(Boolean)
+        .join(', ');
+    },
   };
 }
 
 /** „Nu, altă persoană”: a new partner is created. */
 const someoneElse = 'new';
 
-/** Whether a partner of the same name is this person. Nothing is chosen in advance. */
+/** Whether a partner of the same name is this person. Nothing is chosen in advance, and none can
+ * be before what tells them apart is read. */
 function Namesakes({
   people,
   who,
@@ -160,12 +191,13 @@ function Namesakes({
   onChange: (choice: string) => void;
 }) {
   const group = useId();
-  const detail = usePersonDetail(true);
+  const { detail, loading, failed } = usePersonDetail(true);
   const several = people.length > 1;
+  const details = people.map(detail);
   const choices = [
-    ...people.map((person) => ({
+    ...people.map((person, index) => ({
       id: person.id,
-      label: `Da, este ${who}${several ? ` (${detail(person)})` : ''}`,
+      label: `Da, este ${who}${several ? ` (${details[index]})` : ''}`,
     })),
     { id: someoneElse, label: 'Nu, altă persoană' },
   ];
@@ -176,13 +208,23 @@ function Namesakes({
           ? `Există deja mai mulți parteneri cu acest nume. Este unul dintre ei ${who}?`
           : `Există deja un partener cu acest nume. Este ${who}?`}
       </legend>
-      {several ? null : <p className="acc-hint">Partenerul existent: {detail(people[0]!)}.</p>}
+      {several ? null : <p className="acc-hint">Partenerul existent: {details[0]}.</p>}
+      {failed ? (
+        <p role="alert" className="acc-error">
+          Documentele partenerilor nu au putut fi citite, deci nu știm ce îi deosebește.
+        </p>
+      ) : !loading && new Set(details).size < details.length ? (
+        <p className="acc-warning">
+          Unii dintre acești parteneri au aceleași date și nu pot fi deosebiți aici.
+        </p>
+      ) : null}
       {choices.map((choice) => (
         <label key={choice.id}>
           <input
             type="radio"
             name={group}
             checked={value === choice.id}
+            disabled={loading && choice.id !== someoneElse}
             onChange={() => onChange(choice.id)}
           />
           {choice.label}
@@ -244,6 +286,7 @@ type HolderAnswer = {
   address?: string;
   phone?: string;
   email?: string;
+  partyId?: string;
 };
 const holderName = (holder: HolderAnswer) =>
   `${holder.lastName ?? ''} ${holder.firstName ?? ''}`.trim();
@@ -254,20 +297,23 @@ const cnpProblem = (value: string) =>
 /** The CNP of a person already kept, who may have one: it may be left empty. */
 const keptCnpProblem = (value: string) => (value.trim() ? cnpProblem(value) : null);
 const keptCnpLabel = 'CNP (dacă nu este înregistrat)';
+/** Said before it is kept: the engine replaces no CNP. */
+const cnpOnce = 'După înregistrare, CNP-ul nu mai poate fi schimbat.';
 
 /** The holder as the D212 names them (`pit.holder`), and the partner whose CNP is kept sealed. */
 function Holder() {
   const { can } = useWorkspace();
-  const { answer, known, name, people, partyId, link, error, loading } = useHolder();
-  const [open, setOpen] = useState<'holder' | 'cnp' | null>(null);
+  const { answer, known, name, people, partyId, cnpRecorded, error, loading } = useHolder();
+  const [open, setOpen] = useState<'holder' | 'cnp' | 'partner' | null>(null);
   const area = useFormFocus(open);
   const editing = open === 'holder';
   const allowed = can('questions.ask') && can('questions.answer');
   const mayCnp = can('parties.create') && can('parties.recordCnp');
-  // The engine does not say whether a partner's CNP is kept, nor which partner is the holder: with
-  // one confirmed, or others of the same name, the form is offered rather than shown.
+  // With a partner named, or others of the same name, the form is offered rather than shown.
   const kept = !!partyId || !!people?.some((person) => sameName(person.name, name));
-  const offersCnp = !loading && !editing && known && mayCnp;
+  const offersPartner = !loading && !editing && known && mayCnp && allowed;
+  const offersCnp = offersPartner && !cnpRecorded;
+  const partner = people?.find((person) => person.id === partyId);
   return (
     <section ref={area} className="acc-activity-part" aria-labelledby="holder-heading">
       <div className="acc-activity-head">
@@ -296,7 +342,7 @@ function Holder() {
         <HolderForm
           known={known}
           partyId={partyId}
-          link={link}
+          cnpRecorded={cnpRecorded}
           people={people ?? []}
           onDone={() => setOpen(null)}
         />
@@ -324,25 +370,48 @@ function Holder() {
               <dd>{known.email}</dd>
             </div>
           ) : null}
+          {partner && !sameName(partner.name, name) ? (
+            <div>
+              <dt>Partener</dt>
+              <dd>{partner.name}</dd>
+            </div>
+          ) : null}
+          {can('pfa.holder') ? (
+            <div>
+              <dt>CNP</dt>
+              <dd>{cnpRecorded ? 'Înregistrat' : 'Neînregistrat'}</dd>
+            </div>
+          ) : null}
         </dl>
       ) : (
         <p className="acc-empty">Titularul nu este înregistrat.</p>
       )}
-      {offersCnp && (!kept || open === 'cnp') ? (
+      {(offersCnp && (!kept || open === 'cnp')) || (offersPartner && open === 'partner') ? (
         <CnpForm
-          name={name}
-          partyId={partyId}
-          link={link}
+          known={known}
+          partyId={open === 'partner' ? null : partyId}
           people={people ?? []}
           onDone={() => setOpen(null)}
           onCancel={kept ? () => setOpen(null) : undefined}
         />
-      ) : offersCnp ? (
-        <div>
-          <Button size="small" variant="quiet" data-opener="cnp" onPress={() => setOpen('cnp')}>
-            {partyId ? icons.plus : null}
-            {partyId ? 'Adaugă CNP-ul' : 'Alege partenerul titularului'}
-          </Button>
+      ) : offersPartner ? (
+        <div className="acc-form-actions">
+          {offersCnp ? (
+            <Button size="small" variant="quiet" data-opener="cnp" onPress={() => setOpen('cnp')}>
+              {partyId ? icons.plus : null}
+              {partyId ? 'Adaugă CNP-ul' : 'Alege partenerul titularului'}
+            </Button>
+          ) : null}
+          {partyId ? (
+            <Button
+              size="small"
+              variant="quiet"
+              data-opener="partner"
+              onPress={() => setOpen('partner')}
+            >
+              Schimbă partenerul
+            </Button>
+          ) : null}
         </div>
       ) : null}
     </section>
@@ -354,34 +423,35 @@ const entered = (data: FormData, field: string) => String(data.get(field) ?? '')
 function HolderForm({
   known,
   partyId: linked,
-  link,
+  cnpRecorded,
   people,
   onDone,
 }: {
   known: HolderAnswer | null;
-  /** The partner already confirmed as the holder recorded. */
+  /** The partner the holder recorded names, and whether their CNP is kept. */
   partyId: string | null;
-  link: (partyId: string, name: string) => void;
+  cnpRecorded: boolean;
   people: readonly Party[];
   onDone: () => void;
 }) {
-  const { invoke, act, can } = useWorkspace();
-  const recordPerson = useRecordPerson();
+  const { act, can } = useWorkspace();
+  const { create, seal } = useRecordPerson();
+  const state = useStateHolder();
   // The answer already kept by this form: sent again for its CNP alone, it is not given twice.
   const answered = useRef('');
-  // The partner this form created or confirmed, before the holder is read again.
+  // The partner this form created, before the holder is read again.
   const [own, setOwn] = useState<{ name: string; partyId: string } | null>(null);
   const [typed, setTyped] = useState({
     lastName: known?.lastName ?? '',
     firstName: known?.firstName ?? '',
   });
   const name = holderName({ lastName: typed.lastName.trim(), firstName: typed.firstName.trim() });
-  const partyId =
-    own?.name === name ? own.partyId : known && holderName(known) === name ? linked : null;
+  // Correcting a name keeps the partner: it is the same person's.
+  const partyId = own?.name === name ? own.partyId : linked;
   const namesakes = useNamesakes(people, name);
   const [problem, setProblem] = useState('');
   const [busy, setBusy] = useState(false);
-  const withCnp = can('parties.create') && can('parties.recordCnp');
+  const withCnp = can('parties.create') && can('parties.recordCnp') && !cnpRecorded;
   const asks = withCnp && !partyId && namesakes.matches.length > 0;
   const existing = !!partyId || (asks && !!namesakes.confirmed);
   // A correction does not wait for the CNP: without it no partner is created here.
@@ -396,36 +466,26 @@ function HolderForm({
     if (asks && !namesakes.choice) return setProblem(undecided('titularul'));
     setProblem('');
     setBusy(true);
+    let kept = false;
     const saved = await act(
       async () => {
-        if (answered.current !== JSON.stringify(value)) {
-          const asked = await invoke<{ id: string }>('questions.ask', {
-            kind: 'pit.holder',
-            subject: { kind: 'company', id: 'company' },
-            params: {},
-          });
-          await invoke('questions.answer', { questionId: asked.id, value });
-          answered.current = JSON.stringify(value);
+        const id =
+          partyId ?? namesakes.confirmed ?? (cnp ? await create('holder', name) : undefined);
+        if (id) setOwn({ name, partyId: id });
+        const answer = { ...value, ...(id ? { partyId: id } : {}) };
+        if (answered.current !== JSON.stringify(answer)) {
+          await state(answer);
+          answered.current = JSON.stringify(answer);
         }
+        kept = true;
         // The CNP comes last: refused, it is asked for again beside the holder already kept.
-        if (!cnp && !existing) return true;
-        const keep = (id: string) => {
-          setOwn({ name, partyId: id });
-          link(id, name);
-        };
-        const person = await recordPerson(
-          'holder',
-          { name, cnp, partyId: partyId ?? namesakes.confirmed },
-          keep,
-        );
-        keep(person.partyId);
-        return person.recorded;
+        return id && cnp ? seal(id, cnp) : true;
       },
       (recorded) =>
         recorded ? 'Titularul a fost înregistrat.' : `Titularul a fost înregistrat. ${cnpKept}`,
       (reason) =>
         setProblem(
-          answered.current === JSON.stringify(value)
+          kept
             ? `Titularul a fost înregistrat, dar CNP-ul nu. ${failure(reason, '')}`.trim()
             : failure(reason, 'Titularul nu a putut fi înregistrat.'),
         ),
@@ -463,6 +523,7 @@ function HolderForm({
             inputMode="numeric"
             autoComplete="off"
             maxLength={13}
+            description={cnpOnce}
             isRequired={!optionalCnp}
             validate={optionalCnp ? keptCnpProblem : cnpProblem}
           />
@@ -509,8 +570,21 @@ function HolderForm({
 /** A CNP is kept once: the engine replaces none, so another one typed later changes nothing. */
 const cnpKept = 'CNP-ul era deja înregistrat și a rămas neschimbat.';
 
+/** Records who the holder is: the answer is kept whole, with the partner it names. */
+function useStateHolder() {
+  const { invoke } = useWorkspace();
+  return async (value: HolderAnswer) => {
+    const asked = await invoke<{ id: string }>('questions.ask', {
+      kind: 'pit.holder',
+      subject: { kind: 'company', id: 'company' },
+      params: {},
+    });
+    await invoke('questions.answer', { questionId: asked.id, value });
+  };
+}
+
 /**
- * A person as a partner, with their CNP sealed: the one the D212 takes it from. The form keeps
+ * A person as a partner, and their CNP, sealed: the one the D212 takes it from. The form keeps
  * whom it created and which CNP it recorded, by its own `place` for the person and their name:
  * refused further on and sent again, it goes on with the same person.
  */
@@ -518,54 +592,54 @@ function useRecordPerson() {
   const { invoke } = useWorkspace();
   const created = useRef(new Map<string, string>());
   const recorded = useRef(new Map<string, string>());
-  return async (
-    place: string,
-    { name, cnp, partyId }: { name: string; cnp: string; partyId?: string | null },
-    /** Told of a person created before their CNP is recorded, which may fail. */
-    onCreated?: (partyId: string) => void,
-  ) => {
-    const key = JSON.stringify([place, name]);
-    let id = partyId ?? created.current.get(key);
-    if (!id) {
-      const made = await invoke<{ id: string }>('parties.create', {
+  return {
+    create: async (place: string, name: string) => {
+      const key = JSON.stringify([place, name]);
+      const known = created.current.get(key);
+      if (known) return known;
+      const { id } = await invoke<{ id: string }>('parties.create', {
         kind: 'ro_individual',
         country: 'RO',
         name,
       });
-      id = made.id;
       created.current.set(key, id);
-      onCreated?.(id);
-    }
-    if (!cnp || recorded.current.get(id) === cnp) return { partyId: id, recorded: true };
-    try {
-      await invoke('parties.recordCnp', { partyId: id, cnp });
-    } catch (reason) {
-      if (!(reason instanceof ApiError && reason.code === 'CNP_RECORDED')) throw reason;
-      return { partyId: id, recorded: false };
-    }
-    recorded.current.set(id, cnp);
-    return { partyId: id, recorded: true };
+      return id;
+    },
+    /** False when the partner had a CNP already, which stays. */
+    seal: async (partyId: string, cnp: string) => {
+      if (recorded.current.get(partyId) === cnp) return true;
+      try {
+        await invoke('parties.recordCnp', { partyId, cnp });
+      } catch (reason) {
+        if (reason instanceof ApiError && reason.code === 'CNP_RECORDED') return false;
+        throw reason;
+      }
+      recorded.current.set(partyId, cnp);
+      return true;
+    },
   };
 }
 
-/** The holder's CNP on its own, for the partner confirmed as the holder or for a new one. */
+/** The holder's partner and their CNP on their own: for the partner the holder names, for another
+ * of that name, or for a new one. */
 function CnpForm({
-  name,
+  known,
   partyId,
-  link,
   people,
   onDone,
   onCancel,
 }: {
-  name: string;
+  known: HolderAnswer;
+  /** Null asks which partner it is. */
   partyId: string | null;
-  link: (partyId: string, name: string) => void;
   people: readonly Party[];
   onDone: () => void;
   onCancel?: () => void;
 }) {
   const { act } = useWorkspace();
-  const recordPerson = useRecordPerson();
+  const { create, seal } = useRecordPerson();
+  const state = useStateHolder();
+  const name = holderName(known);
   const namesakes = useNamesakes(people, name);
   const asks = !partyId && namesakes.matches.length > 0;
   const confirmed = asks ? namesakes.confirmed : null;
@@ -583,14 +657,9 @@ function CnpForm({
         setBusy(true);
         const saved = await act(
           async () => {
-            const keep = (id: string) => link(id, name);
-            const person = await recordPerson(
-              'holder',
-              { name, cnp, partyId: partyId ?? confirmed },
-              keep,
-            );
-            keep(person.partyId);
-            return person.recorded;
+            const id = partyId ?? confirmed ?? (await create('holder', name));
+            if (id !== known.partyId) await state({ ...known, partyId: id });
+            return cnp ? seal(id, cnp) : true;
           },
           (recorded) =>
             !recorded
@@ -619,6 +688,7 @@ function CnpForm({
           inputMode="numeric"
           autoComplete="off"
           maxLength={13}
+          description={cnpOnce}
           isRequired={!confirmed}
           validate={confirmed ? keptCnpProblem : cnpProblem}
         />
@@ -719,10 +789,10 @@ function Members() {
               </tr>
             </thead>
             <tbody>
-              {agreement.members.map((member) => (
+              {agreement.members.map((member, index) => (
                 <tr key={member.partyId}>
                   <td className="acc-text" data-label="Membru">
-                    {member.name}
+                    {memberName(member.name, index)}
                     {member.representative ? (
                       <>
                         {' '}
@@ -756,7 +826,7 @@ type MemberRow = {
 function AgreementForm({ known, onDone }: { known: MemberAgreement | null; onDone: () => void }) {
   const { can, invoke, act, years } = useWorkspace();
   const { people } = usePeople();
-  const recordPerson = useRecordPerson();
+  const { create, seal } = useRecordPerson();
   const document = useEvidenceChoice();
   const [rows, setRows] = useState<MemberRow[]>(
     known
@@ -774,7 +844,7 @@ function AgreementForm({ known, onDone }: { known: MemberAgreement | null; onDon
   const change = (key: number, changes: Partial<MemberRow>) =>
     setRows((current) => current.map((row) => (row.key === key ? { ...row, ...changes } : row)));
   const twice = useMemo(() => namesakesAmong(people ?? []), [people]);
-  const detail = usePersonDetail(twice.size > 0);
+  const { detail } = usePersonDetail(twice.size > 0);
   /** The partners a new member's name may already be; none for a person chosen from the list. */
   const namesakesOf = (row: MemberRow) =>
     row.partyId ? [] : (people ?? []).filter((person) => sameName(person.name, row.name ?? ''));
@@ -798,12 +868,9 @@ function AgreementForm({ known, onDone }: { known: MemberAgreement | null; onDon
           const name = row.partyId
             ? (people?.find((person) => person.id === row.partyId)?.name ?? '')
             : entered(data, `name-${row.key}`);
-          const { partyId, recorded } = await recordPerson(String(row.key), {
-            name,
-            cnp: entered(data, `cnp-${row.key}`),
-            partyId: row.partyId ?? confirmedOf(row),
-          });
-          if (!recorded) unchanged.push(name);
+          const cnp = entered(data, `cnp-${row.key}`);
+          const partyId = row.partyId ?? confirmedOf(row) ?? (await create(String(row.key), name));
+          if (cnp && !(await seal(partyId, cnp))) unchanged.push(name);
           members.push({
             partyId,
             quota: quotas[index]!,
@@ -859,6 +926,7 @@ function AgreementForm({ known, onDone }: { known: MemberAgreement | null; onDon
                   inputMode="numeric"
                   autoComplete="off"
                   maxLength={13}
+                  description={cnpOnce}
                   validate={keptCnpProblem}
                 />
               ) : null
@@ -877,6 +945,7 @@ function AgreementForm({ known, onDone }: { known: MemberAgreement | null; onDon
                   inputMode="numeric"
                   autoComplete="off"
                   maxLength={13}
+                  description={cnpOnce}
                   isRequired={!confirmedOf(row)}
                   validate={confirmedOf(row) ? keptCnpProblem : cnpProblem}
                 />
@@ -1229,6 +1298,25 @@ function SourceForm({ source, onDone }: { source?: IncomeSource; onDone: () => v
   );
 }
 
+/** The people kept as partners, each told apart from another of the same name or the holder's. */
+export function usePersonOptions(enabled = true) {
+  const { form } = useWorkspace();
+  const { people } = usePeople();
+  const holder = useHolder(enabled && form !== 'if');
+  // One with the holder's name who was not said to be the holder may be someone else.
+  const unclear = useMemo(() => {
+    const twice = namesakesAmong(people ?? []);
+    for (const person of people ?? [])
+      if (person.id !== holder.partyId && sameName(person.name, holder.name)) twice.add(person.id);
+    return twice;
+  }, [people, holder.partyId, holder.name]);
+  const { detail } = usePersonDetail(enabled && unclear.size > 0);
+  return (people ?? []).map((person) => ({
+    id: person.id,
+    name: unclear.has(person.id) ? `${person.name} (${detail(person)})` : person.name,
+  }));
+}
+
 /** A person kept as a partner, for a return or for the owner's account. */
 export function PersonField({
   label,
@@ -1239,16 +1327,11 @@ export function PersonField({
   value: string | null;
   onChange: (id: string | null) => void;
 }) {
-  const { people } = usePeople();
-  const twice = useMemo(() => namesakesAmong(people ?? []), [people]);
-  const detail = usePersonDetail(twice.size > 0);
+  const options = usePersonOptions();
   return (
     <ComboBox
       label={label}
-      options={(people ?? []).map((person) => ({
-        id: person.id,
-        name: twice.has(person.id) ? `${person.name} (${detail(person)})` : person.name,
-      }))}
+      options={options}
       value={value}
       onChange={onChange}
       emptyMessage="Nicio persoană înregistrată"

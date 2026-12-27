@@ -594,7 +594,7 @@ export async function distanceInformation(
       values: null,
       problem: {
         code: 'D300_DISTANCE_PREVIOUS',
-        message: `Informațiile despre operațiunile art. 278^1 cer totalul anului ${year - 1}, pe care registrele nu îl țin: răspundeți la year.figures (distanceTurnover) pentru ${year - 1}, din ultimul decont depus.`,
+        message: `Informațiile despre operațiunile art. 278^1 cer totalul anului ${year - 1}, pe care registrele nu îl țin: răspundeți la întrebarea despre cifrele anului ${year - 1} cu vânzările la distanță către consumatori din alte state membre UE, din ultimul decont depus.`,
       },
     };
   return { read, values: { previous: earlier, current: current.base }, problem: null };

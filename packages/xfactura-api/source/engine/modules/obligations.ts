@@ -15,6 +15,8 @@ import {
   type WorkCause,
 } from '../kernel/work-names';
 import { closureOf } from './determinations';
+import { filedForAll, filedReturns } from './pit';
+import { filingMembers } from './pit-stated';
 import { standing as answered } from './questions';
 
 const month = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/);
@@ -100,6 +102,19 @@ export const obligationView = z.object({
    * register's horizon, before that year's rollover, docs/ROLLOVER.md): the year whose rules it
    * waits for. Whatever else it lacks (that year's VAT period, D406's start) waits on them too. */
   waiting: z.number().int().nullable(),
+  /** The D212 of a family enterprise, which each member files for themselves: who they are, and
+   * whether each one's is filed. The return is filed once all are; until then its status and
+   * artifact are those of a member who still has to file. */
+  members: z
+    .array(
+      z.object({
+        partyId: z.string(),
+        /** Null for an agent that may not read who the members are. */
+        name: z.string().nullable(),
+        filed: z.boolean(),
+      }),
+    )
+    .optional(),
 });
 type ObligationView = z.infer<typeof obligationView>;
 
@@ -352,6 +367,78 @@ async function standing(tx: Transaction, companyId: string, kinds: string[]) {
   return result;
 }
 
+/** Where each member of a family enterprise stands with their own D212 of a year: the latest
+ * version of theirs not superseded, and whether it is filed, here or as a person recorded it for
+ * them (`obligation.filed`, subject `D212/<year>/<partyId>`). Null for any other business. */
+async function memberFilings(tx: Transaction, companyId: string, period: string) {
+  const members = await filingMembers(tx, companyId, Number(period));
+  if (!members) return null;
+  const events = await tx
+    .select({
+      id: artifacts.id,
+      format: artifacts.format,
+      state: artifactEvents.state,
+      detail: artifactEvents.detail,
+    })
+    .from(artifacts)
+    .innerJoin(
+      artifactEvents,
+      and(
+        eq(artifactEvents.companyId, artifacts.companyId),
+        eq(artifactEvents.artifactId, artifacts.id),
+      ),
+    )
+    .where(
+      and(
+        eq(artifacts.companyId, companyId),
+        eq(artifacts.kind, 'D212'),
+        eq(artifacts.period, period),
+      ),
+    )
+    .orderBy(asc(artifacts.createdAt), asc(artifacts.id), asc(artifactEvents.seq));
+  const standingOf = new Map<
+    string,
+    { artifactId: string; state: string; format: string; partyId?: string }
+  >();
+  for (const row of events) {
+    const summary =
+      row.state === 'prepared' && row.detail
+        ? (JSON.parse(row.detail) as { member?: { partyId?: string } | null } | null)
+        : null;
+    const held = standingOf.get(row.id);
+    const partyId = held?.partyId ?? summary?.member?.partyId;
+    standingOf.set(row.id, {
+      artifactId: row.id,
+      state: held?.state === 'superseded' ? held.state : row.state,
+      format: row.format,
+      ...(partyId ? { partyId } : {}),
+    });
+  }
+  const result = [];
+  const all = await filedForAll(tx, companyId, Number(period));
+  for (const { partyId, name } of members) {
+    const own = [...standingOf.values()]
+      .filter((item) => item.partyId === partyId && item.state !== 'superseded')
+      .at(-1);
+    const outside = await answered(tx, companyId, {
+      kind: 'obligation.filed',
+      subject: { kind: 'obligation', id: `D212/${period}/${partyId}` },
+      params: { kind: 'D212', period, partyId },
+    });
+    result.push({
+      partyId,
+      name,
+      artifact: own,
+      filed:
+        ['submitted', 'accepted'].includes(own?.state ?? '') ||
+        Boolean(outside.answered) ||
+        all ||
+        (await filedReturns(tx, companyId, partyId)).has(Number(period)),
+    });
+  }
+  return result;
+}
+
 const statusOf = (state: string): ObligationView['status'] =>
   ['prepared', 'validation_failed', 'validated_official'].includes(state)
     ? 'prepared'
@@ -435,6 +522,33 @@ async function computeObligations(
   for (const key of await filedOutside(tx, companyId, due))
     if (!['submitted', 'accepted'].includes(filed.get(key)?.state ?? ''))
       filed.set(key, { artifactId: '', state: 'submitted' });
+  // A family enterprise's D212 is one for each member: filed when all are.
+  const members = new Map<string, NonNullable<ObligationView['members']>>();
+  for (const item of due) {
+    if (item.kind !== 'D212') continue;
+    const own = await memberFilings(tx, companyId, item.period);
+    if (!own) continue;
+    const key = `${item.kind}|${item.period}`;
+    members.set(
+      key,
+      own.map(({ partyId, name, filed }) => ({ partyId, name, filed })),
+    );
+    const open = own.filter((member) => !member.filed);
+    const shown = open.length
+      ? (
+          open.find((member) => member.artifact?.state === 'rejected') ??
+          open.find((member) => !member.artifact) ??
+          open[0]!
+        ).artifact
+      : {
+          artifactId: own.at(-1)!.artifact?.artifactId ?? '',
+          state: own.every((member) => member.artifact?.state === 'accepted')
+            ? 'accepted'
+            : 'submitted',
+        };
+    if (shown) filed.set(key, shown);
+    else filed.delete(key);
+  }
 
   return (
     due
@@ -442,6 +556,8 @@ async function computeObligations(
         const { start, end } = bounds(item.period);
         const counted = item.deadlinePeriod ? bounds(item.deadlinePeriod) : { start, end };
         const artifact = filed.get(`${item.kind}|${item.period}`);
+        const each = members.get(`${item.kind}|${item.period}`);
+        const people = each ? { members: each } : {};
         const basis = { rule: item.rule, facts: item.facts, clauses: item.clauses };
         const uniqueBlockers = [...new Set(item.blockers)];
         const waitRule = artifact ? null : waitingRuleFor(item, rules);
@@ -483,6 +599,7 @@ async function computeObligations(
           question,
           blockers: uniqueBlockers,
           waiting: waitRule?.year ?? null,
+          ...people,
           ...(awaited ? { awaited } : {}),
           ...(causes.length ? { causes: dedupeCauses(causes) } : {}),
         });
@@ -568,6 +685,7 @@ async function computeObligations(
             question: null,
             blockers: [],
             waiting: null,
+            ...people,
           };
         } catch (error) {
           if (!(error instanceof RuleGapError)) throw error;

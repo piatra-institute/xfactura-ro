@@ -5,7 +5,6 @@ import { useSearchParams } from 'next/navigation';
 import { I18nProvider, RouterProvider } from 'react-aria-components';
 import { ApiError, command, field, get, signIn, signOut } from './api';
 import { sectionUrl, useAccountingNavigation, useMovedSections } from './navigation';
-import { clearSession } from './pfa-model';
 import { Shell, companyUrl, type Company, type Person } from './shell';
 import { Button, Feedback, LinkButton, NumberField, TextField } from './ui';
 import Workspace, { type SectionCounts } from './workspace';
@@ -178,7 +177,6 @@ function Accounting() {
         setBusy(true);
         try {
           await signOut();
-          clearSession();
           setPerson(null);
           setCompanies([]);
           setSelected('');

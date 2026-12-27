@@ -30,7 +30,8 @@ export type AnswerField = {
     | 'evidence'
     | 'evidenceIds'
     | 'fact'
-    | 'item';
+    | 'item'
+    | 'person';
   options?: { value: string; label: string }[];
   minLength?: number;
   maxLength?: number;
@@ -81,6 +82,15 @@ export const questionLabels: Record<string, string> = {
   'pit.car': 'Cine folosește vehiculul',
   'pit.origin': 'Proveniența mijlocului fix',
   'pit.holder': 'Datele titularului',
+  'pit.eurRate': 'Cursul mediu al euro',
+  'pit.norm': 'Norma de venit',
+  'pit.gross': 'Venitul brut al unui an',
+  'pit.losses': 'Pierderi de recuperat',
+  'pit.adjustments': 'Sume din afara încasărilor și plăților',
+  'pit.attribution': 'Repartizarea conturilor pe activități',
+  'pit.income': 'Alte venituri ale titularului',
+  'pit.choices': 'Opțiunile pentru CAS și CASS',
+  'pit.member': 'Situația membrului pentru CAS și CASS',
 };
 
 const fieldLabels: Record<string, string> = {
@@ -134,6 +144,7 @@ const fieldLabels: Record<string, string> = {
   lastName: 'Nume',
   firstName: 'Prenume',
   initial: 'Inițiala tatălui',
+  partyId: 'Partenerul titularului',
   address: 'Domiciliul fiscal',
   phone: 'Telefon',
   email: 'E-mail',
@@ -167,14 +178,6 @@ const figureLabels: Record<string, string> = {
   intrastatDispatches: 'Expedieri de bunuri în UE',
   cashVatCeilingDay: 'Ziua depășirii plafonului TVA la încasare',
 };
-/** A question's text with the figures it lists by their names: the engine writes their codes. */
-export const promptWithNames = (kind: string, prompt: string) =>
-  kind === 'year.figures'
-    ? prompt.replace(/\b[a-z][A-Za-z]+\b/g, (word) => {
-        const label = Object.hasOwn(figureLabels, word) ? figureLabels[word]! : null;
-        return label ? label[0]!.toLowerCase() + label.slice(1) : word;
-      })
-    : prompt;
 /** A field's label where a kind of question reads it differently from the others. */
 const ownLabels: Record<string, Record<string, string>> = {
   'deferral.schedule': { from: 'Prima lună' },
@@ -341,6 +344,7 @@ export function answerVariants(
           if (name.endsWith('EvidenceId') || name === 'evidenceId') type = 'evidence';
           else if (name === 'supersedesId') type = 'fact';
           else if (name === 'itemId') type = 'item';
+          else if (name === 'partyId') type = 'person';
           else return null;
         } else if (kindId === 'choice' && name === 'value') {
           if (!Array.isArray(params.options)) return null;

@@ -4,7 +4,6 @@ import {
   answerFields,
   answerVariants,
   enteredAnswer,
-  promptWithNames,
 } from '../../components/accounting/question-schema';
 
 test('a year’s figures are answered one field each, in the engine’s nested shape', () => {
@@ -65,15 +64,10 @@ test('every question about the income tax of a PFA has a form', () => {
   }
 });
 
-test('the figures a question lists are named, not written as codes', () => {
-  const params = { year: 2025, figures: ['totalRevenue', 'averageEmployees'] };
-  const prompt = questionKind('year.figures')!.prompt(
-    { kind: 'year', id: '2025' },
-    params as never,
-  );
-  expect(prompt).toContain('totalRevenue, averageEmployees');
-  expect(promptWithNames('year.figures', prompt)).toContain(
-    'venituri totale, număr mediu de salariați, și atașați documentele',
-  );
-  expect(promptWithNames('pit.car', 'turnover')).toBe('turnover');
+test('the holder’s question takes the partner who holds the CNP', () => {
+  const [variant] = answerVariants('pit.holder', {})!;
+  expect(variant!.fields.find((field) => field.name === 'partyId')).toMatchObject({
+    type: 'person',
+    required: false,
+  });
 });

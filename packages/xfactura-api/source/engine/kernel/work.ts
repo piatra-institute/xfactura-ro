@@ -1,4 +1,4 @@
-import { and, asc, eq, getTableName, inArray, sql, type Column } from 'drizzle-orm';
+import { and, asc, eq, getTableName, inArray, lte, sql, type Column } from 'drizzle-orm';
 import { z } from 'zod';
 import { requireCondition } from 'xfactura-core/errors';
 import { canonical, hashOf } from 'xfactura-core/hash';
@@ -205,6 +205,7 @@ export type WorkStep = {
  * agents under its grant and its issuer's role; a person, under their role); `reason` when
  * `allowed` is false; `complete` whether `inputHint` suffices to run the operation as is. */
 export type WorkStepView = Pick<WorkStep, 'operation' | 'by'> & {
+  person?: true;
   allowed: boolean;
   reason?: StepRefusal;
   complete: boolean;
@@ -222,6 +223,9 @@ export interface Draft {
   period: string | null;
   /** What is waiting, in Romanian, for people. */
   message: string;
+  /** The message for a caller who may not read who the members of a family enterprise are
+   * (`Commands.namesMembers`), when it names one. */
+  unnamed?: string;
   /** Deduplicated structured causes when waiting on missing facts, questions or rules. */
   causes?: WorkCause[];
   /** What the item is about; its fingerprint hashes them. */
@@ -238,12 +242,22 @@ export interface Draft {
   withheld?: Withheld;
 }
 
+/** A question about a member of a family enterprise (`pit.member`), as a step asks it or an open
+ * one's item shows it, without their name. */
+const withoutMember = (asked: { [key: string]: JsonValue }) =>
+  asked.kind === 'pit.member' ? { ...asked, params: {} } : asked;
+
 /** An item's message and details for a caller who may not read `classes`. */
 export interface Withheld {
   classes: readonly DataClass[];
   message: string;
   details: { [key: string]: JsonValue };
   labels?: DetailLabels;
+  /** What tells of the matter besides: the subject (and so the item's id), the causes and the
+   * steps, shown as the item's own unless said here. */
+  subject?: { kind: string; id: string };
+  causes?: WorkCause[];
+  next?: WorkStep[];
 }
 
 export interface WorkContext {
@@ -266,6 +280,8 @@ interface Caller {
   /** Whether it may read personal data in clear (`Commands.disclosable`): otherwise an item's
    * message and details carry no CNP (an SPV message comparing a B2C sale quotes the buyer's). */
   cnps: boolean;
+  /** Whether it may read who the members of a family enterprise are (`Commands.namesMembers`). */
+  names: boolean;
   /** Whether it may read data of these classes (`Commands.disclosable`): a withheld item's and a
    * step's (`Withheld`, `WorkStep.needs`). */
   discloses: (classes: readonly DataClass[]) => boolean;
@@ -290,6 +306,9 @@ const stepView = z.object({
   operation: z.string(),
   /** Who the step is for: an agent may take it, or only a person. */
   by: z.enum(['agent', 'human']),
+  /** On a step for agents that a person may as well take themselves, under their role: asking a
+   * question they then answer. */
+  person: z.literal(true).optional(),
   /** Whether the caller may take it now: an agent, a step `by: agent` under its grant
    * (`proposals.revise` needs the treatment's own `.revise` too) and its issuer's role; a person,
    * any step under their role. */
@@ -847,6 +866,22 @@ export type QuestionState = (
 
 // Questions waiting on a person.
 
+/** Whether a year's D212 is each member's of a family enterprise: its form then, with its members
+ * recorded by the year's end. */
+async function membersFile(tx: Transaction, companyId: string, period: string) {
+  const end = `${period}-12-31`;
+  const { loaded } = await loadState(tx, companyId, { profile: true });
+  if (entityFormOf(loaded.profile, end as LocalDate) !== 'if') return false;
+  const [member] = await tx
+    .select({ partyId: enterpriseMembers.partyId })
+    .from(enterpriseMembers)
+    .where(
+      and(eq(enterpriseMembers.companyId, companyId), lte(enterpriseMembers.effectiveFrom, end)),
+    )
+    .limit(1);
+  return member !== undefined;
+}
+
 const questionsDetector: Detector = {
   id: 'questions',
   kinds: ['question.open'],
@@ -867,6 +902,13 @@ const questionsDetector: Detector = {
       .orderBy(asc(questions.id))
       .limit(page.limit + 1);
     const { page: chosen, next } = paged(rows, page.limit, (row) => row.id);
+    // A family enterprise's D212 is filed by each member: a question that names none takes no answer.
+    const unnamed = new Set<string>();
+    for (const row of chosen) {
+      const [kind, period, member] = row.subjectId.split('/');
+      if (row.kind !== 'obligation.filed' || kind !== 'D212' || member) continue;
+      if (await membersFile(tx, companyId, period!)) unnamed.add(row.id);
+    }
     return {
       items: chosen.map((row) => {
         const subjectText =
@@ -875,7 +917,8 @@ const questionsDetector: Detector = {
             : `${subjectKindName(row.subjectKind)} ${row.subjectId}`;
         // One its kind no longer takes (`retired`) is only withdrawn.
         const retired = !!questionKind(row.kind)?.retired?.(json(row.params) as never);
-        const message = `Întrebarea privind ${questionKindName(row.kind)} (${subjectText}) ${retired ? 'nu mai primește răspuns: retrageți-o' : 'așteaptă răspunsul unei persoane'}.`;
+        const nameless = unnamed.has(row.id);
+        const message = `Întrebarea privind ${questionKindName(row.kind)} (${subjectText}) ${nameless ? 'nu spune despre declarația cărui membru este vorba: retrageți-o și înregistrați depunerea pentru fiecare membru' : retired ? 'nu mai primește răspuns: retrageți-o' : 'așteaptă răspunsul unei persoane'}.`;
         return {
           kind: 'question.open',
           subject: { kind: 'question', id: row.id },
@@ -900,7 +943,7 @@ const questionsDetector: Detector = {
             params: textLabel('Parametri'),
           },
           next: [
-            ...(retired ? [] : [human('questions.answer', { questionId: row.id })]),
+            ...(retired || nameless ? [] : [human('questions.answer', { questionId: row.id })]),
             agent('questions.withdraw', { questionId: row.id }),
           ],
           cursor: row.id,
@@ -1042,6 +1085,8 @@ export type Obligation = {
   /** With a FORMAT_GAP on a prepared or authorized return: its period has a verified format, so
    * a rectification is written in it. */
   formatRewrite?: true;
+  /** The D212 of a family enterprise: its members, each filing their own. */
+  members?: { partyId: string; name: string | null; filed: boolean }[];
 };
 export type ObligationsOf = (
   tx: Transaction,
@@ -1074,13 +1119,23 @@ function askSteps(question: NonNullable<Obligation['question']>, year: number): 
 }
 
 /** Recording a return filed outside the engine: an agent asks, a person answers with ANAF's
- * registration number and receipt (`obligation.filed`). */
-const filedOutsideSteps = (item: { kind: string; period: string }): WorkStep[] => [
-  agent('questions.ask', {
-    kind: 'obligation.filed',
-    subject: { kind: 'obligation', id: `${item.kind}/${item.period}` },
-    params: { kind: item.kind, period: item.period },
-  }),
+ * registration number and receipt (`obligation.filed`); for the D212 of a family enterprise, of
+ * each member whose return is not filed. */
+const filedOutsideSteps = (item: Pick<Obligation, 'kind' | 'period' | 'members'>): WorkStep[] => [
+  ...(item.members?.filter((member) => !member.filed) ?? [null]).map((member) =>
+    agent('questions.ask', {
+      kind: 'obligation.filed',
+      subject: {
+        kind: 'obligation',
+        id: [item.kind, item.period, ...(member ? [member.partyId] : [])].join('/'),
+      },
+      params: {
+        kind: item.kind,
+        period: item.period,
+        ...(member ? { partyId: member.partyId } : {}),
+      },
+    }),
+  ),
   human('questions.answer'),
 ];
 
@@ -1195,22 +1250,30 @@ function obligationsDetector(calendar: ObligationsOf): Detector {
         const periodLabelText = periodName(item.period);
         const causesText = causes?.map((cause) => cause.message).join(' ');
         const cleanGap = item.gap ? cleanIdentifierText(item.gap) : null;
+        const waiting = item.members?.filter((member) => !member.filed) ?? [];
+        const waitingFor = waiting.length
+          ? ` Fiecare membru depune propria declarație; mai au de depus: ${waiting.map((member) => member.name).join(', ')}.`
+          : '';
+        const waitingCount = waiting.length
+          ? ` Fiecare membru depune propria declarație; ${waiting.length === 1 ? 'mai are de depus un membru' : `mai au de depus ${waiting.length} membri`}.`
+          : '';
         const formatText = item.formatGap ? ` ${item.formatGap}` : '';
+        const said =
+          item.status === 'blocked'
+            ? item.waiting
+              ? `${returnLabel} pentru ${periodLabelText} așteaptă regulile pentru ${item.waiting}${cleanGap ? `: ${cleanGap.replace(/\.+$/, '')}` : ''}.`
+              : item.question
+                ? `${returnLabel} pentru ${periodLabelText}${item.due ? `, cu termen la ${item.due},` : ''} depinde de: ${causesText || cleanGap || 'lipsește un fapt.'}`
+                : `${returnLabel} pentru ${periodLabelText} este blocată: ${causesText || cleanGap || 'lipsește regula.'}`
+            : `${returnLabel} pentru ${periodLabelText}${item.due ? `, cu termen la ${item.due}` : ''}: ${obligationStatusName(item.status)}.`;
         const draft: Draft = {
           kind: 'obligation.due',
           subject: { kind: 'obligation', id: `${item.kind}|${item.period}` },
           severity: obligationSeverity(item, today),
           due: item.due,
           period: item.period,
-          message:
-            (item.status === 'blocked'
-              ? item.waiting
-                ? `${returnLabel} pentru ${periodLabelText} așteaptă regulile pentru ${item.waiting}${cleanGap ? `: ${cleanGap.replace(/\.+$/, '')}` : ''}.`
-                : item.question
-                  ? `${returnLabel} pentru ${periodLabelText}${item.due ? `, cu termen la ${item.due},` : ''} depinde de: ${causesText || cleanGap || 'lipsește un fapt.'}`
-                  : `${returnLabel} pentru ${periodLabelText} este blocată: ${causesText || cleanGap || 'lipsește regula.'}`
-              : `${returnLabel} pentru ${periodLabelText}${item.due ? `, cu termen la ${item.due}` : ''}: ${obligationStatusName(item.status)}.`) +
-            formatText,
+          message: said + waitingFor + formatText,
+          ...(waiting.length ? { unnamed: said + waitingCount + formatText } : {}),
           ...(causes?.length ? { causes } : {}),
           details: {
             kind: item.kind,
@@ -1474,10 +1537,12 @@ export type ProfitWorkItem = {
   severity: 'block' | 'warn';
   year: number;
   message: string;
+  unnamed?: string;
   causes?: WorkCause[];
   details: { [key: string]: JsonValue };
   labels?: DetailLabels;
   next: WorkStep[];
+  withheld?: Withheld;
 };
 export type ProfitWorkOf = (
   tx: Transaction,
@@ -1486,7 +1551,10 @@ export type ProfitWorkOf = (
 ) => Promise<ProfitWorkItem[]>;
 
 function profitDetector(source: ProfitWorkOf): Detector {
-  const cursorOf = (item: ProfitWorkItem) => `${item.kind}|${item.subject.kind}:${item.subject.id}`;
+  const cursorOf = (item: ProfitWorkItem) => {
+    const { kind, id } = item.withheld?.subject ?? item.subject;
+    return `${item.kind}|${kind}:${id}`;
+  };
   return {
     id: 'profit',
     kinds: ['profit.unclassified', 'asset.fiscalMissing', 'profit.correction', 'pit.open'],
@@ -1495,7 +1563,7 @@ function profitDetector(source: ProfitWorkOf): Detector {
         .sort((a, b) => cursorOf(a).localeCompare(cursorOf(b)))
         .filter((item) =>
           page.only !== undefined
-            ? item.subject.id === page.only
+            ? [item.subject.id, item.withheld?.subject?.id].includes(page.only)
             : page.after === null || cursorOf(item) > page.after,
         );
       const items = found.slice(0, page.limit).map((item): Draft => ({
@@ -1505,11 +1573,13 @@ function profitDetector(source: ProfitWorkOf): Detector {
         due: null,
         period: String(item.year),
         message: item.message,
+        ...(item.unnamed === undefined ? {} : { unnamed: item.unnamed }),
         ...(item.causes ? { causes: item.causes } : {}),
         details: item.details,
         ...(item.labels ? { labels: item.labels } : {}),
         next: item.next,
         cursor: cursorOf(item),
+        ...(item.withheld ? { withheld: item.withheld } : {}),
       }));
       return { items, next: found.length > page.limit ? items.at(-1)!.cursor : null };
     },
@@ -1753,6 +1823,7 @@ export type YearEndWorkItem = {
   severity: 'block' | 'warn';
   period: string;
   message: string;
+  unnamed?: string;
   causes?: WorkCause[];
   details: { [key: string]: JsonValue };
   labels?: DetailLabels;
@@ -1823,6 +1894,7 @@ function payrollDetector(source: PayrollWorkOf): Detector {
         due: null,
         period: item.period,
         message: item.message,
+        ...(item.unnamed === undefined ? {} : { unnamed: item.unnamed }),
         ...(item.causes ? { causes: item.causes } : {}),
         details: item.details,
         ...(item.labels ? { labels: item.labels } : {}),
@@ -3266,6 +3338,7 @@ export class Work {
         return !actor.agentId || (!!classes && readable(classes));
       },
       cnps: discloses(['personal']),
+      names: await this.commands.namesMembers(tx, actor, role),
       discloses,
     };
   }
@@ -3342,24 +3415,35 @@ export class Work {
     const treatmentMap = this.metadata.treatments
       ? new Map(this.metadata.treatments().map((item) => [item.id, item]))
       : undefined;
-    return drafts.map((draft) => {
+    return drafts.map((full) => {
+      const redacted = full.withheld && !caller.discloses(full.withheld.classes);
+      const { subject = full.subject, next = full.next } = (redacted && full.withheld) || {};
+      const draft = { ...full, subject, next };
       const id = itemId(draft.kind, draft.subject);
       const fingerprint = hashOf({
         kind: draft.kind,
-        subject: draft.subject,
+        subject: full.subject,
         details: draft.details,
         ...(draft.facts === undefined ? {} : { facts: draft.facts }),
       });
-      const redacted = draft.withheld && !caller.discloses(draft.withheld.classes);
       const shown = redacted
         ? {
+            ...(draft.withheld!.causes ? { causes: draft.withheld!.causes } : {}),
             message: draft.withheld!.message,
             details: draft.withheld!.details,
             labels: draft.withheld!.labels,
           }
-        : draft;
+        : draft.unnamed !== undefined && !caller.names
+          ? {
+              ...draft,
+              message: draft.unnamed,
+              causes: draft.causes?.map((cause) => ({ ...cause, message: draft.unnamed! })),
+            }
+          : draft;
       // A bank movement's reference and counterparty are texts, read as `bank.movements` reads them.
-      const details = caller.cnps ? shown.details : maskCnps(shown.details, [], entryTextKeys);
+      const named = caller.names ? shown.details : withoutMember(shown.details);
+      const causes = 'causes' in shown ? shown.causes : draft.causes;
+      const details = caller.cnps ? named : maskCnps(named, [], entryTextKeys);
       return {
         id,
         kind: draft.kind,
@@ -3369,11 +3453,11 @@ export class Work {
         period: draft.period,
         // The fingerprint is the item's own, whatever the caller reads of it.
         message: caller.cnps ? shown.message : maskCnpText(shown.message, false, [], true),
-        ...(draft.causes?.length
+        ...(causes?.length
           ? {
               causes: caller.cnps
-                ? draft.causes
-                : draft.causes.map((cause) => ({ ...cause, message: maskCnpText(cause.message) })),
+                ? causes
+                : causes.map((cause) => ({ ...cause, message: maskCnpText(cause.message) })),
             }
           : {}),
         details,
@@ -3424,17 +3508,30 @@ export class Work {
           // A proposal's input to a caller who may not read personal data, as `proposals.get`
           // shows it: the CNPs its codes are read as, those of the individuals the proposal names
           // (`known`, `cnpsOfProposals`) and any its texts print, masked.
-          const inputHint =
-            caller.cnps || !('input' in hint)
-              ? hint
-              : {
-                  ...hint,
-                  input: maskCnps(hint.input, known.get(draft.subject.id) ?? [], entryTextKeys),
-                };
+          // A question's parameters name whom or what it is about, as typed.
+          const asked = caller.names ? hint : withoutMember(hint);
+          const inputHint: WorkStep['inputHint'] = caller.cnps
+            ? asked
+            : {
+                ...asked,
+                ...('params' in asked ? { params: maskCnps(asked.params, [], entryTextKeys) } : {}),
+                ...('input' in asked
+                  ? {
+                      input: maskCnps(
+                        asked.input,
+                        known.get(draft.subject.id) ?? [],
+                        entryTextKeys,
+                      ),
+                    }
+                  : {}),
+              };
           const completeness = stepCompleteness(step, draft, inputHint, operations, treatmentMap);
           return {
             operation: step.operation,
             by: step.by,
+            ...(step.by === 'agent' && step.operation === 'questions.ask'
+              ? { person: true as const }
+              : {}),
             allowed,
             ...(reason ? { reason } : {}),
             complete: completeness.complete,
@@ -3669,6 +3766,7 @@ export class Work {
         allowed: () => false,
         reads: () => false,
         cnps: false,
+        names: false,
         discloses: () => false,
       });
       requireCondition(found.item, 'WORK_RESOLVED', 'Elementul nu mai așteaptă nimic.', 409);

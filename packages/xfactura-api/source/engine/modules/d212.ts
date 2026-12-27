@@ -2,7 +2,9 @@ import { and, asc, eq } from 'drizzle-orm';
 import { z } from 'zod';
 import { DomainError } from 'xfactura-core/errors';
 import { hashOf } from 'xfactura-core/hash';
-import { profileAt, type ReadSetEntry } from 'xfactura-core/kernel';
+import { profileAt, type Issue, type JsonValue, type ReadSetEntry } from 'xfactura-core/kernel';
+import { questionIssue } from 'xfactura-core/questions/kinds';
+import { yearSubject } from 'xfactura-core/ro/pit';
 import { formatMoney, LEDGER_CURRENCY, parseMoney } from 'xfactura-core/money';
 import {
   checkD212,
@@ -16,6 +18,7 @@ import {
 import { entityFormOf } from 'xfactura-core/ro/entity';
 import { dueInLei, percentOf, type CassOptionRule, type Rounding } from 'xfactura-core/ro/pit';
 import { RuleGapError, type RuleContext } from 'xfactura-core/rules';
+import { roAmount, roDate } from 'xfactura-core/ro/texts';
 import type { LocalDate } from 'xfactura-core/time';
 import type { Transaction } from '../db/database';
 import { enterpriseMembers, incomeSources, parties, partyCnps } from '../db/schema';
@@ -24,13 +27,17 @@ import { returnFormats, type ReturnFormats } from 'xfactura-core/ro/declarations
 import { verifiedFormat, type DeclarationKind, type DeclarationProblem } from './declarations';
 import { holderDetails } from 'xfactura-core/ro/pit';
 import { holderOf, pitInputs } from '../kernel/pit-marks';
+import { statedFacts, statedInputs } from '../kernel/pit-stated';
 import { Sealer } from './payroll';
+import { booksRegister, type WithheldSummary } from './pit-personal';
 import {
   carriedFilings,
   fiscalRegister,
   fiscalRegisterInput,
+  lossTerms,
   memberStatusInput,
   memberYear,
+  withStated,
 } from './pit';
 
 const always = '1900-01-01';
@@ -44,7 +51,8 @@ export const d212Options = z
     taxpayer: holderDetails.optional(),
     /** The account for refunds (cont_bancar). */
     iban: z.string().trim().min(15).max(34).optional(),
-    /** What the fiscal register needs besides the books (pfa.fiscalRegister, without the year). */
+    /** What the fiscal register needs besides the books (pfa.fiscalRegister, without the year);
+     * what is left out is read from the facts stated about the year. */
     register: fiscalRegisterInput.omit({ year: true }).default({
       openingLosses: [],
       adjustments: [],
@@ -53,7 +61,7 @@ export const d212Options = z
       declaredIncome: [],
     }),
     /** Chapter II: the option to pay CASS in the filing year (art. 180), after a loss (B) or a
-     * zero net income (C) in the income year. */
+     * zero net income (C) in the income year; by default as stated (`pit.choices`, `pit.member`). */
     cassOption: z
       .object({ situation: z.enum(['B', 'C']) })
       .strict()
@@ -61,7 +69,7 @@ export const d212Options = z
     /** A rectifying return (with `supersedesId`): the chapters it rectifies, written in full. */
     rectifies: z.enum(['income', 'option', 'both']).optional(),
     /** A family enterprise's member (the holder): their own situation for CAS and CASS, which the
-     * enterprise's profile does not hold. */
+     * enterprise's profile does not hold; by default as stated (`pit.member`). */
     member: memberStatusInput.optional(),
     /** A family enterprise's member: the acord de constituire as registered with the fiscal body
      * (the association contract of rd. 7), number and date. */
@@ -87,11 +95,15 @@ async function sourceRows(tx: Transaction, companyId: string) {
 interface Carried {
   partyId: string | null;
   told: { sourceId: string; year: number }[];
+  /** The stated facts it was computed from (`Stated.read`); undefined in one that did not keep
+   * them. */
+  read: readonly string[] | undefined;
 }
 /** What a prepared return's summary keeps for its inputs to be read again. */
 interface KeptInputs {
   member?: { partyId: string } | null;
-  register?: { told?: Carried['told'] };
+  /** `given`: the facts of the year the preparer gave themselves. */
+  register?: { told?: Carried['told']; read?: string[]; given?: string[] };
   filings?: ReadSetEntry[];
 }
 /** The entries of a read set that are filed returns of earlier years. */
@@ -123,6 +135,7 @@ async function inputsOf(tx: Transaction, companyId: string, year: string, carrie
     { kind: 'profile', id: 'income-sources', version: hashOf(sources) },
     { kind: 'profile', id: 'enterprise-members', version: hashOf(members) },
     ...(await pitInputs(tx, companyId, year)),
+    ...(await statedInputs(tx, companyId, year, carried.partyId, carried.read)),
     // The earlier years' filed returns, whose losses it carries.
     ...(await carriedFilings(tx, companyId, Number(year), carried.partyId, carried.told)).map(
       (item): ReadSetEntry => ({
@@ -143,9 +156,42 @@ const declaredIncomeNames = {
   intellectual_property: 'drepturi de proprietate intelectuală',
 };
 
+/** What a person is told before authorizing a return, of each fact nobody stated about its year:
+ * the return was computed as if there were none. */
+const unstatedNotices = {
+  'pit.income': (income: number) =>
+    `Nimeni nu a spus dacă titularul a avut în ${income} și alte venituri (chirii, dividende, dobânzi, alte activități): declarația este calculată fără ele. Dacă nu a avut, răspundeți cu lista goală.`,
+  'pit.adjustments': (income: number) =>
+    `Nimeni nu a spus dacă în ${income} au existat sume care nu trec prin încasări și plăți (venituri în natură, bunuri trecute în patrimoniul personal, datorii iertate): declarația este calculată fără ele. Dacă nu au existat, răspundeți cu lista goală.`,
+  'pit.choices': (income: number) =>
+    `Nimeni nu a spus dacă titularul alege pentru ${income} o bază mai mare pentru CAS sau plata CASS prin opțiune: declarația este calculată la minimul legal, fără opțiune. Dacă nu alege nimic, răspundeți fără să completați.`,
+};
+
 /** The register's issues that a return cannot leave open: the owner's status for CAS and CASS
  * decides what is due, and the register assumes it when unstated. */
 const statusIssues = new Set(['CAS_STATUS_UNSTATED', 'CASS_EXCEPTION_UNSTATED']);
+
+/** The notes a return's summary keeps of its register's issues. */
+const notesOf = (issues: readonly Issue[]) =>
+  issues
+    .filter((issue) => issue.severity !== 'block' && !statusIssues.has(issue.code))
+    .map(({ code, message }) => ({ code, message }));
+
+/** What stops a return whatever the person's own situation is: said to a caller who may not read
+ * personal data as it is. Any other problem of a return that situation enters is told as such. */
+const businessProblems = new Set([
+  'D212_FORM',
+  'D212_FORM_CHANGE',
+  'D212_MEMBER',
+  'D212_ASSOCIATION',
+  'D212_HOLDER',
+  'D212_SOURCE',
+  'D212_IF_NORMA',
+  'D212_METHOD_CHANGE',
+  'D212_AUTHORIZATION',
+  'D212_CNP',
+  'D212_NORMA_CRITERION',
+]);
 
 /**
  * The Declarația unică (D212) for an income year of a PFA's or an II's holder, or of a family
@@ -193,6 +239,7 @@ export function d212Declaration(
       return inputsOf(tx, companyId, year, {
         partyId: kept.member?.partyId ?? null,
         told: kept.register?.told ?? [],
+        read: kept.register?.read,
       });
     },
     changed: (inputs, summary) => {
@@ -211,29 +258,79 @@ export function d212Declaration(
           }
         : null;
     },
+    async notices(tx, companyId, { period, summary }) {
+      const kept = (summary ?? {}) as unknown as KeptInputs;
+      const stated = await statedFacts(tx, companyId);
+      const income = Number(period);
+      // A member states their own choices with their situation, which the return cannot go without.
+      const asked = kept.member
+        ? (['pit.adjustments'] as const)
+        : (['pit.income', 'pit.adjustments', 'pit.choices'] as const);
+      const subject = yearSubject(income);
+      return asked
+        .filter(
+          (kind) =>
+            !kept.register?.given?.includes(kind) &&
+            !stated.answers.some((item) => item.kind === kind && item.subject.id === subject.id),
+        )
+        .map((kind) => ({
+          ...questionIssue('D212_UNSTATED', unstatedNotices[kind](income), {
+            kind,
+            subject,
+            params: {},
+          }),
+          severity: 'info' as const,
+        }));
+    },
     async prepare(tx, companyId, year, raw) {
       const options = d212Options.parse(raw);
       const income = Number(year);
       const format = d212Format(income)!;
       const problems: DeclarationProblem[] = [];
-      const told = options.register.openingLosses.map((item) => ({
+      const { loaded } = await loadState(tx, companyId, { profile: true });
+      const form = entityFormOf(loaded.profile, `${year}-12-31` as LocalDate);
+      // What the preparer gives, and for the rest what was stated about the year (and the member).
+      const stated = await statedFacts(tx, companyId);
+      const { input: registerInput } = withStated(
+        { ...options.register, year: income },
+        stated,
+        form,
+        form === 'if' ? options.holderPartyId : null,
+      );
+      const memberFact = form === 'if' ? stated.member(income, options.holderPartyId) : undefined;
+      const cassChoice =
+        options.cassOption ??
+        (form === 'if' ? memberFact?.cassOption : stated.choices(income)?.cassOption);
+      const told = registerInput.openingLosses.map((item) => ({
         sourceId: item.sourceId,
         year: item.year,
       }));
-      const { loaded } = await loadState(tx, companyId, { profile: true });
-      const form = entityFormOf(loaded.profile, `${year}-12-31` as LocalDate);
-      const inputs = await inputsOf(tx, companyId, year, {
-        partyId: form === 'if' ? options.holderPartyId : null,
-        told,
-      });
-      const fail = () => ({ xml: '', inputs, problems, summary: null });
+      // Whether the person's own situation enters the figures, and what the books alone say then,
+      // for whoever may not read it.
+      const personal =
+        form === 'if' ||
+        registerInput.declaredIncome.length > 0 ||
+        registerInput.otherIncome !== undefined ||
+        registerInput.casIncome !== undefined;
+      let withheld: WithheldSummary | null = null;
+      const books = new Set<string>();
+      const problemKey = ({ code, message }: { code: string; message: string }) =>
+        `${code}|${message}`;
+      const said = () =>
+        problems.map((problem) =>
+          problem.code === 'D212_CASS_OPTION' ||
+          (personal && !businessProblems.has(problem.code) && !books.has(problemKey(problem)))
+            ? { ...problem, personal: true as const }
+            : problem,
+        );
+      const fail = () => ({ xml: '', inputs: [], problems: said(), summary: null });
       /** A register amount in whole lei: the declaration has no bani. */
       const lei = (amount: string, what: string) => {
         const bani = parseMoney(amount, LEDGER_CURRENCY);
         if (bani % 100n !== 0n)
           problems.push({
             code: 'D212_BANI',
-            message: `${what} (${amount} lei) are subdiviziuni de leu: declarația are sume în lei întregi.`,
+            message: `${what} (${roAmount(amount)} lei) are subdiviziuni de leu: declarația are sume în lei întregi.`,
           });
         return Number(bani / 100n);
       };
@@ -246,7 +343,7 @@ export function d212Declaration(
         problems.push({
           code: 'D212_FORM',
           message:
-            'Declarația unică se pregătește pentru titularul unei PFA sau II, ori pentru un membru al unei întreprinderi familiale (entity.form).',
+            'Declarația unică se pregătește pentru titularul unei PFA sau II, ori pentru un membru al unei întreprinderi familiale.',
         });
       // A change is a form recorded during the year after another one: the first form recorded
       // (a PFA registered in March) starts the activity, it does not change it.
@@ -270,18 +367,30 @@ export function d212Declaration(
           code: 'D212_FORM_CHANGE',
           message: `Forma de exercitare s-a schimbat în ${year}: venitul net se stabilește pe perioade (instrucțiuni pct. 3.5.14), ceea ce nu este încă disponibil.`,
         });
-      if (options.register.otherIncome)
+      if (registerInput.otherIncome)
         problems.push({
           code: 'D212_OTHER_INCOME',
           message:
             'Veniturile din afara acestor registre se declară în aceeași declarație, cu sursele lor; D212 se pregătește aici numai pentru venitul din registre.',
         });
-      const member = form === 'if' ? options.member : undefined;
-      if (form === 'if' && !options.member)
+      const statusOf = ({
+        casStatus,
+        casOption,
+        cassException,
+        casIncome,
+      }: NonNullable<typeof memberFact>) => ({
+        casStatus,
+        casOption,
+        cassException,
+        ...(casIncome === undefined ? {} : { casIncome }),
+      });
+      const member =
+        form === 'if' ? (options.member ?? (memberFact && statusOf(memberFact))) : undefined;
+      if (form === 'if' && !member)
         problems.push({
           code: 'D212_MEMBER',
           message:
-            'Indicați situația membrului față de CAS și CASS (member): profilul întreprinderii familiale nu o cuprinde, fiecare membru o are pe a sa.',
+            'Indicați situația membrului față de CAS și CASS: profilul întreprinderii familiale nu o cuprinde, fiecare membru o are pe a sa.',
         });
       if (form === 'if' && !options.association)
         problems.push({
@@ -301,7 +410,6 @@ export function d212Declaration(
       if (problems.length) return fail();
 
       // The year's fiscal register, and for a member their share of it: the figures declared.
-      const registerInput = { ...options.register, year: income };
       let register: Awaited<ReturnType<typeof fiscalRegister>>;
       let share: Awaited<ReturnType<typeof memberYear>>['share'] = null;
       let issues: Awaited<ReturnType<typeof fiscalRegister>>['issues'];
@@ -315,11 +423,27 @@ export function d212Declaration(
             context,
             options.holderPartyId,
             member,
+            stated,
           );
           ({ register, share, issues } = result);
         } else {
-          register = await fiscalRegister(tx, companyId, registerInput, context);
+          register = await fiscalRegister(tx, companyId, registerInput, context, stated);
           issues = register.issues;
+        }
+        if (personal) {
+          const alone = member
+            ? register.issues
+            : (
+                await booksRegister(
+                  tx,
+                  companyId,
+                  fiscalRegisterInput.parse({ ...options.register, year: income }),
+                  await rules(tx, companyId),
+                  stated,
+                )
+              ).issues;
+          for (const issue of alone) books.add(problemKey(issue));
+          withheld = { notes: notesOf(alone) };
         }
       } catch (error) {
         if (!(error instanceof DomainError)) throw error;
@@ -347,7 +471,7 @@ export function d212Declaration(
         if (source.norm && source.totals)
           problems.push({
             code: 'D212_METHOD_CHANGE',
-            message: `${source.name}: norma până la ${source.norm.to} și sistemul real de la ${source.segments.at(-1)!.from} (norme pct. 8 alin. (13)) sunt calculate în registru; cum se declară cele două perioade ale aceleiași surse în D212 nu este încă stabilit (întrebare pentru expertul contabil).`,
+            message: `${source.name}: norma până la ${roDate(source.norm.to)} și sistemul real de la ${roDate(source.segments.at(-1)!.from)} (norme pct. 8 alin. (13)) sunt calculate în registru; cum se declară cele două perioade ale aceleiași surse în D212 nu este încă stabilit (întrebare pentru expertul contabil).`,
           });
       // Income declared from outside the books: only its CASS (Section 3.2.2) is written; one whose
       // income tax is not final at source would need its own subsection, which is not written.
@@ -382,7 +506,7 @@ export function d212Declaration(
         if (!activity.authorizationNumber || !activity.authorizationDate)
           problems.push({
             code: 'D212_AUTHORIZATION',
-            message: `${activity.name}: înregistrați numărul și data documentului de autorizare (pfa.sources.record).`,
+            message: `${activity.name}: înregistrați numărul și data documentului de autorizare.`,
           });
         const dates = {
           ...(activity.startedOn >= start ? { startedOn: activity.startedOn } : {}),
@@ -421,8 +545,7 @@ export function d212Declaration(
       if (holder?.kind !== 'ro_individual' || !seal)
         problems.push({
           code: 'D212_CNP',
-          message:
-            'Indicați titularul ca partener persoană fizică, cu CNP-ul înregistrat (parties.recordCnp).',
+          message: 'Indicați titularul ca partener persoană fizică, cu CNP-ul înregistrat.',
         });
 
       // The declared net income and loss: the sources' net incomes and norms, cumulated, and
@@ -454,10 +577,10 @@ export function d212Declaration(
 
       // Chapter II: the CASS of the option, on the filing year's minimum wage.
       let cassOption: D212['cassOption'];
-      if (options.cassOption) {
+      if (cassChoice) {
         const net = lei(declared.net, 'Venitul net');
         const loss = lei(declared.loss, 'Pierderea');
-        const situation = options.cassOption.situation;
+        const situation = cassChoice.situation;
         if (situation === 'B' ? loss === 0 : net !== 0 || loss !== 0)
           problems.push({
             code: 'D212_CASS_OPTION',
@@ -511,7 +634,7 @@ export function d212Declaration(
             if (criterion === null) {
               problems.push({
                 code: 'D212_NORMA_CRITERION',
-                message: `Indicați criteriul (01–13) din care vine coeficientul de ${label} (increaseCriterion, reductionCriterion).`,
+                message: `Indicați criteriul (01–13) din care vine coeficientul de ${label}.`,
               });
               return undefined;
             }
@@ -642,6 +765,12 @@ export function d212Declaration(
         ...(cassOption ? { cassOption } : {}),
       };
       if (problems.length) return fail();
+      // Everything it was computed from, once the register said which stated facts it read.
+      const inputs = await inputsOf(tx, companyId, year, {
+        partyId: form === 'if' ? options.holderPartyId : null,
+        told,
+        read: stated.read,
+      });
       const checks = checkD212(model);
       problems.push(
         ...checks
@@ -651,7 +780,7 @@ export function d212Declaration(
       return {
         xml: problems.length ? '' : writeD212(model),
         inputs,
-        problems,
+        problems: said(),
         summary: {
           year,
           anR: format.anR,
@@ -663,18 +792,30 @@ export function d212Declaration(
             method: source.norm ? 'norma' : 'sistem_real',
             net: source.totals?.net ?? null,
             loss: source.totals?.loss ?? null,
+            // What the next years' returns recover of its losses, a member's own.
+            carried: (share ? share.losses : source.losses)?.carried ?? null,
           })),
           // What the register was computed with besides the books, so that the years after it read
           // what this return declared (`filedReturns`).
           register: {
-            adjustments: options.register.adjustments.map(({ sourceId, kind, amount }) => ({
+            adjustments: registerInput.adjustments.map(({ sourceId, kind, amount }) => ({
               sourceId,
               kind,
               amount,
             })),
-            attribution: options.register.attribution ?? null,
-            eurRate: options.register.eurAnnualRate?.rate ?? null,
+            attribution: registerInput.attribution ?? null,
+            eurRate: registerInput.eurAnnualRate?.rate ?? null,
             told,
+            // The rules its losses were offset under, to check a loss stated later against it.
+            terms: lossTerms(await rules(tx, companyId), income) as unknown as JsonValue,
+            read: stated.read,
+            given: [
+              ...(options.register.adjustments.length ? ['pit.adjustments'] : []),
+              ...(options.register.declaredIncome.length || options.register.otherIncome
+                ? ['pit.income']
+                : []),
+              ...(options.register.casIncome || options.cassOption ? ['pit.choices'] : []),
+            ],
           },
           filings: inputs.filter(isFiling).map(({ kind, id, version }) => ({ kind, id, version })),
           declared: declaredIncome,
@@ -683,14 +824,20 @@ export function d212Declaration(
           loss: declared.loss,
           cas: contributions.cas.due,
           cass: contributions.cass.due,
+          // The CASS of the income declared from outside the books (Section 3.2.2): due, what the
+          // payers withheld and what is left to pay or to recover, as the register computes them.
+          cassOther: (!share && register.contributions?.cassOther?.due) || null,
+          cassOtherWithheld: (!share && register.contributions?.cassOther?.withheld) || null,
+          cassOtherToPay: (!share && register.contributions?.cassOther?.plus) || null,
+          cassOtherToRecover: (!share && register.contributions?.cassOther?.minus) || null,
           tax: tax.total,
           cassOption: cassOption ? String(cassOption.due) : null,
           warnings: checks
             .filter((check) => check.severity === 'warning')
             .map(({ code, message }) => ({ code, message })),
-          notes: issues
-            .filter((issue) => issue.severity !== 'block' && !statusIssues.has(issue.code))
-            .map(({ code, message }) => ({ code, message })),
+          notes: notesOf(issues),
+          // What a reader without personal data is told instead (`d212WithoutPersonal`).
+          withheld: withheld as unknown as JsonValue,
         },
       };
     },

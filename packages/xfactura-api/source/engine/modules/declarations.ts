@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { requireCondition } from 'xfactura-core/errors';
 import { hashOf } from 'xfactura-core/hash';
 import type { ReturnFormats } from 'xfactura-core/ro/declarations/formats';
-import type { DataClass, JsonValue, ReadSetEntry } from 'xfactura-core/kernel';
+import type { DataClass, Issue, JsonValue, ReadSetEntry } from 'xfactura-core/kernel';
 import { vatPeriodEnd } from 'xfactura-core/ro/treatments/vat-settlement';
 import type { Transaction } from '../db/database';
 import {
@@ -21,6 +21,7 @@ import { sha256, type ObjectStore } from '../adapters/object-store';
 import type { ActionHandler } from '../kernel/actions';
 import { appendAudit, commandKey, type Actor, type Commands } from '../kernel/commands';
 import { maskCnpText } from '../kernel/personal';
+import { d212CountsPersonal, d212WithoutPersonal } from './pit-personal';
 import { FormatGaps } from './format-gaps';
 
 type State = (typeof artifactStates)[number];
@@ -30,12 +31,19 @@ export type DeclarationProblem = {
   code: string;
   message: string;
   health?: true;
+  /** It tells of a person's own situation: a caller who may not read personal data learns only
+   * that it stops the return. */
+  personal?: true;
   details?: JsonValue;
 };
 
 /** The steps whose detail comes from outside the engine (ANAF's validator, ANAF's answer as
  * recorded), and what a caller who may not read a return's health data reads instead. */
+const personalProblem =
+  'Declarația nu se poate pregăti din cauza unor date personale ale titularului, pe care nu le puteți vedea: o pregătește o persoană care are acces la ele.';
 const outsideDetails: readonly string[] = ['validation_failed', 'accepted', 'rejected'];
+const personalDetail =
+  'Ascuns: mesajul validatorului sau al ANAF poate cita date personale din declarația unică.';
 const healthDetail =
   'Ascuns: mesajul validatorului sau al ANAF poate cita date de sănătate (coduri de diagnostic) din D112.';
 
@@ -134,6 +142,13 @@ export interface DeclarationKind {
    * 2025, filed only through ANAF's web form): its returns are checked by the module's own
    * controls, never reach `validated_official`, and so cannot be authorized. */
   officialValidation?(period: string): boolean;
+  /** What a person should know before authorizing the return, none of it blocking: facts nobody
+   * stated, each with its question. */
+  notices?(
+    tx: Transaction,
+    companyId: string,
+    artifact: { period: string; summary: JsonValue },
+  ): Promise<Issue[]>;
   /**
    * What authorizing the return needs beyond ANAF's validation, each a blocking finding: the
    * annual statements' signature roles (Legea 82/1991 art. 28 alin. (10)–(13)) and the
@@ -375,14 +390,22 @@ export class Declarations {
         const result = await kind.prepare(tx, actor.companyId, period, options);
         // A problem about a medical certificate names it and may quote its codes: a caller who
         // may not read health data learns only that sick leave stops the return.
-        const health = (await this.commands.disclosable(tx, actor, access.role))(['health']);
-        const problems = health
-          ? result.problems
-          : result.problems.map((problem) =>
-              problem.health
+        const disclosable = await this.commands.disclosable(tx, actor, access.role);
+        const health = disclosable(['health']);
+        const personal = disclosable(['personal']);
+        const withheld = result.problems.some((problem) => problem.personal) && !personal;
+        const problems = [
+          ...result.problems
+            .filter((problem) => !problem.personal || personal)
+            .map(({ personal: _, ...problem }) =>
+              problem.health && !health
                 ? { code: problem.code, message: healthProblem, health: true as const }
-                : problem,
-            );
+                : personal
+                  ? problem
+                  : { ...problem, message: maskCnpText(problem.message, true) },
+            ),
+          ...(withheld ? [{ code: 'PERSONAL_DATA', message: personalProblem }] : []),
+        ];
         requireCondition(
           !problems.length,
           problems[0]?.code ?? 'DECLARATION',
@@ -602,9 +625,14 @@ export class Declarations {
           ...(stale.length ? [{ code: 'STALE', message: stale.join(' ') }] : []),
           ...required,
         ];
+        // What a person should know before authorizing, which stops nothing.
+        const notices = kind.notices
+          ? await kind.notices(tx, companyId, { period: row.period, summary })
+          : [];
         return {
           blocking: findings.length > 0,
           preview: {
+            ...(notices.length ? { notices: notices as unknown as JsonValue } : {}),
             artifactId,
             kind: row.kind,
             period: row.period,
@@ -967,6 +995,10 @@ export class Declarations {
         and(eq(artifactEvents.companyId, row.companyId), eq(artifactEvents.artifactId, row.id)),
       )
       .orderBy(asc(artifactEvents.seq));
+    const quotesPerson =
+      mask &&
+      row.kind === 'D212' &&
+      d212CountsPersonal(steps.find((step) => step.state === 'prepared')?.detail);
     return {
       id: row.id,
       kind: row.kind,
@@ -982,11 +1014,15 @@ export class Declarations {
         detail:
           withheld && step.detail && outsideDetails.includes(step.state)
             ? healthDetail
-            : withheld && step.detail && step.state === 'prepared' && row.kind === 'D112'
-              ? maskCnpText(summaryWithoutHealth(step.detail), true)
-              : mask && step.detail
-                ? maskCnpText(step.detail, true)
-                : step.detail,
+            : quotesPerson && step.detail && outsideDetails.includes(step.state)
+              ? personalDetail
+              : withheld && step.detail && step.state === 'prepared' && row.kind === 'D112'
+                ? maskCnpText(summaryWithoutHealth(step.detail), true)
+                : mask && step.detail
+                  ? row.kind === 'D212' && step.state === 'prepared'
+                    ? d212WithoutPersonal(step.detail)
+                    : maskCnpText(step.detail, true)
+                  : step.detail,
         evidenceId: step.evidenceId,
         at: step.createdAt,
       })),

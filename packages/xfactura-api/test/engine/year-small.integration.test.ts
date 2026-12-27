@@ -652,6 +652,33 @@ official('a PFA in the real system, outside VAT, over FY2026', () => {
         authorization: { number: 'F12/2/2024', date: '2024-01-10' },
       })
     ).sourceId;
+    // Which source each account is for: a fact of the year, stated once and read from there on.
+    const attribution = {
+      accounts: [
+        { match: '704.SW', sourceId: software },
+        { match: '628.SW', sourceId: software },
+        { match: '2131', sourceId: software },
+        { match: '421', sourceId: software },
+        { match: '431', sourceId: software },
+        { match: '444', sourceId: software },
+        { match: '436', sourceId: software },
+        { match: '704.CONS', sourceId: consulting },
+      ],
+      shared: [
+        {
+          match: '626',
+          key: { kind: 'gross' },
+          evidenceId: (await s.evidence('nota-repartizare-telefon.pdf')).id,
+        },
+      ],
+      evidenceId: (await s.evidence('nota-surse-venit.pdf')).id,
+    };
+    const { id: attributed } = await s.invoke<{ id: string }>(b.agent, 'questions.ask', {
+      kind: 'pit.attribution',
+      subject: { kind: 'year', id: '2026' },
+      params: {},
+    });
+    await s.invoke(s.owner, 'questions.answer', { questionId: attributed, value: attribution });
     holder = await s.invoke<{ id: string }>(s.owner, 'parties.create', {
       kind: 'ro_individual',
       country: 'RO',
@@ -1080,32 +1107,12 @@ official('a PFA in the real system, outside VAT, over FY2026', () => {
       );
     for (const total of Object.values(tb.totals)) expect(total.debit).toBe(total.credit);
 
-    // Registrul de evidență fiscală, one register per source with the person's attribution:
+    // Registrul de evidență fiscală, one register per source with the attribution the person stated in January:
     //   consulting 60.000 − 1.452 (a third of the phone) = 58.548;
     //   software 120.000 − (14.520 + 2.904 + 27.981 + 565 + 2.722,50 = 48.692,50, the 50 bani
     //   dropped, art. 66) = 71.308;
     //   129.856 lei in all: CAS on 24 minimum wages (above 97.200 lei) 24.300; CASS 10%
     //   12.985,60 → 12.986; taxable 129.856 − 24.300 − 12.986 = 92.570, tax 9.257.
-    const attribution = {
-      accounts: [
-        { match: '704.SW', sourceId: software },
-        { match: '628.SW', sourceId: software },
-        { match: '2131', sourceId: software },
-        { match: '421', sourceId: software },
-        { match: '431', sourceId: software },
-        { match: '444', sourceId: software },
-        { match: '436', sourceId: software },
-        { match: '704.CONS', sourceId: consulting },
-      ],
-      shared: [
-        {
-          match: '626',
-          key: { kind: 'gross' },
-          evidenceId: (await s.evidence('nota-repartizare-telefon.pdf')).id,
-        },
-      ],
-      evidenceId: (await s.evidence('nota-surse-venit.pdf')).id,
-    };
     const register = await s.invoke<{
       final: boolean;
       sources: {
@@ -1120,7 +1127,7 @@ official('a PFA in the real system, outside VAT, over FY2026', () => {
       };
       tax: { taxable: string; real: string; total: string };
       issues: { code: string; severity: string }[];
-    }>(b.agent, 'pfa.fiscalRegister', { year: 2026, attribution });
+    }>(b.agent, 'pfa.fiscalRegister', { year: 2026 });
     expect(register.final).toBe(true);
     expect(register.issues.map((issue) => `${issue.severity} ${issue.code}`)).toEqual([
       'info PIT_SHARED_EXPENSE',
