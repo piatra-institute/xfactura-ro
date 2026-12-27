@@ -57,7 +57,10 @@ export const accountingViews = [
     label: 'Bancă',
     navigationLabel: 'Bancă',
     filters: ['bankAccount', 'movementState'],
-    sections: [{ id: 'bank', label: 'Bancă' }],
+    sections: [
+      { id: 'bank', label: 'Conturi și mișcări' },
+      { id: 'state', label: 'Obligații bugetare', needs: 'taxaccount.position' },
+    ],
   },
   {
     id: 'registers',

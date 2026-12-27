@@ -2,9 +2,16 @@
 
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ApiError } from './api';
+import type { ProposalView } from 'xfactura-api/contracts';
 import type { EvidenceChoice } from './evidence-field';
 import { FindingText } from './finding-text';
-import { blockingIssues, refusalQuestions, type PreviewRead, type Refusal } from './posting-model';
+import {
+  blockingIssues,
+  heldProposal,
+  refusalQuestions,
+  type PreviewRead,
+  type Refusal,
+} from './posting-model';
 import { AskInPlace } from './question-answer';
 import { WorkDetails } from './work-details';
 import { useWorkspace } from './workspace';
@@ -53,9 +60,15 @@ export function usePreparation(treatment: string) {
   const prepare = async (
     document: EvidenceChoice,
     input: (evidenceId: string | null) => Record<string, unknown>,
+    /** Receives the proposal made, or the one that already holds what was asked, before the
+     * screens are read again. */
+    onMade?: (proposalId: string) => void,
   ) => {
     const refused = (reason: unknown) => {
-      setRefusals([refusalOf(reason)]);
+      const refusal = refusalOf(reason);
+      setRefusals([refusal]);
+      const held = heldProposal(refusal);
+      if (held) onMade?.(held);
       // Someone else proposed it meanwhile: their proposal is read and shown.
       if (reason instanceof ApiError && reason.code === 'SUBJECT_EXISTS') refresh();
     };
@@ -73,7 +86,10 @@ export function usePreparation(treatment: string) {
         return false;
       }
       return await act(
-        () => invoke(`${treatment}.propose`, given),
+        async () => {
+          const made = await invoke<ProposalView>(`${treatment}.propose`, given);
+          onMade?.(made.id);
+        },
         'Propunerea a fost pregătită pentru verificare.',
         refused,
       );

@@ -164,7 +164,7 @@ export const detectors: readonly AgentDetector[] = [
   {
     kind: 'taxaccount.undistributed',
     summary:
-      'A payment to the single account not yet distributed while obligations of the authority are due: it is distributed over them in the legal order.',
+      "A payment to the single account not yet distributed while obligations of the authority are due: it is distributed over them in the legal order. A sum paid in excess into a tax's own account while that tax is due: it settles that tax alone.",
     rules: ['ro.taxaccount.distribution', 'ro.taxaccount.advance'],
     next: [{ operation: 'proposals.propose', by: 'agent' }],
   },

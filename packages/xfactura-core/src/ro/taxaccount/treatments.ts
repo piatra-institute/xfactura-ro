@@ -29,8 +29,11 @@ import { taxDocumentKinds, type TaxDecisionDocument } from './documents';
 import {
   accountOfType,
   claimPeriod,
+  excessType,
   fineTag,
   isItemizedOpening,
+  isUndistributed,
+  leiText,
   obligationOf,
   obligationTag,
   obligationTypeOf,
@@ -426,7 +429,7 @@ export const taxPayment: Treatment<TaxPaymentInput> = {
         issues.push(
           block(
             'UNEXPLAINED',
-            `Creanțele indicate (${lei(explained)} lei) diferă de suma primită (${lei(total)} lei).`,
+            `Creanțele indicate (${leiText(explained)}) diferă de suma primită (${leiText(total)}).`,
           ),
         );
       if (issues.some((issue) => issue.severity === 'block')) return { effect: null, issues };
@@ -585,8 +588,10 @@ export const taxPayment: Treatment<TaxPaymentInput> = {
           info(
             'TAX_UNDISTRIBUTED',
             distribution.heldFor
-              ? `Rămân nedistribuiți ${lei(distribution.undistributed)} lei: nu acoperă toate obligațiile scadente la ${roDate(distribution.heldFor)}, iar împărțirea lor pe bugete se face după ponderi care nu se cunosc din registre. După scadență, luați din fișa pe plătitor sumele stinse și indicați-le la distribuire (tax.distribute, statement), numai pe cele care nu sunt încă înregistrate; fără ele, împărțirea proporțională se confirmă.`
-              : `Rămân nedistribuiți ${lei(distribution.undistributed)} lei: nicio obligație din registre nu îi preia. Se distribuie (tax.distribute) când obligațiile devin scadente; pentru suma plătită înaintea declarării nu se datorează accesorii (art. 173 alin. (3)).`,
+              ? `Rămân nedistribuiți ${leiText(distribution.undistributed)}: nu acoperă toate obligațiile scadente la ${roDate(distribution.heldFor)}, iar împărțirea lor pe bugete se face după ponderi care nu se cunosc din registre. După scadență, luați din fișa pe plătitor sumele stinse și indicați-le la distribuire (tax.distribute, statement), numai pe cele care nu sunt încă înregistrate; fără ele, împărțirea proporțională se confirmă.`
+              : input.to !== 'single'
+                ? `Rămân plătiți în plus ${leiText(distribution.undistributed)} în contul distinct: ${taxTypeLabels[input.to]}. Suma nu stinge alte impozite sau contribuții: stinge o obligație viitoare de același fel (tax.distribute, excessOf) sau se restituie ori se compensează de ANAF (art. 167 și 168); pentru suma plătită înaintea declarării nu se datorează accesorii (art. 173 alin. (3)).`
+                : `Rămân nedistribuiți ${leiText(distribution.undistributed)}: nicio obligație din registre nu îi preia. Se distribuie (tax.distribute) când obligațiile devin scadente; pentru suma plătită înaintea declarării nu se datorează accesorii (art. 173 alin. (3)).`,
           ),
         );
       }
@@ -595,7 +600,7 @@ export const taxPayment: Treatment<TaxPaymentInput> = {
         issues.push(
           info(
             'TAX_LATER',
-            `O parte a plății stinge obligații cu scadența după data plății, la scadența fiecăreia: ${later.map((allocation) => `${describe(allocation.obligation)}, ${lei(allocation.bani)} lei`).join('; ')}.`,
+            `O parte a plății stinge obligații cu scadența după data plății, la scadența fiecăreia: ${later.map((allocation) => `${describe(allocation.obligation)}, ${leiText(allocation.bani)}`).join('; ')}.`,
           ),
         );
       const beyond = paidBeyondOpening(loaded, distribution, total);
@@ -603,7 +608,7 @@ export const taxPayment: Treatment<TaxPaymentInput> = {
         issues.push(
           ack(
             'TAX_ROUNDING_PAID',
-            `Plata depășește cu ${lei(beyond.bani)} lei TVA preluată la deschidere (${lei(beyond.owed)} lei), cât poate fi rotunjirea din decontul plătit. ${beyond.to.length ? `Suma în plus stinge ${beyond.to.map((allocation) => `${describe(allocation.obligation)} (${lei(allocation.bani)} lei)`).join(', ')}` : 'Suma în plus rămâne ca plată nedistribuită'}. Dacă TVA de plată din decontul depus era chiar suma plătită, diferența este TVA datorată pe care soldul preluat nu o cuprinde: verificați fișa pe plătitor înainte de a confirma.`,
+            `Plata depășește cu ${leiText(beyond.bani)} TVA preluată la deschidere (${leiText(beyond.owed)}), cât poate fi rotunjirea din decontul plătit. ${beyond.to.length ? `Suma în plus stinge ${beyond.to.map((allocation) => `${describe(allocation.obligation)} (${leiText(allocation.bani)})`).join(', ')}` : 'Suma în plus rămâne ca plată nedistribuită'}. Dacă TVA de plată din decontul depus era chiar suma plătită, diferența este TVA datorată pe care soldul preluat nu o cuprinde: verificați fișa pe plătitor înainte de a confirma.`,
           ),
         );
       lines.push({ account: movement.ledgerAccount, side: 'C', bani: total });
@@ -651,7 +656,8 @@ export const taxDistributionInput = z
     round: z.number().int().min(1).max(99).default(1),
     /** What ANAF settled, as the statement of the account („fișa pe plătitor”) shows it: each
      * obligation with the sum these payments extinguished. Only the sums the books do not hold yet:
-     * one already booked as settled is left out. The rest stays undistributed. */
+     * one already booked as settled is left out. The rest stays undistributed. For the single
+     * account's payments. */
     statement: z
       .object({
         evidenceId: z.uuid(),
@@ -662,6 +668,9 @@ export const taxDistributionInput = z
       })
       .strict()
       .optional(),
+    /** The type whose own account a payment left a sum in excess in: that sum settles the type's
+     * obligations. Without it, the payments into the single account are distributed. */
+    excessOf: z.enum(taxTypes).optional(),
   })
   .strict();
 export type TaxDistributionInput = z.infer<typeof taxDistributionInput>;
@@ -674,19 +683,27 @@ export type TaxDistributionInput = z.infer<typeof taxDistributionInput>;
  * month's end finds unsettled by budget weights the books do not know: the sums its statement shows
  * are taken as they are, with the statement as evidence; without them, a sum that does not cover
  * obligations of several types is split in proportion and a person acknowledges it.
+ *
+ * A sum paid in excess into a tax's own account (`excessOf`) is no part of that: art. 163 alin. (3)
+ * distributes the single account's sums alone, and alin. (7) has the other obligations paid
+ * separately, by type. It settles only later obligations of the same type, by age. The reading:
+ * the money is already in the account that type is paid into, so what falls due later finds it
+ * paid. Any other debt takes it only by offset (art. 167), as ANAF's decision states it
+ * (`tax.decision`), or it is refunded (art. 168).
  */
 export const taxDistribution: Treatment<TaxDistributionInput> = {
   id: 'tax.distribute',
-  version: 2,
+  version: 3,
   description:
-    'Distribuirea plăților în contul unic încă nedistribuite pe obligațiile scadente, în ordinea legală.',
+    'Distribuirea plăților în contul unic încă nedistribuite pe obligațiile scadente, în ordinea legală; stingerea obligațiilor unui impozit cu suma plătită în plus în contul lui distinct.',
   input: taxDistributionInput,
   agent: true,
   summary:
-    'Distributes single-account payments not yet distributed over the obligations now due, in the legal order.',
+    "Distributes single-account payments not yet distributed over the obligations now due, in the legal order; or settles a tax's obligations with what was paid in excess into its own account.",
   toolset: 'tax',
   dataClasses: ['books', 'tax'],
-  subject: (input) => `tax.distribute:${input.authorityId}:${input.date}:${input.round}`,
+  subject: (input) =>
+    `tax.distribute:${input.authorityId}:${input.excessOf ? `${input.excessOf}:` : ''}${input.date}:${input.round}`,
   plan: (input) => ({
     ...(input.statement ? { evidence: [input.statement.evidenceId] } : {}),
     parties: [input.authorityId],
@@ -698,11 +715,24 @@ export const taxDistribution: Treatment<TaxDistributionInput> = {
     const taxes = taxRules(rules, input.date);
     if ('code' in taxes) return { effect: null, issues: [...issues, taxes] };
     if (issues.some((issue) => issue.severity === 'block')) return { effect: null, issues };
-    const sources = authorityItems(loaded, input.authorityId)
-      .receivable.filter(
+    const excess = input.excessOf;
+    if (excess && input.statement)
+      return {
+        effect: null,
+        issues: [
+          block(
+            'TAX_STATEMENT_SETTLED',
+            'Suma plătită în plus în contul distinct al unui impozit stinge obligațiile acelui impozit, în ordinea vechimii: nu se indică sume după fișa pe plătitor.',
+            'statement',
+          ),
+        ],
+      };
+    const { receivable } = authorityItems(loaded, input.authorityId);
+    const sources = receivable
+      .filter(
         (item) =>
           item.controlAccount.split('.')[0] === taxes.accounts.undistributed &&
-          item.origin?.tag === undistributedTag &&
+          (excess ? excessType(item) === excess : isUndistributed(item)) &&
           (item.origin?.date ?? input.date) <= input.date,
       )
       .sort(
@@ -714,14 +744,23 @@ export const taxDistribution: Treatment<TaxDistributionInput> = {
       return {
         effect: null,
         issues: [
-          block('NOTHING_TO_DISTRIBUTE', 'Autoritatea nu are plăți nedistribuite la această dată.'),
+          block(
+            'NOTHING_TO_DISTRIBUTE',
+            excess
+              ? `${taxTypeLabels[excess]}: nu există la ${roDate(input.date)} o sumă plătită în plus în contul distinct.`
+              : `Autoritatea nu are la ${roDate(input.date)} plăți în contul unic nedistribuite. O sumă plătită în plus în contul distinct al unui impozit stinge numai obligații ale acelui impozit (excessOf).`,
+          ),
         ],
       };
     const obligations = obligationsFor(loaded, input.authorityId, rules, taxes, input.date).filter(
-      (item) => !item.separate,
+      (item) => (excess ? item.separate && item.type === excess : !item.separate),
     );
     let distribution: Distribution;
-    if (input.statement) {
+    if (excess)
+      distribution = distributeSeparate(available, input.date, obligations, {
+        beyondDue: 'undistributed',
+      });
+    else if (input.statement) {
       const settled = settledByStatement(input.statement.settled, obligations, input.date);
       issues.push(...settled.issues);
       if (!loaded.evidence.has(input.statement.evidenceId))
@@ -733,7 +772,7 @@ export const taxDistribution: Treatment<TaxDistributionInput> = {
         issues.push(
           block(
             'TAX_STATEMENT_SETTLED',
-            `Sumele stinse după fișa pe plătitor (${lei(total)} lei) depășesc plățile nedistribuite (${lei(available)} lei).`,
+            `Sumele stinse după fișa pe plătitor (${leiText(total)}) depășesc plățile nedistribuite (${leiText(available)}).`,
             'statement.settled',
           ),
         );
@@ -760,7 +799,7 @@ export const taxDistribution: Treatment<TaxDistributionInput> = {
         issues.push(
           ack(
             'TAX_PROPORTIONAL_SPLIT',
-            `Plățile nedistribuite (${lei(available)} lei) nu acoperă obligațiile scadente (${lei(owed)} lei) și se împart aici proporțional (art. 163 alin. (3)–(5)). ANAF împarte sumele rămase la sfârșitul lunii plății după ponderi pe bugete care nu se cunosc din registre (OPANAF nr. 1.613/2018 pct. 8.1–9.1). Indicați sumele stinse din fișa pe plătitor (statement) sau confirmați împărțirea proporțională.`,
+            `Plățile nedistribuite (${leiText(available)}) nu acoperă obligațiile scadente (${leiText(owed)}) și se împart aici proporțional (art. 163 alin. (3)–(5)). ANAF împarte sumele rămase la sfârșitul lunii plății după ponderi pe bugete care nu se cunosc din registre (OPANAF nr. 1.613/2018 pct. 8.1–9.1). Indicați sumele stinse din fișa pe plătitor (statement) sau confirmați împărțirea proporțională.`,
           ),
         );
     }
@@ -771,7 +810,9 @@ export const taxDistribution: Treatment<TaxDistributionInput> = {
         issues: [
           block(
             'NOTHING_DUE',
-            'Nicio obligație plătită în contul unic nu este scadentă la această dată.',
+            excess
+              ? `${taxTypeLabels[excess]}: nicio obligație înregistrată nu este scadentă până la ${roDate(input.date)}. Înregistrați întâi obligația sau alegeți ca dată a distribuirii scadența ei; altfel suma rămâne plătită în plus și se poate cere restituirea ei.`
+              : `Nicio obligație care se plătește în contul unic nu este scadentă până la ${roDate(input.date)}. Înregistrați întâi obligația sau alegeți ca dată a distribuirii scadența ei; până atunci suma rămâne nedistribuită.`,
           ),
         ],
       };
@@ -794,19 +835,24 @@ export const taxDistribution: Treatment<TaxDistributionInput> = {
       date: input.date,
       journalClass: 'general',
       journalCode: 'IMPOZITE',
-      description: `Distribuirea plăților în contul unic la ${roDate(input.date)}`,
+      description: excess
+        ? `Stingere cu suma plătită în plus la ${roDate(input.date)}: ${taxTypeLabels[excess]}`
+        : `Distribuirea plăților în contul unic la ${roDate(input.date)}`,
       lines,
       openItems: [],
       taxEntries: [],
       schedules: [],
       explanation: {
-        summary: `Plăți nedistribuite de ${lei(available)} lei: ${lei(distributed)} lei stinse la ${roDate(input.date)}.`,
+        summary: `${excess ? 'Sume plătite în plus' : 'Plăți nedistribuite'} de ${lei(available)} lei: ${lei(distributed)} lei stinse la ${roDate(input.date)}.`,
         details: {
           distribution: distributionDetails(distribution),
           left: lei(distribution.undistributed),
           ...(input.statement ? { statement: input.statement.evidenceId } : {}),
+          ...(excess ? { excessOf: excess } : {}),
           trace: distribution.trace,
-          clauses: [...clauses.single, ...clauses.advance],
+          clauses: excess
+            ? [...clauses.separate, 'L207/2015:art.167(1)-(2)']
+            : [...clauses.single, ...clauses.advance],
         },
       },
     };
@@ -847,7 +893,7 @@ function settledByStatement(
       issues.push(
         block(
           'TAX_STATEMENT_SETTLED',
-          `${describe(obligation)}: suma stinsă este mai mare decât zero și cel mult cât se datorează (${lei(obligation.owed)} lei).`,
+          `${describe(obligation)}: suma stinsă este mai mare decât zero și cel mult cât se datorează (${leiText(obligation.owed)}).`,
           path,
         ),
       );
@@ -1040,7 +1086,7 @@ export const taxDecision: Treatment<TaxDecisionInput> = {
             issues.push(
               ack(
                 'TAX_DECISION_AMOUNT',
-                `Rândul ${index + 1}: ${line.base} lei × ${rate}% × ${line.days} zile = ${lei(computed)} lei, iar decizia stabilește ${lei(bani)} lei. Se înregistrează suma deciziei (actul ANAF); verificați calculul sau contestați decizia.`,
+                `Rândul ${index + 1}: ${leiText(parseMoney(line.base!, LEDGER_CURRENCY))} × ${rate}% × ${line.days} zile = ${leiText(computed)}, iar decizia stabilește ${leiText(bani)}. Se înregistrează suma deciziei (actul ANAF); verificați calculul sau contestați decizia.`,
                 { line: index, computed: lei(computed), stated: lei(bani) },
               ),
             );
@@ -1105,7 +1151,7 @@ export const taxDecision: Treatment<TaxDecisionInput> = {
           issues.push(
             ack(
               'TAX_REFUND_PARTIAL',
-              `Rândul ${index + 1}: suma aprobată la rambursare (${line.amount} lei) diferă de TVA de recuperat din registre pentru ${source.period}: diferența respinsă se stabilește prin decizia de impunere.`,
+              `Rândul ${index + 1}: suma aprobată la rambursare (${leiText(bani)}) diferă de TVA de recuperat din registre pentru ${source.period}: diferența respinsă se stabilește prin decizia de impunere.`,
             ),
           );
         return;
@@ -1155,7 +1201,7 @@ export const taxDecision: Treatment<TaxDecisionInput> = {
         issues.push(
           block(
             'TAX_OFFSET_SOURCE',
-            `Rândul ${index + 1}: creanța compensată (${source.kind === 'vat_refund' ? `TVA de recuperat ${source.period ?? ''}` : 'sume plătite în plus'}) nu acoperă ${line.amount} lei în registre.`,
+            `Rândul ${index + 1}: creanța compensată (${source.kind === 'vat_refund' ? `TVA de recuperat ${source.period ?? ''}` : 'sume plătite în plus'}) nu acoperă ${leiText(bani)} în registre.`,
             path,
           ),
         );

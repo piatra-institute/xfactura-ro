@@ -8,6 +8,9 @@ import {
   decisionDueDate,
   distribute,
   distributeSeparate,
+  excessType,
+  isUndistributed,
+  leiText,
   obligationOf,
   reconcileStatement,
   type DecisionDue,
@@ -416,5 +419,39 @@ describe("the statement of the taxpayer's account against the books", () => {
     expect(rows.every((row) => row.explanations.some((item) => item.code === 'DISTRIBUTION'))).toBe(
       true,
     );
+  });
+});
+
+describe('the sums on 4482', () => {
+  const held = (origin: Partial<NonNullable<OpenItemState['origin']>>) => ({
+    origin: {
+      date: '2026-11-10' as LocalDate,
+      treatmentId: 'tax.pay',
+      subject: 'x',
+      tag: null,
+      ...origin,
+    },
+  });
+
+  test('a payment’s excess is told by the account it went to, whatever its tag says', () => {
+    const tag = 'taxaccount:undistributed';
+    const cases = [
+      [held({ tag, paidTo: 'vat' }), 'vat', false],
+      [held({ tag, paidTo: 'single' }), null, true],
+      // An itemized opening: its tag alone says it.
+      [held({ tag: 'taxaccount:vat::undistributed' }), 'vat', false],
+      [held({ tag }), null, true],
+      // Nobody said what it was paid for: neither.
+      [held({}), null, false],
+      [{}, null, false],
+    ] as const;
+    for (const [item, type, single] of cases)
+      expect([excessType(item), isUndistributed(item)]).toEqual([type, single]);
+  });
+
+  test('a message writes a sum as Romanian does', () => {
+    expect(
+      ['0.05', '999.00', '2000.00', '1234567.80', '-1000.00'].map((x) => leiText(bani(x))),
+    ).toEqual(['0,05 lei', '999,00 lei', '2.000,00 lei', '1.234.567,80 lei', '-1.000,00 lei']);
   });
 });

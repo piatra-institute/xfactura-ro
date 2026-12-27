@@ -8,6 +8,7 @@ import { useAccountingNavigation, yearForReturn, type Section } from './navigati
 import Home from './home';
 import Documents from './documents';
 import Bank from './bank';
+import StateAccount from './state-account';
 import Registers, { registerReset, registerTabs } from './registers';
 import Periods from './periods';
 import Settings from './settings';
@@ -145,6 +146,7 @@ const sectionComponents: Record<Section, typeof Documents> = {
   registers: Registers,
   documents: Documents,
   bank: Bank,
+  state: StateAccount,
   settings: Settings,
   activity: Activity,
   runs: DailyRuns,

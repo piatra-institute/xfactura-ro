@@ -76,6 +76,7 @@ import {
   firstOrdinaryEntry,
   linesUnder,
   standingOpening,
+  paidTo,
 } from './ledger';
 import { movementParts } from './movement-details';
 import { rootOf } from './sources';
@@ -1152,6 +1153,7 @@ export async function loadState(tx: Transaction, companyId: string, plan: ReadPl
           memo: sql<string | null>`(select l.memo from ${lines} l
             where l.company_id = ${openItems.companyId} and l.entry_id = ${openItems.originEntryId}
               and l.open_item_id = ${openItems.id} order by l.line_no limit 1)`,
+          paidTo,
           stands: sql<number>`${entryStands('"acc_entries"')}`.mapWith(Number),
           documentNumber: documents.number,
         })
@@ -1187,6 +1189,7 @@ export async function loadState(tx: Transaction, companyId: string, plan: ReadPl
             tag: row.tag,
             ...(row.documentNumber ? { documentNumber: row.documentNumber } : {}),
             ...(row.memo ? { memo: row.memo } : {}),
+            ...(row.paidTo ? { paidTo: row.paidTo } : {}),
             ...(row.stands ? {} : { reversed: true }),
           };
       }

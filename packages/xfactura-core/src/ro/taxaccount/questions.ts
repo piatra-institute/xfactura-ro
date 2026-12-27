@@ -1,7 +1,9 @@
 import { z } from 'zod';
 import type { QuestionKind } from '../../questions/kinds';
 import type { Loaded } from '../../kernel/treatment';
+import { LEDGER_CURRENCY, parseMoney } from '../../money';
 import { isLocalDate } from '../../time';
+import { leiText } from './obligations';
 
 /*
  * What the tax account asks people when the books are taken over: which obligations and periods
@@ -64,7 +66,7 @@ export const taxOpeningBalance: QuestionKind<
     .strict(),
   answer: () => taxOpeningAnswer,
   prompt: (_subject, params) =>
-    `Din ce obligații și perioade este format soldul de ${params.amount} lei din contul ${params.account}, ${params.side === 'owed' ? 'datorat statului' : 'de recuperat de la stat'}, preluat la deschidere? Indicați fiecare obligație cu perioada, suma și scadența ei și atașați declarațiile, deciziile sau plățile care o arată. O datorie și o sumă plătită în plus se trec separat.`,
+    `Din ce obligații și perioade este format soldul de ${leiText(parseMoney(params.amount, LEDGER_CURRENCY))} din contul ${params.account}, ${params.side === 'owed' ? 'datorat statului' : 'de recuperat de la stat'}, preluat la deschidere? Indicați fiecare obligație cu perioada, suma și scadența ei și atașați declarațiile, deciziile sau plățile care o arată. O datorie și o sumă plătită în plus se trec separat.`,
   evidence: (value) => value.evidenceIds,
 };
 

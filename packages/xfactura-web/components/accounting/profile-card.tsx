@@ -167,7 +167,64 @@ export function ProfileCard({ needs, level = 2 }: { needs: FactRows; level?: 2 |
   );
 }
 
-function FactRowView({ row, fresh }: { row: FactRow; fresh: boolean }) {
+/** A company fact a refusal waits for, recorded beside it. */
+export function MissingFact({
+  axis,
+  from,
+  onRecorded,
+}: {
+  axis: string;
+  /** The day the fact is needed from. */
+  from: string;
+  onRecorded: () => void;
+}) {
+  const { can } = useWorkspace();
+  const profile = useAccountingData<ProfileCurrent>(
+    'profile.current',
+    { date: from },
+    can('profile.current'),
+  );
+  const known = profile.data?.items.find((item) => item.axis === axis);
+  if (!known) return null;
+  const step: WorkStepView = {
+    operation: 'profile.record',
+    by: 'human',
+    inputHint: { axis, effectiveFrom: from },
+    allowed: can('profile.record'),
+    complete: true,
+    reason: { kind: 'role', permission: 'review' },
+  };
+  return (
+    <ul className="acc-fact-list">
+      <FactRowView
+        row={{
+          key: axis,
+          axis,
+          name: known.name,
+          year: known.yearly ? from.slice(0, 4) : null,
+          effectiveFrom: from,
+          step,
+          values: known.values
+            .filter((value) => value.applies)
+            .map(({ value, label }) => ({ id: value, label })),
+          items: [],
+        }}
+        fresh
+        onRecorded={onRecorded}
+      />
+    </ul>
+  );
+}
+
+function FactRowView({
+  row,
+  fresh,
+  onRecorded,
+}: {
+  row: FactRow;
+  fresh: boolean;
+  onRecorded?: () => void;
+}) {
   const { invoke, act, version } = useWorkspace();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -196,7 +253,10 @@ function FactRowView({ row, fresh }: { row: FactRow; fresh: boolean }) {
         ),
     );
     setBusy(false);
-    if (saved) setRecordedAt(before);
+    if (saved) {
+      setRecordedAt(before);
+      onRecorded?.();
+    }
   };
   return (
     <li className="acc-fact" id={factAnchor(row.key)} data-fact={row.key}>

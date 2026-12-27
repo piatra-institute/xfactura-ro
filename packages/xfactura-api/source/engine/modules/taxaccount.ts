@@ -20,13 +20,16 @@ import {
   taxOpeningQuestion,
   taxOpeningTreatment,
   taxTypes,
-  undistributedTag,
-  vatPaidAheadTag,
+  excessType,
+  isUndistributed,
+  leiText,
+  taxTypeLabels,
   type BookPosition,
   type ObligationCatalogue,
   type StatementObligation,
   type TaxAccounts,
   type TaxStatementDocument,
+  type TaxType,
 } from 'xfactura-core/ro/taxaccount';
 import { isLocalDate, type LocalDate } from 'xfactura-core/time';
 import {
@@ -52,7 +55,7 @@ import {
   proposals,
 } from '../db/schema';
 import type { Actor, Commands } from '../kernel/commands';
-import { entryStands } from '../kernel/ledger';
+import { entryStands, paidTo } from '../kernel/ledger';
 import { closedMonths, type CloseCheck } from '../kernel/periods';
 import type { TaxAccountWorkItem, WorkStep } from '../kernel/work';
 import type { UnstatedTaxNote } from './d100';
@@ -111,6 +114,7 @@ async function heldItems(
       tag: sql<string | null>`(select l.item from ${lines} l
         where l.company_id = ${openItems.companyId} and l.entry_id = ${openItems.originEntryId}
           and l.open_item_id = ${openItems.id} order by l.line_no limit 1)`,
+      paidTo,
       balance: sql<bigint>`coalesce((select sum(case b.side when 'D' then 1 else -1 end * b.bani)
         from ${lines} b join ${entries} be on be.company_id = b.company_id and be.id = b.entry_id
         where b.company_id = ${openItems.companyId} and b.open_item_id = ${openItems.id}
@@ -174,6 +178,7 @@ async function heldItems(
       subject: row.subject,
       date: row.openedOn as LocalDate,
       tag: row.tag,
+      ...(row.paidTo ? { paidTo: row.paidTo } : {}),
     },
     asOf: row.balance,
     current: row.current,
@@ -209,7 +214,10 @@ export function positionsOf(
     let kind: 'principal' | 'accessory' = 'principal';
     let period: string | null;
     if (item.kind === 'tax.receivable') {
-      obligation = accounts.refundable.includes(account) ? 'vat_refund' : 'undistributed';
+      // A sum paid in excess into a tax's own account stands on that tax, as ANAF keeps it.
+      obligation = accounts.refundable.includes(account)
+        ? 'vat_refund'
+        : (excessType(item) ?? 'undistributed');
       period = obligation === 'vat_refund' ? claimPeriod(item) : null;
     } else {
       const known = obligationOf(item, catalogue, accounts, rules);
@@ -381,16 +389,24 @@ export async function taxPosition(
           opening,
           bani: -item.asOf,
         };
-      if (item.kind === 'tax.receivable')
+      if (item.kind === 'tax.receivable') {
+        const excess = excessType(item);
+        const undistributed = isUndistributed(item);
         return {
           openItem: item.id,
           authorityId: item.partyId,
           account: item.controlAccount,
           claim: true,
-          type:
-            item.origin?.tag === undistributedTag || item.origin?.tag === vatPaidAheadTag
+          type: excess
+            ? 'excess'
+            : undistributed
               ? 'undistributed'
-              : 'refundable',
+              : item.controlAccount.split('.')[0] === accounts.undistributed
+                ? 'other'
+                : 'refundable',
+          // What a distribution (`tax.distribute`) takes it as: a sum of the single account, or
+          // the type it was paid in excess for.
+          ...(excess || undistributed ? { distributes: excess ?? ('single' as const) } : {}),
           period: claimPeriod(item),
           budget: null,
           category: null,
@@ -402,6 +418,7 @@ export async function taxPosition(
           opening,
           bani: item.asOf,
         };
+      }
       const obligation = obligationOf(item, catalogue, accounts, rules);
       // A sum overpaid before the takeover, a debit on the tax's own account.
       if (parseTag(item.origin?.tag ?? null)?.kind === 'overpaid' && item.asOf > 0n)
@@ -504,7 +521,7 @@ const human = (operation: string, inputHint: WorkStep['inputHint'] = {}): WorkSt
 /** An opening balance towards the state that no obligation and period explains, as the worklist
  * and the month close say it. */
 const unitemizedMessage = (item: HeldItem) =>
-  `Contul ${item.controlAccount}: ${lei(item.opened < 0n ? -item.opened : item.opened)} lei ${item.opened < 0n ? 'datorați statului' : 'de recuperat de la stat'} la deschidere nu sunt defalcați pe obligații și perioade.`;
+  `Contul ${item.controlAccount}: ${leiText(item.opened < 0n ? -item.opened : item.opened)} ${item.opened < 0n ? 'datorați statului' : 'de recuperat de la stat'} la deschidere nu sunt defalcați pe obligații și perioade.`;
 
 /** The standing entries outside the opening that settled part of these items: reversed before
  * the balance is itemized, and booked again after. */
@@ -653,38 +670,68 @@ export async function taxAccountWork(
     for (const item of items)
       byAuthority.set(item.partyId, [...(byAuthority.get(item.partyId) ?? []), item]);
     for (const [authorityId, held] of byAuthority) {
-      const undistributed = held
-        .filter((item) => item.kind === 'tax.receivable' && item.origin?.tag === undistributedTag)
-        .reduce((sum, item) => sum + item.asOf, 0n);
-      if (undistributed <= 0n) continue;
+      const sums = held.filter((item) => item.kind === 'tax.receivable' && item.asOf > 0n);
       const due = held
-        .filter((item) => item.kind === 'tax.payable' && item.asOf < 0n)
+        .filter((item) => item.kind === 'tax.payable' && item.asOf < 0n && !outsideTaxAccount(item))
         .map((item) => obligationOf(item, catalogue, accounts, rules))
-        .filter((item) => !item.separate && item.due !== null && item.due <= today);
-      if (!due.length) continue;
-      work.push({
-        kind: 'taxaccount.undistributed',
-        subject: { kind: 'party', id: authorityId },
-        severity: 'warn',
-        period: today.slice(0, 7),
-        message: `Plăți în contul unic de ${lei(undistributed)} lei sunt încă nedistribuite, iar ${due.length} ${due.length === 1 ? 'obligație este scadentă' : 'obligații sunt scadente'}: distribuiți-le în ordinea legală (${treatmentName('tax.distribute').toLowerCase()}).`,
-        details: {
-          authorityId,
-          undistributed: lei(undistributed),
-          due: due.map((item) => item.id),
-        },
-        labels: {
-          authorityId: idLabel('Autoritate fiscală', 'party'),
-          undistributed: amountLabel('Sumă nedistribuită', { currency: 'RON' }),
-          due: textLabel('Obligații scadente'),
-        },
-        next: [
-          agent('proposals.propose', {
-            treatment: 'tax.distribute',
-            input: { authorityId, date: today },
-          }),
-        ],
-      });
+        .filter((item) => item.due !== null && item.due <= today);
+      const waits = (
+        of: readonly HeldItem[],
+        takes: typeof due,
+        subject: { kind: string; id: string },
+        excess: TaxType | null,
+      ) => {
+        const bani = of.reduce((sum, item) => sum + item.asOf, 0n);
+        if (bani <= 0n || !takes.length) return;
+        const waiting = `${takes.length} ${takes.length === 1 ? 'obligație este scadentă' : 'obligații sunt scadente'}`;
+        const name = treatmentName('tax.distribute').toLowerCase();
+        work.push({
+          kind: 'taxaccount.undistributed',
+          subject,
+          severity: 'warn',
+          period: today.slice(0, 7),
+          message: excess
+            ? `${taxTypeLabels[excess]}: ${leiText(bani)} sunt plătiți în plus în contul distinct, iar ${waiting} pentru același impozit: stingeți cu ei obligația (${name}).`
+            : `Plăți în contul unic de ${leiText(bani)} sunt încă nedistribuite, iar ${waiting}: distribuiți-le în ordinea legală (${name}).`,
+          details: {
+            authorityId,
+            undistributed: lei(bani),
+            due: takes.map((item) => item.id),
+          },
+          labels: {
+            authorityId: idLabel('Autoritate fiscală', 'party'),
+            undistributed: amountLabel(excess ? 'Sumă plătită în plus' : 'Sumă nedistribuită', {
+              currency: 'RON',
+            }),
+            due: textLabel('Obligații scadente'),
+          },
+          next: [
+            agent('proposals.propose', {
+              treatment: 'tax.distribute',
+              input: { authorityId, date: today, ...(excess ? { excessOf: excess } : {}) },
+            }),
+          ],
+        });
+      };
+      waits(
+        sums.filter(isUndistributed),
+        due.filter((item) => !item.separate),
+        { kind: 'party', id: authorityId },
+        null,
+      );
+      // What was paid in excess into a tax's own account settles that tax alone.
+      for (const type of new Set(sums.map(excessType))) {
+        if (!type) continue;
+        const paid = sums
+          .filter((item) => excessType(item) === type)
+          .sort((x, y) => x.origin!.date.localeCompare(y.origin!.date) || (x.id < y.id ? -1 : 1));
+        waits(
+          paid,
+          due.filter((item) => item.separate && item.type === type),
+          { kind: 'openItem', id: paid[0]!.id },
+          type,
+        );
+      }
     }
   } catch (error) {
     if (!(error instanceof RuleGapError)) throw error;
@@ -761,7 +808,7 @@ export async function taxAccountWork(
   }
   // The answer alone says which quarter's D100 the note changes, if any.
   for (const { tax, note, question } of await taxNotes(tx, companyId)) {
-    const message = `Pentru contabil: nota nr. ${note.entry.number} din ${note.entry.date} a înregistrat ${lei(note.bani)} lei ca impozit ${tax.tax === 'micro' ? 'pe veniturile microîntreprinderilor' : 'pe profit'} (${tax.account}) în afara calculelor aplicației. Precizați ce perioadă corectează sau că nu corectează niciuna dintre cele calculate.`;
+    const message = `Pentru contabil: nota nr. ${note.entry.number} din ${note.entry.date} a înregistrat ${leiText(note.bani)} ca impozit ${tax.tax === 'micro' ? 'pe veniturile microîntreprinderilor' : 'pe profit'} (${tax.account}) în afara calculelor aplicației. Precizați ce perioadă corectează sau că nu corectează niciuna dintre cele calculate.`;
     work.push({
       kind: 'taxaccount.note',
       subject: { kind: 'entry', id: note.entry.id },

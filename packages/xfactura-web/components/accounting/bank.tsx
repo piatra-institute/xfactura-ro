@@ -1,6 +1,6 @@
 'use client';
 
-import { useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { ApiError } from './api';
 import { BookingProposal } from './documents';
 import { formatDate, formatMinor, formatMoney } from './format';
@@ -35,6 +35,8 @@ import {
   ownerOpen,
   type OwnerMoney,
 } from './pfa-model';
+import { StatePayment } from './state-payments';
+import { isBudgetPayment } from './tax-model';
 import { useAccountingData } from './use-data';
 import { useWorkspace, type List } from './workspace';
 import type { ProposalView } from 'xfactura-api/contracts';
@@ -57,6 +59,7 @@ type Movement = {
   currency: string;
   reference: string | null;
   counterparty: string | null;
+  counterpartyAccount: string | null;
   state: MovementState;
 };
 type Money = { minor: string; currency: string };
@@ -292,14 +295,23 @@ function MovementRow({
   toggle: () => void;
   onExplained: () => void;
 }) {
-  const { can } = useWorkspace();
+  const { can, form } = useWorkspace();
   const { href } = useAccountingNavigation();
   const state = stateLabels[movement.state];
   const amount = movement.amount === null ? null : formatMoney(movement.amount, movement.currency);
   const name = [formatDate(movement.bookingDate), movement.counterparty, amount]
     .filter(Boolean)
     .join(' · ');
-  const explainable = movement.state === 'unexplained' && can('bank.settle.propose');
+  const settles = can('bank.settle.propose');
+  // The books of a company alone distribute a payment to the state, which is made in lei.
+  const paysState =
+    form !== null &&
+    !isIndividual(form) &&
+    movement.currency === 'RON' &&
+    movement.amount !== null &&
+    can('tax.pay.propose') &&
+    can('proposals.preview');
+  const explainable = movement.state === 'unexplained' && (settles || paysState);
   return (
     <>
       <tr data-movement={movement.id}>
@@ -339,8 +351,10 @@ function MovementRow({
       {open ? (
         <tr className="acc-ledger-detail">
           <td colSpan={5}>
-            <Explanation
+            <MovementExplanation
               movement={movement}
+              settles={settles}
+              paysState={paysState}
               name={name}
               chart={chart}
               items={openItems}
@@ -350,6 +364,67 @@ function MovementRow({
         </tr>
       ) : null}
     </>
+  );
+}
+
+/** What a movement is, when it may be several things: an invoice settled or another account, or a
+ * payment to the state, which its Treasury account tells at first, or money back from it. */
+function MovementExplanation({
+  settles,
+  paysState,
+  ...explanation
+}: Parameters<typeof Explanation>[0] & { settles: boolean; paysState: boolean }) {
+  const { movement, name, onExplained } = explanation;
+  const [chosen, setChosen] = useState<string | null>(null);
+  const [proposalId, setProposalId] = useState<string | null>(null);
+  const proposal = useRef<HTMLDivElement>(null);
+  // The proposal takes the form's place: the focus goes to it, not to the page.
+  useEffect(() => {
+    if (proposalId) proposal.current?.focus();
+  }, [proposalId]);
+  if (proposalId)
+    return (
+      <div ref={proposal} tabIndex={-1} role="group" aria-label={`Propunerea pentru ${name}`}>
+        <BookingProposal id={proposalId} />
+      </div>
+    );
+  const paid = movement.amount?.startsWith('-') ?? false;
+  const kind = !settles
+    ? 'state'
+    : !paysState
+      ? 'settle'
+      : (chosen ??
+        (isBudgetPayment(movement.amount, movement.counterpartyAccount) ? 'state' : 'settle'));
+  return (
+    <div className="acc-stack">
+      {settles && paysState && movement.state === 'unexplained' ? (
+        <Select
+          label="Operațiunea"
+          className="acc-movement-kind"
+          options={[
+            { id: 'settle', label: 'Factură sau alt cont' },
+            {
+              id: 'state',
+              label: paid ? 'Plată la buget' : 'Restituire sau rambursare de la buget',
+            },
+          ]}
+          value={kind}
+          onChange={setChosen}
+        />
+      ) : null}
+      {kind === 'state' && movement.amount !== null ? (
+        <StatePayment
+          movement={{ id: movement.id, amount: movement.amount }}
+          name={name}
+          onMade={(id) => {
+            setProposalId(id);
+            onExplained();
+          }}
+        />
+      ) : (
+        <Explanation {...explanation} />
+      )}
+    </div>
   );
 }
 

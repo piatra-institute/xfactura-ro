@@ -46,6 +46,12 @@ const standsText = (entry: string) => `not exists (select 1 from acc_proposals s
     join acc_entries ste on ste.company_id = stv.company_id and ste.proposal_id = stv.id
     where stv.company_id = ${entry}.company_id and stv.subject_key = 'reverse:' || ${entry}.id)`;
 export const entryStands = (entry: string) => sql.raw(standsText(entry));
+/** Of the entry of a payment to the state, the account it was paid into (`to` of its posted
+ * version); null for any other. For a query over the entries and the proposals. */
+export const paidTo = sql<string | null>`(select json_extract(pv.input_json, '$.to')
+  from acc_proposal_versions pv where pv.company_id = ${entries.companyId}
+    and pv.proposal_id = ${entries.proposalId} and pv.version = ${entries.version}
+    and ${proposals.treatmentId} = 'tax.pay')`;
 
 export async function standingOpening(tx: Transaction, companyId: string, subject: string) {
   const [entry] = await tx

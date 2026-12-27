@@ -240,7 +240,7 @@ const isZero = (money: Money | string) =>
   /^-?0+$/.test(typeof money === 'string' ? money : money.minor);
 
 /** One line of a statement: its name and the engine's amount, right-aligned. */
-function Line({
+export function Line({
   name,
   amount,
   note,

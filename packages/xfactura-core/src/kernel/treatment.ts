@@ -528,6 +528,9 @@ export interface OpenItemOrigin {
   documentNumber?: string;
   /** The memo of the line that opened the item. */
   memo?: string;
+  /** For a payment to the state (`tax.pay`), the account it was paid into, as its posted version
+   * says: the single account, or the type whose own account it is. */
+  paidTo?: string;
   /** Whether that posting was reversed since: its storno adds a line to the item. */
   reversed?: boolean;
 }

@@ -1165,7 +1165,7 @@ export async function owedByReturns(
     if (from === null && !isOpening(line.originTreatment, line.originSubject)) {
       // An item a person opened to close such a period: a payment of VAT is one on it too.
       if (!others.length || line.bani === (offsets.get(line.entryId) ?? 0n)) continue;
-      if (line.treatmentId === 'tax.pay') pay(line, line.bani);
+      if (payments.includes(line.treatmentId)) pay(line, line.bani);
       else unsure(line);
       continue;
     }

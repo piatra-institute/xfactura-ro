@@ -492,6 +492,11 @@ describe('payments to the single account', () => {
     });
     expect(lines(distributed)).toEqual(['D 444 1200.00', 'C 4482 1200.00']);
     await s.post(await s.approve(distributed));
+    // An authority's distributions are read by the start of their subject.
+    const listed = await s.list<ProposalView>(s.owner, 'proposals.list', {
+      subject: `tax.distribute:${anaf}:`,
+    });
+    expect(listed.map(({ id, status }) => [id, status])).toEqual([[distributed.id, 'posted']]);
     const position = await s.invoke<{
       items: { openItem: string; type: string; balance: string }[];
     }>(s.owner, 'taxaccount.position', {});
@@ -898,6 +903,148 @@ describe('VAT refunds and offsets', () => {
     );
     expect(position.items.map((item) => item.openItem)).not.toContain(micro);
     expect(position.items).toEqual([]);
+  });
+});
+
+describe("what is paid in excess into a tax's own account", () => {
+  type Row = {
+    openItem: string;
+    type: string;
+    distributes?: string;
+    account: string;
+    balance: string;
+  };
+  const position = async (s: Scenario) =>
+    (await s.invoke<{ items: Row[] }>(s.owner, 'taxaccount.position', {})).items;
+  const waiting = (s: Scenario) =>
+    s.work<{
+      subject: { kind: string; id: string };
+      message: string;
+      details: { undistributed: string };
+      next: { inputHint: { input: Record<string, unknown> } }[];
+    }>(s.owner, { kinds: ['taxaccount.undistributed'] });
+
+  /** VAT of 200 paid with 500, and a salaries' contribution of 700 already due. */
+  async function paid(extra: Parameters<typeof statement>[0] = []) {
+    const made = await company([
+      { day: '10', side: 'D', amount: '500.00', ref: 'TAX-TVA', text: 'Plata TVA' },
+      ...extra,
+    ]);
+    await made.fact('tax.facilities', 'none');
+    await made.owe('4423', '200.00', '2026-11-25');
+    const payment = await made.s.propose('tax.pay', {
+      movementId: made.movement('TAX-TVA').id,
+      authorityId: made.anaf,
+      to: 'vat',
+    });
+    await made.s.post(await made.s.approve(payment));
+    const cas = await made.owe('4315', '700.00', '2026-11-25', '2026-11-20');
+    return { ...made, payment, cas };
+  }
+
+  test('it settles a later obligation of the same tax, never another one', async () => {
+    const { s, anaf, owe, payment } = await paid();
+    expect(lines(payment)).toEqual(['D 4423 200.00', 'D 4482 300.00', 'C 5121 500.00']);
+    const [left] = payment.issues.filter(({ code }) => code === 'TAX_UNDISTRIBUTED');
+    expect(left!.message).toContain('300,00 lei în contul distinct');
+    expect(await position(s)).toContainEqual(
+      expect.objectContaining({ type: 'excess', distributes: 'vat', balance: '300.00' }),
+    );
+    // The contribution is due, and nothing is offered: the money is not the single account's.
+    expect(await waiting(s)).toEqual([]);
+    const input = { authorityId: anaf, date: '2026-12-29' };
+    expect(codes(await s.propose('tax.distribute', input))).toEqual(['NOTHING_TO_DISTRIBUTE']);
+    const vat = { ...input, excessOf: 'vat' };
+    const early = await s.propose('tax.distribute', vat);
+    expect(codes(early)).toEqual(['NOTHING_DUE']);
+    expect(codes(await s.propose('tax.distribute', { ...input, excessOf: 'cam' }))).toEqual([
+      'NOTHING_TO_DISTRIBUTE',
+    ]);
+
+    await owe('4423', '1200.00', '2026-12-28', '2026-11-30');
+    const [work, ...others] = await waiting(s);
+    expect(others).toEqual([]);
+    expect(work!.message).toContain('300,00 lei sunt plătiți în plus în contul distinct');
+    expect(work!.next[0]!.inputHint.input).toEqual(vat);
+    const settled = await s.propose('tax.distribute', { ...vat, round: 2 });
+    expect(settled.issues.filter(({ severity }) => severity === 'block')).toEqual([]);
+    expect(lines(settled)).toEqual(['D 4423 300.00', 'C 4482 300.00']);
+    await s.post(await s.approve(settled));
+    expect((await position(s)).map(({ account, balance }) => [account, balance]).sort()).toEqual([
+      ['4315', '700.00'],
+      ['4423', '900.00'],
+    ]);
+    expect(await waiting(s)).toEqual([]);
+  });
+
+  test('beside a payment into the single account, each settles its own obligations', async () => {
+    const { s, anaf, owe, movement } = await paid([
+      { day: '11', side: 'D', amount: '100.00', ref: 'TAX-UNIC', text: 'Plata contul unic' },
+    ]);
+    const single = await s.book('tax.pay', {
+      movementId: movement('TAX-UNIC').id,
+      authorityId: anaf,
+      to: 'single',
+    });
+    expect(lines(single)).toEqual(['D 4315 100.00', 'C 5121 100.00']);
+    await owe('444', '50.00', '2026-12-28', '2026-11-30');
+    await owe('4423', '40.00', '2026-12-28', '2026-11-30');
+    expect(
+      (await position(s)).flatMap(({ distributes, balance }) =>
+        distributes ? [[distributes, balance]] : [],
+      ),
+    ).toEqual(expect.arrayContaining([['vat', '300.00']]));
+    const work = await waiting(s);
+    expect(work.map(({ next }) => next[0]!.inputHint.input.excessOf)).toContain('vat');
+    const input = { authorityId: anaf, date: '2026-12-29' };
+    const own = await s.propose('tax.distribute', { ...input, excessOf: 'vat' });
+    expect(lines(own)).toEqual(['D 4423 40.00', 'C 4482 40.00']);
+    // ANAF's statement splits the single account's payments alone.
+    const stated = await s.propose('tax.distribute', {
+      ...input,
+      excessOf: 'vat',
+      round: 2,
+      statement: {
+        evidenceId: (await s.evidence('fisa.pdf')).id,
+        settled: [{ openItem: (await position(s))[0]!.openItem, amount: '1.00' }],
+      },
+    });
+    expect(codes(stated)).toEqual(['TAX_STATEMENT_SETTLED']);
+  });
+
+  test('the comparison with the statement keeps it on its own tax', async () => {
+    const { s } = await paid();
+    const texts = ['SITUATIE SINTETICA', `CUI: ${cui}`, 'Data: 30.11.2026', 'TVA: -300.00'];
+    const { id: evidenceId } = await pdf(s, 'situatie.pdf', texts);
+    const document = await s.invoke<{ id: string }>(s.owner, 'documents.record', {
+      evidenceId,
+      kind: 'tax.statement',
+      body: {
+        title: 'Situație sintetică',
+        taxpayer: { name: 'Pilot SRL', taxId: cui },
+        asOf: '2026-11-30',
+        rows: [{ label: 'TVA', obligation: 'vat', balance: '-300.00' }],
+      },
+      citations: {
+        asOf: { page: 1, line: 3, text: texts[2] },
+        'taxpayer.taxId': { page: 1, line: 2, text: texts[1] },
+        'rows.0.balance': { page: 1, line: 4, text: texts[3] },
+      },
+    });
+    const { items } = await s.invoke<{
+      items: {
+        obligation: string;
+        books: string;
+        matched: boolean;
+        explanations: { code: string; message: string }[];
+      }[];
+    }>(s.owner, 'taxaccount.reconcile', { documentId: document.id });
+    expect(items.find(({ obligation }) => obligation === 'vat')).toEqual(
+      expect.objectContaining({ books: '-300.00', matched: true }),
+    );
+    expect(items.find(({ obligation }) => obligation === 'undistributed')).toBeUndefined();
+    const cas = items.find(({ obligation }) => obligation === 'cas')!;
+    expect(cas.explanations[0]!.message).toContain('o datorie de 700,00 lei');
   });
 });
 

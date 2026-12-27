@@ -4,6 +4,15 @@ export type FindingBlock =
   | { kind: 'list'; items: string[] }
   | { kind: 'steps'; start: number; items: string[] };
 
+/** An operation or an input the engine names in parentheses for an agent: `(tax.distribute,
+ * statement)`, `(dueDates)`. „Întrebați (…)” asks an agent to put a question a person is asked by
+ * the form itself. */
+const forAgents =
+  /\s\((?:designations|dueDates|statement|excessOf|(?:tax|taxaccount|profile|documents)\.[a-zA-Z.]+)(?:,? (?:statement|excessOf|(?:tax|profile)\.[a-zA-Z.]+))*\)/g;
+/** An engine message as a person reads it, without what it names for agents alone. */
+export const plainMessage = (message: string) =>
+  message.replace(/\sÎntrebați \(profile\.fact [a-z._]+\)\.?/g, '').replace(forAgents, '');
+
 /** The first sentence of a line: up to a full stop before a capital letter, but not one of an
  * abbreviation („nr. S1”, „S.C. Exemplu”). */
 const firstSentence =
@@ -14,7 +23,9 @@ const firstSentence =
  * a step, and a line that ends in a colon after „Dacă” names a case.
  */
 export function findingBlocks(message: string): FindingBlock[] {
-  const [first = '', ...lines] = message.split('\n').filter((line) => line.trim());
+  const [first = '', ...lines] = plainMessage(message)
+    .split('\n')
+    .filter((line) => line.trim());
   const sentence = firstSentence.exec(first)?.[1] ?? first;
   const blocks: FindingBlock[] = [
     { kind: 'lead', sentence, rest: first.slice(sentence.length).trim() },

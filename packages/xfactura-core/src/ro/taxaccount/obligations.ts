@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import type { OpenItemState } from '../../kernel';
+import { formatMoney, LEDGER_CURRENCY } from '../../money';
 import { RuleGapError, type RuleContext } from '../../rules';
 import { monthEnd, monthStart, type LocalDate, type Month } from '../../time';
 import { obligationDue, obligationKinds, type ObligationKind } from '../obligations';
@@ -11,6 +12,12 @@ import { obligationDue, obligationKinds, type ObligationKind } from '../obligati
  * other principal, accessory), with its due date (scadența, art. 154) and its age (vechimea,
  * art. 165 alin. (3)). What the books record is read here, never asked again.
  */
+
+/** A sum as a message writes it: „2.000,00 lei”. An effect keeps the decimal string. */
+export const leiText = (bani: bigint) => {
+  const [whole, minor] = formatMoney(bani, LEDGER_CURRENCY).split('.');
+  return `${whole!.replace(/\B(?=(\d{3})+$)/g, '.')},${minor} lei`;
+};
 
 /** The budgets and funds a payment to the single account is distributed between (art. 163
  * alin. (3)): the state budget, the state social insurance budget (CAS) and the national health
@@ -154,6 +161,21 @@ export const fineTag = 'taxaccount:fine';
 export const undistributedTag = 'taxaccount:undistributed';
 /** VAT the opening holds as paid ahead, in VAT's own account (4482). */
 export const vatPaidAheadTag = obligationTag('vat', '', 'undistributed');
+
+/**
+ * The type whose own budget account a sum on 4482 was paid into in excess; null for one of the
+ * single account and for one nobody itemized. The opening's tag says it; a payment's line carries
+ * the same tag wherever it was paid, so there the posted payment says it (`paidTo`).
+ */
+export function excessType(item: Pick<OpenItemState, 'origin'>): TaxType | null {
+  const { tag = null, paidTo } = item.origin ?? {};
+  const parsed = parseTag(tag);
+  if (parsed?.kind === 'undistributed') return parsed.type === 'other' ? null : parsed.type;
+  return tag === undistributedTag ? (taxTypes.find((type) => type === paidTo) ?? null) : null;
+}
+/** Whether a sum on 4482 is a payment into the single account not yet distributed. */
+export const isUndistributed = (item: Pick<OpenItemState, 'origin'>) =>
+  item.origin?.tag === undistributedTag && excessType(item) === null;
 
 /** An obligation the books hold, as the distribution reads it. */
 export interface Obligation {

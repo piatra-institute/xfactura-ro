@@ -1326,6 +1326,30 @@ describe('payments the books cannot place by themselves', () => {
     expect(await unpaid(books, '2026-Q2')).toBe(400);
   });
 
+  test('paid in excess first, then closed by hand and settled with that excess: the payment is counted once', async () => {
+    const books = await start();
+    await cut(books, 1000);
+    await payer(books)(600, 4);
+    await books.post('ledger.general', {
+      date: '2026-04-20',
+      purpose: 'general',
+      reference: 'NC-1',
+      description: 'Închiderea TVA din martie',
+      evidenceId: books.evidenceId,
+      lines: [
+        { account: '473', side: 'D', amount: '1000.00' },
+        { account: '4423', side: 'C', amount: '1000.00', newItem: 'vat' },
+      ],
+      newItems: [{ ref: 'vat', partyId: books.authority.id, dueDate: '2026-04-27' }],
+    });
+    await books.post('tax.distribute', {
+      authorityId: books.authority.id,
+      date: '2026-04-30',
+      excessOf: 'vat',
+    });
+    expect(await unpaid(books, '2026-Q2')).toBe(400);
+  });
+
   test('paid by a note on 4482, a person says what is unpaid', async () => {
     const books = await start();
     await cut(books, 1000);

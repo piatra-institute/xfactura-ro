@@ -496,6 +496,43 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* Obligații bugetare, and a payment to the state */
+.acc-tax-totals {
+  max-width: 26rem;
+}
+.acc-tax-name {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+}
+.acc-review-schedule-title + .acc-ledger-frame {
+  margin-top: 8px;
+}
+.acc-movement-kind {
+  max-width: 22rem;
+}
+.acc-tax-choices {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.accounting .acc-tax-choices > legend {
+  padding: 0;
+  margin-bottom: 6px;
+  font-size: var(--acc-text-sm);
+  font-weight: 600;
+}
+.accounting .acc-tax-choices > .acc-hint {
+  margin: 0;
+}
+.acc-tax-difference .acc-finding strong {
+  font-weight: inherit;
+}
+
 @media (max-width: 1099px) {
   .acc-entry-header {
     grid-template-columns: repeat(3, minmax(0, 1fr));

@@ -1465,6 +1465,9 @@ describe('proposals.list by subject', () => {
         'vat.settle:2026-13:',
         'reverse:',
         `reverse:${cnp}`,
+        'tax.distribute:',
+        `tax.distribute:${cnp}:`,
+        `tax.distribute:${crypto.randomUUID()}`,
         '',
       ])
         expect(

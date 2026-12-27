@@ -40,6 +40,13 @@ export function refusalQuestions(refusals: readonly Refusal[]): AskInput[] {
   return [...found.values()];
 }
 
+/** The proposal that already holds what was asked, when a refusal names it. */
+export function heldProposal(refusal: Refusal): string | null {
+  if (refusal.code !== 'SUBJECT_EXISTS') return null;
+  const { proposalId } = (refusal.details ?? {}) as { proposalId?: unknown };
+  return typeof proposalId === 'string' ? proposalId : null;
+}
+
 /** Whether a proposal still waits for a decision or for its posting. */
 export const isOpen = ({ status }: Pick<ProposalRead, 'status'>) =>
   status !== 'posted' && status !== 'withdrawn';

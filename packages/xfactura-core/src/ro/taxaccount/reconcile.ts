@@ -1,6 +1,6 @@
 import { formatMoney, LEDGER_CURRENCY, parseMoney } from '../../money';
 import type { StatementObligation, TaxStatementDocument } from './documents';
-import { taxTypeLabels, taxTypes, type ObligationCatalogue } from './obligations';
+import { leiText, taxTypeLabels, taxTypes, type ObligationCatalogue } from './obligations';
 
 /*
  * The close check of the tax account: ANAF's statement of the taxpayer's account (fișa pe
@@ -56,7 +56,7 @@ const labelOf = (obligation: StatementObligation) =>
   (taxTypes as readonly string[]).includes(obligation)
     ? taxTypeLabels[obligation as (typeof taxTypes)[number]]
     : {
-        undistributed: 'Plăți nedistribuite / sume plătite în plus',
+        undistributed: 'Plăți nedistribuite',
         vat_refund: 'TVA de rambursat',
         fine: 'Amenzi',
         other: 'Alte obligații',
@@ -152,7 +152,7 @@ export function reconcileStatement(
     if (difference !== 0n && small)
       explanations.push({
         code: 'ROUNDING',
-        message: `Diferență sub un leu (${lei(difference)} lei): fișa ține obligațiile rotunjite la leu, registrele în bani.`,
+        message: `Diferență sub un leu (${leiText(difference)}): fișa rotunjește obligațiile la leu, registrele le țin în bani.`,
       });
     else if (difference !== 0n) {
       if (obligation === 'other' || obligation === 'fine')
@@ -164,7 +164,7 @@ export function reconcileStatement(
       else if (kind === 'accessory' && difference > 0n)
         explanations.push({
           code: 'ACCESSORIES_UNBOOKED',
-          message: `ANAF a calculat accesorii de ${lei(difference)} lei pe care nicio decizie înregistrată nu le cuprinde: înregistrați decizia referitoare la obligațiile de plată accesorii (tax.decision) când este comunicată.`,
+          message: `ANAF a calculat accesorii de ${leiText(difference)} pe care nicio decizie înregistrată nu le cuprinde: înregistrați decizia referitoare la obligațiile de plată accesorii (tax.decision) când este comunicată.`,
         });
       else if (obligation === 'undistributed')
         explanations.push({
@@ -172,22 +172,28 @@ export function reconcileStatement(
           message:
             difference < 0n
               ? 'Fișa arată plăți încă nedistribuite pe care registrele le-au distribuit deja: o obligație din registre nu este încă declarată sau scadentă la ANAF.'
-              : 'Registrele țin plăți nedistribuite pe care ANAF le-a distribuit deja: distribuiți-le (tax.distribute) sau verificați obligațiile declarate.',
+              : 'Registrele arată ca nedistribuite plăți pe care ANAF le-a distribuit deja: distribuiți-le (tax.distribute) sau verificați obligațiile declarate.',
         });
       else if (!row)
         explanations.push({
           code: 'NOT_ON_STATEMENT',
-          message: `Registrele datorează ${lei(booksBani)} lei pe care fișa nu îi arată: declarația nu este încă depusă sau procesată, ori plata a fost distribuită altfel.`,
+          message:
+            booksBani < 0n
+              ? `Registrele arată ${leiText(-booksBani)} de recuperat, pe care fișa nu îi arată: suma a fost deja stinsă, compensată sau restituită ori apare în fișă la alt impozit.`
+              : `Registrele arată o datorie de ${leiText(booksBani)}, pe care fișa nu o arată: declarația nu este încă depusă sau procesată ori plata a fost distribuită altfel.`,
         });
       else if (!book)
         explanations.push({
           code: 'NOT_IN_BOOKS',
-          message: `Fișa arată ${lei(statementBani)} lei pe care registrele nu îi țin: o obligație declarată, o decizie sau o plată neînregistrată.`,
+          message:
+            statementBani < 0n
+              ? `Fișa arată ${leiText(-statementBani)} de recuperat, sumă care nu figurează în registre: o plată sau o decizie neînregistrată.`
+              : `Fișa arată o datorie de ${leiText(statementBani)}, care nu figurează în registre: o obligație declarată sau o decizie neînregistrată.`,
         });
       else
         explanations.push({
           code: 'AMOUNT',
-          message: `Fișa arată ${lei(statementBani)} lei, registrele ${lei(booksBani)} lei.`,
+          message: `Fișa arată ${leiText(statementBani)}, registrele ${leiText(booksBani)}.`,
         });
     }
     return {

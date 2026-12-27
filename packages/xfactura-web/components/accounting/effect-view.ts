@@ -1,5 +1,6 @@
 import type { ProposalRead } from '../../../xfactura-api/source/engine/kernel/views';
 import { formatDate, formatMoney, formatPeriod, formatQuantity } from './format';
+import { presentDistribution, type PresentedDistribution } from './tax-model';
 
 /**
  * A proposal's effect as the review card presents it, as `proposals.get` reads it: with
@@ -76,6 +77,8 @@ export type PresentedEffect = {
   }[];
   layers: Fact[][];
   moves: Fact[][];
+  /** How a payment to the state is distributed over its obligations; null for any other effect. */
+  distribution: PresentedDistribution | null;
   /** Whether a position the effect names is unavailable on the proposal: marked so, or not named
    * at all (a blocked effect's unresolved reference). The card offers no decision then. */
   unavailable: boolean;
@@ -339,6 +342,9 @@ export function presentEffect(effect: EffectView): PresentedEffect {
     schedules,
     layers,
     moves,
+    distribution: presentDistribution(effect.explanation?.details, (path) =>
+      take(`explanation.details.${path}`, undefined),
+    ),
     unavailable,
     shown,
   };

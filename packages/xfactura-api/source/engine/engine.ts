@@ -1447,7 +1447,7 @@ export class Engine {
         description:
           'Propunerile companiei, în ordinea creării, cu pozițiile din efecte; cu `withInput`, fiecare cu datele versiunii ei.',
         summary:
-          "Lists the company's proposals in creation order, optionally by status (stale: the books changed since it was evaluated) or those of one VAT period's settlements or one entry's reversal, a page at a time; withInput adds each version's input.",
+          "Lists the company's proposals in creation order, by status (stale: the books changed since) or by subject (a VAT period's settlements, an entry's reversal, a tax authority's distributions), by page; withInput adds each version's input.",
         toolset: 'review',
         dataClasses: ['books'],
         reversible: true,
@@ -1458,13 +1458,14 @@ export class Engine {
         approval: 'none',
         input: ok({
           status: proposalView.shape.status.optional(),
-          /** Only a VAT period's settlements (`vat.settle:2026-01:`) or an entry's reversal
-           * (`reverse:<entry>`). No other subject is searched: one may hold a CNP, masked in what
+          /** Only a VAT period's settlements (`vat.settle:2026-01:`), an entry's reversal
+           * (`reverse:<entry>`) or the distributions of the payments to a tax authority
+           * (`tax.distribute:<party>:`). No other subject is searched: one may hold a CNP, masked in what
            * is returned, which a search by parts of it would tell. */
           subject: z
             .string()
             .regex(
-              /^(vat\.settle:\d{4}-(0[1-9]|1[0-2]|Q[1-4]):|reverse:[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12})$/,
+              /^(vat\.settle:\d{4}-(0[1-9]|1[0-2]|Q[1-4]):|reverse:[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}|tax\.distribute:[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}:)$/,
             )
             .optional(),
           after: id.optional(),
@@ -2973,7 +2974,7 @@ export class Engine {
         description:
           'Obligațiile față de stat și creanțele asupra lui la o dată: tipul, perioada, bugetul, categoria, scadența, dacă se plătesc în contul unic, soldul.',
         summary:
-          'What the company owes the state and is owed by it on a day, per obligation: type, period, budget, category, due date, single account or not, balance; VAT under the Union scheme apart (`oss`), in euro.',
+          'What the company owes the state and is owed by it on a day, per obligation: type, period, budget, category, due date, single account or not, balance, how a claim is distributed (`distributes`); Union scheme VAT apart (`oss`), in euro.',
         toolset: 'tax',
         dataClasses: ['books', 'tax'],
         reversible: true,

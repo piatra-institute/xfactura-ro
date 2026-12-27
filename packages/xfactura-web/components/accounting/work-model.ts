@@ -554,6 +554,8 @@ const collectors: Record<string, Section> = {
   'invoices.recognize': 'documents',
   'invoices.credit': 'documents',
   'bank.settle': 'bank',
+  'tax.pay': 'bank',
+  'tax.distribute': 'state',
   'ledger.general': 'registers',
 };
 /** Where in its section a collector's form opens: the journal entry in Registrul jurnal. */
@@ -608,6 +610,7 @@ Object.assign(operations, {
     collector: true,
   },
   'fx.importBnr': { label: 'Importă cursurile BNR', section: 'documents', collector: true },
+  'taxaccount.reconcile': { label: operationLabels['taxaccount.reconcile'], section: 'state' },
   'documents.get': { label: operationLabels['documents.get'], section: 'documents' },
   'evidence.read': { label: operationLabels['evidence.read'], section: 'documents' },
   'periods.close.request': {

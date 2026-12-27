@@ -377,7 +377,7 @@ describe('itemizing the opening balances towards the state', () => {
       (await made.s.work(made.s.owner)).filter((item) => item.kind === 'taxaccount.unitemized');
     const [work] = await waiting();
     expect(work!.subject.id).toBe(made.item.get('4423')!);
-    expect(work!.message).toContain('300.00 lei');
+    expect(work!.message).toContain('300,00 lei');
 
     // The same obligation cannot be itemized twice; another period can.
     expect(
@@ -520,6 +520,50 @@ describe('settling and paying the itemized balances', () => {
 });
 
 describe('payments and decisions read the itemized balances', () => {
+  test('what the opening holds on 4482 is distributed only once somebody says what it was paid for', async () => {
+    const made = await books([
+      { account: '4482', side: 'D', amount: '300.00' },
+      { account: '4423', side: 'C', amount: '200.00' },
+      { account: '4315', side: 'C', amount: '90.00' },
+    ]);
+    const { s, authority } = made;
+    await made.fact('tax.facilities', 'none', '2026-01-01');
+    const claim = async () =>
+      (
+        await s.invoke<{ items: (Position & { distributes?: string })[] }>(
+          s.owner,
+          'taxaccount.position',
+          {},
+        )
+      ).items
+        .filter((item) => item.claim)
+        .map(({ type, distributes, balance }) => [type, distributes, balance]);
+    expect(await claim()).toEqual([['other', undefined, '300.00']]);
+    const itemized = await made.propose([
+      { account: '4482', rows: [{ kind: 'undistributed', type: 'vat', amount: '300.00' }] },
+      { account: '4423', rows: [{ ...vatRow('2025-12', '200.00'), dueDate: '2026-01-26' }] },
+    ]);
+    await s.post(await made.approved(itemized));
+    expect(await claim()).toEqual([['excess', 'vat', '300.00']]);
+    const distributed = async (excessOf?: string) =>
+      s.propose('tax.distribute', {
+        authorityId: authority,
+        date: '2026-01-26',
+        ...(excessOf ? { excessOf } : {}),
+      });
+    expect(codes(await distributed())).toEqual(['NOTHING_TO_DISTRIBUTE']);
+    expect(
+      (await distributed('vat')).effect!.lines.map((line) => [
+        line.side,
+        line.account,
+        line.amount,
+      ]),
+    ).toEqual([
+      ['D', '4423', '200.00'],
+      ['C', '4482', '200.00'],
+    ]);
+  });
+
   test('VAT paid before it was itemized: the payment is taken back, the balance itemized, the payment booked again', async () => {
     const made = await books([{ account: '4423', side: 'C', amount: '900.00' }]);
     const waiting = async () =>
@@ -535,7 +579,7 @@ describe('payments and decisions read the itemized balances', () => {
     });
     // The whole opening balance still waits, and the item says what to take back first.
     const [work] = await waiting();
-    expect(work!.message).toContain('900.00 lei');
+    expect(work!.message).toContain('900,00 lei');
     expect(work!.message).toContain(`nota nr. ${first.entry!.number}`);
     expect(work!.next).toContainEqual(
       expect.objectContaining({
@@ -1365,7 +1409,7 @@ describe('the returns and the calendar read the itemized balances', () => {
     const paid = await pay('902.00', '49998.00');
     const said = paid.issues.find((issue) => issue.code === 'TAX_ROUNDING_PAID')!;
     expect(said.severity).toBe('ack');
-    expect(said.message).toContain('depășește cu 2.00 lei');
+    expect(said.message).toContain('depășește cu 2,00 lei');
     expect(said.message).toContain('2026-01');
   });
 

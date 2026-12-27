@@ -20,6 +20,7 @@ import {
   carriedForward,
   fineTag,
   isItemizedOpening,
+  leiText,
   obligationTag,
   parseTag,
   refundRequested,
@@ -672,7 +673,7 @@ function itemize(
       issues.push(
         block(
           'TAX_OPENING_EXCEEDS',
-          `Contul ${source.controlAccount}: sumele defalcate (${lei(net < 0n ? -net : net)} lei) depășesc soldul preluat rămas (${lei(source.balanceBani < 0n ? -source.balanceBani : source.balanceBani)} lei).`,
+          `Contul ${source.controlAccount}: sumele defalcate (${leiText(net < 0n ? -net : net)}) depășesc soldul preluat rămas (${leiText(source.balanceBani < 0n ? -source.balanceBani : source.balanceBani)}).`,
           `${at}.rows`,
         ),
       );
@@ -684,7 +685,7 @@ function itemize(
       issues.push(
         block(
           'TAX_OPENING_UNSTATED',
-          `Contul ${source.controlAccount}: după aceste rânduri ar rămâne ${lei(magnitude(remainder))} lei, mai mult decât soldul preluat (${lei(magnitude(source.balanceBani))} lei). Indicați și obligația din care s-a plătit în plus, cu suma ei întreagă.`,
+          `Contul ${source.controlAccount}: după aceste rânduri ar rămâne ${leiText(magnitude(remainder))}, mai mult decât soldul preluat (${leiText(magnitude(source.balanceBani))}). Indicați și obligația din care s-a plătit în plus, cu suma ei întreagă.`,
           `${at}.rows`,
         ),
       );
@@ -834,7 +835,7 @@ export const taxOpening: Treatment<TaxOpeningInput> = {
       ...result.remainders.map(({ source, bani, at }) =>
         questionIssue(
           'TAX_OPENING_REMAINDER',
-          `Contul ${source.controlAccount}: ${lei(bani < 0n ? -bani : bani)} lei rămân nedefalcați pe obligații și perioade. Suma nu primește perioadă și nu intră în decontul de TVA până la clarificare.`,
+          `Contul ${source.controlAccount}: ${leiText(bani < 0n ? -bani : bani)} rămân nedefalcați pe obligații și perioade. Suma nu primește perioadă și nu intră în decontul de TVA până la clarificare.`,
           taxOpeningQuestion(source.id, source.controlAccount, bani),
           'ack',
           at,
@@ -983,19 +984,19 @@ export const correctTaxOpening: Treatment<TaxOpeningCorrectionInput> = {
       ...doubled.map((item) => ({
         code: 'TAX_OPENING_HELD',
         severity: 'ack' as const,
-        message: `${moved.get(itemizedKey(item)!)}: aceeași obligație este deja preluată, cu un sold de ${lei(magnitude(item.balanceBani))} lei. Suma corectată se adaugă la ea, ca poziție separată. Confirmați că nu este aceeași sumă.`,
+        message: `${moved.get(itemizedKey(item)!)}: aceeași obligație este deja preluată, cu un sold de ${leiText(magnitude(item.balanceBani))}. Suma corectată se adaugă la ea, ca poziție separată. Confirmați că nu este aceeași sumă.`,
         details: { openItem: item.id },
       })),
       ...result.grown.map(({ source, before, after, at }) => ({
         code: 'TAX_OPENING_GROWN',
         severity: 'ack' as const,
-        message: `Contul ${source.controlAccount}: datoria crește de la ${lei(before)} lei la ${lei(after)} lei, iar diferența apare ca sumă plătită în plus. Confirmați ambele sume.`,
+        message: `Contul ${source.controlAccount}: datoria crește de la ${leiText(before)} la ${leiText(after)}, iar diferența apare ca sumă plătită în plus. Confirmați ambele sume.`,
         path: `${at}.rows`,
       })),
       ...result.remainders.map(({ source, bani, at }) => ({
         code: 'TAX_OPENING_STAYS',
         severity: 'ack' as const,
-        message: `Contul ${source.controlAccount}: ${lei(magnitude(bani))} lei rămân pe obligația inițială (${source.origin?.memo ?? 'fără denumire'}). Confirmați că numai restul era greșit.`,
+        message: `Contul ${source.controlAccount}: ${leiText(magnitude(bani))} rămân pe obligația inițială (${source.origin?.memo ?? 'fără denumire'}). Confirmați că numai restul era greșit.`,
         path: at,
       })),
     );

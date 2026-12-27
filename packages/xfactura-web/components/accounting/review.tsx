@@ -17,9 +17,11 @@ import { treatmentLabels, type WorkStepView } from './work-model';
 export { treatmentLabels } from './work-model';
 import { SectionLink } from './navigation';
 import { isStatedKind, previewNotices, questionInPlace } from './pfa-model';
+import { plainMessage } from './finding-blocks';
 import { FindingText } from './finding-text';
 import { AskInPlace } from './question-answer';
 import { FactAnswer } from './register-items';
+import { TaxDistribution } from './tax-distribution';
 import { useAccountingData } from './use-data';
 import { WorkDetails } from './work-details';
 import { formatAmount, formatDate, formatMoney } from './format';
@@ -620,6 +622,9 @@ export function ProposalCard({
                   ))}
                 </TableBody>
               </Table>
+              {presented.distribution ? (
+                <TaxDistribution distribution={presented.distribution} />
+              ) : null}
               {presented.created.length ? (
                 <dl className="acc-review-meta acc-review-positions" aria-label="Poziții noi">
                   {presented.created.map((item) => (
@@ -711,7 +716,7 @@ export function ProposalCard({
                   )
                 }
               />
-              <span>{issue.message}</span>
+              <span>{plainMessage(issue.message)}</span>
             </label>
           ))}
         </fieldset>
@@ -952,7 +957,10 @@ function ProposalEvidence({ proposal }: { proposal: ProposalRead }) {
       ),
     ),
   ];
-  const evidenceId = typeof input.evidenceId === 'string' ? input.evidenceId : null;
+  // A distribution cites ANAF's statement of the account beside the sums it shows.
+  const { evidenceId: stated } = (input.statement ?? {}) as { evidenceId?: unknown };
+  const cited = input.evidenceId ?? stated;
+  const evidenceId = typeof cited === 'string' ? cited : null;
   const movementId = typeof input.movementId === 'string' ? input.movementId : null;
   return (
     <aside className="acc-review-source" aria-label="Documente justificative">
