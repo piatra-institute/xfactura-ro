@@ -580,6 +580,74 @@ describe('invoices.euConsumer', () => {
     expect(codes(business.issues)).toContain('CUSTOMER_TAXABLE');
   });
 
+  test('a credit note on a sale with Romanian VAT asks whether it is an event or an error once the sale is declared', () => {
+    const lei = { currency: 'RON', rate: '21', net: '500.00', tax: '105.00' };
+    const state = (filed: string[], declaredIn = '2026-08') => {
+      const found = loaded(
+        [
+          ...payer.filter(({ axis }) => axis !== 'vat.period'),
+          fact('vat.distance', 'origin', '2026-01-01'),
+        ],
+        invoice({ ...lei, number: 'CN-1', date: '2026-10-12', credit: true, original: 'EB-1' }),
+        (item) => {
+          (item.openItems as Map<string, unknown>).set('item-receivable', {
+            id: 'item-receivable',
+            kind: 'receivable',
+            controlAccount: '4111',
+            partyId: CUSTOMER,
+            currency: 'RON',
+            documentId: ORIGINAL,
+            balanceBani: 60500n,
+            balanceMinor: 60500n,
+            normalSide: 'D',
+          });
+          (item.taxLedger as Map<string, unknown>).set(`VAT|${declaredIn}`, {
+            tax: 'VAT',
+            period: declaredIn,
+            entries: [{ documentId: ORIGINAL, direction: 'output', attributes: {} }],
+            settlements: [],
+          });
+          (item as { vatFiled?: ReadonlySet<string> }).vatFiled = new Set(filed);
+        },
+      );
+      (found as unknown as { put: (id: string, body: unknown, kind: string) => void }).put(
+        ORIGINAL,
+        invoice(lei),
+        invoiceKinds.sale,
+      );
+      return found;
+    };
+    const credit = (at: Loaded, cause?: 'event' | 'error') =>
+      evaluate(at, { originalDocumentId: ORIGINAL, ...(cause ? { cause } : {}) });
+    const asked = credit(state(['2026-08'])).issues.find((issue) => issue.code === 'CREDIT_CAUSE');
+    expect(asked?.message).toContain('decontul depus pentru august 2026.');
+    expect(asked).toMatchObject({
+      severity: 'ack',
+      path: 'cause',
+      details: { taxPeriod: '2026-08' },
+    });
+    // A sale its own period's return left out was declared by a later one.
+    const later = credit(state(['2026-08', '2026-09'], '2026-09')).issues.find(
+      (issue) => issue.code === 'CREDIT_CAUSE',
+    );
+    expect(later?.details).toMatchObject({ taxPeriod: '2026-09' });
+    // Nothing to ask: not filed, the note's own period filed too, or the cause stated.
+    for (const [filed, cause] of [
+      [[], undefined],
+      [['2026-08', '2026-10'], undefined],
+      [['2026-08'], 'event'],
+      [['2026-08'], 'error'],
+    ] as const)
+      expect(codes(credit(state([...filed]), cause).issues)).not.toContain('CREDIT_CAUSE');
+    const corrects = (cause?: 'event' | 'error') =>
+      credit(state(['2026-08']), cause).effect?.taxEntries[0]?.attributes.correctsTaxPeriod;
+    expect([corrects(), corrects('event'), corrects('error')]).toEqual([
+      undefined,
+      undefined,
+      '2026-08',
+    ]);
+  });
+
   test('a credit note of a later quarter corrects its sale’s quarter', () => {
     const facts = [
       ...payer,

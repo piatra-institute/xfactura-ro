@@ -110,8 +110,9 @@ function taxRules(rules: RuleContext, date: LocalDate): TaxRules | Issue {
 }
 
 /** The facts the distribution depends on: a legal person's single account (55.03), without
- * payment facilities, insolvency or state aid to repay, whose order the engine does not apply
- * (art. 163 alin. (10), art. 165 alin. (4)–(6), OPANAF nr. 1.613/2018 pct. 3^1 and cap. II–III). */
+ * payment facilities, insolvency, a procedure that prevents it (from 8 August 2026, Legea nr.
+ * 170/2026) or state aid to repay, whose order the engine does not apply
+ * (art. 163 alin. (10), art. 165 alin. (4)–(6^1), OPANAF nr. 1.613/2018 pct. 3^1 and cap. II–III). */
 function scopeIssues(loaded: Loaded, date: LocalDate): Issue[] {
   const form = profileAt(loaded, 'entity.form', date);
   if (form === 'pfa' || form === 'ii' || form === 'if')
@@ -140,7 +141,9 @@ function scopeIssues(loaded: Loaded, date: LocalDate): Issue[] {
         'TAX_FACILITIES_UNSUPPORTED',
         facilities === 'state_aid'
           ? 'Plățile sting întâi ajutoarele de stat sau de minimis de restituit și dobânzile lor (OPANAF nr. 1.613/2018 pct. 3^1, introdus de OPANAF nr. 146/2025), ordine pe care aplicația nu o acoperă.'
-          : 'Cu înlesniri la plată sau în insolvență, plățile se sting în ordinea art. 165 alin. (4)–(6) și a OPANAF nr. 1.613/2018 cap. II–III, pe care aplicația nu o acoperă.',
+          : facilities === 'restructuring' && date >= '2026-08-08'
+            ? 'În procedurile de prevenire a insolvenței, plățile se sting în ordinea art. 165 alin. (6^1) din Codul de procedură fiscală, pe care aplicația nu o acoperă.'
+            : 'Cu înlesniri la plată sau în insolvență, plățile se sting în ordinea art. 165 alin. (4)–(6) și a OPANAF nr. 1.613/2018 cap. II–III, pe care aplicația nu o acoperă.',
       ),
     ];
   return [];

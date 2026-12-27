@@ -47,6 +47,7 @@ import {
   taxOpeningTreatment,
   roDate,
 } from 'xfactura-core/ro/taxaccount';
+import { vatFiledCarried, vatLeftOutPaid } from 'xfactura-core/ro/declarations/questions';
 import { vatPeriodEnd } from 'xfactura-core/ro/treatments/vat-settlement';
 import {
   formerRateRow,
@@ -66,9 +67,13 @@ import {
   filedReturns,
   isFiled,
   laterOffsets,
+  laterOffsetsBefore,
   openingAgrees,
   openingVat,
   roundingBound,
+  filedCarriedQuestion,
+  leftOutBefore,
+  offsetsOf,
   standingReturns,
   standingVatReturns,
   wholeLei,
@@ -82,10 +87,13 @@ import {
   outsideVat,
   outsideVatText,
   openingPaid,
+  leftOutPaid,
+  leftOutPaidQuestion,
   owedByReturns,
   reversedPayments,
   unplacedAccessory,
   unplacedVat,
+  type LeftOut,
   type OutsideVat,
   type UnplacedVat,
 } from '../kernel/outside-vat';
@@ -108,6 +116,7 @@ import { reverseChargeFlags } from './receipts';
 import { schemeCodes } from 'xfactura-core/ro/schemes';
 import { ossCode, type OssDeclarations } from 'xfactura-core/ro/oss';
 import { distanceInformation } from './d398';
+import { carriedAnswers, facilityBalances } from './d300-facilities';
 import { heldVat, outsideProblem, vatOutsideReturns } from './vat-held';
 import { tradeCodes } from 'xfactura-core/ro/trade';
 
@@ -1008,14 +1017,31 @@ async function inputsOf(
     vatPeriodEnd(period),
     filedOutside.returns,
   );
+  const declared = await standingVatReturns(tx, companyId, { rejected: true });
+  const standingReturns = declared.filter(({ state }) => state !== 'rejected');
+  // What the returns before this one left out of rd. 38 and rd. 41 under a facility.
+  const { unpaid: leftOut, negative: negativeLeftOut } = leftOutBefore(
+    declared,
+    periodStart(period),
+  );
+  // Which part of a debt carried in part each payment extinguished, as a person said.
+  const paidOf = await leftOutPaid(tx, companyId);
+  // Whether a return filed outside carried what the one prepared here left out: asked.
+  const filedUnknown = standingReturns.filter(
+    (row) => row.filedSums === 'unknown' && vatPeriodEnd(row.period) < vatPeriodEnd(period),
+  );
   const undeclared = await undeclaredVat(tx, companyId, loaded, periodStart(period));
   // What is still unpaid of the previous return's balance.
   const owed = previous
     ? await owedByReturns(tx, companyId, {
-        standing: await standingVatReturns(tx, companyId),
+        standing: standingReturns,
+        declared,
         company: loaded,
         last: previous.standing,
         opened: opening.date,
+        leftOut,
+        paidOf,
+        negativeLeftOut,
       })
     : null;
   const reversed = await reversedPayments(tx, companyId);
@@ -1035,16 +1061,25 @@ async function inputsOf(
     period,
     filed,
     states,
-    standing: await standingVatReturns(tx, companyId),
+    standing: standingReturns,
     taken: owed?.assessedTaken ?? 0n,
   });
-  const accounts = await vatBalance(tx, companyId, {
-    period,
-    standing: await standingVatReturns(tx, companyId),
-    opening,
-    elsewhere: offPeriod.declared,
-    decisions: { bani: decisions.bani, aside },
-  });
+  /** The balance the accounts give, less what this return itself leaves out, in lei. */
+  const balanceOfBooks = (own: { leftOut?: string; negativeLeftOut?: string }) => {
+    const and = (before: LeftOut, lei = '0') => new Map(before).set(period, BigInt(lei) * 100n);
+    return vatBalance(tx, companyId, {
+      period,
+      standing: standingReturns,
+      declared,
+      opening,
+      elsewhere: offPeriod.declared,
+      decisions: { bani: decisions.bani, aside },
+      leftOut: and(leftOut, own.leftOut),
+      paidOf,
+      negativeLeftOut: and(negativeLeftOut, own.negativeLeftOut),
+    });
+  };
+  const accounts = await balanceOfBooks({});
   // What the books cannot place: money beside a decision, or paid before they began, above the
   // leu a payment in whole lei may have over the VAT to the ban.
   // Paid above the returns and above the decisions still on rd. 39, which it covers first.
@@ -1062,7 +1097,7 @@ async function inputsOf(
       aside,
     })) ??
     (above > accounts.rounding.above + 100n
-      ? await unplacedAccessory(tx, companyId, above, aside)
+      ? await unplacedAccessory(tx, companyId, above, aside, owed!.leftOutTaken)
       : null);
   const openedPaid = await openingPaid(tx, companyId);
   const inputs: ReadSetEntry[] = [
@@ -1099,6 +1134,9 @@ async function inputsOf(
               ...(owed.assessedTaken ? { assessedTaken: String(owed.assessedTaken) } : {}),
               unsettled: owed.unsettled,
               ...(owed.unclear ? { unclear: owed.unclear } : {}),
+              ...(owed.inPart.length
+                ? { inPart: owed.inPart.map((part) => leftOutPaidQuestion(part).params) }
+                : {}),
               ...(reversed.length ? { reversed: reversed.map((row) => row.movementId) } : {}),
             }),
           },
@@ -1121,6 +1159,8 @@ async function inputsOf(
     // The first return takes the opening's balances; a later one checks that they still say what
     // that one declared.
     ...opening.reads,
+    // What a person answered of the balances this return carries or claims back.
+    ...(await carriedAnswers(tx, companyId, period)),
   ];
   return {
     loaded,
@@ -1136,7 +1176,8 @@ async function inputsOf(
     undeclared,
     owed,
     reversed,
-    accounts,
+    balanceOfBooks,
+    filedUnknown,
     decisions,
     named: await decisionNames(tx, companyId, [
       ...decisions.decisions.map(({ documentId }) => documentId),
@@ -1304,10 +1345,24 @@ export function d300Declaration(
         : null;
     },
     // A refund takes all that is carried until the period (art. 303 alin. (7)–(8)): what a later
-    // settlement already offset of it would be used twice.
+    // settlement already offset of it would be used twice. The same of a balance the return leaves
+    // out of rd. 41, above the part it carries: a settlement made without this return in force took it.
     async authorization(tx, companyId, { period, summary }) {
       const { uncarried } = (summary ?? {}) as VatReturnSummary;
       if (uncarried) return [{ code: 'PREVIOUS_NOT_IN_FORCE', message: uncarriedText(uncarried) }];
+      const { negative: carried = '0', negativeLeftOut = '0' } =
+        ((summary ?? {}) as { facility?: { negative?: string; negativeLeftOut?: string } })
+          .facility ?? {};
+      if (negativeLeftOut !== '0') {
+        const found = await laterOffsetsBefore(tx, companyId, period);
+        const offset = found.reduce((sum, { bani }) => sum + bani, 0n);
+        // Whole lei on the return, the ban in the books.
+        if (offset > BigInt(carried) * 100n + 100n)
+          return found.map((entry) => ({
+            code: 'VAT_OFFSET_NOT_CARRIED',
+            message: `Nota nr. ${entry.number} din ${roDate(entry.date)} (regularizarea TVA pentru ${periodName(entry.period)}) a compensat ${ron(entry.bani)} lei din TVA de recuperat din perioadele de dinainte de ${periodName(period)}, dar decontul pentru ${periodName(period)} nu preia la rd. 41 ${negativeLeftOut} lei din acel sold. Stornați nota, autorizați decontul, apoi înregistrați din nou regularizarea TVA pentru ${periodName(entry.period)}.`,
+          }));
+      }
       if (!(summary as { refundRequested?: boolean } | null)?.refundRequested) return [];
       return (await laterOffsets(tx, companyId, period)).map((entry) => ({
         code: 'VAT_REFUND_OFFSET',
@@ -1331,7 +1386,8 @@ export function d300Declaration(
         owed,
         undeclared,
         reversed,
-        accounts: held,
+        balanceOfBooks,
+        filedUnknown,
         decisions,
         named,
         unplaced,
@@ -1383,16 +1439,6 @@ export function d300Declaration(
           message:
             'Registrele nu au TVA plătită în avans lângă o datorie pe care ar fi putut să o stingă: nu este nimic de indicat.',
         });
-      const accounts = kept
-        ? keptAhead(
-            held,
-            unplaced!.doubts.reduce(
-              (sum, { what, bani }) =>
-                what === 'accessory' || what === 'special' ? sum : sum + bani,
-              0n,
-            ),
-          )
-        : held;
       const before = await previousReturn(tx, companyId, loaded, period);
       if (before && options.previous)
         problems.push({
@@ -1404,6 +1450,33 @@ export function d300Declaration(
           code: 'PREVIOUS_CONTRADICTED',
           message: contradictedMessage(before.standing),
         });
+      for (const row of filedUnknown) {
+        const question = filedCarriedQuestion(row);
+        problems.push({
+          code: 'VAT_FILED_CARRIED',
+          message: vatFiledCarried.prompt(
+            question.subject,
+            vatFiledCarried.params.parse(question.params),
+          ),
+          details: { question },
+        });
+      }
+      // One at a time: what an answer leaves of the two parts is what the next one is asked with.
+      // Not while a payment is asked about that the books put on a decision not outstanding: booked
+      // again, it pays the debts otherwise.
+      const decisionPaid = problems.some(({ code }) => code === 'VAT_DECISION_PAID');
+      const [part] = decisionPaid ? [] : (owed?.inPart ?? []);
+      if (part) {
+        const question = leftOutPaidQuestion(part);
+        problems.push({
+          code: 'VAT_LEFT_OUT_PAID',
+          message: vatLeftOutPaid.prompt(
+            question.subject,
+            vatLeftOutPaid.params.parse(question.params),
+          ),
+          details: { question },
+        });
+      }
       if (before && owed?.unsettled.length)
         problems.push({
           code: 'PREVIOUS_UNSETTLED',
@@ -1453,7 +1526,9 @@ export function d300Declaration(
           code: 'VAT_KEPT_AHEAD',
           message: `${unplacedText(unplaced!)} Persoana care a pregătit decontul arată că banii rămân plătiți în avans, pentru TVA următoare: ${kept.reason}`,
         });
-      } else if (unplaced && !owed?.unsettled.length) {
+      } else if (unplaced && !owed?.unsettled.length && !part && !decisionPaid) {
+        // Not while another question is asked of a payment: what it left ahead follows from the
+        // answer.
         problems.push({
           code: 'VAT_PAYMENT_UNPLACED',
           message: `${unplacedText(unplaced)} Registrele nu spun ce datorie au stins banii. Verificați fișa pe plătitor și înregistrați nota pe soldurile deschise: ${unplacedNote(unplaced)}. Apoi pregătiți decontul. ${unplaced.decisions.length ? `Dacă ${inWords(unplaced.decisions.map(decisionName))} nu ${unplaced.decisions.length > 1 ? 'sunt restante' : 'este restantă'}, spuneți întâi acest lucru, cu temeiul și documentul. ` : ''}Dacă banii nu au stins nicio datorie dintre cele de mai sus, indicați că rămân plătiți în avans și scrieți motivul.`,
@@ -1993,6 +2068,25 @@ export function d300Declaration(
           ),
         },
       };
+      // What a payment facility or insolvency leaves out of the balances carried above.
+      const facility = await facilityBalances(
+        tx,
+        companyId,
+        loaded,
+        { id: period, start, end },
+        model.rows,
+      );
+      Object.assign(model.rows, facility.rows);
+      // The books must not offset what the return does not carry.
+      if (Number(facility.stated?.negativeLeftOut ?? 0) > 0)
+        for (const entry of await offsetsOf(tx, companyId, period))
+          problems.push({
+            code: 'VAT_OFFSET_NOT_CARRIED',
+            message: `Nota nr. ${entry.number} din ${roDate(entry.date)} (regularizarea TVA pentru ${periodName(period)}) a compensat ${ron(entry.bani)} lei din TVA de recuperat din perioadele precedente, dar decontul pentru ${periodName(period)} nu preia acel sold la rd. 41. Stornați nota, înregistrați din nou regularizarea TVA fără să compensați soldul din perioadele precedente, apoi pregătiți decontul.`,
+            details: { treatment: 'ledger.reverse', input: { entryId: entry.entryId } },
+          });
+      problems.push(...facility.problems);
+      notices.push(...facility.notices);
       // A negative balance that may be refunded: the company's choice, a person's answer.
       const negative = calculateD300(model).amounts.R42_2 ?? 0n;
       if (negative > 5000n && options.refundRequested === undefined) {
@@ -2023,6 +2117,17 @@ export function d300Declaration(
         if (check.severity === 'error') problems.push({ code: check.code, message: check.message });
       // The return beside the accounts, a figure `owedByReturns` has no part in.
       let balanceDifference: VatReturnSummary['balanceDifference'];
+      const booksNow = await balanceOfBooks(facility.stated ?? {});
+      const accounts = kept
+        ? keptAhead(
+            booksNow,
+            unplaced!.doubts.reduce(
+              (sum, { what, bani }) =>
+                what === 'accessory' || what === 'special' ? sum : sum + bani,
+              0n,
+            ),
+          )
+        : booksNow;
       const closing = calculateD300(model).amounts;
       const closes = ((closing.R41_2 ?? 0n) - (closing.R42_2 ?? 0n)) * 100n;
       const difference = closes - accounts.total;
@@ -2103,7 +2208,10 @@ export function d300Declaration(
             extinguished: ended.reduce((sum, entry) => sum + BigInt(entry.bani), 0n),
             uncarried:
               !previous && opening.recoverable > 0n
-                ? opening.negative + opening.recoverable - BigInt(model.rows.R38_2 ?? 0) * 100n
+                ? opening.negative +
+                  opening.recoverable -
+                  BigInt(model.rows.R38_2 ?? 0) * 100n -
+                  BigInt(facility.stated?.negativeLeftOut ?? 0) * 100n
                 : 0n,
           }),
           allowed,
@@ -2205,6 +2313,8 @@ export function d300Declaration(
             ]),
           ),
           refundRequested: model.refundRequested,
+          // The balances a person stated under a payment facility or insolvency, and why.
+          ...(facility.stated ? { facility: facility.stated } : {}),
           // VAT a person said is declared separately, which the approver reads too.
           ...(offPeriod.periods.length ? { outside: offPeriod.periods } : {}),
           ...(differing.length

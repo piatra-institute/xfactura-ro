@@ -12,9 +12,12 @@ import {
   leftOutSums,
   nothingLeftOut,
   settledPeriod,
+  setOffWithin,
+  uncarriedSums,
   unsettledVat,
   vatLines,
   type LeftOut,
+  type LeftOutPaid,
   type OutsideVat,
   type StandingReturn,
   type VatLine,
@@ -40,8 +43,8 @@ export interface VatBalance {
   paid: bigint;
   /** Accessories of VAT still open (4481). */
   accessories: bigint;
-  /** VAT to recover, without a refund still waited for: on 4424, and of the periods declared and
-   * not settled in the books. */
+  /** VAT to recover, without a refund still waited for and what rd. 41 left out: on 4424, and of
+   * the periods declared and not settled in the books. */
   negative: bigint;
   /** To pay, of the periods declared and not settled in the books. */
   unsettled: bigint;
@@ -78,18 +81,25 @@ export async function vatBalance(
   {
     period,
     standing,
+    declared = standing,
     opening,
     elsewhere = [],
     leftOut = nothingLeftOut,
+    paidOf,
+    negativeLeftOut = nothingLeftOut,
     decisions = { bani: 0n, aside: () => false },
   }: {
     period: string;
     standing: readonly StandingReturn[];
+    /** Those and the ones ANAF rejected, which left sums out as well. */
+    declared?: readonly StandingReturn[];
     opening: OpeningVat;
     /** VAT the returns filed outside declared and the books hold, unsettled, in a period that is
      * not the company's own (`vatOutsideReturns`): a month's return, booked on its quarter. */
     elsewhere?: readonly { period: string; bani: bigint }[];
     leftOut?: LeftOut;
+    paidOf?: LeftOutPaid;
+    negativeLeftOut?: LeftOut;
     /** The decisions not outstanding: their VAT the return leaves out, and their items, whose
      * accessories no money paid ahead settles. */
     decisions?: { bani: bigint; aside: (line: VatLine) => boolean };
@@ -123,12 +133,25 @@ export async function vatBalance(
     return refunds.find((row) => from === null || vatPeriodEnd(from) <= vatPeriodEnd(row.period));
   };
   let claimed = refunds.reduce((sum, row) => sum + whole(row.summary.balances?.R42_2), 0n);
-  const excepted = leftOutSums(before, leftOut);
+  const made = declared.filter((row) => vatPeriodStart(row.period) < start);
+  const excepted = leftOutSums(made, leftOut, held, paidOf);
+  const uncarried = uncarriedSums(
+    made,
+    negativeLeftOut,
+    held.filter((line) => !refundOf(line)),
+  );
   // By entry: what no return counts of it, what it took of the debts they count and of the
-  // decisions, and the VAT to recover it set against them.
+  // decisions (`aside`: of those not outstanding), and the VAT to recover it set against them.
   const entries = new Map<
     string,
-    { line: VatLine; uncounted: bigint; counted: bigint; assessed: bigint; offset: bigint }
+    {
+      line: VatLine;
+      uncounted: bigint;
+      counted: bigint;
+      assessed: bigint;
+      aside: bigint;
+      offset: bigint;
+    }
   >();
   let annulled = 0n;
   for (const line of held) {
@@ -146,6 +169,7 @@ export async function vatBalance(
       uncounted: 0n,
       counted: 0n,
       assessed: 0n,
+      aside: 0n,
       offset: 0n,
     };
     entries.set(line.entryId, entry);
@@ -178,6 +202,7 @@ export async function vatBalance(
     } else if (isAssessment(line.tag)) {
       balance.assessed -= line.bani;
       entry.assessed += line.bani;
+      if (decisions.aside(line)) entry.aside += line.bani;
       if (line.bani > 0n && line.treatmentId === 'tax.decision') annulled += line.bani;
     } else {
       balance.debts -= line.bani;
@@ -193,22 +218,24 @@ export async function vatBalance(
             (other) =>
               other.entryId === line.entryId && other.account === '4424' && !refundOf(other),
           )
-          .reduce((sum, { bani }) => sum - bani, 0n);
+          .reduce((sum, { bani }) => sum - bani, -uncarried.takenBy(line.entryId));
         excepted.above(
           line,
           settledPeriod(line.originTreatment, line.originSubject),
-          offset > 0n ? (line.bani > offset ? line.bani - offset : 0n) : line.bani,
+          line.bani - setOffWithin(offset, line.bani),
         );
       }
     }
   }
   const byHand: bigint[] = [];
   const setOff: VatBalance['setOff'] = [];
-  for (const { line, uncounted, counted, assessed, offset } of entries.values()) {
+  for (const { line, uncounted, counted, assessed, aside, offset: all } of entries.values()) {
     const { treatmentId, subject } = line;
+    // What it took of a balance rd. 41 left out is a payment: no return counted it.
+    const offset = all - uncarried.takenBy(line.entryId);
     if (treatmentId === 'vat.settle' || isOpening(treatmentId, subject)) continue;
     // VAT to recover set against a debt changes no balance: the returns did it themselves.
-    const against = least(positive(offset), positive(counted));
+    const against = setOffWithin(offset, counted);
     const bani = uncounted - (offset - against - least(positive(offset - against), assessed));
     if (
       treatmentId === 'ledger.general' &&
@@ -216,7 +243,8 @@ export async function vatBalance(
       (!agreed || line.postedAt > agreed.preparedAt!)
     )
       byHand.push(bani);
-    const taken = least(positive(offset - against), positive(assessed));
+    // A decision that is not outstanding is on no return that would count both.
+    const taken = least(positive(offset - against), positive(assessed - aside));
     if (taken > 0n && unread(line))
       setOff.push({ number: line.number, date: line.date, bani: taken });
   }
@@ -266,7 +294,7 @@ export async function vatBalance(
     assessed: balance.assessed - decisions.bani,
     paid: balance.paid,
     accessories: balance.accessories,
-    negative: balance.negative - claimed,
+    negative: balance.negative - claimed - uncarried.left() - (negativeLeftOut.get(period) ?? 0n),
     unsettled,
     toSettle,
     own,

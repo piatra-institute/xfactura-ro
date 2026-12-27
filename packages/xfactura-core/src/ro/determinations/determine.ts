@@ -294,8 +294,11 @@ export function confirmQuestion(determination: Determination): QuestionRequest {
   };
 }
 
-const quarterStart = (year: number, quarter: number) =>
-  `${year}-${String(quarter * 3 - 2).padStart(2, '0')}-01` as LocalDate;
+/** The first day of a quarter; the fifth is the next year's first. */
+const quarterStart = (year: number, quarter: number): LocalDate =>
+  quarter > 4
+    ? quarterStart(year + 1, quarter - 4)
+    : (`${year}-${String(quarter * 3 - 2).padStart(2, '0')}-01` as LocalDate);
 const quarterOf = (date: string) => Math.ceil(Number(date.slice(5, 7)) / 3);
 
 /** Full-time equivalents employed on a day, from the contracts (8 hours a day is full time). */
@@ -484,6 +487,49 @@ const replacedInTime = (
       fteOn(contracts, contract.start) >= Number(employee.fte),
   );
 };
+
+/** The contracts by the day they ended, the open ones last: of several ended, the first day the
+ * condition fell is the one that counts. */
+const byEnd = (contracts: readonly Contract[]) =>
+  [...contracts].sort((a, b) =>
+    (a.end ?? '9999') < (b.end ?? '9999') ? -1 : (a.end ?? '9999') > (b.end ?? '9999') ? 1 : 0,
+  );
+
+/** A day as a person writes it: 15.10.2026. */
+const roDay = (day: string) => day.split('-').reverse().join('.');
+
+/**
+ * The only employee who left in a year's fourth quarter and was not replaced in time: the company
+ * pays profit tax from the next quarter, 1 January of the next year (art. 52 alin. (3)), also when
+ * somebody was hired later. Null while the days to replace them run.
+ */
+function fourthQuarterExit(
+  context: DeterminationContext,
+  year: number,
+  employee: MicroEmployee,
+): { ended: LocalDate; deadline: LocalDate; hiredByYearEnd: boolean } | null {
+  const last = `${year}-12-31`;
+  for (const { end } of byEnd(context.contracts)) {
+    if (end === null || end < quarterStart(year, 4) || end >= last) continue;
+    const deadline = addDays(end, employee.replacementDays);
+    if (
+      context.today > deadline &&
+      fteOn(context.contracts, addDays(end, 1)) < Number(employee.fte) &&
+      !replacedInTime(context.contracts, end, employee)
+    )
+      return {
+        ended: end,
+        deadline,
+        hiredByYearEnd: fteOn(context.contracts, last) >= Number(employee.fte),
+      };
+  }
+  return null;
+}
+
+/** The income tax a person recorded from a day exactly; null when none. */
+const incomeTaxFrom = (context: DeterminationContext, day: string) =>
+  context.facts.filter((fact) => fact.axis === 'income_tax' && fact.effectiveFrom === day).at(-1)
+    ?.value ?? null;
 
 type Condition = {
   id: string;
@@ -817,6 +863,28 @@ export function determineIncomeTax(
       state: condition.state,
     }));
     draft.inputs.fteAtPreviousYearEnd = fteBefore;
+    // The regime left from 1 January because the only employee left in the last quarter and was not
+    // replaced in time: an exit of art. 52, declared in 15 days (art. 55 alin. (1)), not by 31 March.
+    const gone =
+      !established &&
+      !founding &&
+      !answer?.mandate &&
+      recordedAt(context.facts, 'income_tax', before) === 'micro'
+        ? fourthQuarterExit(context, year - 1, employee)
+        : null;
+    const autumnExit =
+      gone &&
+      draft.param<MicroEmployee>('ro.micro.employee', 'reporting_period_start', gone.ended)
+        .replacementExit === 'next'
+        ? gone
+        : null;
+    const leftInAutumn = (exit: NonNullable<typeof autumnExit>) => {
+      draft.cite(code('art.52(2)-(3)'));
+      draft.line(
+        `Iese din sistemul micro de la ${roDay(start)}: raportul de muncă a încetat la ${roDay(exit.ended)} și niciun salariat nu a fost angajat în ${employee.replacementDays} de zile, până la ${roDay(exit.deadline)} (art. 52 alin. (3)).`,
+      );
+      leftOn(draft, exit.deadline);
+    };
     const failed = conditions.filter((condition) => condition.state === 'failed');
     if (failed.length) {
       for (const condition of failed) draft.cite(condition.clause);
@@ -831,6 +899,7 @@ export function determineIncomeTax(
         : recordedAt(context.facts, 'income_tax', before) === 'micro';
       if (expired && chosen && failed.every((condition) => condition.id === 'g'))
         leftOn(draft, expired);
+      else if (autumnExit) leftInAutumn(autumnExit);
       return draft.finish(
         'proposed',
         'profit',
@@ -859,6 +928,28 @@ export function determineIncomeTax(
       return draft.needs(
         `Condițiile microîntreprinderii pentru ${year} nu sunt toate cunoscute: întrebați proprietarul.`,
       );
+    }
+
+    // Somebody hired too late to stay in the regime, yet by 31 December: the conditions of art. 47
+    // hold on that day, and whether micro tax may be opted for again from 1 January (art. 48
+    // alin. (2)) the text does not say. The value a person recorded from that day decides.
+    if (autumnExit?.hiredByYearEnd) {
+      const recorded = incomeTaxFrom(context, start);
+      if (recorded !== 'micro') {
+        leftInAutumn(autumnExit);
+        draft.cite(code('art.48(1)-(2^1)'));
+        if (recorded === 'profit')
+          return draft.finish(
+            'proposed',
+            'profit',
+            start,
+            `Pentru ${year}: impozit pe profit. Singurul salariat a plecat la ${roDay(autumnExit.ended)} și nu a fost înlocuit până la ${roDay(autumnExit.deadline)}.`,
+          );
+        return draft.needs(
+          `Singurul salariat a plecat la ${roDay(autumnExit.ended)} și nu a fost înlocuit până la ${roDay(autumnExit.deadline)}, deci compania datorează impozit pe profit din ${roDay(start)} (art. 52 alin. (3)). La ${roDay(before)} avea din nou un salariat, iar legea nu spune dacă poate opta imediat, tot din ${roDay(start)}, pentru impozitul micro (art. 48 alin. (2)). Prudent este impozitul pe profit: stabiliți cu contabilul și înregistrați regimul ales de la ${roDay(start)}.`,
+          factQuestion('income_tax', year),
+        );
+      }
     }
 
     // A new company that chose micro tax and hired nobody in time.
@@ -959,9 +1050,9 @@ export function determineIncomeTax(
         draft.inputs.yearTurnover = context.activity.quarterTurnover.map(money);
       }
       if (!answer?.mandate)
-        for (const ended of context.contracts.filter(
+        for (const ended of byEnd(context.contracts).filter(
           (contract) =>
-            contract.end !== null && contract.end >= before && contract.end < `${year}-12-31`,
+            contract.end !== null && contract.end >= before && contract.end <= `${year}-12-31`,
         )) {
           const after = addDays(ended.end!, 1);
           if (fteOn(context.contracts, after) >= Number(employee.fte)) continue;
@@ -993,11 +1084,17 @@ export function determineIncomeTax(
             continue;
           }
           // A contract ended on the previous 31 December: profit tax from the first quarter.
+          // Ended in October to December, the 31st included, from the first quarter of the next year.
           const quarter = ended.end! === before ? 1 : rule === 'next' ? ending + 1 : ending;
-          if (quarter <= 4)
+          // Unless somebody was hired by the year's end and a person recorded micro again.
+          const optedAgain =
+            quarter > 4 &&
+            incomeTaxFrom(context, quarterStart(year, quarter)) === 'micro' &&
+            fourthQuarterExit(context, year, employee)?.hiredByYearEnd;
+          if (!optedAgain)
             exits.push({
               quarter,
-              reason: `raportul de muncă a încetat la ${ended.end} și niciun salariat nu a fost angajat în ${employee.replacementDays} de zile (art. 52 alin. (3))`,
+              reason: `raportul de muncă a încetat la ${roDay(ended.end!)} și niciun salariat nu a fost angajat în ${employee.replacementDays} de zile (art. 52 alin. (3))`,
               // Until the last of the days to replace them, the condition may still be met.
               day: deadline,
             });
@@ -1044,7 +1141,9 @@ export function determineIncomeTax(
           effectiveFrom: quarterStart(year, first.quarter),
           reason: first.reason,
         });
-        draft.line(`Iese din sistemul micro din trimestrul ${first.quarter}: ${first.reason}.`);
+        draft.line(
+          `Iese din sistemul micro ${first.quarter > 4 ? `de la ${roDay(quarterStart(year, first.quarter))}` : `din trimestrul ${first.quarter}`}: ${first.reason}.`,
+        );
         // Declared within 15 days of the day it happened (art. 55 alin. (1)): the earliest of the
         // quarter's exits; unknown when one of them has no day.
         const days = exits.filter((exit) => exit.quarter === first.quarter).map((exit) => exit.day);

@@ -9,6 +9,7 @@ import {
   type Loaded,
   type OpenItemSpec,
   type TaxEntrySpec,
+  type TaxLedgerEntry,
   type Treatment,
 } from '../../kernel';
 import {
@@ -31,7 +32,13 @@ import {
 import { selectRate } from '../fx';
 import { obligationDue } from '../obligations';
 import { statedDue } from '../treatments/due';
-import { adjustmentVatRate, invoiceKinds, taxPointOf } from '../treatments/invoices';
+import {
+  adjustmentVatRate,
+  CREDIT_CAUSE_CLAUSES,
+  creditCauseText,
+  invoiceKinds,
+  taxPointOf,
+} from '../treatments/invoices';
 import { creditPartner } from '../treatments/settlement';
 import type { DistanceThreshold } from './parameters';
 import { memberStateOf, resolveRate } from './rates';
@@ -139,6 +146,11 @@ export const euConsumerInput = z
     categories: z.record(rate, z.string().regex(/^[A-Z0-9_]+$/)).optional(),
     /** For a Romanian reduced rate (below the threshold): the supply of art. 291 alin. (2) it is. */
     reducedRateBasis: z.string().trim().min(3).max(300).optional(),
+    /** For a credit note under the threshold (Romanian VAT), why it was issued: `event`, one of
+     * art. 287's, whose VAT is of the note's own period; `error`, the invoice was wrong from the
+     * start, so the note corrects what its period's return declared. It only matters once that
+     * return is filed; in the Union scheme a note corrects its sale's quarter either way. */
+    cause: z.enum(['event', 'error']).optional(),
   })
   .strict();
 export type EuConsumerInput = z.infer<typeof euConsumerInput>;
@@ -268,7 +280,13 @@ export const euConsumerRecognition: Treatment<EuConsumerInput> = {
     return {
       ...(carried.length ? { entries: [...new Set(carried)] } : {}),
       // The year's sales of the same kind before this one: the threshold is cumulated over them.
-      taxPeriods: periodsTo(loaded, point).map((period) => ({ tax: 'VAT', period })),
+      // A credit note's sale too, whichever return declares it.
+      taxPeriods: [
+        ...new Set([
+          ...periodsTo(loaded, point),
+          ...(sold.success ? [vatPeriodOf(loaded, date(taxPointOf(sold.data)))] : []),
+        ]),
+      ].map((period) => ({ tax: 'VAT', period })),
       ...(parsed.data.currency === LEDGER_CURRENCY
         ? {}
         : { fx: days.map((day) => ({ currency: parsed.data.currency, until: date(day) })) }),
@@ -740,6 +758,25 @@ export const euConsumerRecognition: Treatment<EuConsumerInput> = {
     if (regime === 'origin') {
       // Romanian VAT on 4427, one tax entry per rate, as a domestic sale at that rate: D300 rd. 17
       // (by `distance`), D394 with the customer by its address, D406 by the rate's code.
+      // The period the sale belongs to, and the one whose return declares it.
+      const own = vatPeriodOf(loaded, supplied);
+      const ofSale = (entry: TaxLedgerEntry) => entry.documentId === input.originalDocumentId;
+      const declaredIn =
+        credit &&
+        ([...loaded.taxLedger.values()].find(({ entries }) => entries.some(ofSale))?.period ?? own);
+      if (
+        declaredIn &&
+        input.cause === undefined &&
+        loaded.vatFiled?.has(declaredIn) &&
+        !loaded.vatFiled.has(taxPeriod)
+      )
+        issues.push({
+          ...ack('CREDIT_CAUSE', creditCauseText(original!.number, declaredIn), {
+            taxPeriod: declaredIn,
+            clauses: CREDIT_CAUSE_CLAUSES,
+          }),
+          path: 'cause',
+        });
       parts.forEach((part, index) => {
         const base = toLei(part.baseMinor, vatRate);
         const tax = foreign ? vatOf(base, part.rate) : part.taxMinor;
@@ -770,7 +807,12 @@ export const euConsumerRecognition: Treatment<EuConsumerInput> = {
                 },
               }
             : {}),
-          attributes: { ...common, distance: 'origin', rate: part.rate },
+          attributes: {
+            ...common,
+            distance: 'origin',
+            rate: part.rate,
+            ...(credit && input.cause === 'error' ? { correctsTaxPeriod: own } : {}),
+          },
         });
       });
       lines.push(

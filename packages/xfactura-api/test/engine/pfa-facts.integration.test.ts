@@ -1252,6 +1252,70 @@ describe('A year and the ones after it', () => {
     expect(deductible(register)).toBe('16500.00');
   });
 
+  test('a measuring device on the accelerated method keeps its deduction and asks what it is', async () => {
+    const b = await start(2025);
+    const documentId = await b.invoice({
+      number: 'APARAT',
+      date: '2025-01-05',
+      rate: '19',
+      net: '10000.00',
+      tax: '1900.00',
+      gross: '11900.00',
+    });
+    await b.s.book('invoices.recognize', { documentId, account: '2132' });
+    const asset = await b.card('2132', '11900.00', {
+      documentId,
+      depreciationAccount: '2813',
+      catalogCode: '2.2.1',
+      lifeMonths: 60,
+      fiscalLifeMonths: 60,
+    });
+    await b.s.invoke(b.s.owner, 'assets.recordFiscal', {
+      assetId: asset.id,
+      method: 'accelerated',
+      firstYearPercent: '50',
+      value: '11900.00',
+      m1: false,
+      evidenceId: b.certificate,
+    });
+    const register = await b.register();
+    expect(register.issues).toEqual([
+      expect.objectContaining({ code: 'FISCAL_METHOD_EQUIPMENT', severity: 'ack' }),
+    ]);
+    // Half of 11.900 lei in the first year of use, for its 11 months of 2025, in whole lei.
+    expect(deductible(register)).toBe('5454.00');
+    // Nothing in single-entry books asks for the confirmation, so whoever authorizes the return
+    // reads it; it stops nothing.
+    await b.s.invoke(b.s.owner, 'parties.recordCnp', { partyId: b.holder, cnp: '1781105170030' });
+    await b.answer(
+      'pit.holder',
+      { kind: 'company', id: 'company' },
+      {},
+      { lastName: 'Popescu', firstName: 'Ion', address: 'Str. Zorilor 1' },
+    );
+    const { id: artifactId } = await b.s.invoke<Id>(b.s.owner, 'declarations.prepare', {
+      kind: 'D212',
+      period: '2025',
+      options: { holderPartyId: b.holder },
+    });
+    const { preview } = await b.s.invoke<{ preview: { findings: Issue[]; notices?: Issue[] } }>(
+      b.s.owner,
+      'declarations.authorize.request',
+      { artifactId },
+    );
+    expect(preview.findings.map((item) => item.code)).toEqual(['NOT_VALIDATED']);
+    // What the preparation found comes first, then what nobody stated about the year.
+    expect(preview.notices?.[0]).toEqual({
+      code: 'FISCAL_METHOD_EQUIPMENT',
+      message: register.issues[0]!.message,
+    } as Issue);
+    expect(preview.notices?.slice(1).map((item) => item.code)).toEqual([
+      'D212_UNSTATED',
+      'D212_UNSTATED',
+      'D212_UNSTATED',
+    ]);
+  });
+
   test('a prepared D212 goes stale with an answer, and one filed is compared with the books', async () => {
     const b = await start(2025);
     const { s } = b;

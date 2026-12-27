@@ -9,7 +9,8 @@ import {
   summaryOf,
   type RegularizationBooks,
 } from './fixtures/vat-regularization';
-import { january, vatBooks } from './fixtures/vat-carry';
+import { invoiceXml, type XmlInput } from './fixtures/invoice';
+import { cui, january, vatBooks } from './fixtures/vat-carry';
 
 const open: { s: { dispose(): Promise<void> } }[] = [];
 afterAll(async () => {
@@ -23,6 +24,7 @@ const accepts: DeclarationValidator = {
 const start = async (cash = false) => {
   const books = await regularizationBooks(cash, accepts);
   open.push(books);
+  await books.fact('tax.facilities', 'none', '2026-01-01');
   return books;
 };
 type Issue = { code: string; severity: string; message: string };
@@ -234,6 +236,71 @@ describe('VAT of a period whose D300 ANAF holds', () => {
     });
     const { rows } = summaryOf(await books.confirmed(february));
     expect([rows.R16_1, rows.R16_2, rows.R9_1]).toEqual([-100, -21, undefined]);
+  });
+
+  test('a credit note on a distance sale of a filed period asks the same, and an error goes to rd. 18', async () => {
+    const books = await start();
+    await books.fact('vat.distance', 'origin', '2026-01-01');
+    const before = await books.s.invoke<{ id: string }>(books.s.owner, 'questions.ask', {
+      kind: 'year.figures',
+      subject: { kind: 'year', id: '2025' },
+      params: { year: 2025, figures: ['distanceTurnover'] },
+    });
+    await books.s.invoke(books.s.reviewer, 'questions.answer', {
+      questionId: before.id,
+      value: { values: { distanceTurnover: '0.00' }, evidenceIds: [books.evidenceId] },
+    });
+    const document = async (input: XmlInput) => {
+      const xml = invoiceXml({
+        company: cui,
+        direction: 'sale',
+        counterparty: '0000000000000',
+        country: 'DE',
+        net: '100.00',
+        tax: '21.00',
+        gross: '121.00',
+        ...input,
+      });
+      const { id } = await books.s.invoke<{ id: string }>(books.s.owner, 'evidence.record', {
+        filename: `${input.number}.xml`,
+        mediaType: 'application/xml',
+        base64: Buffer.from(xml).toString('base64'),
+      });
+      return books.s.invoke<{ id: string }>(books.s.owner, 'invoices.import', { evidenceId: id });
+    };
+    const sold = await document({ number: 'D1', date: '2026-01-20' });
+    const input = { account: '707', supply: 'distance_goods' };
+    await books.post('invoices.euConsumer', { ...input, documentId: sold.id });
+    await books.accepted();
+    await books.settleVat(january, '2026-01-31', books.evidenceId);
+    const note = await document({
+      number: 'NCD1',
+      date: '2026-02-10',
+      credit: true,
+      originalNumber: 'D1',
+      originalDate: '2026-01-20',
+    });
+    const credit = { ...input, documentId: note.id, originalDocumentId: sold.id };
+    const asked = await preview(books, 'invoices.euConsumer', credit);
+    const issue = asked.issues.find(({ code }) => code === 'CREDIT_CAUSE')!;
+    expect(issue).toMatchObject({ severity: 'ack', path: 'cause' });
+    expect(issue.message).toContain('decontul depus pentru ianuarie 2026');
+    expect(asked.effect!.taxEntries[0]!.attributes.regularizes).toBeUndefined();
+    const event = await preview(books, 'invoices.euConsumer', { ...credit, cause: 'event' });
+    expect(event.issues.map(({ code }) => code)).not.toContain('CREDIT_CAUSE');
+    expect(event.effect!.taxEntries[0]!.attributes.regularizes).toBeUndefined();
+    const error = await books.post('invoices.euConsumer', { ...credit, cause: 'error' });
+    expect(error.effect!.taxEntries[0]!.attributes).toMatchObject({
+      regularizes: january,
+      listedIn: february,
+    });
+    const { rows } = summaryOf(await books.confirmed(february));
+    expect([rows.R16_2, rows.R65_1, rows.R65_2, rows.R64_1]).toEqual([
+      undefined,
+      -100,
+      -21,
+      undefined,
+    ]);
   });
 
   test('what to do while ANAF’s answer is missing, and before the return is filed', async () => {

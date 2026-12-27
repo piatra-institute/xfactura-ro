@@ -385,20 +385,27 @@ describe('payments to the single account', () => {
     ]);
   });
 
-  test('state aid to repay changes the order: the payment is not distributed', async () => {
-    const { s, anaf, fact, owe, movement } = await company([
-      { day: '20', side: 'D', amount: '1000.00', ref: 'TAX-SA', text: 'Plata contul unic' },
-    ]);
-    await owe('4418', '1000.00', '2026-10-26');
-    await fact('tax.facilities', 'state_aid');
-    const proposal = await s.propose('tax.pay', {
-      movementId: movement('TAX-SA').id,
-      authorityId: anaf,
-      to: 'single',
-    });
-    const refused = proposal.issues.find((issue) => issue.code === 'TAX_FACILITIES_UNSUPPORTED');
-    expect(refused?.severity).toBe('block');
-    expect(refused?.message).toContain('pct. 3^1');
+  test('state aid to repay, a facility or insolvency changes the order: the payment is not distributed', async () => {
+    for (const [state, clause] of [
+      ['state_aid', 'pct. 3^1'],
+      ['rescheduling', 'art. 165 alin. (4)–(6) '],
+      ['insolvency', 'art. 165 alin. (4)–(6) '],
+      ['restructuring', 'art. 165 alin. (6^1) '],
+    ] as const) {
+      const { s, anaf, fact, owe, movement } = await company([
+        { day: '20', side: 'D', amount: '1000.00', ref: 'TAX-SA', text: 'Plata contul unic' },
+      ]);
+      await owe('4418', '1000.00', '2026-10-26');
+      await fact('tax.facilities', state);
+      const proposal = await s.propose('tax.pay', {
+        movementId: movement('TAX-SA').id,
+        authorityId: anaf,
+        to: 'single',
+      });
+      const refused = proposal.issues.find((issue) => issue.code === 'TAX_FACILITIES_UNSUPPORTED');
+      expect(refused?.severity).toBe('block');
+      expect(refused?.message).toContain(clause);
+    }
   });
 
   test('VAT is paid into its own account; the single account does not take it', async () => {

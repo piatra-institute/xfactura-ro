@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { requireCondition } from 'xfactura-core/errors';
 import { canonical, hashOf } from 'xfactura-core/hash';
 import type { DataClass } from 'xfactura-core/kernel';
+import { bucharestDate } from 'xfactura-core/time';
 import {
   answerLifetimes,
   normalizeSubject,
@@ -415,6 +416,14 @@ export class Questions {
         const params = kind.params.parse(JSON.parse(asked.row.params));
         refuseRetired(kind, params);
         const value = kind.answer(params).parse(input.value);
+        const today = bucharestDate(this.clock());
+        const ahead = kind.happened?.(value).find((day) => day > today);
+        requireCondition(
+          ahead === undefined,
+          'ANSWER_FUTURE',
+          `Data ${ahead?.split('-').reverse().join('.')} este în viitor: scrieți data la care s-a întâmplat.`,
+          422,
+        );
         await checkStated(
           tx,
           actor.companyId,

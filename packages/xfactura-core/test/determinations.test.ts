@@ -481,6 +481,243 @@ describe('micro-enterprise or profit tax', () => {
     });
   });
 
+  describe('the only employee left in the fourth quarter (art. 52 alin. (3))', () => {
+    /** The determination of a year, the contract ended on `end` and someone hired on `hired`. */
+    const at = (year: number, end: string, today: string, hired?: string, regime?: string) =>
+      determineIncomeTax(
+        context({
+          year,
+          facts: [
+            ...context().facts,
+            fact('income_tax', 'micro', '2026-01-01'),
+            ...(regime ? [fact('income_tax', regime, '2027-01-01')] : []),
+          ],
+          previous: figures(year - 1),
+          current: figures(year),
+          activity: { year, kept: true, quarterTurnover: [0n, 0n, 0n, 0n], days: [] },
+          today: today as LocalDate,
+          contracts: [
+            { ...employee, end: end as LocalDate },
+            ...(hired
+              ? [{ employeeId: 'e2', start: hired as LocalDate, end: null, dailyHours: 8 }]
+              : []),
+          ],
+        }),
+        rules(),
+      );
+    // [ended, the last of the 30 days, hired in time, hired late].
+    const cases = [
+      ['2026-10-15', '2026-11-14', '2026-11-14', '2026-11-15'],
+      ['2026-11-30', '2026-12-30', '2026-12-30', '2026-12-31'],
+      ['2026-12-20', '2027-01-19', '2027-01-19', '2027-01-20'],
+    ] as const;
+    const after = '2027-02-10';
+
+    test('not replaced: profit tax from 1 January, said in both years with the D700 and its day', () => {
+      for (const [end, last] of cases) {
+        const left = at(2026, end, after);
+        expect([left.value, String(left.exitDay)]).toEqual(['micro', last]);
+        expect(left.changes).toEqual([
+          expect.objectContaining({ value: 'profit', effectiveFrom: '2027-01-01' }),
+        ]);
+        expect(left.summary).toContain('apoi impozit pe profit din 2027-01-01');
+        expect(left.lines.join('\n')).toContain(`(D700) se depune în 15 zile`);
+        expect(left.lines.join('\n')).not.toContain('trimestrul 5');
+        const next = at(2027, end, after);
+        expect([next.value, next.changes, String(next.exitDay)]).toEqual(['profit', [], last]);
+        expect(next.lines.join('\n')).toContain(`de la ${last}`);
+        for (const id of [...left.clauses, ...next.clauses]) expect(clause(id)).toBeDefined();
+        // While the days run nothing has changed yet.
+        const waiting = at(2026, end, last);
+        expect([waiting.value, waiting.changes, waiting.exitDay]).toEqual(['micro', [], undefined]);
+      }
+    });
+
+    test('replaced in time: micro in both years, nothing to declare', () => {
+      for (const [end, , inTime] of cases)
+        for (const year of [2026, 2027]) {
+          const kept = at(year, end, after, inTime);
+          expect([kept.value, kept.changes, kept.exitDay]).toEqual(['micro', [], undefined]);
+        }
+    });
+
+    test('replaced late but before 31 December: the exit stands, a new option is a person’s', () => {
+      for (const [end, last, , late] of cases.slice(0, 2)) {
+        expect(at(2026, end, after, late).changes[0]).toMatchObject({
+          value: 'profit',
+          effectiveFrom: '2027-01-01',
+        });
+        const open = at(2027, end, after, late);
+        expect([open.status, String(open.exitDay)]).toEqual(['needs_evidence', last]);
+        expect(open.questions[0]).toMatchObject({ kind: 'profile.fact' });
+        for (const id of open.clauses) expect(clause(id)).toBeDefined();
+        const profit = at(2027, end, after, late, 'profit');
+        expect([profit.status, profit.value, String(profit.exitDay)]).toEqual([
+          'proposed',
+          'profit',
+          last,
+        ]);
+        // Micro again from 1 January, as the person recorded it: neither year contradicts it.
+        const again = at(2027, end, after, late, 'micro');
+        expect([again.status, again.value]).toEqual(['proposed', 'micro']);
+        expect(at(2026, end, after, late, 'micro').changes).toEqual([]);
+      }
+      const [end, last, , late] = cases[2];
+      const over = at(2027, end, after, late);
+      expect([over.value, String(over.exitDay)]).toEqual(['profit', last]);
+    });
+
+    test('a mandate keeps the condition; an earlier exit of the year comes first', () => {
+      const mandate = determineIncomeTax(
+        context({
+          contracts: [{ ...employee, end: '2026-10-15' as LocalDate }],
+          micro: books(conditions({ mandate: true })),
+          today: '2026-12-31' as LocalDate,
+        }),
+        rules(),
+      );
+      expect([mandate.value, mandate.changes]).toEqual(['micro', []]);
+      const crossed = determineIncomeTax(
+        context({
+          contracts: [{ ...employee, end: '2026-10-15' as LocalDate }],
+          activity: {
+            year: 2026,
+            kept: true,
+            quarterTurnover: [0n, lei('600000'), 0n, 0n],
+            days: [
+              { date: '2026-05-05' as LocalDate, exemption: 0n, vat: 0n, turnover: lei('600000') },
+            ],
+          },
+          today: '2026-12-31' as LocalDate,
+        }),
+        rules(),
+      );
+      expect([crossed.changes.length, String(crossed.changes[0]?.effectiveFrom)]).toEqual([
+        1,
+        '2026-04-01',
+      ]);
+      expect(String(crossed.exitDay)).toBe('2026-05-05');
+    });
+
+    test('one D700, due 15 days after the last of the 30 days, whichever year is read', () => {
+      const due = (from: string, to: string, end: string) =>
+        closure({
+          interval: { from, to } as ClosureInput['interval'],
+          facts: [
+            ...known.filter((item) => item.axis !== 'income_tax'),
+            fact('income_tax', 'micro', '2025-01-01'),
+            fact('income_tax', 'micro', '2026-01-01'),
+            fact('income_tax', 'profit', '2027-01-01'),
+          ],
+          determinations: [2026, 2027]
+            .filter((year) => from <= `${year}-12` && to >= `${year}-01`)
+            .map((year) => at(year, end, after)),
+        })
+          .obligations.filter((item) => item.kind.startsWith('D700.micro'))
+          .map((item) => `${item.kind} ${item.period} ${item.deadlinePeriod} ${item.state}`);
+      const autumn = ['D700.micro_exit 2026 2026-11-14 applies'];
+      expect(due('2026-10', '2026-12', '2026-10-15')).toEqual(autumn);
+      expect(due('2027-01', '2027-03', '2026-10-15')).toEqual(autumn);
+      expect(due('2026-10', '2027-03', '2026-10-15')).toEqual(autumn);
+      expect(due('2026-07', '2026-09', '2026-10-15')).toEqual([]);
+      const december = ['D700.micro_exit 2027 2027-01-19 applies'];
+      expect(due('2027-01', '2027-03', '2026-12-20')).toEqual(december);
+      expect(due('2026-10', '2027-03', '2026-12-20')).toEqual(december);
+      expect(due('2026-10', '2026-12', '2026-12-20')).toEqual([]);
+    });
+
+    test('its D700 is listed while the next year’s conditions wait for the owner', () => {
+      const unanswered = (end: string) => {
+        const next = determineIncomeTax(
+          context({
+            year: 2027,
+            facts: [...context().facts, fact('income_tax', 'micro', '2026-01-01')],
+            previous: figures(2026),
+            current: figures(2027),
+            activity: { year: 2027, kept: true, quarterTurnover: [0n, 0n, 0n, 0n], days: [] },
+            today: after as LocalDate,
+            contracts: [{ ...employee, end: end as LocalDate }],
+            micro: { known: false } as DeterminationContext['micro'],
+          }),
+          rules(),
+        );
+        expect([next.status, next.exitDay]).toEqual(['needs_evidence', undefined]);
+        return next;
+      };
+      const listed = (from: string, to: string, end: string, regime?: string) => {
+        const [year, next] = [at(2026, end, after), unanswered(end)];
+        const inRange = from < '2027-01';
+        return closure({
+          interval: { from, to } as ClosureInput['interval'],
+          facts: [
+            ...known.filter((item) => item.axis !== 'income_tax'),
+            fact('income_tax', 'micro', '2025-01-01'),
+            fact('income_tax', 'micro', '2026-01-01'),
+            ...(regime ? [fact('income_tax', regime, '2027-01-01')] : []),
+          ],
+          determinations: inRange ? [year, next] : [next],
+          ...(inRange ? {} : { yearBefore: year }),
+        }).obligations;
+      };
+      const due = (...range: Parameters<typeof listed>) =>
+        listed(...range)
+          .filter((item) => item.kind.startsWith('D700.micro'))
+          .map((item) => `${item.kind} ${item.period} ${item.deadlinePeriod}`);
+      for (const [end, period, last] of [
+        ['2026-12-02', '2027', '2027-01-01'],
+        ['2026-12-20', '2027', '2027-01-19'],
+        ['2026-12-30', '2027', '2027-01-29'],
+        ['2026-12-31', '2027', '2027-01-30'],
+        ['2026-10-15', '2026', '2026-11-14'],
+      ] as const) {
+        const exit = [`D700.micro_exit ${period} ${last}`];
+        expect(due('2027-01', '2027-03', end)).toEqual(exit);
+        expect(due('2026-10', '2027-03', end)).toEqual(exit);
+        // With the profit tax recorded it is still an exit of 15 days, never of 31 March.
+        expect(due('2027-01', '2027-03', end, 'profit')).toEqual(exit);
+        // Nor does micro recorded for the next year end it, with nobody hired by the year's end.
+        expect(due('2027-01', '2027-03', end, 'micro')).toEqual(exit);
+        expect(due('2026-10', '2027-03', end, 'micro')).toEqual(exit);
+        // The tax of the first quarter waits for the same answer: no D100 on the micro tax yet.
+        const tax = listed('2027-01', '2027-03', end, 'micro').filter(
+          ({ kind }) => kind === 'D100',
+        );
+        expect(tax.map(({ state }) => state)).toEqual(['needs_evidence']);
+        expect(tax[0]!.blockers.length).toBeGreaterThan(0);
+      }
+    });
+
+    test('several contracts ended: the first day the condition fell is the one said, in any order', () => {
+      const half = (id: string, end: string): Contract => ({
+        ...employee,
+        employeeId: id,
+        dailyHours: 4,
+        end: end as LocalDate,
+      });
+      const contracts = [half('e2', '2026-11-20'), half('e1', '2026-10-15')];
+      for (const order of [contracts, [...contracts].reverse()])
+        for (const year of [2026, 2027]) {
+          const left = determineIncomeTax(
+            context({
+              year,
+              facts: [...context().facts, fact('income_tax', 'micro', '2026-01-01')],
+              previous: figures(year - 1),
+              current: figures(year),
+              activity: { year, kept: true, quarterTurnover: [0n, 0n, 0n, 0n], days: [] },
+              today: after as LocalDate,
+              contracts: order,
+            }),
+            rules(),
+          );
+          expect(String(left.exitDay)).toBe('2026-11-14');
+          const said = left.lines.find((line) => line.startsWith('Iese din sistemul micro'))!;
+          expect(said).toContain('15.10.2026');
+          expect(said).not.toContain('20.11.2026');
+          expect(said).not.toMatch(/\d{4}-\d{2}-\d{2}/);
+        }
+    });
+  });
+
   test('a new company has the days the law gave when it was registered to hire (art. 48 alin. (3))', () => {
     const founded = (established: string, hired: string | null, today = '2026-10-30') =>
       determineIncomeTax(

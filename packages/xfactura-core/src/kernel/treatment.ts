@@ -62,6 +62,8 @@ export interface ReadPlan {
   entriesBetween?: EntriesBetweenQuery[];
   /** The VAT periods whose authorized return asked for the refund (`Loaded.vatRefunds`). */
   vatRefunds?: boolean;
+  /** What VAT returns leave out of the negative balance carried (`Loaded.vatNotCarried`). */
+  vatNotCarried?: boolean;
   /**
    * ANAF's status of a Romanian party on a date (`parties.checkStatus`): the latest snapshot
    * taken for exactly that date. A snapshot for an earlier date does not count: ANAF answers for
@@ -764,6 +766,10 @@ export interface Loaded {
   /** On request: the periods whose authorized D300, not replaced since, asked for its negative
    * balance to be refunded. */
   vatRefunds?: ReadonlySet<string>;
+  /** On request: what the returns left out of the negative balance they carry (rd. 41), by period,
+   * in bani, and the days a person gave for the confirmation of a restructuring agreement or plan,
+   * in whose period the balance is not carried. */
+  vatNotCarried?: { leftOut: ReadonlyMap<string, bigint>; confirmedOn: readonly LocalDate[] };
   /** By `partyStatusKey`: only the statuses a snapshot exists for. */
   partyStatus: ReadonlyMap<string, PartyStatus>;
   /** By question id: the answers the proposal's basis cites, and only those. */

@@ -1521,6 +1521,18 @@ export function closureOf(
       facts = [...result.context.facts];
       contracts = result.context.contracts;
     }
+    // While the first year's income tax waits for answers, the year before may still give an exit
+    // from its 1 January.
+    const waiting = determinations.find(
+      (item) =>
+        item.year === start && item.axis === 'income_tax' && item.status === 'needs_evidence',
+    );
+    const yearBefore =
+      waiting && !waiting.exitDay && firstDay && Number(firstDay.slice(0, 4)) < start
+        ? (await determinationsOf(tx, companyId, start - 1, rules, today)).determinations.find(
+            (item) => item.axis === 'income_tax',
+          )
+        : undefined;
     // From when the company's category files D406, for every month of the years the range
     // touches (the annual assets file reads the year's first month).
     const months: string[] = [];
@@ -1564,6 +1576,7 @@ export function closureOf(
       interval: range,
       facts,
       determinations,
+      yearBefore,
       confirmed,
       books: { ...(await booksOf(tx, companyId, range, contracts, firstDay)), halfYear },
       d406Start: d406StartOf(rules, months),

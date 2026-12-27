@@ -69,7 +69,7 @@ import { inEffectOrder, standingFacts } from 'xfactura-core/ro/determinations';
 import { listedVatPeriod, ownVatPeriod } from 'xfactura-core/ro/vat-regularization';
 import { bucharestDate, type LocalDate } from 'xfactura-core/time';
 import type { Transaction } from '../db/database';
-import { standingVatReturns } from './vat-returns';
+import { confirmationDays, leftOutBefore, standingVatReturns } from './vat-returns';
 import {
   documentBookingRows,
   entryStands,
@@ -1977,6 +1977,25 @@ export async function loadState(tx: Transaction, companyId: string, plan: ReadPl
     readSet.push({ kind: 'artifact', id: 'D300|refunds', version: asked.join(',') });
   }
 
+  let vatNotCarried: Loaded['vatNotCarried'];
+  if (plan.vatNotCarried) {
+    const standing = await standingVatReturns(tx, companyId, { rejected: true });
+    const { negative: leftOut } = leftOutBefore(standing, '9999-12-31');
+    const answers = await confirmationDays(tx, companyId, profile, standing);
+    const days = new Set(
+      [...answers.values()].flatMap(({ confirmedOn }) => (confirmedOn ? [confirmedOn] : [])),
+    );
+    vatNotCarried = { leftOut, confirmedOn: [...days].sort().map((day) => date(day)) };
+    readSet.push({
+      kind: 'artifact',
+      id: 'D300|notCarried',
+      version: [
+        ...[...leftOut].map(([period, bani]) => `${period}:${bani}`).sort(),
+        ...vatNotCarried.confirmedOn,
+      ].join(','),
+    });
+  }
+
   const statusMap = new Map<string, PartyStatus>();
   for (const query of plan.partyStatus ?? []) {
     const key = partyStatusKey(query.partyId, query.date);
@@ -2045,6 +2064,7 @@ export async function loadState(tx: Transaction, companyId: string, plan: ReadPl
     entriesBetween: betweenMap,
     ...(mixed.size ? { mixedClosings: [...mixed.values()] } : {}),
     ...(vatRefunds ? { vatRefunds } : {}),
+    ...(vatNotCarried ? { vatNotCarried } : {}),
     partyStatus: statusMap,
     // A basis's answers, never a plan's: the proposal adds them (`basisAnswers`).
     answers: new Map(),
@@ -2117,6 +2137,9 @@ export function mergeStates(
     ...(mixed.size ? { mixedClosings: [...mixed.values()] } : {}),
     ...((first.loaded.vatRefunds ?? second.loaded.vatRefunds)
       ? { vatRefunds: first.loaded.vatRefunds ?? second.loaded.vatRefunds }
+      : {}),
+    ...((first.loaded.vatNotCarried ?? second.loaded.vatNotCarried)
+      ? { vatNotCarried: first.loaded.vatNotCarried ?? second.loaded.vatNotCarried }
       : {}),
     partyStatus: merge(first.loaded.partyStatus, second.loaded.partyStatus),
     answers: merge(first.loaded.answers, second.loaded.answers),

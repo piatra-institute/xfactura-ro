@@ -35,7 +35,7 @@ import { selectRate, type AdjustmentRate } from '../fx';
 import { carryingRelease, INDEXED_LEASE_METHOD } from '../financing';
 import { statedDue } from './due';
 import { creditPartner } from './settlement';
-import { correctionPeriod, vatPeriodEnd } from '../vat-periods';
+import { correctionPeriod, periodName, vatPeriodEnd } from '../vat-periods';
 import {
   cashVatClauses,
   creditSplit,
@@ -2608,12 +2608,15 @@ export const CREDIT_FX_CLAUSES = {
 } as const;
 
 /** What decides whether a credit note is its own period's or corrects an earlier one. */
-const CREDIT_CAUSE_CLAUSES = [
+export const CREDIT_CAUSE_CLAUSES = [
   'ANAF/Cod-fiscal-consolidat:art.282(9)',
   'ANAF/Cod-fiscal-consolidat:art.287',
   'ANAF/Cod-fiscal-consolidat:art.323(3)',
   'ANAF/Cod-fiscal-consolidat:art.330(1),(2)',
 ];
+
+export const creditCauseText = (invoice: string, declaredIn: string) =>
+  `TVA a facturii ${invoice} este cuprinsă în decontul depus pentru ${periodName(declaredIn)}. Nota de credit este tratată ca o reducere de preț, un retur sau o anulare de după livrare (Codul fiscal, art. 287): TVA se ajustează în perioada notei, la rândurile obișnuite. Confirmați sau, dacă factura era greșită de la început (art. 330 alin. (1) lit. b)), alegeți corectarea unei erori: TVA trece atunci la rândurile de regularizări.`;
 
 /** The credit note's tax point: its own date (art. 282 alin. (9)), or the one it states (BT-7),
  * even if it repeats the original supply's date (BT-72). */
@@ -3546,10 +3549,7 @@ function creditOne(input: CreditInput, loaded: Loaded, rules: RuleContext): Eval
   );
   if (declared && input.cause === undefined && !loaded.vatFiled?.has(ownPeriod))
     issues.push({
-      ...warn(
-        'CREDIT_CAUSE',
-        `TVA a facturii ${original.body.number} este cuprinsă în decontul depus pentru ${declared.taxPeriod}. Nota de credit este tratată ca o reducere de preț, un retur sau o anulare de după livrare (Codul fiscal, art. 287): TVA se ajustează în perioada notei, la rândurile obișnuite. Confirmați sau, dacă factura era greșită de la început (art. 330 alin. (1) lit. b)), alegeți corectarea unei erori: TVA trece atunci la rândurile de regularizări.`,
-      ),
+      ...warn('CREDIT_CAUSE', creditCauseText(original.body.number, declared.taxPeriod!)),
       path: 'cause',
       details: { taxPeriod: declared.taxPeriod, clauses: CREDIT_CAUSE_CLAUSES },
     });

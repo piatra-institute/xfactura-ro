@@ -835,6 +835,11 @@ export function d212Declaration(
           warnings: checks
             .filter((check) => check.severity === 'warning')
             .map(({ code, message }) => ({ code, message })),
+          // The confirmation of a fixed asset's fiscal method, which nothing else asks for in
+          // single-entry books: whoever authorizes the return reads it.
+          notices: issues
+            .filter((issue) => issue.code === 'FISCAL_METHOD_EQUIPMENT')
+            .map(({ code, message }) => ({ code, message })),
           notes: notesOf(issues),
           // What a reader without personal data is told instead (`d212WithoutPersonal`).
           withheld: withheld as unknown as JsonValue,

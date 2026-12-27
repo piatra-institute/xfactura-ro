@@ -630,12 +630,16 @@ async function fiscalDepreciation(
     }
     try {
       let capped = 0n;
-      for (const period of periods) {
-        const deduction = cardDeduction(card, lives.get(card.id)!, rules, period);
-        if ('issues' in deduction) {
-          issues.push(...deduction.issues);
-          break;
-        }
+      for (const [index, period] of periods.entries()) {
+        const { deduction, issues: found } = cardDeduction(
+          card,
+          lives.get(card.id)!,
+          rules,
+          period,
+        );
+        // The basis is judged alike in every part of the year: said once.
+        if (!deduction || index === 0) issues.push(...found);
+        if (!deduction) break;
         capped += deduction.capped;
         const depreciated = deduction.depreciation + deduction.full;
         if (depreciated > 0n)
@@ -867,13 +871,14 @@ const straightLine: DepreciationRules = {
 };
 
 /** What an asset deducts in a year by its recorded basis, or in a straight line over its card's
- * fiscal life; the issues of a basis its method does not admit. */
+ * fiscal life, with what a person confirms of it; no deduction for a basis its method does not
+ * admit. */
 function cardDeduction(
   card: AssetState,
   fiscalLifeMonths: number,
   rules: RuleContext,
   year: { from: LocalDate; to: LocalDate },
-): AssetDeduction | { issues: Issue[] } {
+): { deduction: AssetDeduction | null; issues: Issue[] } {
   if (!card.fiscal) {
     const linear: FiscalBasis = {
       version: 0,
@@ -885,10 +890,11 @@ function cardDeduction(
       newAsset: false,
       evidenceId: '',
     };
-    return assetDeduction(card, linear, year, straightLine, '0');
+    return { deduction: assetDeduction(card, linear, year, straightLine, '0'), issues: [] };
   }
   if (!isFiscalBasis(card.fiscal))
     return {
+      deduction: null,
       issues: [
         block(
           'PIT_ASSET_FISCAL',
@@ -918,11 +924,11 @@ function cardDeduction(
         ),
     },
   );
-  if (issues.length) return { issues };
+  if (issues.some((issue) => issue.severity === 'block')) return { deduction: null, issues };
   const accelerated = basis.method === 'superaccelerated' ? superAccelerated() : null;
   const cap =
     accelerated?.kind === 'allowed' ? accelerated.firstYear : depreciation.acceleratedFirstYear;
-  return assetDeduction(card, basis, year, depreciation, cap);
+  return { deduction: assetDeduction(card, basis, year, depreciation, cap), issues };
 }
 
 /**

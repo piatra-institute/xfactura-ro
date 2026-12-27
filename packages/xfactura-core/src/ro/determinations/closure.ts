@@ -117,6 +117,9 @@ export interface ClosureInput {
   facts: readonly ProfileFact[];
   /** The determinations of every year the range touches (`determineYear`). */
   determinations: readonly Determination[];
+  /** The income tax determination of the year before the range's first: an exit it gives from
+   * 1 January is declared in the range, also while the next year's own waits for answers. */
+  yearBefore?: Determination | undefined;
   /** The fingerprint each yearly fact was confirmed against, by `<axis>/<year>`. */
   confirmed: Readonly<Record<string, string>>;
   books: ClosureBooks;
@@ -408,9 +411,28 @@ function monthsOf(interval: ClosureInput['interval']) {
 }
 
 /**
+ * The day of an exit from micro on 1 January that the year before gives (the only employee gone in
+ * its last quarter) while the year's own conditions wait for the owner.
+ */
+function exitOfYearBefore(input: ClosureInput, year: number) {
+  const of = (item: Determination, wanted: number) =>
+    item.axis === 'income_tax' && item.year === wanted;
+  if (input.determinations.find((item) => of(item, year))?.status !== 'needs_evidence') return;
+  const earlier =
+    input.determinations.find((item) => of(item, year - 1)) ??
+    (input.yearBefore && of(input.yearBefore, year - 1) ? input.yearBefore : undefined);
+  return earlier?.changes.some(
+    (change) => change.value === 'profit' && change.effectiveFrom === `${year}-01-01`,
+  )
+    ? earlier.exitDay
+    : undefined;
+}
+
+/**
  * The slot of a yearly determination at a month: the recorded fact effective within the year
  * (a fact carried from an earlier year is not this year's determination); a need when none is
- * recorded or when it differs from the computation it was not confirmed against.
+ * recorded or when it differs from the computation it was not confirmed against. Micro recorded
+ * after an exit the year before gives waits for the year's own conditions.
  */
 function yearlySlot(
   input: ClosureInput,
@@ -468,6 +490,13 @@ function yearlySlot(
         `${label} înregistrat pentru ${month} („${recorded}”) diferă de calcul („${computed}”): ${determination.summary}`,
       );
   }
+  const left =
+    axis === 'income_tax' && recorded === 'micro' ? exitOfYearBefore(input, year) : undefined;
+  if (left)
+    return ask(
+      'DETERMINATION_CONFLICT',
+      `${label} înregistrat pentru ${year} („micro”) nu este confirmat: niciun salariat nu a fost angajat până la ${left.split('-').reverse().join('.')}, deci compania a ieșit din sistemul micro de la 1 ianuarie ${year}. ${determination!.summary}`,
+    );
   return { state: 'known', value: recorded, basis: `fapt ${axis} ${year}` };
 }
 
@@ -1592,45 +1621,59 @@ export function closureRules(input: ClosureInput): ClosureRule[] {
           counted: string,
           facts: string[] = [],
           blockers: string[] = [],
+          period = String(year),
         ) =>
           emit.obligation({
             kind,
             deadline: kind,
-            period: String(year),
+            period,
             deadlinePeriod: counted,
             state: blockers.length ? 'needs_evidence' : 'applies',
             blockers,
             facts,
           });
-        const determination = input.determinations.find(
-          (item) => item.axis === 'income_tax' && item.year === year,
-        );
+        const determinationOf = (of: number) =>
+          input.determinations.find((item) => item.axis === 'income_tax' && item.year === of);
+        const determination = determinationOf(year);
+        const exitDay = determination?.exitDay ?? exitOfYearBefore(input, year);
+        // A day of the previous year (the last to replace an employee who left in autumn) stands
+        // for an exit from 1 January.
         const quarterStartOf = (date: string) =>
-          `${year}-${pad(Math.ceil(Number(date.slice(5, 7)) / 3) * 3 - 2)}-01`;
+          date < `${year}-01-01`
+            ? `${year}-01-01`
+            : `${year}-${pad(Math.ceil(Number(date.slice(5, 7)) / 3) * 3 - 2)}-01`;
         // The month the computed exit runs from; while the computation waits for an answer, the
         // quarter of the day the turnover alone crossed the limit.
         const computedExit = (
           determination?.changes.find((change) => change.value === 'profit')?.effectiveFrom ??
-          (determination?.exitDay ? quarterStartOf(determination.exitDay) : null)
+          (exitDay ? quarterStartOf(exitDay) : null)
         )?.slice(0, 7);
         // Its 15 days count from the day the computation gives for this exit, else from the day a
         // person gave (`micro.exitDay`). An unknown day is asked, never assumed.
         const exit = (month: string, blockers: string[] = []) => {
           const from = `${month}-01`;
           const computed =
-            computedExit === month ||
-            (determination?.exitDay &&
-              quarterStartOf(determination.exitDay) === quarterStartOf(from))
-              ? determination?.exitDay
+            computedExit === month || (exitDay && quarterStartOf(exitDay) === quarterStartOf(from))
+              ? exitDay
               : null;
           const day = computed ?? input.microExitDays?.[from];
-          if (day)
+          if (day) {
+            // The year before lists its own, when the range reads it.
+            if (
+              day < `${year}-01-01` &&
+              previousRead.length &&
+              determinationOf(year - 1)?.exitDay === day
+            )
+              return;
             return d700(
               'D700.micro_exit',
               day,
               [`ieșirea din sistemul micro: ${day} (${computed ? 'calcul' : 'răspuns'})`],
               blockers,
+              // Named by the year its day falls in, so both years name the same one.
+              computed ? day.slice(0, 4) : String(year),
             );
+          }
           emit.obligation({
             kind: 'D700.micro_exit',
             deadline: null,
@@ -1714,6 +1757,15 @@ export function closureRules(input: ClosureInput): ClosureRule[] {
           else continue;
           declared.add(quarter);
         }
+        // Left from the next 1 January with its days over in this year (the only employee gone in
+        // October or November, art. 52 alin. (3)): the 15 days run in this year already.
+        if (
+          computedExit === `${year + 1}-01` &&
+          exitDay?.startsWith(`${year}-`) &&
+          slots.some(({ month }) => quarterLabel(month) === quarterLabel(exitDay.slice(0, 7))) &&
+          recordedAt(facts, 'income_tax', `${year}-12-31`) === 'micro'
+        )
+          d700('D700.micro_exit', exitDay, [`ieșirea din sistemul micro: ${exitDay} (calcul)`]);
         for (let index = 1; index < known.length; index++) {
           const [from, to] = [known[index - 1]!, known[index]!];
           if (from.value === 'profit' && to.value === 'micro')

@@ -76,6 +76,21 @@ export const subgroupOf = (catalogCode: string) => catalogCode.split('.').slice(
 /** „Utilaje și instalații de transportat și ridicat”, 2.3.6 of the catalogue (HG nr. 2.139/2004). */
 const liftingEquipment = (catalogCode: string) => /^2\.3\.6(\.|$)/.test(catalogCode);
 
+/** Subgroup 2.2 without its class of computers and their peripherals, 2.2.9, as art. 22 alin. (1)
+ * names that class: measuring, control and regulating devices. */
+const measuringEquipment = (catalogCode: string) =>
+  subgroupOf(catalogCode) === '2.2' && !/^2\.2\.9(\.|$)/.test(catalogCode);
+
+/** What the catalogue says of an asset that may or may not be technological equipment, for the
+ * person who confirms the accelerated method; null when its code decides. */
+function equipmentToConfirm(catalogCode: string): string | null {
+  if (liftingEquipment(catalogCode))
+    return `codul ${catalogCode} (utilaje și instalații de transportat și ridicat) face parte din subgrupa mijloacelor de transport`;
+  if (measuringEquipment(catalogCode))
+    return `codul ${catalogCode} face parte din subgrupa 2.2 (aparate și instalații de măsurare, control și reglare), dar nu din clasa calculatoarelor (2.2.9)`;
+  return null;
+}
+
 /**
  * What alin. (5) keeps a method from: constructions (the catalogue's group 1) are depreciated
  * linearly (lit. a)); accelerated is for technological equipment and computers (lit. b)), so not for
@@ -83,8 +98,9 @@ const liftingEquipment = (catalogCode: string) => /^2\.3\.6(\.|$)/.test(catalogC
  * equipment (group 3), left with linear or degressive (lit. c)). Null when the method is allowed.
  * Handling and lifting equipment (2.3.6) is kept with the means of transport by the catalogue and
  * may be technological equipment by its use: a person confirms it (`liftingEquipment`).
- * Subgroup 2.2 holds both the computers and the measuring and control devices: whether the latter
- * are technological equipment is a reading, and none is made here.
+ * Subgroup 2.2 holds the computers (2.2.9), which lit. b) names, and the measuring and control
+ * devices, which it does not: whether these are technological equipment is confirmed the same way
+ * (`equipmentToConfirm`).
  */
 function methodRefused(catalogCode: string, method: FiscalMethod): string | null {
   const group = catalogCode.split('.')[0];
@@ -182,11 +198,13 @@ export function basisIssues(
         `${at}${refused} Înregistrați metoda permisă (assets.recordFiscal); ce s-a dedus în plus în anii deja declarați se corectează prin declarația 101 rectificativă a fiecărui an.`,
       ),
     );
-  if (basis.method === 'accelerated' && liftingEquipment(asset.catalogCode))
+  const toConfirm =
+    basis.method === 'accelerated' && !refused ? equipmentToConfirm(asset.catalogCode) : null;
+  if (toConfirm)
     issues.push({
       code: 'FISCAL_METHOD_EQUIPMENT',
       severity: 'ack',
-      message: `${at}codul ${asset.catalogCode} (utilaje și instalații de transportat și ridicat) face parte din subgrupa mijloacelor de transport. Amortizarea accelerată este permisă doar dacă activul este un echipament tehnologic, adică o mașină, o unealtă sau o instalație de lucru (art. 28 alin. (5) lit. b)): confirmați încadrarea.`,
+      message: `${at}${toConfirm}. Amortizarea accelerată este permisă doar dacă activul este un echipament tehnologic, adică o mașină, o unealtă sau o instalație de lucru (art. 28 alin. (5) lit. b)): confirmați încadrarea.`,
     });
   if (['degressive', 'accelerated', 'superaccelerated'].includes(basis.method)) {
     if (basis.lifeMonths % 12 !== 0)

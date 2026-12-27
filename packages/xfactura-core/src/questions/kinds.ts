@@ -6,6 +6,7 @@ import { supplierItem } from '../ro/stock/questions';
 import { etransportUit, goodsProof } from '../ro/trade/questions';
 import { zGoods } from '../ro/retail/questions';
 import { d300BalanceNames } from '../ro/declarations/d300';
+import { vatCarried, vatFiledCarried, vatLeftOutPaid } from '../ro/declarations/questions';
 import { d700Declares } from '../ro/return-names';
 import { taxOpeningBalance, vatDecision } from '../ro/taxaccount/questions';
 import { productionExcess } from '../ro/production/questions';
@@ -72,6 +73,8 @@ export interface QuestionKind<Params = Record<string, unknown>, Answer = unknown
   prompt(subject: QuestionSubject, params: Params): string;
   /** The files an answer cites (a vehicle log, medical certificates); they must be kept. */
   evidence(answer: Answer): string[];
+  /** The days an answer gives of what has already happened: one still to come is refused. */
+  happened?(answer: Answer): string[];
   /**
    * The data an answer holds beyond the books, which the answer's file and the files it cites
    * hold too: a month's benefits per employee (`payroll`, `personal`), its sick leave (`health`
@@ -1240,6 +1243,9 @@ export const questionKinds = {
   'tax.correction': taxCorrection,
   'closing.lines': closingLines,
   'vat.refund': vatRefund,
+  'vat.carried': vatCarried,
+  'vat.filedCarried': vatFiledCarried,
+  'vat.leftOutPaid': vatLeftOutPaid,
   'vat.decision': vatDecision,
   'supply.date': supplyDate,
   'vat.filedContent': vatFiledContent,

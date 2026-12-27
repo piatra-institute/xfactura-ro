@@ -61,6 +61,9 @@ export const questionLabels: Record<string, string> = {
   'tax.correction': 'Perioada corecției de impozit',
   'closing.lines': 'Liniile de închidere în 121',
   'vat.refund': 'Rambursare TVA',
+  'vat.carried': 'Soldul de TVA preluat',
+  'vat.filedCarried': 'Soldul preluat în decontul depus',
+  'vat.leftOutPaid': 'Ce datorie a stins plata',
   'vat.decision': 'Decizie privind TVA',
   'supply.date': 'Data livrării sau a prestării',
   'vat.filedContent': 'Operațiune și decont depus',
@@ -170,6 +173,11 @@ const fieldLabels: Record<string, string> = {
   suppliedOn: 'Data livrării sau a prestării',
   start: 'Data începerii transportului',
   required: 'Cod UIT necesar',
+  unpaid: 'TVA neachitată preluată la rd. 38 (lei)',
+  carried: 'Decontul depus a preluat suma',
+  ofLeftOut: 'Din plată, partea care a stins suma nepreluată la rd. 38 (lei)',
+  enteredOn: 'Data înscrierii organului fiscal la masa credală',
+  confirmedOn: 'Data confirmării acordului sau a omologării planului de restructurare',
 };
 /** A figure of a year before the books (`year.figures`), as the year's statements name it. */
 const figureLabels: Record<string, string> = {

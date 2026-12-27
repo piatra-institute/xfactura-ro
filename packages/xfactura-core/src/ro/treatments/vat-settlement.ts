@@ -4,15 +4,18 @@ import {
   type Effect,
   type Issue,
   type LineSpec,
+  type Loaded,
   type OpenItemState,
   type Treatment,
 } from '../../kernel';
 import { formatMoney } from '../../money';
 import { parseLocalDate } from '../../time';
+import { negativeLeftOutFrom } from '../declarations/questions';
 import { isUnitemizedOpening } from '../taxaccount/opening';
+import { roDate } from '../taxaccount/distribution';
 import { parseTag, refundRequested } from '../taxaccount/obligations';
 import { taxDue } from './due';
-import { vatPeriodEnd, vatPeriodStart } from '../vat-periods';
+import { periodName, vatPeriodEnd, vatPeriodStart } from '../vat-periods';
 
 export { vatPeriodEnd, vatPeriodStart };
 
@@ -46,6 +49,26 @@ export const vatSettlementInput = z
   .strict();
 export type VatSettlementInput = z.infer<typeof vatSettlementInput>;
 
+/** Why the return of a period carries no negative balance from the one before (rd. 41), if so:
+ * insolvency opened in it, or a restructuring agreement or plan was confirmed in it. */
+function notCarriedInto(loaded: Loaded, start: string, end: string): string | null {
+  const within = (day: string, from: string) => day >= start && day <= end && end >= from;
+  const opened = loaded.profile.find(
+    (fact) =>
+      fact.axis === 'tax.facilities' &&
+      fact.value === 'insolvency' &&
+      within(fact.effectiveFrom, negativeLeftOutFrom.insolvency),
+  );
+  if (opened)
+    return `insolvența s-a deschis la ${roDate(opened.effectiveFrom)}, iar soldul sumei negative nu se preia în decontul acelei perioade (OPANAF nr. 174/2026, anexa nr. 2, rd. 41).`;
+  const confirmed = loaded.vatNotCarried?.confirmedOn.find((day) =>
+    within(day, negativeLeftOutFrom.restructuring),
+  );
+  return confirmed
+    ? `acordul de restructurare s-a confirmat sau planul s-a omologat la ${roDate(confirmed)}, iar soldul sumei negative nu se preia în decontul acelei perioade (Codul de procedură fiscală, art. 167 alin. (13)).`
+    : null;
+}
+
 /**
  * Settles a VAT period: clears what its tax entries booked on 4427 (output) and 4426 (deductible
  * input), net of earlier settlement rounds, into 4423 (payable) when output exceeds input, or
@@ -73,6 +96,7 @@ export const vatSettlement: Treatment<VatSettlementInput> = {
     ...(input.offsetCarried
       ? {
           vatRefunds: true,
+          vatNotCarried: true,
           openItems: [
             {
               partyId: input.authorityId,
@@ -203,8 +227,8 @@ export const vatSettlement: Treatment<VatSettlementInput> = {
         )} lei) nu se compensează: rambursarea ei a fost cerută prin decont.`,
         details: { openItems: refunds.map((open) => open.id) },
       });
-    if (payable && input.offsetCarried)
-      for (const carried of [...loaded.openItems.values()]
+    if (payable && input.offsetCarried) {
+      const carriable = [...loaded.openItems.values()]
         .filter(
           (open) =>
             open.kind === 'tax.receivable' &&
@@ -220,9 +244,53 @@ export const vatSettlement: Treatment<VatSettlementInput> = {
         )
         .sort((a, b) =>
           ageOf(a) === ageOf(b) ? (a.id < b.id ? -1 : 1) : ageOf(a) < ageOf(b) ? -1 : 1,
-        )) {
+        )
+        .map((open) => ({ open, id: open.id, bani: open.balanceBani }));
+      const start = vatPeriodStart(input.period);
+      // What earlier returns left out of rd. 41 stays to be refunded: the oldest balances.
+      const leftOut = [...(loaded.vatNotCarried?.leftOut ?? [])]
+        .filter(([period]) => vatPeriodStart(period) < start)
+        .sort(([a], [b]) => (vatPeriodStart(a) < vatPeriodStart(b) ? -1 : 1));
+      for (const [period, bani] of leftOut) {
+        let rest = bani;
+        for (const item of carriable) {
+          if (ageOf(item.open) >= vatPeriodStart(period)) break;
+          const part = item.bani < rest ? item.bani : rest;
+          item.bani -= part;
+          rest -= part;
+        }
+        if (rest < bani)
+          issues.push({
+            code: 'VAT_NOT_CARRIED',
+            severity: 'info',
+            message: `TVA de recuperat de ${formatMoney(bani - rest, 'RON')} lei nu se compensează: decontul pentru ${periodName(period)} nu a preluat-o la rd. 41. Rambursarea ei se cere prin corectarea decontului pentru perioada de dinainte.`,
+          });
+      }
+      // The period whose return carries no negative balance: the settlement offsets none either.
+      const older = carriable.filter(({ open, bani }) => bani > 0n && ageOf(open) < start);
+      const reason = older.length ? notCarriedInto(loaded, start, end) : null;
+      if (reason)
+        return {
+          effect: null,
+          issues: [
+            ...issues,
+            {
+              ...block(
+                'VAT_CARRIED_OFFSET',
+                `TVA de recuperat din perioadele precedente (${formatMoney(
+                  older.reduce((sum, { bani }) => sum + bani, 0n),
+                  'RON',
+                )} lei) nu se compensează în ${periodName(input.period)}: ${reason} Regularizați TVA a perioadei fără să compensați soldul din perioadele precedente. Rambursarea lui se cere prin corectarea decontului precedent.`,
+                'offsetCarried',
+              ),
+              details: { openItems: older.map(({ id }) => id) },
+            },
+          ],
+        };
+      for (const carried of carriable) {
         if (remaining === 0n) break;
-        const taken = carried.balanceBani < remaining ? carried.balanceBani : remaining;
+        if (carried.bani === 0n) continue;
+        const taken = carried.bani < remaining ? carried.bani : remaining;
         lines.push({
           account: '4424',
           side: 'C',
@@ -232,6 +300,7 @@ export const vatSettlement: Treatment<VatSettlementInput> = {
         });
         remaining -= taken;
       }
+    }
     if (remaining !== 0n)
       lines.push({
         account: item.controlAccount,

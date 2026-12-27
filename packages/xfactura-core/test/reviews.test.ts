@@ -1119,3 +1119,66 @@ describe('the cases of the review specs', () => {
     ).toEqual([]);
   });
 });
+
+describe('the end dates a review packet names', () => {
+  const months = [
+    'ianuarie',
+    'februarie',
+    'martie',
+    'aprilie',
+    'mai',
+    'iunie',
+    'iulie',
+    'august',
+    'septembrie',
+    'octombrie',
+    'noiembrie',
+    'decembrie',
+  ];
+  /** The full dates a text gives as an end („până la 31.12.2030”, „se încheie la 31 decembrie
+   * 2030”), as ISO days. */
+  const endDates = (text: string) =>
+    [
+      ...text.matchAll(
+        new RegExp(
+          `(?:până la|se încheie la)(?: data de)? (\\d{1,2})(?:\\.(\\d{2})\\.| (${months.join('|')}) )(\\d{4})`,
+          'g',
+        ),
+      ),
+    ].map(
+      ([, day, number, name, year]) =>
+        `${year}-${number ?? String(months.indexOf(name!) + 1).padStart(2, '0')}-${day!.padStart(2, '0')}`,
+    );
+  /** The last days of a parameter's versions after which the next version of the scope goes on with
+   * the same value: a limit that was extended. */
+  const extended = (key: string) => {
+    const versions = base.register.versions.filter((item) => item.key === key && !item.withdrawn);
+    const same = (item: ParameterVersion) => hashOf({ scope: item.scope, value: item.value });
+    return versions
+      .filter((item) => versions.some((next) => next.from > item.from && same(next) === same(item)))
+      .map((item) => String(item.to));
+  };
+
+  // A packet also gives the end dates of acts and of transitions, which no version holds: only a
+  // day the parameter itself was extended past is known to be out of date. The holiday vouchers'
+  // is right as written: on 1 January 2027 the act behind the limit changes, not the limit.
+  const actChanges = [{ key: 'ro.payroll.voucher.limits', day: '2026-12-31' }];
+  test('none is a limit its parameter was extended past', () => {
+    const read = reviewSpecs.flatMap((spec) =>
+      [spec.readings.engine, spec.readings.alternative, spec.question, ...spec.gaps].flatMap(
+        (text) => endDates(text).map((day) => ({ key: spec.key, day })),
+      ),
+    );
+    expect(read.filter(({ key, day }) => extended(key).includes(day))).toEqual(actChanges);
+  });
+
+  test('the domestic reverse charge names the last day of its latest version', () => {
+    const last = base.register.versions
+      .filter((item) => item.key === 'ro.vat.reverse_charge.domestic')
+      .map((item) => String(item.to))
+      .sort()
+      .at(-1);
+    const spec = reviewSpecs.find((item) => item.key === 'ro.vat.reverse_charge.domestic')!;
+    expect(endDates(spec.readings.engine)).toEqual([last!]);
+  });
+});

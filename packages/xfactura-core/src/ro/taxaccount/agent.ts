@@ -86,6 +86,27 @@ export const questions: readonly AgentQuestion[] = [
       "Whether a period's negative VAT balance of at least 5,000 lei is claimed back on the D300 (a refund, with ANAF's inspection) or carried forward.",
   },
   {
+    kind: 'vat.carried',
+    answeredBy: 'owner',
+    evidence: [],
+    summary:
+      "What a D300 carries of the previous return's balances under a payment facility or insolvency (rd. 38 and rd. 41), in whole lei, with the reason and the day the tax authority was entered in the creditors' table.",
+  },
+  {
+    kind: 'vat.filedCarried',
+    answeredBy: 'owner',
+    evidence: [],
+    summary:
+      'Whether a D300 filed outside the engine carried the balance the one prepared here left out under a payment facility or insolvency.',
+  },
+  {
+    kind: 'vat.leftOutPaid',
+    answeredBy: 'owner',
+    evidence: [],
+    summary:
+      "How much of a payment went to the VAT a D300 left out of rd. 38, by ANAF's statement of the account, when that return carried the other part of the debt.",
+  },
+  {
     kind: 'vat.decision',
     answeredBy: 'owner',
     evidence: [

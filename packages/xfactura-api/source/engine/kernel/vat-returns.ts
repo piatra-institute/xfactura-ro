@@ -1,5 +1,5 @@
 import { and, asc, eq, inArray, isNull, like, or, sql } from 'drizzle-orm';
-import type { Effect, Issue, ReadSetEntry } from 'xfactura-core/kernel';
+import type { Effect, Issue, Loaded, ReadSetEntry } from 'xfactura-core/kernel';
 import { hashOf } from 'xfactura-core/hash';
 import { divRound, formatMoney } from 'xfactura-core/money';
 import {
@@ -18,7 +18,7 @@ import {
   taxOpeningCorrection,
   taxOpeningTreatment,
 } from 'xfactura-core/ro/taxaccount';
-import { vatPeriodEnd } from 'xfactura-core/ro/treatments/vat-settlement';
+import { vatPeriodEnd, vatPeriodStart } from 'xfactura-core/ro/treatments/vat-settlement';
 import {
   regularizationRow,
   type FiledContent,
@@ -27,9 +27,12 @@ import {
   type RegularizationStop,
   type VatFilings,
 } from 'xfactura-core/ro/vat-regularization';
+import { addDays } from 'xfactura-core/time';
 import type { Transaction } from '../db/database';
 import { entries, lines, proposals } from '../db/schema';
 import { entryStands } from './ledger';
+import { declaredRanges, periodVat } from './period-vat';
+import { loadState } from './state';
 
 export const wholeLei = (bani: bigint) => Number(divRound(bani, 100n, 'halfAwayFromZero'));
 
@@ -85,6 +88,10 @@ export interface VatReturnSummary {
   /** The opening's VAT balances as the first return kept here read them, in bani, and what it took
    * to rd. 41, in lei. Every later return repeats them. */
   openingVat?: DeclaredOpeningVat;
+  /** What a person stated under a payment facility or insolvency, in whole lei: the unpaid VAT
+   * (rd. 38) and the negative balance (rd. 41) of the return before that this one does not carry,
+   * and the unpaid VAT it does. */
+  facility?: { unpaid?: string; leftOut?: string; negativeLeftOut?: string };
   /** The return's figures are not known: a person recorded it as filed outside the engine without
    * its balances. */
   unstated?: true;
@@ -189,8 +196,10 @@ export const contradictedMessage = (row: {
 /**
  * The VAT returns that stand: those authorized here, and those filed outside the engine, one
  * prepared here or not. One filed outside carries on the figures the person took from it, never
- * those of a return prepared here that ANAF does not hold. One ANAF rejected is in force no more;
- * `rejected` keeps it, for what it declared of the books until its period is opened again.
+ * those of a return prepared here that ANAF does not hold; `filedOtherwise` says
+ * its figures are others, and `filedSums` whether it carried what that one left out. One ANAF
+ * rejected is in force no more; `rejected` keeps it, for what it declared of the books until its
+ * period is opened again.
  */
 export async function standingVatReturns(
   tx: Transaction,
@@ -218,6 +227,7 @@ export async function standingVatReturns(
             submittedOn: outside.get(row.period)!.stated.submittedOn ?? null,
             booksComplete: outside.get(row.period)!.stated.booksComplete ?? null,
             contradicted: null,
+            filedOtherwise: contradicts(row.summary, outside.get(row.period)!.stated) !== null,
             // What the opening gave it was read here, whoever filed it.
             summary: { ...row.summary, unstated: undefined, ...figures(row.period) },
           }
@@ -228,6 +238,7 @@ export async function standingVatReturns(
             submittedOn: null,
             booksComplete: null,
             contradicted: contradicts(row.summary, outside.get(row.period)?.stated),
+            filedOtherwise: false,
           },
     );
   const elsewhere = [...outside]
@@ -242,10 +253,159 @@ export async function standingVatReturns(
       locked: false,
       booksComplete: answer.stated.booksComplete ?? null,
       contradicted: null,
+      filedOtherwise: false,
       preparedAt: null,
       summary: figures(period),
     }));
-  return [...prepared, ...elsewhere];
+  const returns = [...prepared, ...elsewhere];
+  const found = [];
+  for (const row of returns)
+    found.push({
+      ...row,
+      filedSums:
+        row.state === 'outside'
+          ? await filedSumsOf(tx, companyId, { ...row, otherwise: row.filedOtherwise }, returns)
+          : null,
+    });
+  return found;
+}
+
+export type StandingReturn = Awaited<ReturnType<typeof standingVatReturns>>[number];
+
+/** Whether a return filed outside carried the sums the one prepared here left out. */
+export const carriedAfterAll = (row: { filedSums: string | null }) => row.filedSums === 'carried';
+
+/** The sums a return's summary says it left out, in whole lei; null without any. */
+export function sumsLeftOut({ facility }: VatReturnSummary) {
+  const { leftOut = '0', negativeLeftOut = '0' } = facility ?? {};
+  if (leftOut === '0' && negativeLeftOut === '0') return null;
+  return {
+    ...(leftOut === '0' ? {} : { unpaid: leftOut }),
+    ...(negativeLeftOut === '0' ? {} : { negative: negativeLeftOut }),
+  };
+}
+
+/** The question whether a return filed outside carried the sums left out here. */
+export const filedCarriedQuestion = (row: { period: string; summary: VatReturnSummary }) => ({
+  kind: 'vat.filedCarried',
+  subject: { kind: 'vatPeriod', id: row.period },
+  params: {
+    ...sumsLeftOut(row.summary),
+    filed: {
+      payable: String(row.summary.balances?.R41_2 ?? 0),
+      negative: String(row.summary.balances?.R42_2 ?? 0),
+    },
+  },
+});
+
+/**
+ * Whether a return filed outside carried the sums the one prepared here left out: the period's VAT
+ * in the books, by the days it declares, and the other balances carried in, with the sums or without
+ * them, give its balance.
+ * When both do or neither, a person says (`vat.filedCarried`). Null for a return without such sums.
+ */
+async function filedSumsOf(
+  tx: Transaction,
+  companyId: string,
+  row: { period: string; summary: VatReturnSummary; otherwise: boolean },
+  returns: readonly { period: string }[],
+): Promise<'carried' | 'leftOut' | 'unknown' | null> {
+  const sums = sumsLeftOut(row.summary);
+  if (!sums) return null;
+  const { balances, rows } = row.summary;
+  if (!row.otherwise || !balances) return 'leftOut';
+  const { loaded: company } = await loadState(tx, companyId, { profile: true });
+  const ranges = declaredRanges(company, row.period, returns);
+  const { loaded } = await loadState(tx, companyId, {
+    taxPeriods: ranges.map(({ period }) => ({ tax: 'VAT', period })),
+    profile: true,
+  });
+  const own = ranges.reduce((sum, range) => sum + periodVat(loaded, range, []), 0n);
+  const lei = (value: number | string | undefined) => BigInt(value ?? 0) * 100n;
+  const without = own + lei(rows?.R35_2) + lei(rows?.R36_2) - lei(rows?.R38_2);
+  const filed = lei(balances.R41_2) - lei(balances.R42_2);
+  const end = vatPeriodEnd(row.period);
+  // The return's own rounding, and half a leu for each balance it carried in.
+  const rounding =
+    150n + d300RoundingBani({ year: Number(end.slice(0, 4)), month: Number(end.slice(5, 7)) });
+  const agrees = (books: bigint) => filed - books <= rounding && books - filed <= rounding;
+  const left = agrees(without);
+  if (left !== agrees(without + lei(sums.unpaid) - lei(sums.negative)))
+    return left ? 'leftOut' : 'carried';
+  const asked = hashOf(filedCarriedQuestion(row).params);
+  const answers = await tx.all<{ params: string; carried: number }>(sql`
+    select q.params_json as params, json_extract(r.value_json, '$.carried') as carried
+    from acc_questions q
+    join acc_question_answers r on r.company_id = q.company_id and r.question_id = q.id
+    where q.company_id = ${companyId} and q.kind = 'vat.filedCarried' and q.subject_id = ${row.period}
+    order by coalesce(r.engine_at, 0), q.id, r.seq`);
+  const answer = answers.findLast(({ params }) => hashOf(JSON.parse(params)) === asked);
+  return answer ? (answer.carried ? 'carried' : 'leftOut') : 'unknown';
+}
+
+/**
+ * The day a restructuring agreement was confirmed or a plan homologated, by the period whose
+ * question (`vat.carried`) a person answered last: null for „not yet”. Only the question about the
+ * company as it is now counts: the restructuring recorded, and the negative balance of the return
+ * that stands before the period.
+ */
+export async function confirmationDays(
+  tx: Transaction,
+  companyId: string,
+  profile: Loaded['profile'],
+  standing: readonly StandingReturn[],
+) {
+  const rows = await tx.all<{
+    period: string;
+    since: string;
+    negative: string;
+    confirmedOn: string | null;
+  }>(sql`
+    select q.subject_id as period, json_extract(q.params_json, '$.since') as since,
+      json_extract(q.params_json, '$.negative') as negative,
+      json_extract(r.value_json, '$.confirmedOn') as confirmedOn
+    from acc_questions q
+    join acc_question_answers r on r.company_id = q.company_id and r.question_id = q.id
+    where q.company_id = ${companyId} and q.kind = 'vat.carried'
+      and json_extract(q.params_json, '$.facility') = 'restructuring'
+      and json_extract(q.params_json, '$.negative') is not null
+    order by coalesce(r.engine_at, 0), q.id, r.seq`);
+  const days = new Map<string, { period: string; since: string; confirmedOn: string | null }>();
+  for (const { negative, ...row } of rows) {
+    const recorded = profile.some(
+      (fact) =>
+        fact.axis === 'tax.facilities' &&
+        fact.value === 'restructuring' &&
+        fact.effectiveFrom === row.since,
+    );
+    const eve = addDays(vatPeriodStart(row.period), -1);
+    const before = standing.find((item) => vatPeriodEnd(item.period) === eve)?.summary;
+    const balance = before && (before.refundRequested ? 0 : (before.balances?.R42_2 ?? 0));
+    if (recorded && (balance === undefined || String(balance) === negative))
+      days.set(row.period, row);
+  }
+  return days;
+}
+
+/** What the returns of the periods that start before a day left out, each its own sum: of rd. 38
+ * (`unpaid`) and of rd. 41 (`negative`), the balance that stays to recover in the books and in no
+ * later return. A return filed outside that seems to carry them after all left out nothing, and a
+ * refund the return before asked for claims its balance itself. One ANAF rejected counts, when it is
+ * among them, until its period is opened again: the returns after it were made with those sums out. */
+export function leftOutBefore(standing: readonly StandingReturn[], day: string) {
+  const unpaid = new Map<string, bigint>();
+  const negative = new Map<string, bigint>();
+  for (const row of standing) {
+    const { period, summary } = row;
+    if (vatPeriodStart(period) >= day || carriedAfterAll(row)) continue;
+    const { leftOut = '0', negativeLeftOut = '0' } = summary.facility ?? {};
+    if (leftOut !== '0') unpaid.set(period, BigInt(leftOut) * 100n);
+    const eve = addDays(vatPeriodStart(period), -1);
+    const before = standing.find((row) => vatPeriodEnd(row.period) === eve);
+    if (negativeLeftOut !== '0' && !before?.summary.refundRequested)
+      negative.set(period, BigInt(negativeLeftOut) * 100n);
+  }
+  return { unpaid, negative };
 }
 
 /**
@@ -596,12 +756,15 @@ export function filedVatReturnMessage(returns: { period: string; state: string }
     .join(' ');
 }
 
-/**
- * The standing settlements of later periods that offset VAT to recover of this period or an
- * earlier one: a refund asked for by this period's return claims the same sums again.
- */
-export async function laterOffsets(tx: Transaction, companyId: string, period: string) {
+/** The settlements that stand and offset VAT to recover, with what they took of the balances that
+ * count: by the period settled, and the last day of the one the balance comes from. */
+async function vatOffsets(
+  tx: Transaction,
+  companyId: string,
+  counts: (settled: string, age: string) => boolean,
+) {
   const rows = await tx.all<{
+    entryId: string;
     number: number;
     date: string;
     subject: string;
@@ -611,7 +774,7 @@ export async function laterOffsets(tx: Transaction, companyId: string, period: s
     originDate: string;
     tag: string | null;
   }>(sql`
-    select e.number, e.date, p.subject_key as subject, cast(l.bani as text) as bani,
+    select e.id as entryId, e.number, e.date, p.subject_key as subject, cast(l.bani as text) as bani,
       op.treatment_id as origin, op.subject_key as originSubject, oe.date as originDate,
       (select ol.item from acc_lines ol where ol.company_id = o.company_id
         and ol.entry_id = o.origin_entry_id and ol.open_item_id = o.id limit 1) as tag
@@ -624,17 +787,20 @@ export async function laterOffsets(tx: Transaction, companyId: string, period: s
     where e.company_id = ${companyId} and p.treatment_id = 'vat.settle'
       and l.account glob '4424*' and l.side = 'C' and ${entryStands('e')}
     order by e.seq, l.line_no`);
-  const end = vatPeriodEnd(period);
-  const found = new Map<number, { number: number; date: string; period: string; bani: bigint }>();
+  const found = new Map<
+    number,
+    { entryId: string; number: number; date: string; period: string; bani: bigint }
+  >();
   for (const row of rows) {
     const settled = row.subject.split(':')[1]!;
     const from =
       parseTag(row.tag)?.period ??
       (row.origin === 'vat.settle' ? row.originSubject!.split(':')[1]! : null);
     const age = from && /^\d{4}-(\d{2}|Q[1-4])$/.test(from) ? vatPeriodEnd(from) : row.originDate;
-    if (vatPeriodEnd(settled) <= end || age > end) continue;
+    if (!counts(settled, age)) continue;
     const known = found.get(row.number);
     found.set(row.number, {
+      entryId: row.entryId,
       number: row.number,
       date: row.date,
       period: settled,
@@ -643,6 +809,27 @@ export async function laterOffsets(tx: Transaction, companyId: string, period: s
   }
   return [...found.values()];
 }
+
+/**
+ * The standing settlements of later periods that offset VAT to recover of this period or an
+ * earlier one: a refund asked for by this period's return claims the same sums again.
+ */
+export function laterOffsets(tx: Transaction, companyId: string, period: string) {
+  const end = vatPeriodEnd(period);
+  return vatOffsets(tx, companyId, (settled, age) => vatPeriodEnd(settled) > end && age <= end);
+}
+
+/** The settlements of later periods that offset a balance of the periods before this one. */
+export const laterOffsetsBefore = (tx: Transaction, companyId: string, period: string) =>
+  vatOffsets(
+    tx,
+    companyId,
+    (settled, age) => vatPeriodEnd(settled) > vatPeriodEnd(period) && age < vatPeriodStart(period),
+  );
+
+/** The settlements of a period that offset a balance of the periods before it. */
+export const offsetsOf = (tx: Transaction, companyId: string, period: string) =>
+  vatOffsets(tx, companyId, (settled, age) => settled === period && age < vatPeriodStart(period));
 
 /**
  * The VAT balances the opening carried in, as the first return reads them: what was stated to be

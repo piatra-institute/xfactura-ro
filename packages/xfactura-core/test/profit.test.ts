@@ -772,9 +772,16 @@ describe('fiscal depreciation (art. 28)', () => {
     expect(refused('2.3.6.8.1', 'accelerated')).toEqual(['FISCAL_METHOD_EQUIPMENT']);
     expect(refused('2.3.6.8.1', 'degressive')).toEqual([]);
     expect(refused('2.3.60', 'accelerated')).toEqual(['FISCAL_METHOD']);
+    // Measuring, control and regulating devices (2.2 without the computers) are neither named nor
+    // left out by the text: a person confirms them too, with the whole subgroup's code as well.
+    for (const code of ['2.2.1', '2.2.3.1', '2.2', '2.2.90'])
+      expect(refused(code, 'accelerated')).toEqual(['FISCAL_METHOD_EQUIPMENT']);
+    expect(refused('2.2.1', 'degressive')).toEqual([]);
+    expect(refused('2.2.1', 'linear')).toEqual([]);
     // Equipment and computers.
     expect(refused('2.1.16.1', 'accelerated')).toEqual([]);
     expect(refused('2.2.9', 'accelerated')).toEqual([]);
+    expect(refused('2.2.9.1', 'accelerated')).toEqual([]);
     expect(refused('1.5.1', 'linear')).toEqual([]);
   });
 
@@ -809,6 +816,12 @@ describe('fiscal depreciation (art. 28)', () => {
     expect(severities(forklift)).toContain('ack:FISCAL_METHOD_EQUIPMENT');
     // Half of 12,000 in the first year.
     expect(forklift.position!.rows.P11).toBe('6000');
+    const gauge = year('2.2.1');
+    expect(severities(gauge)).toContain('ack:FISCAL_METHOD_EQUIPMENT');
+    expect(
+      gauge.issues.find((issue) => issue.code === 'FISCAL_METHOD_EQUIPMENT')!.message,
+    ).toContain('subgrupa 2.2');
+    expect(gauge.position!.rows.P11).toBe('6000');
     const lorry = year('2.3.2.2');
     expect(severities(lorry)).toContain('block:FISCAL_METHOD');
     expect(lorry.issues.find((issue) => issue.code === 'FISCAL_METHOD')!.message).toContain(

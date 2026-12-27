@@ -418,7 +418,7 @@ export const reverseChargeSpec: ReviewSpec = {
   minutes: 15,
   readings: {
     engine:
-      'Taxarea inversă internă se aplică categoriilor art. 331 alin. (2) în vigoare la data exigibilității (pentru lit. c)–f) și i)–l) până la 31.12.2026, alin. (6)); telefoanele mobile, circuitele integrate, consolele, tabletele și laptopurile de pe aceeași factură se însumează pentru pragul de 22.500 lei fără TVA (alin. (7), norme pct. 109 alin. (19)).',
+      'Taxarea inversă internă se aplică categoriilor art. 331 alin. (2) în vigoare la data exigibilității (pentru lit. c)–f) și i)–l) până la 31.12.2030, alin. (6)); telefoanele mobile, circuitele integrate, consolele, tabletele și laptopurile de pe aceeași factură se însumează pentru pragul de 22.500 lei fără TVA (alin. (7), norme pct. 109 alin. (19)).',
     alternative:
       'Pragul de 22.500 lei se aplică fiecărei categorii de la lit. i), j) și k) separat: o factură cu telefoane, console și circuite integrate, fiecare sub prag, se taxează normal.',
   },
@@ -489,7 +489,7 @@ export const reverseChargeSpec: ReviewSpec = {
   ],
   gaps: [
     'Facturile care amestecă bunuri cu taxare inversă și bunuri taxate normal (exemplul din norme pct. 109 alin. (19), imprimante și camere video) sunt refuzate (REVERSE_CHARGE_MIXED): partea taxată normal nu este încă înregistrată pe aceeași factură.',
-    'Din 2027 lit. c)–f) și i)–l) nu se mai aplică (alin. (6)), afară de o prelungire: versiunea parametrului se încheie la 31.12.2026, iar 2027 este o lacună până la actele din decembrie (docs/ROLLOVER.md).',
+    'Termenul din alin. (6), 31.12.2030, este cel stabilit de OUG nr. 52/2026 (art. I pct. 1), înainte să expire cel anterior, 31.12.2026. Din 2031, lit. c)–f) și i)–l) nu se mai aplică dacă termenul nu se prelungește din nou.',
     'Bunurile care cer stocuri (deșeuri, masă lemnoasă, cereale, aur, telefoane, electronice) se înregistrează fără mișcări de stoc, până la modulul de stocuri (G1).',
     'Condiția de comerciant pentru energie electrică și gaze naturale (lista ANAF a declarațiilor 089) și temeiul taxării construcțiilor și terenurilor (prin lege sau opțiune, art. 292) sunt confirmate de persoana care aprobă, nu citite din registre.',
     'Facturile în valută, notele de credit și avansurile cu taxare inversă nu sunt încă acoperite.',

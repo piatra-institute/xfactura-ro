@@ -813,6 +813,64 @@ describe('determinations', () => {
       expect(await c.declared()).toEqual(['D700.micro_exit 2026 2026-02-25 overdue']);
     });
 
+    test('the only employee left on 20 December: the D700 of January is listed while 2027 waits for answers', async () => {
+      const c = await payer(
+        [
+          ['micro', '2025-01-01'],
+          ['micro', '2026-01-01'],
+        ],
+        '2027-01-25',
+      );
+      const { s } = c;
+      const person = await s.invoke<{ id: string }>(s.owner, 'payroll.employees.record', {
+        lastName: 'Ionescu',
+        firstName: 'Ion',
+        cnp: '1781105170030',
+        healthFund: 'RO-CJ',
+      });
+      await s.invoke(s.owner, 'payroll.contracts.record', {
+        employeeId: person.id,
+        number: 'CIM-1',
+        startDate: '2025-06-01',
+        endDate: '2026-12-20',
+        effectiveFrom: '2025-06-01',
+        dailyHours: 8,
+        mainJob: true,
+        occupation: '251201',
+        baseSalary: '6000',
+        evidenceId: (await s.evidence('contract.pdf')).id,
+      });
+      const asked = (
+        await s.invoke<Proposed>(s.owner, 'determinations.propose', { year: 2026 })
+      ).asked.find((item) => item.subject.id === '2026')!;
+      await c.answer(s.owner, asked.questionId, {
+        stateOwned: false,
+        dissolution: false,
+        excludedActivity: false,
+        shareholders: 'only_micro',
+        statementsOnTime: 'yes',
+        mandate: false,
+        established: null,
+        lateStatementsFrom: null,
+        linked: [],
+        evidenceIds: [(await s.evidence('registrul-asociatilor.pdf')).id],
+      });
+      const [year, next] = [await c.evaluate(2026), await c.evaluate(2027)].map((result) =>
+        find(result.determinations, 'income_tax'),
+      );
+      expect(year!.changes).toMatchObject([{ value: 'profit', effectiveFrom: '2027-01-01' }]);
+      expect(next!.status).toBe('needs_evidence');
+      // The 30 days ended on 19 January 2027, so the D700 is due by 3 February.
+      const exits = async (from: string, to: string) =>
+        (await c.calendar(from, to)).filter((row) => row.startsWith('D700.micro_'));
+      expect(await exits('2027-01', '2027-03')).toEqual([
+        'D700.micro_exit 2027 2027-02-03 blocked',
+      ]);
+      expect(await exits('2026-10', '2027-03')).toEqual([
+        'D700.micro_exit 2027 2027-02-03 blocked',
+      ]);
+    });
+
     test('a computation corrected on purpose is not asked again', async () => {
       const c = await payer([['micro', '2026-01-01']], '2026-02-12');
       const propose = async () =>
