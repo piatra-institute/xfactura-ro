@@ -1,6 +1,6 @@
-import { and, asc, eq, inArray, isNotNull, sql, type SQL } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNotNull, ne, or, sql, type SQL } from 'drizzle-orm';
 import { z } from 'zod';
-import { requireCondition } from 'xfactura-core/errors';
+import { DomainError, requireCondition } from 'xfactura-core/errors';
 import { hashOf } from 'xfactura-core/hash';
 import type { DataClass } from 'xfactura-core/kernel';
 import { answerClasses, questionKind, questionKindIds } from 'xfactura-core/questions/kinds';
@@ -23,13 +23,15 @@ import {
   questionAnswers,
   questions,
   regesRecords,
+  spvMessages,
   type Role,
 } from '../db/schema';
 import { idSchema, type Actor, type Commands } from '../kernel/commands';
-import { asksAboutCnp, maskCnpText } from '../kernel/personal';
+import { asksAboutCnp, maskCnpText, printsCnp, shownFilename } from '../kernel/personal';
 import { evidenceUsed, legacyBenefits, q } from '../kernel/work';
 import { answerMediaType } from '../db/invariants';
 import { declarationClasses } from './declarations';
+import { parseInvoiceArchive } from '../adapters/archive';
 import { sha256, type ObjectStore } from '../adapters/object-store';
 import {
   decodeText,
@@ -216,6 +218,207 @@ const invoicerImport = 'invoices.importInvoicer';
 const importHash = (evidenceId: string) =>
   hashOf({ operation: invoicerImport, input: { evidenceId } });
 
+/** A file and a document recorded from it, with the kind of the document's partner. */
+type RecordedDocument = {
+  evidenceId: string;
+  id: string;
+  bodyHash: string;
+  partner: string | null;
+};
+/** The parties' codes in a document's body, whatever its kind. */
+type RecordedBody = {
+  customer?: { taxId?: unknown; country?: unknown };
+  supplier?: { taxId?: unknown };
+  seller?: { taxId?: unknown };
+  buyerTaxId?: unknown;
+};
+
+/**
+ * The files documents were recorded from, each with its document: the file a document reads, and,
+ * of an e-Factura message, the archive it came in and the invoice's XML in it, kept under the name
+ * ANAF gives it (the upload's index, all digits). That XML is the document's own file only when the
+ * message recorded the document: the copy of a sale the books already held is its message's alone,
+ * and one kept under another name is found by what it is when it is opened (`Evidence.copyOf`).
+ */
+async function recordedDocuments(
+  tx: Pick<Transaction, 'select'>,
+  companyId: string,
+  ids?: readonly string[],
+): Promise<RecordedDocument[]> {
+  const archives = await tx
+    .select({ id: spvMessages.evidenceId, documentId: spvMessages.documentId })
+    .from(spvMessages)
+    .where(
+      and(
+        eq(spvMessages.companyId, companyId),
+        isNotNull(spvMessages.documentId),
+        ids ? inArray(spvMessages.evidenceId, [...ids]) : isNotNull(spvMessages.evidenceId),
+      ),
+    );
+  const members = await tx
+    .select({ id: evidence.id, documentId: spvMessages.documentId })
+    .from(evidence)
+    .innerJoin(
+      spvMessages,
+      and(
+        eq(spvMessages.companyId, evidence.companyId),
+        eq(
+          spvMessages.uploadId,
+          sql`substr(${evidence.filename}, 1, length(${evidence.filename}) - 4)`,
+        ),
+        sql`${spvMessages.uploadId} not glob '*[^0-9]*'`,
+        isNotNull(spvMessages.documentId),
+      ),
+    )
+    .where(
+      and(
+        eq(evidence.companyId, companyId),
+        eq(evidence.mediaType, 'application/xml'),
+        sql`lower(${evidence.filename}) like '%.xml'`,
+        ids ? inArray(evidence.id, [...ids]) : undefined,
+      ),
+    );
+  const files = new Map<string, Set<string>>();
+  for (const { id, documentId } of [...archives, ...members])
+    files.set(documentId!, (files.get(documentId!) ?? new Set()).add(id!));
+  const rows = await tx
+    .select({
+      id: documents.id,
+      evidenceId: documents.evidenceId,
+      bodyHash: documents.bodyHash,
+      partner: parties.kind,
+    })
+    .from(documents)
+    .leftJoin(
+      parties,
+      and(eq(parties.companyId, documents.companyId), eq(parties.id, documents.partyId)),
+    )
+    .where(
+      and(
+        eq(documents.companyId, companyId),
+        ids
+          ? or(inArray(documents.evidenceId, [...ids]), inArray(documents.id, [...files.keys()]))
+          : undefined,
+      ),
+    );
+  const wanted = ids && new Set(ids);
+  return rows.flatMap((row) =>
+    [...new Set([row.evidenceId, ...(files.get(row.id) ?? [])])].flatMap((file) =>
+      file && (!wanted || wanted.has(file)) ? [{ ...row, evidenceId: file }] : [],
+    ),
+  );
+}
+
+/** Whether a code in a document's body is a person's: a CNP, or the one the register gives a
+ * Romanian buyer who gave none. */
+function namesIndividual({ customer, supplier, seller, buyerTaxId }: RecordedBody) {
+  const digits = (code: unknown) =>
+    typeof code === 'string' ? code.replace(/\s+/g, '').replace(/^RO/i, '') : '';
+  return (
+    [customer?.taxId, supplier?.taxId, buyerTaxId, seller?.taxId].some((code) =>
+      isValidCnp(digits(code)),
+    ) ||
+    (customer?.country === 'RO' && unidentifiedCodes.has(digits(customer.taxId)))
+  );
+}
+
+/**
+ * Whether each document read so far holds a person's CNP or code, by its id and its body's hash.
+ * A recorded document never changes, so it is read once: `evidence.list` asks about every document
+ * of a company. Only the answer is kept, no text.
+ */
+const verdicts = new Map<string, boolean>();
+const verdictLimit = 200_000;
+const verdictKey = ({ id, bodyHash }: Pick<RecordedDocument, 'id' | 'bodyHash'>) =>
+  `${id}:${bodyHash}`;
+
+/** Those of these documents whose facts or citations name a person by code or print a CNP. */
+async function personalDocuments(
+  tx: Pick<Transaction, 'select'>,
+  companyId: string,
+  recorded: readonly RecordedDocument[],
+): Promise<Set<string>> {
+  const unread = [
+    ...new Set(recorded.filter((row) => !verdicts.has(verdictKey(row))).map((row) => row.id)),
+  ];
+  const personal = new Set(
+    recorded.filter((row) => verdicts.get(verdictKey(row))).map((row) => row.id),
+  );
+  for (let at = 0; at < unread.length; at += 500)
+    for (const row of await tx
+      .select({
+        id: documents.id,
+        bodyHash: documents.bodyHash,
+        body: documents.body,
+        citations: documents.citations,
+      })
+      .from(documents)
+      .where(
+        and(eq(documents.companyId, companyId), inArray(documents.id, unread.slice(at, at + 500))),
+      )) {
+      const body = JSON.parse(row.body) as RecordedBody;
+      const held =
+        namesIndividual(body) ||
+        printsCnp([body, row.citations && (JSON.parse(row.citations) as unknown)]);
+      if (held) personal.add(row.id);
+      if (verdicts.size >= verdictLimit) verdicts.clear();
+      verdicts.set(verdictKey(row), held);
+    }
+  return personal;
+}
+
+/** An article's codes and a line's own id in an e-Factura's XML, as `documentTexts` leaves them
+ * out: thirteen digits there are an EAN. Only the code itself, never a comment beside it. */
+const xmlCodes =
+  /(<(?:[\w.-]+:)?(?:(?:Standard|Sellers|Buyers)ItemIdentification|(?:Invoice|CreditNote)Line)(?:\s[^<>]*)?>\s*<(?:[\w.-]+:)?ID(?:\s[^<>]*)?>|<(?:[\w.-]+:)?ItemClassificationCode(?:\s[^<>]*)?>)[^<]*/g;
+
+/** An XML without what its reader does not see between two characters of a text: comments,
+ * processing instructions, the bounds of CDATA sections. One pass, whatever a sender nests. */
+function withoutUnseen(text: string) {
+  const ends = { '<!--': '-->', '<?': '?>', '<![CDATA[': ']]>' } as const;
+  let seen = '';
+  let at = 0;
+  for (const { 0: start, index } of text.matchAll(/<!--|<\?|<!\[CDATA\[/g)) {
+    if (index < at) continue;
+    const end = ends[start as keyof typeof ends];
+    const close = text.indexOf(end, index + start.length);
+    if (close < 0) break;
+    seen += text.slice(at, index);
+    if (start === '<![CDATA[') seen += text.slice(index + start.length, close);
+    at = close + end.length;
+  }
+  return seen + text.slice(at);
+}
+/** An XML's text as its reader sees it, its characters written by number (`&#49;`) read. */
+const xmlSeen = (text: string) =>
+  withoutUnseen(text)
+    .replace(xmlCodes, '$1')
+    .replace(
+      /&#(?:x0*([0-9a-f]{1,6})|0*(\d{1,7}));/gi,
+      (written, hex?: string, decimal?: string) => {
+        const code = hex === undefined ? Number(decimal) : parseInt(hex, 16);
+        return code <= 0x10ffff ? String.fromCodePoint(code) : written;
+      },
+    );
+
+/** Whether a text prints a CNP as a text is read (`maskCnpText`). */
+const textPrintsCnp = (text: string) => maskCnpText(text) !== text;
+
+/** Whether a file's lines print a CNP: an XML's as they are written, its comments included, and as
+ * its reader sees them. */
+const layerPrintsCnp = ({ format, pages }: TextLayer) =>
+  pages.some((lines) => {
+    const text = lines.join('\n');
+    if (format !== 'xml') return textPrintsCnp(text);
+    return (
+      textPrintsCnp(text.replace(xmlCodes, '$1')) ||
+      (/&#|<!|<\?/.test(text) && textPrintsCnp(xmlSeen(text)))
+    );
+  });
+
+/** The invoice in each e-Factura archive opened so far, by their hashes; null without one. */
+const archivedInvoices = new Map<string, string | null>();
+
 /**
  * The data classes of files beyond `evidence`, from what uses them, so that files recorded before
  * classes existed have them too:
@@ -226,7 +429,10 @@ const importHash = (evidenceId: string) =>
  *   gave no code, written with the code `ro.efactura.b2c` gives such a person and known by name
  *   and address (an invoice issued with `b2c.identification: 'none'`; the invoicer's export):
  *   `personal`; so is a file a document reads whose partner is an individual, whatever field
- *   names them (a contract's party), or one where a party's name prints a CNP, a company's too;
+ *   names them (a contract's party), or one whose facts or citations print a CNP in any text (a
+ *   company's name, a line's description, `printsCnp`); an e-Factura message's archive and its XML
+ *   hold what their invoice does (`recordedDocuments`). What only the file says, and no recorded
+ *   fact, is found when it is opened (`Evidence.open`);
  * - a file `invoices.importInvoicer` has read: `personal`, whatever its records' outcomes, since
  *   an invoicer export is the seller's whole invoice history and may name individuals in any
  *   record (one already imported, in conflict, of another seller, or refused); a file the import
@@ -352,65 +558,12 @@ export async function evidenceClasses(
     .from(enterpriseMembers)
     .where(and(eq(enterpriseMembers.companyId, companyId), among(enterpriseMembers.evidenceId))))
     add(row.id, ['personal']);
-  const field = (path: string) => sql<string | null>`json_extract(${documents.body}, ${path})`;
-  const digits = (code: unknown) =>
-    typeof code === 'string' ? code.replace(/\s+/g, '').replace(/^RO/i, '') : '';
-  // A party's name that prints a CNP as a text is read (`maskCnpText`: after its label, or holding
-  // a birth date, together or in a grouping a CNP is written in), a company's too
-  // (`Exemplu Ion PFA 1800101400016`), whose partner is recorded without it (`nameWithoutCnps`)
-  // while the file still shows it. Two phone numbers side by side are no CNP, and leave a
-  // company's files to every reader.
-  const printsCnp = (name: unknown) => typeof name === 'string' && maskCnpText(name) !== name;
-  const contractNames = (parties: string | null) => {
-    try {
-      const list: unknown = parties === null ? [] : JSON.parse(parties);
-      return Array.isArray(list) ? list.map((party) => (party as { name?: unknown })?.name) : [];
-    } catch {
-      return [];
-    }
-  };
-  for (const row of await tx
-    .select({
-      id: documents.evidenceId,
-      customer: field('$.customer.taxId'),
-      customerCountry: field('$.customer.country'),
-      supplier: field('$.supplier.taxId'),
-      buyer: field('$.buyerTaxId'),
-      seller: field('$.seller.taxId'),
-      customerName: field('$.customer.name'),
-      supplierName: field('$.supplier.name'),
-      sellerName: field('$.seller.name'),
-      parties: field('$.parties'),
-    })
-    .from(documents)
-    .where(and(eq(documents.companyId, companyId), among(documents.evidenceId))))
-    if (
-      [row.customer, row.supplier, row.buyer, row.seller].some((code) =>
-        isValidCnp(digits(code)),
-      ) ||
-      (row.customerCountry === 'RO' && unidentifiedCodes.has(digits(row.customer))) ||
-      [row.customerName, row.supplierName, row.sellerName, ...contractNames(row.parties)].some(
-        printsCnp,
-      )
-    )
-      add(row.id, ['personal']);
-  // Whatever field names the person: a document whose partner is an individual (a contract's
-  // party, a code written with a label, a buyer who gave no code).
-  for (const row of await tx
-    .select({ id: documents.evidenceId })
-    .from(documents)
-    .innerJoin(
-      parties,
-      and(eq(parties.companyId, documents.companyId), eq(parties.id, documents.partyId)),
-    )
-    .where(
-      and(
-        eq(documents.companyId, companyId),
-        eq(parties.kind, 'ro_individual'),
-        among(documents.evidenceId),
-      ),
-    ))
-    add(row.id, ['personal']);
+  const recorded = await recordedDocuments(tx, companyId, ids);
+  const personal = await personalDocuments(tx, companyId, recorded);
+  for (const row of recorded)
+    // Whatever field names the person: a document whose partner is an individual (a contract's
+    // party, a code written with a label, a buyer who gave no code).
+    if (row.partner === 'ro_individual' || personal.has(row.id)) add(row.evidenceId, ['personal']);
   // Every file the invoicer's import has read, whatever became of its records: its command record
   // keeps the hash of the operation and its input, the file (`Commands.run`).
   const imports = new Set(
@@ -446,6 +599,27 @@ const classNames: Record<DataClass, string> = {
   tax: 'date fiscale',
   credentials: 'credențiale',
 };
+
+/** The classes a file is known to hold, and what stops the caller from reading the others: its
+ * grant's reads or its role. */
+type Held = { classes: DataClass[]; reason: 'role' | 'grant' };
+
+/** What opening a file tells its caller (`Evidence.open`). */
+type Given = 'description' | 'text' | 'whole';
+
+/** Refuses a file for the classes the caller may not read. */
+function withhold({ classes, reason }: Held, missing: readonly DataClass[]): never {
+  throw new DomainError(
+    'EVIDENCE_CLASS',
+    `Documentul conține ${missing.map((kind) => classNames[kind]).join(', ')}, pe care ${
+      reason === 'grant'
+        ? 'citirile numite de permisiunea acestui agent nu le acoperă: o permisiune care numește o citire a acestor clase îl citește'
+        : 'un vizitator nu le poate citi; le pot citi proprietarii și revizorii'
+    } (clasele: ${missing.join(', ')}).`,
+    403,
+    { dataClasses: [...new Set([...classes, ...missing])], missing, reason },
+  );
+}
 
 /** Original source files: immutable, content-addressed and company-scoped. */
 export class Evidence {
@@ -534,7 +708,7 @@ export class Evidence {
         return disclosable(held)
           ? {
               ...row,
-              filename: disclosable(['personal']) ? row.filename : maskCnpText(row.filename),
+              filename: shownFilename(row.filename, disclosable(['personal'])),
               dataClasses: held,
             }
           : {
@@ -562,31 +736,176 @@ export class Evidence {
   }
 
   /**
+   * The files a caller asks for, each refused unless the caller may read what it holds, and what
+   * `then` reads beside them. Whatever gives a caller a file's bytes or text, or the outcome of a
+   * citation checked against it, which would tell what the file says, opens it here.
+   *
+   * Its data classes are checked first (`requireReadable`), then, outside the transaction, its
+   * text (`requirePlainText`): a PDF may take seconds to read. `gives` is what the caller goes on
+   * to tell: the `whole` file, its `text` or a citation's outcome, or only its `description`.
+   *
+   * `shown` is a file's name as the caller reads it (`shownFilename`); the rows hold it whole.
+   * `layer` is a file's text layer, read once: the one checked is the one given, since a reading
+   * that failed for a time (`timeout`, `failed`) may succeed the next time.
+   */
+  async open<T>(
+    actor: Actor,
+    operation: string,
+    ids: readonly string[],
+    then: (tx: Transaction, rows: EvidenceRecord[]) => Promise<T>,
+    { gives = 'text' as Given, missing = 'EVIDENCE' as 'EVIDENCE' | 'NOT_FOUND' } = {},
+  ): Promise<{
+    result: T;
+    shown: (record: EvidenceRecord) => string;
+    layer: (record: EvidenceRecord) => Promise<TextLayer>;
+  }> {
+    const { result, unread, personal } = await this.commands.read(
+      actor,
+      operation,
+      async (tx, access) => {
+        const rows: EvidenceRecord[] = [];
+        const unread: { row: EvidenceRecord; held: Held }[] = [];
+        for (const id of new Set(ids)) {
+          const [row] = await tx
+            .select()
+            .from(evidence)
+            .where(and(eq(evidence.companyId, actor.companyId), eq(evidence.id, id)));
+          requireCondition(
+            row,
+            missing,
+            missing === 'EVIDENCE'
+              ? 'Documentul justificativ nu este disponibil.'
+              : 'Documentul nu este disponibil.',
+            404,
+            missing === 'EVIDENCE' ? { evidenceId: id } : undefined,
+          );
+          const held = await this.requireReadable(tx, actor, access.role, row);
+          rows.push(row);
+          if (held) unread.push({ row, held });
+        }
+        const disclosable = await this.commands.disclosable(tx, actor, access.role);
+        return { result: await then(tx, rows), unread, personal: disclosable(['personal']) };
+      },
+    );
+    const layers = new Map<string, Promise<TextLayer>>();
+    const layer = (record: EvidenceRecord) => {
+      const read = layers.get(record.id) ?? this.textLayer(actor.companyId, record);
+      layers.set(record.id, read);
+      return read;
+    };
+    for (const { row, held } of unread)
+      await this.requirePlainText(actor, row, await layer(row), held, gives);
+    return { result, shown: (record) => shownFilename(record.filename, personal), layer };
+  }
+
+  /**
+   * The archive of an e-Factura message about a document already held, whose invoice is this very
+   * file, kept before under a name of the caller's: told by its bytes, as no record names the two
+   * together. An archive never changes, so each is opened once.
+   */
+  private async copyOf(tx: Pick<Transaction, 'select'>, record: EvidenceRecord) {
+    if (!/xml|text|octet-stream/i.test(record.mediaType) && !/\.xml$/i.test(record.filename))
+      return undefined;
+    const archives = await tx
+      .select({ id: evidence.id, hash: evidence.hash })
+      .from(spvMessages)
+      .innerJoin(
+        evidence,
+        and(eq(evidence.companyId, spvMessages.companyId), eq(evidence.id, spvMessages.evidenceId)),
+      )
+      .where(
+        and(
+          eq(spvMessages.companyId, record.companyId),
+          isNotNull(spvMessages.documentId),
+          inArray(spvMessages.kind, ['sent', 'received']),
+          // The XML of a message that created its document is the document's own file.
+          ne(spvMessages.outcome, 'created'),
+        ),
+      );
+    for (const archive of archives) {
+      let invoice = archivedInvoices.get(archive.hash);
+      if (invoice === undefined) {
+        const bytes = await this.objects.get(record.companyId, archive.hash);
+        const members = await parseInvoiceArchive(bytes).catch(() => []);
+        const member = members.find((item) => item.kind === 'invoice');
+        invoice = member ? sha256(member.bytes) : null;
+        if (archivedInvoices.size >= verdictLimit) archivedInvoices.clear();
+        archivedInvoices.set(archive.hash, invoice);
+      }
+      if (invoice === record.hash) return archive.id;
+    }
+    return undefined;
+  }
+
+  /**
    * Refuses a file whose data classes the caller may not read (`Commands.disclosable`): a
    * return's XML with CNPs and diagnoses to an agent whose grant reads no payroll, or to a viewer.
-   * Whatever reads a file's text for a caller checks it first (`evidence.read`, `.get`, citations
-   * checked against it), or the outcome of a citation would tell what the file says.
+   * Returns what the file holds when its text is still to be read for a CNP: a document was
+   * recorded from it, and the caller may not read personal data.
    */
-  async requireReadable(tx: Pick<Transaction, 'select'>, actor: Actor, role: Role, id: string) {
-    const held = await this.classesOf(tx, actor.companyId, id);
+  private async requireReadable(
+    tx: Pick<Transaction, 'select'>,
+    actor: Actor,
+    role: Role,
+    record: EvidenceRecord,
+    id = record.id,
+  ): Promise<Held | null> {
+    const classes = await this.classesOf(tx, actor.companyId, id);
     const disclosable = await this.commands.disclosable(tx, actor, role);
-    if (disclosable(held)) return;
-    // Why, explicitly: the classes the caller may not read, and whether its grant or its role
-    // stops it. A file an agent extracted becomes `personal` once the document it recorded names
-    // an individual by CNP; it reads it again only if its grant covers `personal`.
     const readable = await this.commands.readable(tx, actor);
-    const missing = held.filter((kind) => !disclosable([kind]));
-    const reason = missing.every((kind) => readable([kind])) ? 'role' : 'grant';
+    if (!disclosable(classes)) {
+      // Why, explicitly: the classes the caller may not read, and whether its grant or its role
+      // stops it. A file an agent extracted becomes `personal` once the document it recorded names
+      // an individual by CNP; it reads it again only if its grant covers `personal`.
+      const missing = classes.filter((kind) => !disclosable([kind]));
+      withhold(
+        { classes, reason: missing.every((kind) => readable([kind])) ? 'role' : 'grant' },
+        missing,
+      );
+    }
+    if (disclosable(['personal'])) return null;
+    if (!(await recordedDocuments(tx, actor.companyId, [id])).length) {
+      const archive = await this.copyOf(tx, record);
+      if (archive) return this.requireReadable(tx, actor, role, record, archive);
+      // A file no document was recorded from (a bank statement, a contract nobody recorded, an
+      // e-Factura archive and its XML whose message recorded none) is given as it is to every
+      // reader of evidence, whatever its text prints: nothing here reads it.
+      return null;
+    }
+    return { classes, reason: readable(['personal']) ? 'role' : 'grant' };
+  }
+
+  /**
+   * Refuses a file whose text prints a CNP no recorded fact does: an invoice's note, which its
+   * reading leaves out, a comment in its XML, a PDF's line nobody extracted. A photo, a scan or a
+   * file of another format has no text here, and is given as it is. The whole of a PDF or a text
+   * whose reading failed (`TextLayer.failure`) is refused, as nobody can tell what it prints, and
+   * so is its text when the reading may succeed another time; its description is not.
+   */
+  private async requirePlainText(
+    actor: Actor,
+    record: EvidenceRecord,
+    layer: TextLayer,
+    held: Held,
+    gives: Given,
+  ) {
+    const layers =
+      gives === 'whole' && layer.format === 'binary'
+        ? await archiveLayers(await this.objects.get(actor.companyId, record.hash))
+        : [layer];
+    if (layers.some(layerPrintsCnp)) withhold(held, ['personal']);
+    const failures = layers.flatMap(({ failure }) => (failure ? [failure.reason] : []));
+    const passing = (reason: string) => reason === 'timeout' || reason === 'failed';
+    const unknown =
+      (gives === 'whole' && failures.length > 0) || (gives === 'text' && failures.some(passing));
     requireCondition(
-      false,
+      !unknown,
       'EVIDENCE_CLASS',
-      `Documentul conține ${missing.map((kind) => classNames[kind]).join(', ')}, pe care ${
-        reason === 'grant'
-          ? 'citirile numite de permisiunea acestui agent nu le acoperă: o permisiune care numește o citire a acestor clase îl citește'
-          : 'un vizitator nu le poate citi; le pot citi proprietarii și revizorii'
-      } (clasele: ${missing.join(', ')}).`,
+      failures.every(passing)
+        ? 'Textul documentului nu a putut fi citit acum, deci nu se poate ști dacă acesta conține un CNP. Încercați din nou mai târziu; până atunci, îl poate deschide doar cineva cu acces la datele personale.'
+        : 'Textul documentului nu a putut fi citit, deci nu se poate ști dacă acesta conține un CNP. Îl poate deschide doar cineva cu acces la datele personale.',
       403,
-      { dataClasses: held, missing, reason },
+      { dataClasses: held.classes, missing: ['personal'], reason: held.reason },
     );
   }
 
@@ -594,33 +913,34 @@ export class Evidence {
    * `evidence.get` is no agent operation; they read with `readText`. */
   async read(actor: Actor, id: string) {
     idSchema.parse(id);
-    return this.commands.read(actor, 'evidence.get', async (tx, access) => {
-      const [record] = await tx
-        .select()
-        .from(evidence)
-        .where(and(eq(evidence.companyId, actor.companyId), eq(evidence.id, id)));
-      requireCondition(record, 'NOT_FOUND', 'Documentul nu este disponibil.', 404);
-      await this.requireReadable(tx, actor, access.role, record.id);
-      return { record, bytes: await this.objects.get(actor.companyId, record.hash) };
-    });
+    const { result, shown } = await this.open(
+      actor,
+      'evidence.get',
+      [id],
+      async (_, [record]) => ({
+        record: record!,
+        bytes: await this.objects.get(actor.companyId, record!.hash),
+      }),
+      { gives: 'whole', missing: 'NOT_FOUND' },
+    );
+    return { ...result, filename: shown(result.record) };
   }
 
   /** `evidence.read`: what a file is and how to read it, or its lines, page by page. */
   async readText(actor: Actor, input: z.infer<typeof evidenceReadInput>): Promise<EvidenceReading> {
-    const record = await this.commands.read(actor, 'evidence.read', async (tx, access) => {
-      const [row] = await tx
-        .select()
-        .from(evidence)
-        .where(and(eq(evidence.companyId, actor.companyId), eq(evidence.id, input.id)));
-      requireCondition(row, 'NOT_FOUND', 'Documentul nu este disponibil.', 404);
-      await this.requireReadable(tx, actor, access.role, row.id);
-      return row;
+    const {
+      result: record,
+      shown,
+      layer: layerOf,
+    } = await this.open(actor, 'evidence.read', [input.id], async (_, [row]) => row!, {
+      gives: input.mode === 'text' ? 'text' : 'description',
+      missing: 'NOT_FOUND',
     });
     // An image is refused before anything is derived from a file that is none.
     const image = input.mode === 'image' ? await this.image(actor.companyId, record) : undefined;
     // Outside the read transaction: a PDF may take seconds to read.
-    const layer = await this.textLayer(actor.companyId, record);
-    const base = describeLayer(record, layer);
+    const layer = await layerOf(record);
+    const base = describeLayer(record, shown(record), layer);
     if (input.page !== undefined)
       requireCondition(
         base.pageCount !== null && input.page <= base.pageCount,
@@ -683,8 +1003,9 @@ export class Evidence {
   }
 
   /**
-   * A file's text layer, derived once per reader version and kept beside the evidence. The
-   * caller has authorized the read; `record` is the company's evidence row.
+   * A file's text layer, derived once per reader version and kept beside the evidence. `record`
+   * is the company's evidence row. What a caller asks for is read with the `layer` of `open`,
+   * never here again: this is for a file the engine itself keeps and reads.
    */
   async textLayer(companyId: string, record: EvidenceRecord): Promise<TextLayer> {
     // A cache that cannot be read is a miss: the layer is derived again.
@@ -750,6 +1071,25 @@ function pdfLayer(result: PdfText): { layer: TextLayer; settled: boolean } {
   };
 }
 
+/** A text the engine composes to be checked, no file's own. */
+const plainLayer = (lines: string[]): TextLayer => ({ ...unread('text'), pages: [lines] });
+
+/** The text of what an e-Factura message's archive holds: its members' names, their texts and the
+ * Ministry's signature, whose binary form is read as the characters it shows; none for any other
+ * binary file. */
+async function archiveLayers(bytes: Uint8Array): Promise<TextLayer[]> {
+  const members = await parseInvoiceArchive(bytes).catch(() => []);
+  const texts = await Promise.all(
+    members.map(async (member) => {
+      if (member.kind === 'attachment') return pdfLayer(await extractPdfText(member.bytes)).layer;
+      return member.mediaType === 'application/xml'
+        ? fileLayer(member.bytes, 'xml').layer
+        : plainLayer([member.bytes.toString('latin1')]);
+    }),
+  );
+  return [plainLayer(members.map((member) => member.path)), ...texts];
+}
+
 function fileLayer(
   bytes: Uint8Array,
   format: EvidenceFormat,
@@ -780,7 +1120,11 @@ const limitNotes: Record<string, string> = {
 };
 
 /** What a file is and how an agent reads it, without its lines. */
-function describeLayer(record: EvidenceRecord, layer: TextLayer): EvidenceReading {
+function describeLayer(
+  record: EvidenceRecord,
+  filename: string,
+  layer: TextLayer,
+): EvidenceReading {
   const pagesWithoutText =
     layer.format === 'image'
       ? [1]
@@ -800,7 +1144,7 @@ function describeLayer(record: EvidenceRecord, layer: TextLayer): EvidenceReadin
   return {
     id: record.id,
     hash: record.hash,
-    filename: record.filename,
+    filename,
     mediaType: record.mediaType,
     size: record.size,
     format: layer.format,

@@ -395,18 +395,17 @@ export class Documents {
     private readonly clock: () => number = Date.now,
   ) {}
 
-  /** The evidence a command reads, before its transaction: its text layer may take seconds. Its
-   * citations are checked against the file, so the caller must be one who may read it. */
+  /** The evidence a command reads and its text layer, before its transaction: the layer may take
+   * seconds. Its citations are checked against the file, so the caller must be one who may read
+   * it, and against the very layer that was checked for it (`Evidence.open`). */
   private async source(actor: Actor, operation: string, evidenceId: string) {
-    return this.commands.read(actor, operation, async (tx, access) => {
-      const [row] = await tx
-        .select()
-        .from(evidence)
-        .where(and(eq(evidence.companyId, actor.companyId), eq(evidence.id, evidenceId)));
-      requireCondition(row, 'EVIDENCE', 'Documentul justificativ nu este disponibil.', 404);
-      await this.evidence.requireReadable(tx, actor, access.role, row.id);
-      return row;
-    });
+    const { result: source, layer } = await this.evidence.open(
+      actor,
+      operation,
+      [evidenceId],
+      async (_, [row]) => row!,
+    );
+    return { source, layer: await layer(source) };
   }
 
   /** Refuses a document's facts and citations holding a CNP, masked or not, from a caller who may not read personal
@@ -429,8 +428,7 @@ export class Documents {
 
   /** `documents.record`: a document an agent read from a PDF or a photo, with its citations. */
   async record(actor: Actor, key: string, input: z.infer<typeof recordInput>) {
-    const source = await this.source(actor, 'documents.record', input.evidenceId);
-    const layer = await this.evidence.textLayer(actor.companyId, source);
+    const { source, layer } = await this.source(actor, 'documents.record', input.evidenceId);
     return this.commands.run(
       actor,
       key,
@@ -494,12 +492,11 @@ export class Documents {
       'Se înlocuiesc doar documentele extrase dintr-un PDF sau o fotografie; un document e-Factura, emis sau încărcat ca XML este chiar sursa.',
       409,
     );
-    const source = await this.source(
+    const { source, layer } = await this.source(
       actor,
       'documents.supersede',
       input.evidenceId ?? old.evidenceId!,
     );
-    const layer = await this.evidence.textLayer(actor.companyId, source);
     return this.commands.run(
       actor,
       key,

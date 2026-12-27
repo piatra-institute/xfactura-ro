@@ -48,13 +48,20 @@ import {
   lines,
   proposals,
   treasuryAccounts,
+  type Role,
 } from '../db/schema';
 import type { ObjectStore } from '../adapters/object-store';
 import type { Actor, Commands, Ids } from '../kernel/commands';
 import { entryStands } from '../kernel/ledger';
 import type { CloseCheck, Finding } from '../kernel/periods';
 import { movementDetails } from '../kernel/movement-details';
-import { mayHoldCnp, payClasses, recordTexts, salaryPayment } from '../kernel/personal';
+import {
+  mayHoldCnp,
+  payClasses,
+  recordTexts,
+  salaryPayment,
+  shownFilename,
+} from '../kernel/personal';
 import { individualsByEntry, positionAccess } from '../kernel/position-reads';
 import { salaryMovements } from '../kernel/salaries';
 import { movementState } from '../kernel/work';
@@ -306,6 +313,7 @@ async function placeStatement(
   tx: Transaction,
   account: TreasuryAccount,
   statement: CheckedStatement,
+  personal: boolean,
 ): Promise<Warning[]> {
   const recorded = (...conditions: SQL[]) =>
     tx
@@ -326,7 +334,7 @@ async function placeStatement(
         ),
       );
   const named = ({ row, filename }: { row: RecordedStatement; filename: string }) =>
-    `${row.sourceId} (${row.format}, ${row.from} – ${row.to}, fișierul ${filename})`;
+    `${row.sourceId} (${row.format}, ${row.from} – ${row.to}, fișierul ${shownFilename(filename, personal)})`;
   const details = ({ row }: { row: RecordedStatement }) => ({
     statementId: row.id,
     sourceId: row.sourceId,
@@ -417,8 +425,12 @@ export async function recordStatements(
   source: { id: string },
   statements: CheckedStatement[],
   ids: Ids,
-  /** A transcription's citations with their outcomes, kept with the statement. */
-  options: { citations?: string } = {},
+  options: {
+    /** Whether the caller may read personal data: the file of another statement is named to it. */
+    personal: boolean;
+    /** A transcription's citations with their outcomes, kept with the statement. */
+    citations?: string;
+  },
 ) {
   const results = [];
   for (const statement of statements) {
@@ -456,7 +468,7 @@ export async function recordStatements(
           eq(bankStatements.financialHash, financialHash),
         ),
       );
-    const warnings = existing ? [] : await placeStatement(tx, account, statement);
+    const warnings = existing ? [] : await placeStatement(tx, account, statement, options.personal);
     const statementId = existing?.id ?? ids();
     if (!existing)
       await tx.insert(bankStatements).values({
@@ -568,44 +580,43 @@ export class Treasury {
     private readonly evidence: Evidence,
   ) {}
 
-  /** A file's citable lines; null without a text layer. */
-  private async pages(companyId: string, record: typeof evidence.$inferSelect) {
-    const layer = await this.evidence.textLayer(companyId, record);
-    return { pages: layer.pages.length ? layer.pages : null, extractor: layer.extractor };
+  /** Whether the caller may read personal data. */
+  private async personal(tx: Transaction, actor: Actor, role: Role) {
+    return (await this.commands.disclosable(tx, actor, role))(['personal']);
   }
 
-  /** The evidence rows and the bank account a file import reads, before its transaction. */
-  private prepare(actor: Actor, operation: string, evidenceIds: string[], accountId: string) {
-    return this.commands.read(actor, operation, async (tx, access) => {
-      const rows = await tx
-        .select()
-        .from(evidence)
-        .where(and(eq(evidence.companyId, actor.companyId), inArray(evidence.id, evidenceIds)));
-      for (const id of evidenceIds) {
+  /** The evidence rows and the bank account a file import reads, before its transaction, and a
+   * file's citable lines (null without a text layer), from the layer checked for the caller. */
+  private async prepare(actor: Actor, operation: string, evidenceIds: string[], accountId: string) {
+    // Citations are checked against the files: only for one who may read them.
+    const { result, layer } = await this.evidence.open(
+      actor,
+      operation,
+      evidenceIds,
+      async (tx, rows) => {
+        const [account] = await tx
+          .select()
+          .from(treasuryAccounts)
+          .where(
+            and(
+              eq(treasuryAccounts.companyId, actor.companyId),
+              eq(treasuryAccounts.id, accountId),
+            ),
+          );
+        requireCondition(account, 'NOT_FOUND', 'Contul bancar nu este disponibil.', 404);
         requireCondition(
-          rows.some((row) => row.id === id),
-          'EVIDENCE',
-          'Documentul justificativ nu este disponibil.',
-          404,
-          { evidenceId: id },
+          account.kind === 'bank' && account.iban,
+          'BANK_ACCOUNT',
+          'Extrasele se înregistrează pe un cont bancar cu IBAN.',
         );
-        // Citations are checked against the file: only for one who may read it.
-        await this.evidence.requireReadable(tx, actor, access.role, id);
-      }
-      const [account] = await tx
-        .select()
-        .from(treasuryAccounts)
-        .where(
-          and(eq(treasuryAccounts.companyId, actor.companyId), eq(treasuryAccounts.id, accountId)),
-        );
-      requireCondition(account, 'NOT_FOUND', 'Contul bancar nu este disponibil.', 404);
-      requireCondition(
-        account.kind === 'bank' && account.iban,
-        'BANK_ACCOUNT',
-        'Extrasele se înregistrează pe un cont bancar cu IBAN.',
-      );
-      return { rows, account: { ...account, iban: account.iban } };
-    });
+        return { rows, account: { ...account, iban: account.iban } };
+      },
+    );
+    const pages = async (record: typeof evidence.$inferSelect) => {
+      const read = await layer(record);
+      return { pages: read.pages.length ? read.pages : null, extractor: read.extractor };
+    };
+    return { ...result, pages };
   }
 
   /** The financial year a statement ending on `to` belongs to. */
@@ -669,14 +680,17 @@ export class Treasury {
       ? [input.balances.opening.citation.evidenceId, input.balances.closing.citation.evidenceId]
       : [];
     const ids = [...new Set([input.evidenceId, ...cited.filter((id) => id !== undefined)])];
-    const { rows, account } = await this.prepare(actor, 'bank.importCsv', ids, input.accountId);
+    const { rows, account, pages } = await this.prepare(
+      actor,
+      'bank.importCsv',
+      ids,
+      input.accountId,
+    );
     const source = rows.find((row) => row.id === input.evidenceId)!;
     let balanceCitations: Cited[] = [];
     if (input.balances) {
       const layers = new Map(
-        await Promise.all(
-          rows.map(async (row) => [row.id, await this.pages(actor.companyId, row)] as const),
-        ),
+        await Promise.all(rows.map(async (row) => [row.id, await pages(row)] as const)),
       );
       balanceCitations = (['opening', 'closing'] as const).map((what) => {
         const { amount, citation } = input.balances![what];
@@ -691,7 +705,7 @@ export class Treasury {
       });
     }
     const outcome = requireCitations(balanceCitations);
-    return this.commands.run(actor, key, 'bank.importCsv', input, 'write', async (tx) => {
+    return this.commands.run(actor, key, 'bank.importCsv', input, 'write', async (tx, access) => {
       const [latest] = await tx
         .select()
         .from(bankMappings)
@@ -740,6 +754,7 @@ export class Treasury {
       });
       const checked = checkedStatements([statement], await this.yearOf(tx, actor.companyId, to));
       const statements = await recordStatements(tx, actor, source, checked, this.commands.ids, {
+        personal: await this.personal(tx, actor, access.role),
         ...(given ? { citations: canonical({ balances: balanceCitations }) } : {}),
       });
       const mappingHash = hashOf(mapping);
@@ -771,14 +786,13 @@ export class Treasury {
    * statement is checked and recorded like any other (`recordStatements`).
    */
   async recordStatement(actor: Actor, key: string, input: z.infer<typeof transcribedInput>) {
-    const { rows, account } = await this.prepare(
-      actor,
-      'bank.recordStatement',
-      [input.evidenceId],
-      input.accountId,
-    );
+    const {
+      rows,
+      account,
+      pages: pagesOf,
+    } = await this.prepare(actor, 'bank.recordStatement', [input.evidenceId], input.accountId);
     const source = rows[0]!;
-    const { pages, extractor } = await this.pages(actor.companyId, source);
+    const { pages, extractor } = await pagesOf(source);
     const transcribed = input.statement;
     const check = (what: string, amount: string, citation: z.infer<typeof citationSchema>) => ({
       what,
@@ -793,35 +807,43 @@ export class Treasury {
       ),
     ];
     const outcome = requireCitations(results);
-    return this.commands.run(actor, key, 'bank.recordStatement', input, 'write', async (tx) => {
-      const statement = statementOf({
-        format: 'transcribed',
-        sourceId: transcribed.number ?? `transcribed:${transcribed.from}:${transcribed.to}`,
-        bankAccount: account.iban,
-        currency: account.currency,
-        from: transcribed.from,
-        to: transcribed.to,
-        opening: transcribed.opening.amount,
-        closing: transcribed.closing.amount,
-        rows: transcribed.entries.map((entry) => ({
-          date: entry.date,
-          valueDate: entry.valueDate ?? null,
-          amount: entry.amount,
-          description: entry.description,
-          reference: entry.reference ?? null,
-          counterparty: entry.counterparty ?? null,
-          counterpartyAccount: entry.iban?.replace(/\s+/g, '') ?? null,
-        })),
-      });
-      const checked = checkedStatements(
-        [statement],
-        await this.yearOf(tx, actor.companyId, transcribed.to),
-      );
-      const statements = await recordStatements(tx, actor, source, checked, this.commands.ids, {
-        citations: canonical({ extractor, items: results }),
-      });
-      return { statements, citations: outcome };
-    });
+    return this.commands.run(
+      actor,
+      key,
+      'bank.recordStatement',
+      input,
+      'write',
+      async (tx, access) => {
+        const statement = statementOf({
+          format: 'transcribed',
+          sourceId: transcribed.number ?? `transcribed:${transcribed.from}:${transcribed.to}`,
+          bankAccount: account.iban,
+          currency: account.currency,
+          from: transcribed.from,
+          to: transcribed.to,
+          opening: transcribed.opening.amount,
+          closing: transcribed.closing.amount,
+          rows: transcribed.entries.map((entry) => ({
+            date: entry.date,
+            valueDate: entry.valueDate ?? null,
+            amount: entry.amount,
+            description: entry.description,
+            reference: entry.reference ?? null,
+            counterparty: entry.counterparty ?? null,
+            counterpartyAccount: entry.iban?.replace(/\s+/g, '') ?? null,
+          })),
+        });
+        const checked = checkedStatements(
+          [statement],
+          await this.yearOf(tx, actor.companyId, transcribed.to),
+        );
+        const statements = await recordStatements(tx, actor, source, checked, this.commands.ids, {
+          personal: await this.personal(tx, actor, access.role),
+          citations: canonical({ extractor, items: results }),
+        });
+        return { statements, citations: outcome };
+      },
+    );
   }
 
   createAccount(actor: Actor, key: string, input: z.infer<typeof treasuryAccountInput>) {
@@ -869,7 +891,7 @@ export class Treasury {
 
   /** Imports MT940 or camt.053 statements from a recorded file (see `recordStatements`). */
   import(actor: Actor, key: string, input: z.infer<typeof bankImportInput>) {
-    return this.commands.run(actor, key, 'bank.import', input, 'write', async (tx) => {
+    return this.commands.run(actor, key, 'bank.import', input, 'write', async (tx, access) => {
       const [source] = await tx
         .select()
         .from(evidence)
@@ -884,7 +906,9 @@ export class Treasury {
             : this.yearOfAll(tx, actor.companyId, closings),
       );
       return {
-        statements: await recordStatements(tx, actor, source, statements, this.commands.ids),
+        statements: await recordStatements(tx, actor, source, statements, this.commands.ids, {
+          personal: await this.personal(tx, actor, access.role),
+        }),
       };
     });
   }

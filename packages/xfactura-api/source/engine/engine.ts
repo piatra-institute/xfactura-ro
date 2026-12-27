@@ -4589,11 +4589,11 @@ export class Engine {
         input: ok({ id }).strict(),
         output: evidenceView.extend({ base64: z.string() }),
         run: async (actor, _, input) => {
-          const { record, bytes } = await this.evidence.read(actor, input.id);
+          const { record, filename, bytes } = await this.evidence.read(actor, input.id);
           return {
             id: record.id,
             hash: record.hash,
-            filename: record.filename,
+            filename,
             mediaType: record.mediaType,
             size: record.size,
             base64: bytes.toString('base64'),

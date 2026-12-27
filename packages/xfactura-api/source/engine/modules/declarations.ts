@@ -21,7 +21,7 @@ import { sha256, type ObjectStore } from '../adapters/object-store';
 import type { ActionHandler } from '../kernel/actions';
 import { appendAudit, commandKey, type Actor, type Commands } from '../kernel/commands';
 import { lockedByReturnMessage } from '../kernel/errors';
-import { maskCnpText } from '../kernel/personal';
+import { maskCnpText, shownFilename } from '../kernel/personal';
 import { taxPeriodLock } from '../kernel/tax-locks';
 import { d212CountsPersonal, d212WithoutPersonal } from './pit-personal';
 import { FormatGaps } from './format-gaps';
@@ -753,7 +753,7 @@ export class Declarations {
       'declarations.importSigned',
       input,
       'write',
-      async (tx) => {
+      async (tx, access) => {
         const row = await this.artifact(tx, actor.companyId, input.artifactId);
         requireCondition(
           (await latestStep(tx, actor.companyId, row.id))?.state === 'exported_for_signing',
@@ -826,10 +826,11 @@ export class Declarations {
                 !hasArchiveSignature(extra.bytes),
             )
           : extras;
+        const personal = (await this.commands.disclosable(tx, actor, access.role))(['personal']);
         requireCondition(
           unexpected.length === 0,
           'SIGNED_EXTRA_ATTACHMENT',
-          `PDF-ul semnat conține ${unexpectedCountLabel(unexpected.length)}: ${unexpected.map((item) => item.name).join(', ')}.`,
+          `PDF-ul semnat conține ${unexpectedCountLabel(unexpected.length)}: ${unexpected.map((item) => shownFilename(item.name, personal)).join(', ')}.`,
         );
         requireCondition(hasSignature, 'NOT_SIGNED', 'PDF-ul nu poartă o semnătură.');
         const extraDetail = extras
@@ -985,7 +986,8 @@ export class Declarations {
 
   /**
    * A return with its steps, as a caller reads it. For a caller who may not read the return's
-   * classes, the steps' details carry no CNP (ANAF's validator may quote the records it refuses);
+   * classes, or personal data whatever the return, the steps' details carry no CNP (ANAF's
+   * validator may quote the records it refuses, an attachment's name may hold one);
    * and for a return that holds health data (D112), a caller who may not read it reads no detail
    * from outside the engine (the validator's messages, ANAF's answer), which may quote a
    * diagnosis code: only that it is withheld.
@@ -997,6 +999,7 @@ export class Declarations {
   ) {
     const classes = declarationClasses(row.kind);
     const mask = !disclosable(classes);
+    const cnps = disclosable(['personal']);
     const withheld = classes.includes('health') && !disclosable(['health']);
     const steps = await tx
       .select()
@@ -1028,10 +1031,11 @@ export class Declarations {
               ? personalDetail
               : withheld && step.detail && step.state === 'prepared' && row.kind === 'D112'
                 ? maskCnpText(summaryWithoutHealth(step.detail), true)
-                : mask && step.detail
+                : (mask || !cnps) && step.detail
                   ? row.kind === 'D212' && step.state === 'prepared'
                     ? d212WithoutPersonal(step.detail)
-                    : maskCnpText(step.detail, true)
+                    : // The attachments' hashes stand in this step: only what reads as a CNP is masked.
+                      maskCnpText(step.detail, step.state !== 'signed_imported')
                   : step.detail,
         evidenceId: step.evidenceId,
         at: step.createdAt,

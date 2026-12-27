@@ -241,6 +241,11 @@ export function maskCnpText(
   return replaced(shown, joined([...cnpSpans(read, known), ...subfieldSpans(read, bank)]), cnpMask);
 }
 
+/** A file's name as a caller reads it: whole to one who may read `personal` data, else with the
+ * CNPs it prints masked. Whatever quotes a file's name gives it so. */
+export const shownFilename = (filename: string, personal: boolean) =>
+  personal ? filename : maskCnpText(filename);
+
 /** Thirteen digits on one line, starting anywhere, inside a longer number too: a zero-width match
  * at each start, its digits captured. */
 const anywhere = new RegExp(String.raw`(?=([1-9](?:${gap}\d){12}))`, 'g');
@@ -448,13 +453,19 @@ const codeKeys: ReadonlySet<string> = new Set([
   'parserVersion',
   'customizationId',
 ]);
+/** The codes known by where they stand, their field's name naming other things elsewhere: a line's
+ * own id (BT-126), which some suppliers fill with an article's code; the payee's (BT-60) may be a
+ * person's CNP. */
+const codePaths: ReadonlySet<string> = new Set(['lines.id']);
 /** The fields of a document that hold a text: every other one, a line's description and note, a
  * name, an address, a title, a payment's reference and a citation's text among them. */
-export const documentTexts: TextFields = { has: (key) => !codeKeys.has(key) };
+export const documentTexts: TextFields = {
+  has: (key, path) => !codeKeys.has(key) && !(path !== undefined && codePaths.has(path)),
+};
 
 /** Whether a text of a document prints a CNP, as a reader without personal data would find it
  * masked (`maskCnpText`): what is refused at recording is what is masked in a read. */
-const printsCnp = (document: unknown) =>
+export const printsCnp = (document: unknown) =>
   textsOf(document, documentTexts).some((text) => maskCnpText(text) !== text);
 
 /** Whether a document is refused to a caller who may not read personal data (`refuseNamedCnp`). */
@@ -491,8 +502,11 @@ export function refuseNamedCnp(personal: boolean, actor: { agentId?: string }, d
 /** The fields that hold a document's number, which a supplier may write a CNP in. */
 const documentNumberKeys = ['number', 'documentNumber', 'document'];
 
-/** Which fields hold a text, by name: a set of them, or all but some (`documentTexts`). */
-type TextFields = Pick<ReadonlySet<string>, 'has'>;
+/** Which fields hold a text, by name: a set of them, or all but some (`documentTexts`), which may
+ * also go by the path from the value's root, its names joined by dots, lists adding none. */
+type TextFields = { has(key: string, path?: string): boolean };
+const pathOf = (path: string | undefined, name: string) =>
+  path === undefined ? name : `${path}.${name}`;
 
 /** The fields a JSON value writes a text in: a citation's or a message's text, a party's name, a
  * document's number, a line's description and note, the goods a register names, a proposal's
@@ -532,13 +546,13 @@ export const entryTextKeys: ReadonlySet<string> = new Set([
  * its ids (a UUID may hold thirteen digits passing the check digit). */
 export function textsOf(value: unknown, keys: TextFields = entryTextKeys): string[] {
   const found: string[] = [];
-  const walk = (item: unknown, key?: string) => {
+  const walk = (item: unknown, key?: string, path?: string) => {
     if (typeof item === 'string') {
-      if (key !== undefined && keys.has(key)) found.push(item);
-    } else if (Array.isArray(item)) for (const element of item) walk(element, key);
+      if (key !== undefined && keys.has(key, path)) found.push(item);
+    } else if (Array.isArray(item)) for (const element of item) walk(element, key, path);
     else if (item && typeof item === 'object')
       for (const [name, child] of Object.entries(item as Record<string, unknown>))
-        walk(child, name);
+        walk(child, name, pathOf(path, name));
   };
   walk(value);
   return found;
@@ -569,21 +583,21 @@ export function maskCnps<T>(
     if (shown === undefined) read.set(item, (shown = maskCnpText(item, false, cnps, bank)));
     return shown;
   };
-  const walk = (item: unknown, key?: string): unknown => {
+  const walk = (item: unknown, key?: string, path?: string): unknown => {
     if (typeof item === 'string')
       return key && identifierKeys.has(key)
         ? maskCode(item, cnps)
-        : key && texts.has(key)
+        : key && texts.has(key, path)
           ? text(item)
           : cnps.length
             ? replaced(item, joined(knownSpans(withoutIds(item), cnps)), cnpMask)
             : item;
-    if (Array.isArray(item)) return item.map((element) => walk(element, key));
+    if (Array.isArray(item)) return item.map((element) => walk(element, key, path));
     if (item && typeof item === 'object')
       return Object.fromEntries(
         Object.entries(item as Record<string, unknown>).map(([name, child]) => [
           name,
-          walk(child, name),
+          walk(child, name, pathOf(path, name)),
         ]),
       );
     return item;

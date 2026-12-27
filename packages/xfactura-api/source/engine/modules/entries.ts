@@ -23,6 +23,7 @@ import {
   mayHoldCnp,
   payClasses,
   salaryPayment,
+  shownFilename,
 } from '../kernel/personal';
 import {
   bookedPositionsById,
@@ -270,7 +271,7 @@ export async function ledgerEntry(
       if (!row) return [];
       const held: DataClass[] = ['evidence', ...(classes.get(id) ?? [])];
       return disclosable(held)
-        ? [row]
+        ? [{ ...row, filename: shownFilename(row.filename, disclosable(['personal'])) }]
         : [{ id: row.id, filename: null, mediaType: row.mediaType, redacted: true }];
     });
 

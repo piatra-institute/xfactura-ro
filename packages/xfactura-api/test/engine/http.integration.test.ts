@@ -577,6 +577,18 @@ describe('personal data', () => {
     return client;
   }
 
+  test('a download’s name is encoded, and holds no CNP for a caller who may not read one', async () => {
+    const { id } = await upload('Fișă', `Fișă CNP ${cnpOf('180010140001')}.txt`);
+    const nameFor = async (cookie?: string) =>
+      (
+        await call('GET', `/companies/${company}/evidence/${id}`, undefined, { cookie })
+      ).headers.get('content-disposition');
+    const named = (number: string) =>
+      `attachment; filename*=UTF-8''Fi%C8%99%C4%83%20CNP%20${number}.txt`;
+    expect((await nameFor()) === named(cnpOf('180010140001'))).toBe(true);
+    expect(await nameFor(await viewer())).toBe(named('%2A'.repeat(13)));
+  });
+
   // questions.list declared payroll and personal, so a review grant read the month's sick
   // leave; and what a command returned, questions.ask's answer that holds among them, was not
   // redacted, nor its retry (5 November 2026).

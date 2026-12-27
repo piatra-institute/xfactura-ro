@@ -366,6 +366,8 @@ describe('declarations', () => {
     },
   );
 
+  // A synthetic CNP, in the names of the attachments; no assertion prints it.
+  const cnp = '1800101400016';
   test('listed forms accept ANAF extra attachments and record their hashes; unlisted extras are refused', async () => {
     const s1005Test: DeclarationKind = {
       ...testReturn,
@@ -414,8 +416,9 @@ describe('declarations', () => {
       const xml = (await s.engine.evidence.read(s.owner, prepared.evidenceId)).bytes;
       const zipBytes = Buffer.from('PK\x03\x04synthetic-zip');
       const entries: [string, Uint8Array][] = [['s1005.xml', xml]];
-      if (mode !== 'xml-only') entries.push(['anexe.zip', zipBytes]);
-      if (mode === 'xml-zip-and-extra') entries.push(['extra.txt', Buffer.from('unexpected')]);
+      if (mode !== 'xml-only') entries.push([`anexe CNP ${cnp}.zip`, zipBytes]);
+      if (mode === 'xml-zip-and-extra')
+        entries.push([`extra CNP ${cnp}.txt`, Buffer.from('unexpected')]);
       const pdfBytes = await buildSigned(entries);
       const { id: evidenceId } = await s.invoke<{ id: string }>(s.owner, 'evidence.record', {
         filename: 's1005-semnat.pdf',
@@ -436,9 +439,26 @@ describe('declarations', () => {
       artifactId: withZip.prepared.id,
       evidenceId: withZip.evidenceId,
     });
-    const [imported] = await withZip.s.list<Artifact>(withZip.s.owner, 'declarations.list');
+    type Hashed = Artifact & { xmlHash: string | null };
+    const [imported] = await withZip.s.list<Hashed>(withZip.s.owner, 'declarations.list');
     const step = imported!.steps.find((item) => item.state === 'signed_imported');
-    expect(step?.detail).toContain('anexe.zip');
+    expect(step?.detail?.includes(`anexe CNP ${cnp}.zip`)).toBe(true);
+    // Whoever may not read personal data reads the step without it, the return holding none.
+    const narrowOf = async (s: Scenario) => {
+      const { token } = await s.invoke<{ token: string }>(s.reviewer, 'agents.issue', {
+        name: 'Agent fiscal',
+        scopes: ['declarations.list', 'declarations.importSigned'],
+        expiresAt: s.expiresIn(1),
+      });
+      return s.engine.agents.authenticate(token, s.company.id);
+    };
+    for (const actor of [withZip.s.viewer, await narrowOf(withZip.s)]) {
+      const [read] = await withZip.s.list<Hashed>(actor, 'declarations.list');
+      const { detail } = read!.steps.find((item) => item.state === 'signed_imported')!;
+      expect(detail).toContain('anexe CNP *************.zip');
+      expect(detail).toContain(sha256(withZip.zipBytes));
+      expect(read!.xmlHash).toBe(imported!.xmlHash);
+    }
     expect(step?.detail).toContain(sha256(withZip.zipBytes));
 
     const withExtra = await signAndImport('xml-zip-and-extra');
@@ -450,7 +470,14 @@ describe('declarations', () => {
     );
     expect(refusal?.code).toBe('SIGNED_EXTRA_ATTACHMENT');
     expect(refusal?.message).toContain('1');
-    expect(refusal?.message).toContain('extra.txt');
+    expect(refusal?.message.includes(`extra CNP ${cnp}.txt`)).toBe(true);
+    const masked = await withExtra.s.refused(
+      withExtra.s.invoke(await narrowOf(withExtra.s), 'declarations.importSigned', {
+        artifactId: withExtra.prepared.id,
+        evidenceId: withExtra.evidenceId,
+      }),
+    );
+    expect(masked?.message).toContain('extra CNP *************.txt');
   });
 
   test('S1005 refuses a .zip without an archive signature, and S1003 accepts a RAR named .zip', async () => {

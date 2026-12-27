@@ -888,8 +888,8 @@ async function membersFile(tx: Transaction, companyId: string, period: string) {
 }
 
 /** The fields of an item's details that hold a text: an entry's, and `value`, a document's field as
- * a copy states it (`document.originsDiffer`), its number among them. */
-const detailTextKeys: ReadonlySet<string> = new Set([...entryTextKeys, 'value']);
+ * a copy states it (`document.originsDiffer`), its number among them, and a file's name. */
+const detailTextKeys: ReadonlySet<string> = new Set([...entryTextKeys, 'value', 'filename']);
 
 const questionsDetector: Detector = {
   id: 'questions',

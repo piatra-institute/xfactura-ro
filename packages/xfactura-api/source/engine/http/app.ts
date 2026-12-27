@@ -150,11 +150,16 @@ export function createApp(
     );
   });
   app.get(`${base}/evidence/:evidenceId`, async (c) => {
-    const { record, bytes } = await engine.evidence.read(actor(c), c.req.param('evidenceId'));
+    const { record, filename, bytes } = await engine.evidence.read(
+      actor(c),
+      c.req.param('evidenceId'),
+    );
+    // A masked CNP's asterisks are written by number, as RFC 8187 asks.
+    const encoded = encodeURIComponent(filename).replaceAll('*', '%2A');
     return new Response(new Uint8Array(bytes), {
       headers: {
         'Content-Type': 'application/octet-stream',
-        'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(record.filename)}`,
+        'Content-Disposition': `attachment; filename*=UTF-8''${encoded}`,
         'Cache-Control': 'no-store',
         'X-Content-Type-Options': 'nosniff',
         'X-Content-SHA256': record.hash,

@@ -790,7 +790,7 @@ export class Spv {
    * supplier: sent) and it adds nothing to the synced coverage.
    */
   importArchive(actor: Actor, key: string, input: z.infer<typeof archiveInput>) {
-    return this.commands.run(actor, key, 'spv.importArchive', input, 'write', async (tx) => {
+    const execute = async (tx: Transaction) => {
       const [source] = await tx
         .select()
         .from(evidence)
@@ -799,7 +799,13 @@ export class Spv {
       const bytes = await this.objects.get(actor.companyId, source.hash);
       // The archive is the caller's, not ANAF's: whom its invoice names may be a guess.
       if (!(await this.commands.readable(tx, actor))(['personal'])) {
-        const given = (await parseInvoiceArchive(bytes)).find((item) => item.kind === 'invoice');
+        // What stops a damaged archive names its member, which may be named by a CNP.
+        const members = await parseInvoiceArchive(bytes).catch((error: unknown) => {
+          if (!(error instanceof DomainError)) throw error;
+          const { code, message, status, details } = error;
+          throw new DomainError(code, maskCnpText(message, true), status, details);
+        });
+        const given = members.find((item) => item.kind === 'invoice');
         if (given) refuseNamedCnp(false, actor, parseInvoiceXml(given.bytes));
       }
       const id = `archive:${source.hash.slice(0, 40)}`;
@@ -839,7 +845,22 @@ export class Spv {
         documentId: result.documentId ?? null,
         detail: result.detail ?? null,
       };
-    });
+    };
+    // Its detail quotes ANAF's messages and a sale's differences: read as `messages` gives it.
+    return this.commands.run(
+      actor,
+      key,
+      'spv.importArchive',
+      input,
+      'write',
+      execute,
+      async (tx, access, result) => {
+        const cnps = (await this.commands.disclosable(tx, actor, access.role))(['personal']);
+        return cnps || result.detail === null
+          ? result
+          : { ...result, detail: maskCnpText(result.detail, true) };
+      },
+    );
   }
 
   /** What one message's archive becomes: a purchase, a confirmed sale or a submission's end. */
