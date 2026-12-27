@@ -5,6 +5,7 @@ import { parseTag, refundRequested } from 'xfactura-core/ro/taxaccount';
 import { vatPeriodEnd, vatPeriodStart } from 'xfactura-core/ro/treatments/vat-settlement';
 import type { Transaction } from '../db/database';
 import {
+  apartFromBooks,
   isAssessment,
   isOpening,
   isPaidAhead,
@@ -367,6 +368,10 @@ export interface NamedDifference {
   lasting?: { bani: bigint; reason: string };
 }
 
+/** On which side of the books a return stands, and by how much. */
+export const besideBooks = (bani: bigint) =>
+  `este mai ${bani < 0n ? 'mic' : 'mare'} decât registrele cu ${lei(abs(bani))} lei`;
+
 /** The known reasons a return's balance (declared less books) stands apart from the accounts'. */
 export function knownDifferences({
   books,
@@ -406,12 +411,14 @@ export function knownDifferences({
       text: `diferența de ${lei(before.bani)} lei era și în decontul precedent: ${before.reason}`,
       lasting: before,
     });
-  for (const { period, compared } of outside)
-    if (compared && compared.difference !== 0n)
+  for (const item of outside) {
+    const apart = item.compared ? apartFromBooks(item) : 0n;
+    if (apart !== 0n)
       known.push({
-        bani: showing(compared.difference),
-        text: `decontul pentru ${period}, depus în afara xFactura, diferă de registre cu ${lei(compared.difference)} lei`,
+        bani: showing(apart),
+        text: `decontul pentru ${item.period}, depus în afara xFactura, ${besideBooks(apart)}`,
       });
+  }
   if (stated !== null)
     known.push({
       bani: stated,

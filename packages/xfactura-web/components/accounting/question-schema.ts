@@ -200,6 +200,10 @@ const ownLabels: Record<string, Record<string, string>> = {
   'pit.vehicle': { from: 'Valabil de la' },
   'pit.asset': { until: 'Verificat până la', note: 'Ce s-a cumpărat' },
   'pit.car': { member: 'Membrul care îl folosește' },
+  'vat.filedCarried': {
+    unpaid: 'Partea preluată la rd. 38 (lei)',
+    negative: 'Partea preluată la rd. 41 (lei)',
+  },
 };
 /** Nested values travel through the form under a name with a dot. */
 const nested = 'values.';
@@ -284,6 +288,10 @@ const fieldConditions: Record<string, Record<string, string>> = {
     vehicle: 'necesar pentru cheltuieli cu un vehicul',
     clause: 'necesară pentru cheltuieli nedeductibile sau venituri neimpozabile',
     evidenceIds: 'necesare pentru sponsorizare',
+  },
+  'vat.filedCarried': {
+    unpaid: 'numai dacă a preluat doar o parte din sumă',
+    negative: 'numai dacă a preluat doar o parte din sumă',
   },
   'receivable.collectibility': {
     evidenceIds: 'necesare dacă starea nu este «Încasabilă»',

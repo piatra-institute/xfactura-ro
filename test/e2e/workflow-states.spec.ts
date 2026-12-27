@@ -358,8 +358,13 @@ for (const code of ['FORMAT_GAP', 'RULE_GAP', 'UNSUPPORTED'])
     await page.goto('/contabilitate?view=deadlines&return=D398%7C2026-Q1');
     await page.getByRole('button', { name: 'Pregătește declarația', exact: true }).click();
     await expect(page.locator('.acc-return-life').getByRole('alert')).toHaveText(
-      `${code}: Explicația motorului pentru ${code}.`,
+      `Explicația motorului pentru ${code}.`,
     );
+    // The page's own alert points to it, and its code is a technical detail.
+    await expect(page.locator('.acc-feedback', { hasText: 'Declarația' })).toContainText(
+      /nu s-a putut pregăti\. Vedeți mai jos/,
+    );
+    await expect(page.locator('.acc-return-life .acc-technical')).toContainText(code);
     await expect(page.locator('.acc-work-meta .acc-error')).toContainText('25.02.2026');
   });
 

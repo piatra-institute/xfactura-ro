@@ -817,6 +817,54 @@
   display: grid;
   justify-items: start;
 }
+/* A message shown plainly keeps the engine's lines. */
+.acc-register-issues > li > p,
+.acc-review-notes > li {
+  white-space: pre-line;
+}
+/* What the engine says in a finding: its first sentence, the explanation, each case with its steps */
+.acc-finding {
+  display: grid;
+  white-space: normal;
+  gap: 6px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.accounting .acc-finding > :is(p, h5, ul, ol) {
+  margin: 0;
+}
+.acc-finding strong {
+  font-weight: 500;
+}
+.accounting .acc-finding > h5 {
+  margin-top: 10px;
+  font-size: inherit;
+  font-weight: 600;
+}
+.acc-finding > :is(ul, ol) {
+  display: grid;
+  gap: 4px;
+  padding-left: 22px;
+}
+.acc-finding > ul {
+  list-style: disc;
+}
+.acc-finding > ol {
+  list-style: decimal;
+}
+.acc-ask-in-place {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  margin: 12px 0;
+}
+.acc-ask-in-place > .acc-button {
+  justify-self: start;
+  max-width: 100%;
+  padding-block: 6px;
+  white-space: normal;
+  text-align: start;
+}
 /* A register of the year: its tables one under another, each under its own heading. */
 .accounting .acc-year-register h3 {
   margin-top: 28px;

@@ -22,8 +22,16 @@ import {
 } from './d212';
 import { clausesInWords } from './citation';
 import { formatDate, formatInterval, formatMonth, formatPeriod } from './format';
-import { obligationGap, returnTitle } from './work-model';
-import { activityLabel, d212Summary, memberName } from './pfa-model';
+import { obligationGap, returnPhrase, returnTitle } from './work-model';
+import {
+  activityLabel,
+  askingNotices,
+  d212Summary,
+  memberName,
+  problemQuestions,
+} from './pfa-model';
+import { FindingText } from './finding-text';
+import { AskInPlace } from './question-answer';
 import { useReturnPeople } from './activity';
 import { Chip, DateField, MonthField } from './ui';
 import { ObligationGapNote } from './obligation-gap';
@@ -508,7 +516,10 @@ function ReturnLife({
     currentRequest?.operation === 'declarations.reopen'
       ? currentRequest
       : latest('declarations.reopen');
-  const run = async (action: () => Promise<unknown>, success: string) => {
+  const refused = `Pasul cerut pentru ${returnTitle(item.kind)} · ${formatPeriod(item.period)} nu a reușit. Vedeți mai jos de ce.`;
+  const unprepared = `${item.kind === 'D300' ? 'Decontul' : returnPhrase(item.kind)} pentru ${formatPeriod(item.period)} nu s-a putut pregăti. Vedeți mai jos ce lipsește.`;
+  /** The refusal is shown here in full; the page's own alert only points to it. */
+  const run = async (action: () => Promise<unknown>, success: string, pointer = refused) => {
     setBusy(true);
     setProblem(null);
     const succeeded = await act(async () => {
@@ -520,7 +531,10 @@ function ReturnLife({
           message: reason instanceof Error ? reason.message : 'Operațiunea nu a reușit.',
           details: reason instanceof ApiError ? reason.details : undefined,
         });
-        throw reason;
+        // A stale refusal keeps its code: the workspace reads the registers again on it.
+        throw reason instanceof ApiError && reason.code === 'STALE'
+          ? new ApiError(pointer, reason.status, reason.code)
+          : new Error(pointer, { cause: reason });
       }
     }, success);
     if (!succeeded) refresh();
@@ -547,11 +561,18 @@ function ReturnLife({
       <h4>{person ? person.name : 'Parcursul declarației'}</h4>
       {problem ? (
         <div className="acc-filing-note">
-          <p role="alert" className="acc-error">
-            {problem.code ? `${problem.code}: ` : ''}
-            {problem.message}
-          </p>
-          {problem.details ? <WorkDetails value={problem.details} /> : null}
+          <div role="alert">
+            <FindingText message={problem.message} blocks />
+          </div>
+          {problemQuestions(problem.details).map((question) => (
+            <AskInPlace key={`${question.kind}|${question.subject.id}`} question={question} />
+          ))}
+          {problem.details || problem.code ? (
+            <WorkDetails
+              value={problem.details ?? {}}
+              technical={problem.code ? { code: problem.code } : undefined}
+            />
+          ) : null}
           {problem.code && ofActivity.has(problem.code) ? (
             <SectionLink section="activity">{activityLabel(form)}</SectionLink>
           ) : null}
@@ -572,6 +593,18 @@ function ReturnLife({
             />
           ) : null}
           <DeclarationHistory artifact={current} />
+          {['prepared', 'validated_official'].includes(current.state) &&
+          !authorization &&
+          askingNotices(current).length ? (
+            <ul className="acc-register-issues" aria-label="De rezolvat înainte de autorizare">
+              {askingNotices(current).map(({ message, question }) => (
+                <li key={question.subject.id} className="acc-notice">
+                  <FindingText message={message} blocks />
+                  <AskInPlace question={question} />
+                </li>
+              ))}
+            </ul>
+          ) : null}
         </>
       ) : (
         <p className="acc-hint">
@@ -612,6 +645,7 @@ function ReturnLife({
               () =>
                 invoke('declarations.prepare', { kind: item.kind, period: item.period, options }),
               'Declarația a fost pregătită.',
+              unprepared,
             )
           }
         />
@@ -639,6 +673,7 @@ function ReturnLife({
                 () =>
                   invoke('declarations.prepare', { kind: item.kind, period: item.period, options }),
                 'Declarația a fost pregătită.',
+                unprepared,
               )
             }
           />
@@ -907,6 +942,7 @@ function ReturnLife({
                       options,
                     }),
                   'Noua versiune a declarației a fost pregătită.',
+                  unprepared,
                 )
               }
             />
@@ -927,16 +963,20 @@ function ReturnLife({
                 paidAhead={keptAheadAskedOf(problem?.details)}
                 decisionsPaid={decisionsPaidOf(problem?.details)}
                 submit={(options) =>
-                  run(async () => {
-                    await invoke('declarations.prepare', {
-                      kind: item.kind,
-                      period: item.period,
-                      supersedesId: current.id,
-                      options,
-                    });
-                    setRequested(null);
-                    setPdf(null);
-                  }, 'Noua versiune a declarației a fost pregătită.')
+                  run(
+                    async () => {
+                      await invoke('declarations.prepare', {
+                        kind: item.kind,
+                        period: item.period,
+                        supersedesId: current.id,
+                        options,
+                      });
+                      setRequested(null);
+                      setPdf(null);
+                    },
+                    'Noua versiune a declarației a fost pregătită.',
+                    unprepared,
+                  )
                 }
               />
             </div>

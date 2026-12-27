@@ -2303,6 +2303,7 @@ describe('profile 2: a profit-tax services SRL, quarterly VAT, through FY2026', 
 
     // The D700 of a quarterly VAT payer (art. 322 alin. (6)), filed on ANAF's portal by 25 January
     // and recorded by a person.
+    await b.at('2026-01-20');
     const mention = await b.s.invoke<{ id: string }>(b.s.owner, 'questions.ask', {
       kind: 'obligation.filed',
       subject: { kind: 'obligation', id: 'D700.vat_quarterly/2026' },

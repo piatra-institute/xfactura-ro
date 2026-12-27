@@ -9,6 +9,7 @@ import {
   facilityBegan,
   isProceedings,
   leiInWords,
+  theLei,
   negativeLeftOutFrom,
   type CarriedFacility,
   type VatCarriedAnswer,
@@ -193,7 +194,7 @@ export async function facilityBalances(
           };
     const found = `${words.happened}, iar decontul de TVA pentru ${name}${
       carriedOtherwise(late)
-        ? `, depus în afara xFactura, a preluat la rd. 41 cei ${leiInWords(late.summary.facility!.negativeLeftOut!)} din suma negativă a decontului precedent, pe care decontul pregătit aici nu îi preluase.`
+        ? `, depus în afara xFactura, a preluat la rd. 41 ${theLei(late.summary.facility!.negativeLeftOut!)} din suma negativă a decontului precedent${late.underFacility ? '' : ', sumă pe care decontul pregătit aici nu o preluase'}.`
         : ` a preluat la rd. 41 ${late.summary.rows!.R38_2} lei, soldul sumei negative din decontul precedent.`
     } ${words.rule}`;
     // ANAF takes no second return for a period, so one filed stops nothing here.
@@ -213,7 +214,9 @@ export async function facilityBalances(
 
   // What a return filed outside the engine declared may differ from the answer it was prepared with,
   // unless it left out the same sums.
-  const answered = others.filter((row) => !row.filedOtherwise || row.filedSums === 'leftOut');
+  const answered = others.filter(
+    (row) => row.filedSums === 'leftOut' || (!row.filedOtherwise && row.filedSums !== 'carried'),
+  );
   const state = facilityFrom(loaded, period.start);
   const settled =
     state !== undefined &&

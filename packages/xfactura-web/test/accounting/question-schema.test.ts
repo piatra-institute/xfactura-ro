@@ -71,3 +71,31 @@ test('the holder’s question takes the partner who holds the CNP', () => {
     required: false,
   });
 });
+
+test('what a return filed outside carried: yes, no, or a part of the sum', () => {
+  const kind = questionKind('vat.filedCarried')!;
+  const params = { unpaid: '840', filed: { payable: '1040', negative: '0' } };
+  const [variant, ...others] = answerVariants('vat.filedCarried', params)!;
+  expect(others).toEqual([]);
+  expect(variant!.fields.map(({ name, type, required }) => [name, type, required])).toEqual([
+    ['carried', 'boolean', true],
+    ['unpaid', 'text', false],
+  ]);
+  const entered = (carried: string, unpaid: string) => {
+    const data = new FormData();
+    data.set('carried', carried);
+    data.set('unpaid', unpaid);
+    return enteredAnswer(variant!.fields, data);
+  };
+  const takes = (value: unknown) => kind.answer(params as never).safeParse(value).success;
+  expect(entered('true', '340')).toEqual({ carried: true, unpaid: '340' });
+  expect(entered('true', '')).toEqual({ carried: true });
+  expect(takes({ carried: true, unpaid: '340' })).toBe(true);
+  // The answers given before a part could be stated.
+  expect([takes({ carried: true }), takes({ carried: false })]).toEqual([true, true]);
+  expect(takes({ carried: false, unpaid: '340' })).toBe(false);
+  expect([takes({ carried: true, unpaid: '841' }), takes({ carried: true, unpaid: '0' })]).toEqual([
+    false,
+    false,
+  ]);
+});

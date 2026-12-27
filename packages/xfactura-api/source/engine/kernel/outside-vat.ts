@@ -3,7 +3,14 @@ import { hashOf } from 'xfactura-core/hash';
 import { type JsonValue, type Loaded, type ReadSetEntry } from 'xfactura-core/kernel';
 import { divRound, formatMoney, parseMoney } from 'xfactura-core/money';
 import { d300PrintedRow, d300RoundingBani } from 'xfactura-core/ro/declarations/d300';
-import { leftOutSumsText } from 'xfactura-core/ro/declarations/questions';
+import {
+  facilityBegan,
+  leftOutSumsText,
+  leiInWords,
+  theLei,
+  theNegativeVat,
+  theUnpaidVat,
+} from 'xfactura-core/ro/declarations/questions';
 import {
   parseTag,
   refundRequested,
@@ -28,6 +35,8 @@ import {
   sumsLeftOut,
   openingVat,
   standingVatReturns,
+  type CarriedPart,
+  type ConfirmedDifference,
   type StandingReturn,
 } from './vat-returns';
 import { declaredRanges, periodVat, type HeldRange } from './period-vat';
@@ -63,7 +72,18 @@ export interface OutsideVat {
   } | null;
   /** The sums the return prepared here left out, in whole lei, and whether the one filed carried
    * them. */
-  sums: { unpaid?: string; negative?: string; carried: boolean | null } | null;
+  sums: {
+    unpaid?: string;
+    negative?: string;
+    carried: boolean | null;
+    /** Whether a person said it, and not the books alone. */
+    stated: boolean;
+    part: StandingReturn['part'];
+    /** Left out as the difference a person confirmed (`compared` still holds it). */
+    asConfirmed: boolean;
+  } | null;
+  /** The state that bears on them, where no return prepared here left them out. */
+  facility: StandingReturn['underFacility'];
   /** The question a person has to answer about them; null when there is none. */
   asked: ReturnType<typeof filedCarriedQuestion> | null;
   /** Why a person said the difference is right, on a return that stands. */
@@ -87,8 +107,11 @@ export async function outsideVat(
   late: readonly { from: string; until: string }[],
   /** Only the periods that ended before this day. */
   before?: LocalDate,
+  /** What a person confirms for the return in work. */
+  given: readonly ConfirmedDifference[] = [],
 ): Promise<{ returns: OutsideVat[]; read: ReadSetEntry }> {
-  const standing = await standingVatReturns(tx, companyId);
+  const declared = await standingVatReturns(tx, companyId, { rejected: true, confirmed: given });
+  const standing = declared.filter(({ state }) => state !== 'rejected');
   const opening = await openingVat(tx, companyId);
   const [year] = await tx
     .select({ from: sql<string | null>`min(${fiscalYears.from})` })
@@ -131,7 +154,11 @@ export async function outsideVat(
         sums: row.filedSums && {
           ...sumsLeftOut(row.summary),
           carried: row.filedSums === 'unknown' ? null : row.filedSums === 'carried',
+          stated: row.stated,
+          part: row.part,
+          asConfirmed: row.asConfirmed,
         },
+        facility: row.underFacility,
         asked: row.filedSums === 'unknown' ? filedCarriedQuestion(row) : null,
       };
       if (!balances || previous?.summary.unstated || row.filedSums === 'unknown') {
@@ -139,13 +166,17 @@ export async function outsideVat(
         continue;
       }
       const own = answer.declares.reduce((sum, range) => sum + periodVat(loaded, range, late), 0n);
-      const [least, most] = await carriedInto(tx, companyId, {
+      const { least, most } = await carriedInto(tx, companyId, {
         period: row.period,
         aside: setAside(states, filingDay(row)),
         filedOn: row.submittedOn!,
         previous,
         opening: first ? opening : null,
-        standing,
+        // A difference confirmed as such stays one, for the return that seals it.
+        standing: row.asConfirmed
+          ? standing.filter((other) => other.period !== row.period)
+          : standing,
+        declared,
         company,
         opened: opening.date,
       });
@@ -180,8 +211,9 @@ export async function outsideVat(
       kind: 'taxPeriod',
       id: `VAT|outside|${before ?? 'all'}`,
       version: hashOf(
-        returns.map(({ answerId, compared }) => ({
+        returns.map(({ answerId, compared, facility, sums }) => ({
           answerId,
+          ...(facility ? { sums } : {}),
           difference: compared && String(compared.difference),
         })),
       ),
@@ -309,7 +341,7 @@ export async function decisionStates(tx: Transaction, companyId: string): Promis
 /** When a return is filed, for what is outstanding then: the day it was, or for one still to be
  * prepared the last day it is due, for which every state a person gave has begun. */
 export type FilingDay = { on: LocalDate } | { by: LocalDate };
-const filingDay = (row: Pick<StandingReturn, 'period' | 'submittedOn'>): FilingDay => ({
+export const filingDay = (row: Pick<StandingReturn, 'period' | 'submittedOn'>): FilingDay => ({
   on: (row.submittedOn as LocalDate | null) ?? vatPeriodEnd(row.period),
 });
 
@@ -325,6 +357,12 @@ const stateOf = (states: DecisionStates, id: string | null, filed: FilingDay) =>
 /** Whether an item is of a decision not outstanding for a return. */
 export const setAside = (states: DecisionStates, filed: FilingDay) => (line: VatLine) =>
   stateOf(states, decisionOf(line), filed) !== null;
+
+/** Whether a return left a decision's item out of its rd. 39 as not outstanding. */
+const leftAside = (states: DecisionStates, row: StandingReturn, line: VatLine) =>
+  row.state === 'outside'
+    ? setAside(states, filingDay(row))(line)
+    : (row.summary.decisionsLeftOut?.some((item) => item.documentId === decisionOf(line)) ?? false);
 
 /** The VAT differences of decisions that a period's return leaves out of its rd. 39, in bani. */
 export interface DecisionsAside {
@@ -359,8 +397,8 @@ export async function decisionsAside(
     filed: FilingDay;
     states: DecisionStates;
     standing: readonly StandingReturn[];
-    /** What the returns' negative balances took of the decisions still open (`assessedTaken`). */
-    taken: bigint;
+    /** What the returns' negative balances took of the decisions still open, by item (`takenOf`). */
+    taken: ReadonlyMap<string, bigint>;
   },
 ): Promise<DecisionsAside> {
   const before = standing
@@ -373,12 +411,6 @@ export async function decisionsAside(
         .findLast((item) => item.documentId === documentId)?.paid ?? '0.00',
       'RON',
     );
-  /** Whether a return had the decision on its rd. 39. */
-  const held = (row: StandingReturn, line: VatLine) =>
-    read(row, line) &&
-    (row.state === 'outside'
-      ? !setAside(states, filingDay(row))(line)
-      : !row.summary.decisionsLeftOut?.some((item) => item.documentId === decisionOf(line)));
   const items = new Map<string, { line: VatLine; bani: bigint; paid: bigint }>();
   for (const line of await vatLines(tx, companyId)) {
     const assessed = line.account === '4423' && isAssessment(line.tag);
@@ -390,14 +422,10 @@ export async function decisionsAside(
     if (state && payments.includes(line.treatmentId) && line.date >= state.from)
       item.paid += line.bani;
   }
-  let rest = taken;
   const aside = new Map<string, DecisionsAside['decisions'][number]>();
   const unasked = new Set<string>();
-  // The oldest first: a negative balance took what was on the returns then.
   for (const { line, bani, paid } of items.values()) {
-    const part =
-      bani > 0n && before.some((row) => held(row, line)) ? least(rest, positive(bani)) : 0n;
-    rest -= part;
+    const part = least(taken.get(line.item) ?? 0n, positive(bani));
     const documentId = decisionOf(line);
     if (documentId === null) continue;
     const left = positive(bani) - part;
@@ -629,14 +657,18 @@ async function openingAndAssessed(
   let payable = 0n;
   let assessed = 0n;
   let unitemized = 0n;
+  const decided: string[] = [];
   for (const { line, bani } of owed.values()) {
     if (bani <= 0n) continue;
-    if (isAssessment(line.tag)) assessed += aside(line) ? 0n : bani;
-    else if (line.originTreatment === 'ledger.general') {
+    if (isAssessment(line.tag)) {
+      if (aside(line)) continue;
+      assessed += bani;
+      decided.push(line.item);
+    } else if (line.originTreatment === 'ledger.general') {
       if (isOpening(line.originTreatment, line.originSubject)) unitemized += bani;
     } else if (isOpening(line.originTreatment, line.originSubject)) payable += bani;
   }
-  return { payable, assessed, unitemized };
+  return { payable, assessed, unitemized, decided };
 }
 
 export type { StandingReturn };
@@ -665,6 +697,8 @@ export interface PaidInPart {
   paid: bigint;
   leftOut: bigint;
   carried: bigint;
+  /** No facility bears on the return: nothing orders the two parts. */
+  noFacility: boolean;
 }
 
 /** Of a payment, what a person said paid the part left out (`vat.leftOutPaid`), in bani by
@@ -685,6 +719,7 @@ export const leftOutPaidQuestion = (part: PaidInPart) => ({
     paid: lei(part.paid),
     leftOut: lei(part.leftOut),
     carried: lei(part.carried),
+    ...(part.noFacility ? { noFacility: true as const } : {}),
   },
 });
 
@@ -779,6 +814,7 @@ export function leftOutSums(
       paid: bani,
       leftOut: left,
       carried,
+      noFacility: sum.row.onPaper,
     });
     return first;
   };
@@ -886,6 +922,17 @@ export function uncarriedSums(
   };
 }
 
+/** A decision's item, through the returns. */
+interface Assessment {
+  line: VatLine;
+  /** Following each return: what was set off against VAT to recover, and paid. */
+  after: { offset: bigint; paid: bigint }[];
+  /** What the returns' negative balances took of it while the books keep it open. */
+  taken: bigint;
+  /** What was paid on it above its own sum, for the VAT that was set against it. */
+  beyond: bigint;
+}
+
 /** What a return left unpaid, as the next one carries it, and the periods it cannot be read for. */
 export interface OwedByReturns {
   /** Rd. 38 of the next return, in bani. */
@@ -897,6 +944,8 @@ export interface OwedByReturns {
   /** Of the decisions still open in the books, what the negative balances of the returns already
    * took: the next rd. 39 leaves it out. */
   assessedTaken: bigint;
+  /** The same, by the item of the decision. */
+  takenOf: ReadonlyMap<string, bigint>;
   /** The periods declared with VAT to pay that the books have not settled (`vat.settle`), the
    * earliest first: nothing says what was paid of it. `round`: the settlement to propose. */
   unsettled: { period: string; round: number }[];
@@ -1073,9 +1122,8 @@ export async function owedByReturns(
   const uncarried = uncarriedSums(declared, negativeLeftOut, held);
   for (const [entryId, bani] of offsets) offsets.set(entryId, bani - uncarried.takenBy(entryId));
   const debts = new Map<string, bigint>();
-  // Paid of the decisions' items, and offset against VAT to recover, after each return.
-  const assessedPaid = chain.map(() => 0n);
-  const assessedOffset = chain.map(() => 0n);
+  // The decisions' items, the oldest first.
+  const assessments = new Map<string, Assessment>();
   // What the first return declared of the debts before it: their payments count up to it.
   const [firstReturn] = chain;
   const carriedDebt =
@@ -1090,11 +1138,21 @@ export async function owedByReturns(
   for (const line of held) {
     if (line.account !== '4423') continue;
     if (isAssessment(line.tag)) {
-      // The sum the decision established is no payment taken back.
+      const item = assessments.get(line.item) ?? {
+        line,
+        after: chain.map(() => ({ offset: 0n, paid: 0n })),
+        taken: 0n,
+        beyond: 0n,
+      };
+      assessments.set(line.item, item);
+      // What the first return read of it is in its rd. 39 already, and the sum the decision
+      // established is no payment taken back.
+      if (read(chain[0]!, line)) continue;
       if (line.bani <= 0n && line.treatmentId === 'tax.decision') continue;
+      const after = item.after[follows(line)]!;
       const offset = setOffWithin(offsets.get(line.entryId) ?? 0n, line.bani);
-      assessedOffset[follows(line)]! += offset;
-      assessedPaid[follows(line)]! += line.bani - offset;
+      after.offset += offset;
+      after.paid += line.bani - offset;
       continue;
     }
     if (isPaidAhead(line)) {
@@ -1125,39 +1183,67 @@ export async function owedByReturns(
   // follows it too.
   let ahead = 0n;
   let unpaid = 0n;
-  let assessedTaken = 0n;
   let unread = 0n;
   for (const [n, row] of chain.entries()) {
     // The part of its balance a decision established: what its negative balances took of the
     // debts came off the VAT payable first.
     const payable = BigInt(row.summary.balances?.R41_2 ?? 0) * 100n;
+    const items = [...assessments.values()].map((item) => {
+      const lines = held.filter((line) => line.item === item.line.item && read(row, line));
+      return {
+        item,
+        after: item.after[n]!,
+        open: lines.reduce((sum, { bani }) => sum - bani, 0n),
+        on: lines.length > 0 && !leftAside(states, row, item.line),
+      };
+    });
     const assessed =
       row.state === 'outside'
         ? positive(
-            held
-              .filter(
-                (line) =>
-                  line.account === '4423' &&
-                  isAssessment(line.tag) &&
-                  read(row, line) &&
-                  !setAside(states, filingDay(row))(line),
-              )
-              .reduce((sum, { bani }) => sum - bani, 0n) -
-              assessedTaken -
+            items.reduce(
+              (sum, { item, open, on }) => sum + (on ? positive(open - item.taken) : 0n),
+              0n,
+            ) -
               // What was paid ahead covered it before that return did.
               ahead,
           )
         : BigInt(row.summary.rows?.R36_2 ?? 0) * 100n;
     const assessedLeft = least(assessed, payable);
-    const open = assessedTaken + assessed - assessedLeft - assessedOffset[n]!;
-    assessedTaken = positive(open);
-    // VAT to recover the return had taken off the VAT payable, set against a decision instead: that
-    // VAT is owed again.
-    const moved = payable > 0n ? positive(-open) : 0n;
+    // What the return's negative balance took of the decisions on it, the oldest first.
+    let took = assessed - assessedLeft;
+    for (const { item, open } of items.filter(({ on }) => on)) {
+      const part = least(took, positive(open - item.taken));
+      item.taken += part;
+      took -= part;
+    }
+    // VAT to recover set against a decision by a note: the return had taken it off that one, off
+    // another, or off the VAT payable, which is owed again.
+    let moved = 0n;
+    for (const { item, after } of items) {
+      item.taken -= after.offset;
+      moved += positive(-item.taken);
+      item.taken = positive(item.taken);
+    }
+    for (const { item } of items) {
+      const part = least(moved, item.taken);
+      item.taken -= part;
+      moved -= part;
+    }
+    if (payable <= 0n) moved = 0n;
     // The books keep a decision's item open after a negative balance took it: what is paid on it
-    // above its rd. 39 pays the VAT.
-    const beyond = least(assessedTaken, positive(assessedPaid[n]! - assessedLeft));
-    assessedTaken -= beyond;
+    // above what the decision itself still holds, on the return's rd. 39 or not outstanding, pays
+    // the VAT, and is the first to go when it is taken back.
+    let beyond = 0n;
+    for (const { item, after, open } of items) {
+      const own = positive(open - after.offset - item.taken);
+      const part =
+        after.paid < 0n
+          ? -least(item.beyond, -after.paid)
+          : least(item.taken, positive(after.paid - own));
+      item.taken -= part;
+      item.beyond += part;
+      beyond += part;
+    }
     // What a person stated on this return took the payments before it.
     if (row.summary.statedUnpaid) ahead = 0n;
     unread = ahead + paid[n]!;
@@ -1194,7 +1280,8 @@ export async function owedByReturns(
     unpaid,
     ahead,
     unread,
-    assessedTaken,
+    assessedTaken: [...assessments.values()].reduce((sum, { taken }) => sum + taken, 0n),
+    takenOf: new Map([...assessments].map(([id, { taken }]) => [id, taken])),
     unsettled,
     byHand,
     unclear,
@@ -1276,7 +1363,7 @@ export async function unsettledVat(
  * was filed (rd. 38) and the differences a decision established (rd. 39), less the balance
  * carried forward (rd. 41). An opening nobody itemized gives a range.
  */
-async function carriedInto(
+export async function carriedInto(
   tx: Transaction,
   companyId: string,
   {
@@ -1286,6 +1373,7 @@ async function carriedInto(
     previous,
     opening,
     standing,
+    declared: declaredReturns,
     company,
     opened,
   }: {
@@ -1296,12 +1384,19 @@ async function carriedInto(
     previous: Awaited<ReturnType<typeof standingVatReturns>>[number] | undefined;
     opening: Awaited<ReturnType<typeof openingVat>> | null;
     standing: readonly StandingReturn[];
+    /** Those and the ones ANAF rejected. */
+    declared: readonly StandingReturn[];
     company: Loaded;
     opened: string | null;
   },
-): Promise<[bigint, bigint]> {
+): Promise<{ least: bigint; most: bigint; payable: bigint; negative: bigint }> {
   const owed = await openingAndAssessed(tx, companyId, filedOn, aside);
   const whole = (bani: bigint) => divRound(bani, 100n, 'halfAwayFromZero') * 100n;
+  // What the return itself left out.
+  const own = leftOutBefore(
+    standing.filter((row) => row.period === period || row === previous),
+    addDays(vatPeriodStart(period), 1),
+  );
   if (previous) {
     const declared = BigInt(previous.summary.balances?.R41_2 ?? 0) * 100n;
     const negative = previous.summary.refundRequested
@@ -1309,7 +1404,6 @@ async function carriedInto(
       : BigInt(previous.summary.balances?.R42_2 ?? 0) * 100n;
     const held = whole(owed.payable + owed.unitemized);
     const start = vatPeriodStart(period);
-    const declaredReturns = await standingVatReturns(tx, companyId, { rejected: true });
     const before = leftOutBefore(declaredReturns, start);
     const left = opening
       ? null
@@ -1324,35 +1418,90 @@ async function carriedInto(
           paidOf: await leftOutPaid(tx, companyId),
           negativeLeftOut: before.negative,
         });
-    // What the return itself left out, when it was filed as it was prepared here.
-    const own = leftOutBefore(
-      standing.filter((row) => row.period === period || row === previous),
-      addDays(start, 1),
-    );
     const payable = left ? whole(left.unpaid) : least(held, declared);
     const assessed = whole(
-      positive(owed.assessed - (left?.assessedTaken ?? 0n) - (left?.ahead ?? 0n)),
+      positive(
+        owed.assessed -
+          owed.decided.reduce((sum, item) => sum + (left?.takenOf.get(item) ?? 0n), 0n) -
+          (left?.ahead ?? 0n),
+      ),
     );
-    const carried =
-      positive(payable - (own.unpaid.get(period) ?? 0n)) +
-      assessed -
-      positive(negative - (own.negative.get(period) ?? 0n));
-    return [carried, carried];
+    const unpaid = positive(payable - (own.unpaid.get(period) ?? 0n));
+    const recovered = positive(negative - (own.negative.get(period) ?? 0n));
+    const carried = unpaid + assessed - recovered;
+    return { least: carried, most: carried, payable: unpaid, negative: recovered };
   }
-  if (!opening) return [whole(owed.assessed), whole(owed.assessed)];
+  if (!opening) {
+    const assessed = whole(owed.assessed);
+    return { least: assessed, most: assessed, payable: 0n, negative: 0n };
+  }
+  const payable = positive(owed.payable - (own.unpaid.get(period) ?? 0n));
+  const negative = positive(opening.negative - (own.negative.get(period) ?? 0n));
+  return {
+    least: payable + owed.assessed - negative - opening.recoverable,
+    most: payable + owed.unitemized + owed.assessed - negative,
+    payable,
+    negative,
+  };
+}
+
+const balance = (bani: bigint) =>
+  bani < 0n ? `${lei(-bani)} lei sold negativ` : `${lei(bani)} lei de plată`;
+
+/** Whether a return filed outside carried the sums, or what part of them. */
+export function carriedText(sums: NonNullable<OutsideVat['sums']>) {
+  const { part } = sums;
+  if (!part) return `${sums.carried ? 'a' : 'nu a'} preluat ${leftOutSumsText(sums)}`;
+  const text = (item: CarriedPart | undefined, what: string, named: (lei: string) => string) =>
+    !item
+      ? []
+      : item.carried === '0'
+        ? [`nu a preluat ${named(item.of)}`]
+        : item.leftOut === '0'
+          ? [`a preluat ${named(item.of)}`]
+          : [
+              `a preluat numai ${item.carried} din ${theLei(item.of)} ${what}; ${leiInWords(item.leftOut)} ${item.leftOut === '1' ? 'a' : 'au'} rămas în afara lui`,
+            ];
   return [
-    owed.payable + owed.assessed - opening.negative - opening.recoverable,
-    owed.payable + owed.unitemized + owed.assessed - opening.negative,
-  ];
+    ...text(part.unpaid, 'de TVA neachitată', theUnpaidVat),
+    ...text(part.negative, 'din suma negativă a decontului precedent', theNegativeVat),
+  ].join(' și ');
+}
+/** What a return filed outside is apart from the books, in bani, once the older debt a confirmed
+ * difference stands for is taken out of them. */
+export const apartFromBooks = ({ compared, sums }: OutsideVat) =>
+  compared!.difference + (sums?.asConfirmed ? BigInt(sums.unpaid ?? '0') * 100n : 0n);
+
+/** What a confirmed difference equal to the older debt is taken to mean; `row`: rd. 38 of the
+ * return in work. */
+export function olderDebtText({ period, sums }: OutsideVat, row: string) {
+  const one = sums!.unpaid === '1';
+  return `Diferența corespunde TVA neachitate din deconturile precedente, așa că se consideră că decontul depus nu a preluat ${one ? 'acel leu' : theLei(sums!.unpaid!)}, iar plata ${one ? 'lui' : 'lor'} nu scade rândul ${row}. Verificați rândul ${d300PrintedRow('R35_2', period)} din decontul depus: dacă ${one ? 'l' : 'i'}-a preluat, din registre lipsesc operațiuni cuprinse în el sau sunt înregistrate operațiuni pe care nu le cuprinde.`;
+}
+/** What a facility approved for older debts does not cover. */
+const newerDebt: Partial<Record<string, string>> = {
+  rescheduling: ' Eșalonarea nu acoperă o datorie mai nouă decât aprobarea ei.',
+  deferral: ' Amânarea nu acoperă o datorie mai nouă decât aprobarea ei.',
+};
+
+/** That a return filed outside left out a sum a facility bears on, with what says it: the balances
+ * compared, which operations missing from the books may bring together by chance, or a person. */
+export function outsideLeftOutText({ period, compared, sums, facility }: OutsideVat) {
+  const { filed, books } = compared!;
+  const whole = (value = '0') => BigInt(value) * 100n;
+  const withSums = books + whole(sums!.unpaid) - whole(sums!.negative);
+  return `${facilityBegan(facility!.facility, facility!.since)} Decontul pentru ${periodName(period)}, depus în afara xFactura, ${carriedText(sums!)}${
+    sums!.stated
+      ? ', potrivit răspunsului dat de o persoană.'
+      : `: s-a încheiat cu ${balance(filed)}, iar registrele dau ${balance(books)} fără această sumă și ${balance(withSums)} cu ea. Verificați rândurile 38 și 41 din decontul depus: dacă a preluat suma, din registre lipsesc operațiuni cuprinse în el sau sunt înregistrate operațiuni pe care nu le cuprinde; corectați întâi registrele.`
+  }${sums!.unpaid ? (newerDebt[facility!.facility] ?? '') : ''} Ce se plătește sau se compensează din suma nepreluată nu schimbă soldurile preluate aici.`;
 }
 
 /** A difference as a person reads it, with what each side of it means and what ends it. */
-export function outsideVatText({ period, compared, booksComplete, sums }: OutsideVat) {
+export function outsideVatText({ period, compared, booksComplete, sums, facility }: OutsideVat) {
   const { filed, books, difference } = compared!;
   const [payable, negative] = ['R41_2', 'R42_2'].map((element) => d300PrintedRow(element, period));
-  const balance = (bani: bigint) =>
-    bani < 0n ? `${lei(-bani)} lei sold negativ` : `${lei(bani)} lei de plată`;
-  return `Decontul de TVA pentru ${period}, depus în afara xFactura, s-a încheiat cu ${balance(filed)}${payable && negative ? ` (rd. ${payable} minus rd. ${negative})` : ''}, iar registrele dau ${balance(books)} pentru aceeași perioadă, cu soldul reportat: o diferență de ${lei(abs(difference))} lei. ${
+  return `Decontul de TVA pentru ${periodName(period)}, depus în afara xFactura, s-a încheiat cu ${balance(filed)}${payable && negative ? ` (rd. ${payable} minus rd. ${negative})` : ''}, iar registrele dau ${balance(books)} pentru aceeași perioadă, cu soldul reportat: o diferență de ${lei(abs(difference))} lei. ${
     difference > 0n
       ? 'Decontul declară mai multă TVA decât registrele: lipsesc din registre vânzări cuprinse în el, sau sunt înregistrate în perioadă achiziții pe care nu le cuprinde.'
       : 'Registrele au mai multă TVA decât decontul: în perioadă sunt înregistrate vânzări pe care niciun decont nu le declară, sau lipsesc achiziții cuprinse în decont.'
@@ -1362,7 +1511,7 @@ export function outsideVatText({ period, compared, booksComplete, sums }: Outsid
       : 'Întâi completați din nou înregistrarea depunerii și răspundeți că nu toate operațiunile din decont sunt în registre: până atunci, operațiunile acelei perioade nu se înregistrează și nu se stornează. '
   }Pentru fiecare operațiune care nu se potrivește, spuneți dacă decontul o cuprinde și corectați răspunsul dat, dacă a fost greșit. Abia apoi înregistrați ce lipsește; ce este deja înregistrat în altă parte decât spune răspunsul se stornează și se înregistrează din nou. Verificați și regularizarea și plata TVA din perioada precedentă.${
     sums
-      ? ` S-a ținut seama că decontul depus ${sums.carried ? 'a' : 'nu a'} preluat ${leftOutSumsText(sums)}.`
+      ? ` ${facility ? `${facilityBegan(facility.facility, facility.since)} ` : ''}S-a ținut seama că decontul depus ${carriedText(sums)}.`
       : ''
   }`;
 }
@@ -1430,10 +1579,10 @@ export async function outsideVatWork(
         item.asked && item.sums
           ? `Decontul de TVA pentru ${periodName(period)}, depus în afara xFactura, nu se poate compara cu registrele: nu se știe dacă a preluat ${leftOutSumsText(item.sums)}. Verificați rd. 38 și rd. 41 din decontul depus și răspundeți la întrebare.`
           : !compared
-            ? `Decontul de TVA pentru ${period}, depus în afara xFactura, nu se poate compara cu registrele: lipsesc soldurile lui sau ale decontului precedent (TVA de plată sau suma negativă). Completați înregistrarea depunerii.`
+            ? `Decontul de TVA pentru ${periodName(period)}, depus în afara xFactura, nu se poate compara cu registrele: lipsesc soldurile lui sau ale decontului precedent (TVA de plată sau suma negativă). Completați înregistrarea depunerii.`
             : differs
               ? outsideVatText(item)
-              : `Decontul de TVA pentru ${period}, depus în afara xFactura, este înregistrat ca având operațiuni care nu sunt încă în registre, dar soldurile se potrivesc${item.confirmed ? ' sau diferența este confirmată' : ''}.`,
+              : `Decontul de TVA pentru ${periodName(period)}, depus în afara xFactura, este înregistrat ca având operațiuni care nu sunt încă în registre, dar soldurile se potrivesc${item.confirmed ? ' sau diferența este confirmată' : ''}.`,
         compared && differs
           ? 'Dacă ați verificat și diferența este justificată, confirmați-o cu un motiv la pregătirea decontului următor.'
           : '',

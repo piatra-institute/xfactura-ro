@@ -11,7 +11,10 @@ import {
   namesakesAmong,
   ownerMoneyChoices,
   ownerOpen,
+  askingNotices,
   previewNotices,
+  problemQuestions,
+  questionInPlace,
   sameName,
 } from '../../components/accounting/pfa-model';
 import { registerTabs } from '../../components/accounting/registers';
@@ -272,7 +275,32 @@ test('the notices of an authorization come apart, each with its question', () =>
     { message: 'Fără întrebare', question: null },
   ]);
   expect(rest).toEqual({ findings: [] });
+  // What stops the authorization and is among the notices is shown once.
+  const said = { code: 'X', message: 'Fără întrebare' };
+  const other = { code: 'STALE', message: 'Altceva' };
+  expect(previewNotices({ findings: [said, other], notices: [said] }).rest).toEqual({
+    findings: [other],
+  });
+  expect(previewNotices({ findings: [said], notices: [said] }).rest).toEqual({});
   expect(previewNotices(null)).toEqual({ notices: [], rest: null });
+});
+
+test('a VAT return filed outside is asked about beside the refusal and the notice that name it', () => {
+  const question = {
+    kind: 'obligation.filed',
+    subject: { kind: 'obligation', id: 'D300/2025-12' },
+    params: { kind: 'D300', period: '2025-12' },
+  };
+  const problem = { code: 'OPENING_VAT_UNITEMIZED', message: 'Text', details: { question } };
+  expect(problemQuestions({ problems: [problem, problem, { code: 'X' }] })).toEqual([question]);
+  expect(problemQuestions(null)).toEqual([]);
+  // A decision's payment has fields of its own on the form.
+  expect(questionInPlace({ question: { ...question, kind: 'vat.decision' } })).toBeNull();
+  const detail = JSON.stringify({ notices: [problem, { code: 'Y', message: 'Alt text' }] });
+  expect(askingNotices({ steps: [{ state: 'prepared', detail }] })).toEqual([
+    { message: 'Text', question },
+  ]);
+  expect(askingNotices({ steps: [{ state: 'prepared', detail: 'x' }] })).toEqual([]);
 });
 
 test('the owner’s money opens 4551, with a purpose only for what the business paid for them', () => {

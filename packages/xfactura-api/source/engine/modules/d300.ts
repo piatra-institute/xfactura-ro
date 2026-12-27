@@ -22,7 +22,7 @@ import {
   type ReadSetEntry,
   type TaxLedgerEntry,
 } from 'xfactura-core/kernel';
-import { divRound, formatMoney } from 'xfactura-core/money';
+import { divRound, formatMoney, parseMoney } from 'xfactura-core/money';
 import {
   calculateD300,
   checkD300,
@@ -59,6 +59,15 @@ import { addDays, type LocalDate } from 'xfactura-core/time';
 import type { Transaction } from '../db/database';
 import { companies, documents, entries, parties, partyVersions, taxEntries } from '../db/schema';
 import { entryStands } from '../kernel/ledger';
+import {
+  beforeOpeningList,
+  beforeOpeningSteps,
+  booksOpened,
+  filedReturnQuestion,
+  owedBesideOpening,
+  vatBeforeOpening,
+  vatCorrectedByNote,
+} from '../kernel/vat-before-opening';
 import { closedMonths } from '../kernel/periods';
 import {
   contradictedMessage,
@@ -76,8 +85,11 @@ import {
   offsetsOf,
   standingReturns,
   standingVatReturns,
+  type ConfirmedDifference,
   wholeLei,
   type OpeningVat,
+  type VatBeforeOpening,
+  type VatDocument,
   type VatReturnSummary,
 } from '../kernel/vat-returns';
 import {
@@ -85,6 +97,9 @@ import {
   decisionStates,
   setAside,
   outsideVat,
+  apartFromBooks,
+  olderDebtText,
+  outsideLeftOutText,
   outsideVatText,
   openingPaid,
   leftOutPaid,
@@ -99,6 +114,7 @@ import {
 } from '../kernel/outside-vat';
 import {
   explained,
+  besideBooks,
   keptAhead,
   knownDifferences,
   lastingOf,
@@ -431,9 +447,15 @@ export async function rounding(
 
 /** The standing return, prepared here or filed outside, of the last period that ended before this
  * one, whether the company filed monthly or quarterly then (art. 322). */
-async function previousReturn(tx: Transaction, companyId: string, loaded: Loaded, period: string) {
+async function previousReturn(
+  tx: Transaction,
+  companyId: string,
+  loaded: Loaded,
+  period: string,
+  confirmed: readonly ConfirmedDifference[] = [],
+) {
   const eve = addDays(periodStart(period), -1);
-  const found = (await standingVatReturns(tx, companyId)).find(
+  const found = (await standingVatReturns(tx, companyId, { confirmed })).find(
     (row) => vatPeriodStanding(loaded, row.period).end === eve,
   );
   return (
@@ -623,22 +645,57 @@ const balanceText = (bani: bigint) =>
   bani < 0n ? `o sumă negativă de ${ron(-bani)} lei` : `${ron(bani)} lei TVA de plată`;
 const owedText = (amount: string) =>
   amount.startsWith('-') ? `${amount.slice(1)} lei de recuperat` : `${amount} lei de plată`;
+const lei = (amount: string) => parseMoney(amount, 'RON');
+
 /** What a return prepared before those of earlier periods does not carry. */
 const uncarriedText = ({
   period,
   amount,
   rejected,
+  covered,
   periods = [],
+  beforeOpening = [],
 }: NonNullable<VatReturnSummary['uncarried']>) => {
   const steps = `${rejected ? 'Redeschideți întâi perioada fiscală respinsă, corectați decontul, autorizați-l și depuneți-l din nou' : 'Autorizați întâi decontul acelei perioade'} sau înregistrați depunerea lui, apoi pregătiți-l din nou pe acesta.`;
+  if (periods.length < 2 && beforeOpening.length)
+    return `Decontul pentru ${periodName(period)} nu este înregistrat ca depus, dar registrele au TVA din acea perioadă, de dinaintea preluării:\n${beforeOpeningList(beforeOpening)}\nDecontul de față nu o cuprinde și nu se poate autoriza așa.\n${beforeOpeningSteps(beforeOpening, false)}`;
+  const state = rejected
+    ? 'a fost respins de ANAF și nu s-a depus altul'
+    : 'nu este nici autorizat, nici înregistrat ca depus';
+  if (periods.length < 2 && covered) {
+    const vat = periods[0]!.amount;
+    return `Decontul pentru ${periodName(period)} ${state}. ${
+      vat.startsWith('-')
+        ? `TVA de recuperat a perioadei, de ${vat.slice(1)} lei, este rambursată sau compensată`
+        : `TVA a perioadei, de ${vat} lei, este plătită sau compensată`
+    }, dar nu este declarată: decontul de față nu se poate autoriza așa. ${steps}`;
+  }
+  // Paid in part, the accounts hold less of it than the return declares.
+  const part =
+    periods[0] && lei(amount) > 0n && lei(periods[0].amount) > lei(amount)
+      ? `${periods[0].amount} lei, din care conturile mai au ${owedText(amount)}`
+      : null;
   if (periods.length < 2)
-    return `Decontul pentru ${periodName(period)} ${rejected ? 'a fost respins de ANAF și nu s-a depus altul' : 'nu este nici autorizat, nici înregistrat ca depus'}, iar conturile de TVA au din perioadele precedente ${owedText(amount)}: decontul de față nu cuprinde suma și nu se poate autoriza așa. ${steps}`;
+    return `Decontul pentru ${periodName(period)} ${state}, ${periods[0] ? `iar TVA a perioadei este de ${part ?? owedText(periods[0].amount)}` : `iar conturile de TVA au din perioadele precedente ${owedText(amount)}`}: decontul de față nu cuprinde suma și nu se poate autoriza așa. ${steps}`;
   const named = periods.map(
     (item) =>
-      `${periodName(item.period)} (TVA a perioadei: ${owedText(item.amount)}${item.rejected ? '; decont respins de ANAF' : ''})`,
+      `${periodName(item.period)} (TVA a perioadei: ${covered && !item.amount.startsWith('-') ? `${item.amount} lei` : owedText(item.amount)}${item.rejected ? '; decont respins de ANAF' : ''})`,
   );
-  return `Mai multe perioade precedente au TVA în registre, dar nu au decont autorizat sau înregistrat ca depus: ${named.join(', ')}. Decontul de față nu cuprinde aceste sume și nu se poate autoriza așa. Începeți cu ${periodName(period)}: autorizați decontul fiecărei perioade sau înregistrați depunerea lui (pentru un decont respins, redeschideți întâi perioada fiscală), apoi pregătiți-l din nou pe acesta.`;
+  return `Mai multe perioade precedente au TVA în registre, dar nu au decont autorizat sau înregistrat ca depus: ${named.join(', ')}. ${covered ? 'Sumele sunt plătite sau compensate, dar nu sunt declarate. Decontul de față' : 'Decontul de față nu cuprinde aceste sume și'} nu se poate autoriza așa. Începeți cu ${periodName(period)}: autorizați decontul fiecărei perioade sau înregistrați depunerea lui (pentru un decont respins, redeschideți întâi perioada fiscală), apoi pregătiți-l din nou pe acesta.${
+    beforeOpening.length
+      ? `\nDe dinaintea preluării sunt:\n${beforeOpeningList(beforeOpening)}\n${beforeOpeningSteps(beforeOpening, false)}`
+      : ''
+  }`;
 };
+/** With the question that records the first of those returns as filed; one ANAF rejected is filed
+ * again, not recorded. */
+const uncarriedNotice = (
+  uncarried: NonNullable<VatReturnSummary['uncarried']>,
+): DeclarationProblem => ({
+  code: 'PREVIOUS_NOT_IN_FORCE',
+  message: uncarriedText(uncarried),
+  ...(uncarried.rejected ? {} : { details: { question: filedReturnQuestion(uncarried.period) } }),
+});
 const least = (a: bigint, b: bigint) => (a < b ? a : b);
 const positive = (bani: bigint) => (bani > 0n ? bani : 0n);
 const leu = (lei: number) => (lei === 1 ? '1 leu' : `${lei} lei`);
@@ -968,6 +1025,31 @@ async function undeclaredVat(
     .sort((a, b) => periodStart(a.period).localeCompare(periodStart(b.period)));
 }
 
+/** The VAT of before the opening that a difference from the books is: of one period or of all, less
+ * the documents whose VAT a note already took out. */
+function differenceBeforeOpening(
+  items: readonly VatBeforeOpening[],
+  corrected: bigint,
+  matches: (bani: bigint) => boolean,
+): VatBeforeOpening[] {
+  const documents = items.flatMap((item) => item.documents);
+  const sum = (of: readonly VatDocument[]) => of.reduce((all, { vat }) => all + lei(vat), 0n);
+  let left = [...items];
+  if (corrected !== 0n && documents.length <= 12)
+    for (let chosen = 1; chosen < 2 ** documents.length; chosen += 1) {
+      const settled = documents.filter((_, at) => (chosen >> at) & 1);
+      if (sum(settled) !== corrected) continue;
+      left = items.flatMap((item) => {
+        const kept = item.documents.filter((document) => !settled.includes(document));
+        return kept.length ? [{ ...item, amount: ron(sum(kept)), documents: kept }] : [];
+      });
+      break;
+    }
+  const one = left.find((item) => matches(sum(item.documents)));
+  if (one) return [one];
+  return left.length > 1 && matches(sum(left.flatMap((item) => item.documents))) ? left : [];
+}
+
 /** Of them, those no return filed outside holds: one whose difference from the books a person
  * confirmed holds the periods before it when it is their VAT, within its rounding. */
 function heldByNone(undeclared: readonly UndeclaredVat[], confirmed: readonly OutsideVat[]) {
@@ -992,6 +1074,8 @@ async function inputsOf(
   companyId: string,
   period: string,
   rules: (tx: Transaction, companyId: string) => Promise<RuleContext>,
+  /** The differences of returns filed outside that a person confirms for this one. */
+  confirmed: readonly ConfirmedDifference[] = [],
 ) {
   const { loaded, readSet } = await loadState(tx, companyId, {
     taxPeriods: [{ tax: 'VAT', period }],
@@ -1000,15 +1084,16 @@ async function inputsOf(
     openItems: [{ accounts: ['4423'], kind: 'tax.payable', origins: true }],
   });
   const seller = await sellerDetails(tx, companyId);
-  const previous = await previousReturn(tx, companyId, loaded, period);
+  const previous = await previousReturn(tx, companyId, loaded, period, confirmed);
   const opening = await openingVat(tx, companyId);
+  const opened = await booksOpened(tx, companyId);
   const closures = await openingClosures(tx, companyId);
   const deferred = await deferredVat(tx, companyId, period);
   const late = await lateCoverage(tx, companyId);
   // Distance sales and TBE services to EU consumers (core ro/oss): the information section.
   const distance = await distanceInformation(tx, companyId, vatPeriodEnd(period));
   // The returns filed outside before this one, beside the books of their periods.
-  const filedOutside = await outsideVat(tx, companyId, late.ranges, periodStart(period));
+  const filedOutside = await outsideVat(tx, companyId, late.ranges, periodStart(period), confirmed);
   // VAT in periods that are not the company's own, which none of those returns declares.
   const offPeriod = await vatOutsideReturns(
     tx,
@@ -1017,7 +1102,7 @@ async function inputsOf(
     vatPeriodEnd(period),
     filedOutside.returns,
   );
-  const declared = await standingVatReturns(tx, companyId, { rejected: true });
+  const declared = await standingVatReturns(tx, companyId, { rejected: true, confirmed });
   const standingReturns = declared.filter(({ state }) => state !== 'rejected');
   // What the returns before this one left out of rd. 38 and rd. 41 under a facility.
   const { unpaid: leftOut, negative: negativeLeftOut } = leftOutBefore(
@@ -1062,7 +1147,7 @@ async function inputsOf(
     filed,
     states,
     standing: standingReturns,
-    taken: owed?.assessedTaken ?? 0n,
+    taken: owed?.takenOf ?? new Map(),
   });
   /** The balance the accounts give, less what this return itself leaves out, in lei. */
   const balanceOfBooks = (own: { leftOut?: string; negativeLeftOut?: string }) => {
@@ -1167,6 +1252,7 @@ async function inputsOf(
     seller,
     inputs,
     opening,
+    opened,
     closures,
     deferred: deferred.entries,
     late: late.ranges,
@@ -1349,7 +1435,7 @@ export function d300Declaration(
     // out of rd. 41, above the part it carries: a settlement made without this return in force took it.
     async authorization(tx, companyId, { period, summary }) {
       const { uncarried } = (summary ?? {}) as VatReturnSummary;
-      if (uncarried) return [{ code: 'PREVIOUS_NOT_IN_FORCE', message: uncarriedText(uncarried) }];
+      if (uncarried) return [uncarriedNotice(uncarried)];
       const { negative: carried = '0', negativeLeftOut = '0' } =
         ((summary ?? {}) as { facility?: { negative?: string; negativeLeftOut?: string } })
           .facility ?? {};
@@ -1372,11 +1458,14 @@ export function d300Declaration(
     async prepare(tx, companyId, period, raw) {
       const options = d300Options.parse(raw);
       const problems: DeclarationProblem[] = [];
+      // What the return is made stale by is read as anyone reads it, without the options.
+      const read = await inputsOf(tx, companyId, period, rules);
+      const { inputs } = read;
       const {
         loaded,
         seller,
-        inputs,
         opening,
+        opened,
         closures,
         deferred,
         late,
@@ -1392,7 +1481,18 @@ export function d300Declaration(
         named,
         unplaced,
         openedPaid,
-      } = await inputsOf(tx, companyId, period, rules);
+      } = options.confirmedOutside?.length
+        ? await inputsOf(
+            tx,
+            companyId,
+            period,
+            rules,
+            options.confirmedOutside.map((item) => ({
+              period: item.period,
+              difference: String(parseMoney(item.difference, 'RON')),
+            })),
+          )
+        : read;
       const notices: DeclarationProblem[] = [];
       const decisionName = (id: string) => {
         const { number, date } = named.get(id) ?? {};
@@ -1594,7 +1694,7 @@ export function d300Declaration(
       if (before?.unstated)
         problems.push({
           code: 'PREVIOUS_FIGURES',
-          message: `Decontul perioadei ${before.period} este înregistrat ca depus în afara xFactura, fără soldurile lui. Completați înregistrarea depunerii cu ${d300BalanceNames(before.period).payable}, ${d300BalanceNames(before.period).negative} și dacă s-a cerut rambursarea: decontul acestei perioade pornește de la ele.`,
+          message: `Decontul pentru ${periodName(before.period)} este înregistrat ca depus în afara xFactura, fără soldurile lui. Completați înregistrarea depunerii cu ${d300BalanceNames(before.period).payable}, ${d300BalanceNames(before.period).negative} și dacă s-a cerut rambursarea: decontul acestei perioade pornește de la ele.`,
         });
       // VAT a return filed outside declares and the books do not hold, or the reverse, would be in
       // no return here: refused until booked, or confirmed by the person with a reason.
@@ -1620,20 +1720,27 @@ export function d300Declaration(
           },
         });
       for (const item of filedOutside) {
-        const { compared } = item;
+        const { compared, facility, sums } = item;
+        // Said by the return that carries its balance, which its authorization confirms.
+        if (compared && facility && sums?.carried === false && item.period === before?.period)
+          notices.push({
+            code: 'OUTSIDE_VAT_LEFT_OUT',
+            message: outsideLeftOutText(item),
+          });
         if (!compared) continue;
-        const apart = ron(compared.difference);
         if (compared.beyondRounding) {
           const reason = confirmedOutside(item);
           if (reason)
             notices.push({
               code: 'OUTSIDE_VAT_CONFIRMED',
-              message: `Decontul pentru ${item.period}, depus în afara xFactura, diferă de registre cu ${apart} lei (decont ${ron(compared.filed)} lei, registre ${ron(compared.books)} lei). Diferența este confirmată: ${reason}`,
+              message: `Decontul pentru ${periodName(item.period)}, depus în afara xFactura, ${besideBooks(compared.difference)} (decont ${ron(compared.filed)} lei, registre ${ron(compared.books)} lei). Diferența este confirmată: ${reason}${sums?.asConfirmed ? ` ${olderDebtText(item, printedRow('R35_2', period))}` : ''}`,
             });
-        } else if (compared.difference >= 100n || compared.difference <= -100n)
+        }
+        const rest = apartFromBooks(item);
+        if ((!compared.beyondRounding || sums?.asConfirmed) && (rest >= 100n || rest <= -100n))
           notices.push({
             code: 'OUTSIDE_VAT_ROUNDING',
-            message: `Decontul pentru ${item.period}, depus în afara xFactura, diferă de registre cu ${apart} lei, în limita rotunjirilor din decont.`,
+            message: `${sums?.asConfirmed ? 'Fără TVA nepreluată, decontul' : 'Decontul'} pentru ${periodName(item.period)}, depus în afara xFactura, ${besideBooks(rest)}, în limita rotunjirilor din decont.`,
           });
       }
       const end = vatPeriodEnd(period);
@@ -1680,7 +1787,6 @@ export function d300Declaration(
           message: `Rândul ${printedRow('R36_2', period)} cuprinde ${ron(books.assessed)} lei TVA stabilită prin decizie și neachitată (${inWords(decisions.unasked.map(decisionName))}). O sumă care nu este restantă (de exemplu, executarea deciziei este suspendată de instanță sau decizia este contestată și suma este garantată) nu se cuprinde (OPANAF nr. 174/2026, anexa nr. 2; Codul de procedură fiscală, art. 157 alin. (2)): în acest caz, răspundeți la întrebarea despre decizie și pregătiți din nou decontul.`,
           details: { question: decisionQuestion(decisions.unasked[0]!) },
         });
-      const heldUnpaid = wholeLei(books.opening + books.unitemized);
       // The return before the opening, filed outside: its balances are those the opening carried
       // in, so they are read as a person's statement of them and checked against the books'.
       const filedBefore =
@@ -1690,9 +1796,24 @@ export function d300Declaration(
               negative: before.refundRequested ? 0 : (before.balances.R42_2 ?? 0),
             }
           : null;
+      // Of the opening's debt, what is left: its VAT settled here again is no part of it.
+      const beside = filedBefore ? await owedBesideOpening(tx, companyId, opened) : 0n;
+      const leftOfOpening = books.opening + books.unitemized + beside;
+      const heldOpening = least(opening.gross, positive(leftOfOpening));
+      if (first && leftOfOpening < 0n) {
+        // Paid beyond the opening's debt: the payments closed the doubled VAT as well. An opening
+        // below the return filed then, which may have left that VAT out, is refused further on.
+        const old = await vatBeforeOpening(tx, companyId, opened);
+        if (old.length)
+          notices.push({
+            code: 'VAT_BEFORE_OPENING_PAID',
+            message: `Plățile depășesc cu ${ron(-leftOfOpening)} lei TVA preluată la deschidere: au stins și TVA din ${inWords(old.map((item) => periodName(item.period)))}, înregistrată din nou aici:\n${beforeOpeningList(old)}\nDacă decontul depus atunci o cuprindea, compania a plătit mai mult decât datora. Verificați fișa pe plătitor și corectați TVA înregistrată de două ori.`,
+          });
+      }
+      const heldUnpaid = wholeLei(filedBefore ? heldOpening : books.opening + books.unitemized);
       const previous = filedBefore ? undefined : before;
       const debts = filedBefore ? opening.gross - opening.owed : books.opening;
-      const stands = !filedBefore || books.opening + books.unitemized === opening.gross;
+      const stands = !filedBefore || heldOpening === opening.gross;
       const given = filedBefore
         ? {
             ...filedBefore,
@@ -1706,7 +1827,30 @@ export function d300Declaration(
           filedBefore.unpaid + filedBefore.negative === 0 &&
           opening.gross + opening.negative + opening.recoverable === 0n;
         const problem = nothing ? null : openingProblem(opening, debts, declared, period);
-        if (problem) problems.push(problem);
+        // The balance is on the return of the period before: recorded as filed, it states it.
+        const eve = vatPeriodOf(loaded, addDays(start as LocalDate, -1));
+        const old = (await vatBeforeOpening(tx, companyId, opened)).filter((item) =>
+          undeclared.some((row) => row.period === item.period),
+        );
+        if (problem && !declared?.unpaid && !declared?.negative)
+          problems.push({
+            ...problem,
+            message: [
+              `Nu se știe soldul decontului pentru ${periodName(old[0]?.period ?? eve)}: completați mai jos depunerea lui.`,
+              problem.code === 'OPENING_VAT_UNITEMIZED'
+                ? `La deschidere s-au preluat ${ron(opening.owed + opening.recoverable)} lei TVA, nedefalcați pe obligații și perioade, iar rândurile ${printedRow('R35_2', period)} și ${printedRow('R38_2', period)} pornesc de la soldul acelui decont. Altfel, defalcați soldul preluat (Preluarea obligațiilor fiscale).`
+                : problem.message,
+              ...(old.length
+                ? [
+                    'Registrele au și TVA de dinaintea preluării:',
+                    beforeOpeningList(old),
+                    beforeOpeningSteps(old, false),
+                  ]
+                : []),
+            ].join('\n'),
+            details: { question: filedReturnQuestion(old[0]?.period ?? eve) },
+          });
+        else if (problem) problems.push(problem);
         else if (declared) notices.push(...openingRounding(opening, debts, declared, period));
       }
       if (previous?.state === 'outside' && previous.balances) {
@@ -1715,7 +1859,7 @@ export function d300Declaration(
         if (held < filed)
           notices.push({
             code: 'PREVIOUS_PAID',
-            message: `Decontul pentru ${previous.period}, depus în afara xFactura, are ${d300BalanceNames(previous.period).payable} ${filed} lei, din care registrele arată neachitați ${held} lei: atât cuprinde rândul ${printedRow('R35_2', period)}. Verificați că restul este plătit.`,
+            message: `Decontul pentru ${periodName(previous.period)}, depus în afara xFactura, are ${d300BalanceNames(previous.period).payable} ${filed} lei, din care registrele arată neachitați ${held} lei: atât cuprinde rândul ${printedRow('R35_2', period)}. Verificați că restul este plătit.`,
           });
       }
       if (
@@ -1746,8 +1890,7 @@ export function d300Declaration(
       // A balance neither itemized nor in the previous return is asked about before any return:
       // its payment later would not say which of the two it pays.
       const outsideReturns =
-        books.opening +
-        books.unitemized -
+        (filedBefore ? heldOpening : books.opening + books.unitemized) -
         opening.negative -
         opening.recoverable -
         BigInt(givenUnpaid) * 100n;
@@ -2156,6 +2299,12 @@ export function d300Declaration(
         missed &&
         !withinRounding(-waiting, allowed) &&
         withinRounding(difference + waiting, allowed);
+      // Settled and paid, or covered by money paid ahead: nothing to carry, and still undeclared.
+      const paidOff =
+        missed &&
+        !settled &&
+        withinRounding(waiting, allowed) &&
+        withinRounding(difference, allowed);
       // What no settlement closed is in none of the accounts' balances. The balance a person states
       // of the return before the first one here holds it; what the opening carried in does not.
       const atLeastLeu = (bani: bigint) => bani >= 100n || bani <= -100n;
@@ -2163,22 +2312,35 @@ export function d300Declaration(
         undeclared,
         filedOutside.filter((item) => item.compared && confirmedOutside(item) !== undefined),
       ).filter((item) =>
-        settled ? atLeastLeu(item.vat) || atLeastLeu(item.unsettled) : atLeastLeu(item.unsettled),
+        settled || paidOff
+          ? atLeastLeu(item.vat) || atLeastLeu(item.unsettled)
+          : atLeastLeu(item.unsettled),
       );
       const hidden = waits.some((item) => atLeastLeu(item.unsettled)) && (first || !given);
-      if (!problems.length && ((settled && !first && !given) || hidden)) {
+      if (
+        !problems.length &&
+        (((settled || (paidOff && waits.length > 0)) && !first && !given) || hidden)
+      ) {
         const refused = (await standingReturns(tx, companyId, 'D300'))
           .filter((row) => row.state === 'rejected')
           .map((row) => row.period);
         const rejected = (of: string) => (refused.includes(of) ? { rejected: true as const } : {});
         const missing = waits[0]?.period ?? vatPeriodOf(loaded, eve);
+        const amount = ron(
+          waits.reduce((sum, item) => sum + item.unsettled, 0n) + (settled ? waiting : 0n),
+        );
+        const beforeOpening = (await vatBeforeOpening(tx, companyId, opened)).filter((item) =>
+          waits.some((row) => row.period === item.period),
+        );
         uncarried = {
           period: missing,
-          amount: ron(
-            waits.reduce((sum, item) => sum + item.unsettled, 0n) + (settled ? waiting : 0n),
-          ),
+          amount,
           ...rejected(missing),
-          ...(waits.length > 1
+          ...(paidOff && !waits.some((item) => atLeastLeu(item.unsettled))
+            ? { covered: true as const }
+            : {}),
+          ...(beforeOpening.length ? { beforeOpening } : {}),
+          ...(waits.length > 1 || (waits[0] && ron(waits[0].vat) !== amount)
             ? {
                 periods: waits.map((item) => ({
                   period: item.period,
@@ -2188,7 +2350,7 @@ export function d300Declaration(
               }
             : {}),
         };
-        notices.push({ code: 'PREVIOUS_NOT_IN_FORCE', message: uncarriedText(uncarried) });
+        notices.push(uncarriedNotice(uncarried));
       } else if (!problems.length && !withinRounding(difference, allowed)) {
         const figures = `Decontul se încheie cu ${balanceText(closes)}, iar din conturi rezultă ${balanceText(accounts.total)} (${vatBalanceText(accounts)}).`;
         const setOff = accounts.setOff.reduce((sum, { bani }) => sum + bani, 0n);
@@ -2252,6 +2414,17 @@ export function d300Declaration(
             message: `${figures} Diferența de ${ron(difference)} lei ${confirmed ? 'este confirmată' : 'are o cauză cunoscută'}: ${reason}`,
           });
         } else {
+          // VAT of before the opening that a return filed then may or may not have declared: only
+          // the first return after the opening meets it.
+          const end = vatPeriodEnd(period);
+          const old =
+            opened !== null && start <= opened && opened <= end
+              ? differenceBeforeOpening(
+                  await vatBeforeOpening(tx, companyId, opened),
+                  await vatCorrectedByNote(tx, companyId, end),
+                  (bani) => withinRounding(difference + bani, allowed),
+                )
+              : [];
           const open = accounts.toSettle.filter(
             (item) => vatPeriodStanding(loaded, item).standing === 'own',
           );
@@ -2261,8 +2434,13 @@ export function d300Declaration(
               open.length
                 ? `TVA din ${inWords(open.map((item) => periodName(item)))} este declarată, dar nu este regularizată în registre: înregistrați întâi regularizarea (${treatmentName('vat.settle')}) și pregătiți din nou decontul. `
                 : ''
-            }Verificați plățile, deciziile și soldurile preluate ale TVA. Numai dacă decontul este corect, confirmați diferența și scrieți motivul.`,
+            }${
+              old.length
+                ? `Este egală cu TVA din ${inWords(old.map((item) => periodName(item.period)))}, de dinaintea preluării:\n${beforeOpeningList(old)}\n${beforeOpeningSteps(old, true)}`
+                : 'Verificați plățile, deciziile și soldurile preluate ale TVA. Numai dacă decontul este corect, confirmați diferența și scrieți motivul.'
+            }`,
             details: {
+              ...(old[0] ? { question: filedReturnQuestion(old[0].period) } : {}),
               difference: ron(difference),
               declared: ron(closes),
               books: ron(accounts.total),

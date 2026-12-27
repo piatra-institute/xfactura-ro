@@ -11,6 +11,7 @@ import {
   yearFigureLabels,
   yearFigureNames,
 } from '../src/questions/kinds';
+import { leftOutSumsText } from '../src/ro/declarations/questions';
 import { d700Kinds } from '../src/ro/return-names';
 
 describe('question kinds', () => {
@@ -79,6 +80,13 @@ describe('question kinds', () => {
       if (kind.holds === 'perPeriod') expect(kind.period).toBeDefined();
     }
     expect(questionKind('unknown')).toBeUndefined();
+  });
+
+  test('what a return left out is named as a sentence says it', () => {
+    expect(leftOutSumsText({ unpaid: '1' })).toBe('suma de 1 leu, TVA neachitată');
+    expect(leftOutSumsText({ unpaid: '12', negative: '840' })).toBe(
+      'cei 12 lei de TVA neachitată și cei 840 de lei din suma negativă a decontului precedent',
+    );
   });
 
   test('a note on the tax is placed in a computed period, in none, or left for the accountant', () => {

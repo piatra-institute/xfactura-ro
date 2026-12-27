@@ -838,3 +838,27 @@ describe('questions to people', () => {
     ).toEqual(expect.arrayContaining(['question', 'profileFact', 'evidence']));
   });
 });
+
+test('a return is filed today at the latest, by the day in Bucharest', async () => {
+  // 00:30 on 11 November in Bucharest, still the 10th in UTC.
+  const s = await scenario({ clock: () => Date.UTC(2026, 10, 10, 22, 30) });
+  open.push(s);
+  const { id: evidenceId } = await s.evidence('recipisa.pdf');
+  const { id: questionId } = await s.invoke<{ id: string }>(s.owner, 'questions.ask', {
+    kind: 'obligation.filed',
+    subject: { kind: 'obligation', id: 'D112/2026-11' },
+    params: { kind: 'D112', period: '2026-11' },
+  });
+  const filed = (submittedOn: string) =>
+    s.invoke(s.reviewer, 'questions.answer', {
+      questionId,
+      value: { registrationNumber: 'INTERNT-1', submittedOn, evidenceId },
+    });
+  await expect(filed('2026-11-12')).rejects.toMatchObject({
+    code: 'ANSWER_FUTURE',
+    status: 422,
+    message: 'Data 12.11.2026 este în viitor: scrieți data la care s-a întâmplat.',
+  });
+  // Within the return's own period: some returns are filed before it ends.
+  await filed('2026-11-11');
+});

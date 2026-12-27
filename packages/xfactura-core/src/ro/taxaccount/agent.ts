@@ -97,7 +97,7 @@ export const questions: readonly AgentQuestion[] = [
     answeredBy: 'owner',
     evidence: [],
     summary:
-      'Whether a D300 filed outside the engine carried the balance the one prepared here left out under a payment facility or insolvency.',
+      'Whether a D300 filed outside the engine carried the balance a payment facility or insolvency bears on, or the one prepared here left out for it.',
   },
   {
     kind: 'vat.leftOutPaid',

@@ -180,21 +180,38 @@ export interface VatCarriedAnswer {
 
 /** Whole lei with the preposition Romanian asks for: 5 lei, 840 de lei. */
 export const leiInWords = (lei: string | number) => {
+  if (Number(lei) === 1) return '1 leu';
   const last = Number(lei) % 100;
   return `${lei} ${Number(lei) >= 20 && (last === 0 || last >= 20) ? 'de ' : ''}lei`;
 };
 
+/** The same as a sum already named: „suma de 1 leu”, „cei 840 de lei”. */
+export const theLei = (lei: string | number) =>
+  Number(lei) === 1 ? 'suma de 1 leu' : `cei ${leiInWords(lei)}`;
+
+export const theUnpaidVat = (lei: string | number) =>
+  `${theLei(lei)}${Number(lei) === 1 ? ',' : ' de'} TVA neachitată`;
+export const theNegativeVat = (lei: string | number) =>
+  `${theLei(lei)} din suma negativă a decontului precedent`;
+
 /** The sums a return left out of rd. 38 and rd. 41, as a sentence names them. */
 export const leftOutSumsText = (sums: { unpaid?: string; negative?: string }) =>
   [
-    ...(sums.unpaid ? [`cei ${leiInWords(sums.unpaid)} de TVA neachitată`] : []),
-    ...(sums.negative ? [`cei ${leiInWords(sums.negative)} din suma negativă`] : []),
+    ...(sums.unpaid ? [theUnpaidVat(sums.unpaid)] : []),
+    ...(sums.negative ? [theNegativeVat(sums.negative)] : []),
   ].join(' și ');
 
+/** What a person says a return filed outside carried: `unpaid` and `negative`, in whole lei, where
+ * it was a part of the sum. */
+export interface VatFiledCarriedAnswer {
+  carried: boolean;
+  unpaid?: string;
+  negative?: string;
+}
 export const vatFiledCarried = define({
   id: 'vat.filedCarried',
   summary:
-    "Whether a D300 filed outside the engine carried the sums of the previous return's balances that the one prepared here left out under a payment facility or insolvency (rd. 38, rd. 41), asked when the VAT in the books agrees with neither.",
+    "Whether a D300 filed outside the engine carried the sums of the previous return's balances that a payment facility or insolvency bears on, or that the one prepared here left out for it (rd. 38, rd. 41), and how much of them where it carried a part, asked when the VAT in the books agrees with neither or with both.",
   holds: 'once',
   subjects: ['vatPeriod'],
   params: z
@@ -204,15 +221,62 @@ export const vatFiledCarried = define({
       negative: wholeLei.optional(),
       /** What the filed return closed with, in whole lei: to pay, or to recover. */
       filed: z.object({ payable: wholeLei, negative: wholeLei }).strict(),
+      /** The state that bears on the sums, where no return prepared here left them out. */
+      underFacility: z
+        .object({ facility: z.enum(carriedFacilities), since: day })
+        .strict()
+        .optional(),
+      /** The balance agrees with the books with the sums and without them, within the rounding. */
+      fitsBoth: z.literal(true).optional(),
+      /** No facility bears on the sums: a person confirmed that the return differs from the books. */
+      onPaper: z.literal(true).optional(),
+      /** The books hold in its period VAT of before the opening, which it may have left out. */
+      olderVat: z.literal(true).optional(),
     })
     .strict(),
-  answer: () => z.object({ carried: z.boolean() }).strict(),
+  answer: (params) => {
+    const part = (most: string) =>
+      wholeLei
+        .refine((value) => BigInt(value) > 0n && BigInt(value) <= BigInt(most), {
+          message: `Între 1 și ${most} lei, cât putea prelua decontul.`,
+        })
+        .optional();
+    return z
+      .object({
+        carried: z.boolean(),
+        // The part it carried; without it, the whole sum.
+        ...(params.unpaid === undefined ? {} : { unpaid: part(params.unpaid) }),
+        ...(params.negative === undefined ? {} : { negative: part(params.negative) }),
+      })
+      .strict()
+      .refine(
+        (value) => value.carried || (value.unpaid === undefined && value.negative === undefined),
+        {
+          path: ['carried'],
+          message: 'Dacă decontul nu a preluat nimic, lăsați suma preluată necompletată.',
+        },
+      ) as z.ZodType<VatFiledCarriedAnswer>;
+  },
   prompt: (subject, params) =>
-    `Decontul depus pentru ${periodName(subject.id)} a preluat ${leftOutSumsText(params)} din decontul precedent? În decontul pregătit în xFactura, suma nu a fost preluată, iar soldul decontului depus (${
+    `${
+      params.underFacility
+        ? `${facilityBegan(params.underFacility.facility, params.underFacility.since)} `
+        : ''
+    }Decontul depus pentru ${periodName(subject.id)} a preluat ${leftOutSumsText(params)}${params.negative ? '' : ' din decontul precedent'}? ${
+      params.underFacility || params.onPaper
+        ? 'Soldul'
+        : 'În decontul pregătit în xFactura, suma nu a fost preluată, iar soldul'
+    } decontului depus (${
       params.filed.negative === '0'
         ? `TVA de plată ${params.filed.payable} lei`
         : `sumă negativă ${params.filed.negative} lei`
-    }) nu se potrivește cu registrele nici cu ea, nici fără ea. Verificați rd. 38 și rd. 41 din decontul depus.`,
+    }) ${
+      params.olderVat
+        ? 'diferă de registre, care au în această perioadă și TVA din documente de dinaintea preluării: diferența poate veni din suma nepreluată sau din aceste documente, dacă nu au fost cuprinse în decont'
+        : params.fitsBoth
+          ? 'se potrivește cu registrele atât cu această sumă, cât și fără ea, în limita rotunjirilor'
+          : 'nu se potrivește cu registrele nici cu această sumă, nici fără ea'
+    }. Verificați rd. 38 și rd. 41 din decontul depus. Dacă a preluat doar o parte, scrieți și cât a preluat, în lei întregi.`,
   evidence: () => [],
 });
 
@@ -235,6 +299,8 @@ export const vatLeftOutPaid = define({
       /** What was still owed when it was paid: left out of rd. 38, and carried on it. */
       leftOut: money,
       carried: money,
+      /** No facility orders the two parts. */
+      noFacility: z.literal(true).optional(),
     })
     .strict(),
   answer: (params) =>
@@ -256,6 +322,10 @@ export const vatLeftOutPaid = define({
       })
       .strict(),
   prompt: (subject, params) =>
-    `Plata de ${params.paid} lei din ${roDay(params.date)} (nota nr. ${params.number}) a stins TVA datorată dinainte de ${periodName(subject.id)}. Din această datorie, decontul pentru ${periodName(subject.id)} a preluat o parte la rd. 38 (au rămas ${params.carried} lei) și a lăsat în afară restul (au rămas ${params.leftOut} lei). Câți lei din plată au stins partea nepreluată? Ordinea depinde de înlesnire (Codul de procedură fiscală, art. 165 alin. (4)–(6^1)): verificați fișa pe plătitor.`,
+    `Plata de ${params.paid} lei din ${roDay(params.date)} (nota nr. ${params.number}) a stins TVA datorată dinainte de ${periodName(subject.id)}. Din această datorie, decontul pentru ${periodName(subject.id)} a preluat o parte la rd. 38 (au rămas ${params.carried} lei) și a lăsat în afară restul (au rămas ${params.leftOut} lei). Câți lei din plată au stins partea nepreluată? ${
+      params.noFacility
+        ? 'Verificați'
+        : 'Ordinea depinde de înlesnire (Codul de procedură fiscală, art. 165 alin. (4)–(6^1)): verificați'
+    } fișa pe plătitor.`,
   evidence: () => [],
 });

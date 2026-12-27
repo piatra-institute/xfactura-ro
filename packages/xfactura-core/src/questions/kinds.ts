@@ -823,6 +823,7 @@ const obligationFiled = define({
     return `Declarația ${mentions[params.kind] ?? params.kind}${params.partyId ? ' a membrului întreprinderii familiale' : ''} pentru ${params.period} se depune sau a fost depusă în afara aplicației (portalul ANAF, ori INS pentru Intrastat). Indicați numărul de înregistrare, data depunerii și atașați recipisa.${params.kind === 'D300' ? ` Scrieți și soldurile din decontul depus, ${payable} și ${negative}, dacă s-a cerut rambursarea și dacă toate operațiunile din el sunt deja înregistrate în xFactura: decontul următor pornește de aici.` : ''}`;
   },
   evidence: (value) => [value.evidenceId],
+  happened: (value) => [value.submittedOn],
   retired: (params) =>
     params.kind === 'D700'
       ? `Un an poate cere mai multe declarații de mențiuni (D700), fiecare cu termenul ei. Numiți-o pe cea depusă: ${Object.entries(

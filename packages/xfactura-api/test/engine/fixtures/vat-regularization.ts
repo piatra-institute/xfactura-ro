@@ -15,7 +15,7 @@ export async function regularizationBooks(
   validator?: DeclarationValidator,
   options: {
     quarterly?: boolean;
-    opening?: { account: '4423' | '4424' | '4482'; amount: number };
+    opening?: { account: '4423' | '4424' | '4482'; amount: number; due?: string; results?: number };
     clock?: () => number;
   } = {},
 ) {
@@ -42,10 +42,17 @@ export async function regularizationBooks(
             },
           ]
         : []),
+      // Expenses and revenue of the year so far, equal.
+      ...(opening?.results
+        ? [
+            { account: '628', side: 'D' as const, amount: `${opening.results}.00` },
+            { account: '704', side: 'C' as const, amount: `${opening.results}.00` },
+          ]
+        : []),
       { account: '1012', side: 'C', amount: `${50000 - owed}.00` },
     ],
     opening
-      ? { newItems: [{ ref: 'vat', partyId: authority.id, dueDate: '2026-01-26' }] }
+      ? { newItems: [{ ref: 'vat', partyId: authority.id, dueDate: opening.due ?? '2026-01-26' }] }
       : undefined,
   );
   const document = (

@@ -197,6 +197,17 @@ export function issueStep(issue: RegisterIssue): IssueStep | null {
 export function previewNotices(preview: unknown) {
   if (!isRecord(preview)) return { notices: [], rest: preview };
   const { notices, ...rest } = preview;
+  // What stops the authorization and was already said while preparing is shown once.
+  const told = new Set(
+    Array.isArray(notices) ? notices.map((notice) => isRecord(notice) && notice.message) : [],
+  );
+  if (Array.isArray(rest.findings) && rest.findings.length) {
+    const left = rest.findings.filter(
+      (finding) => !isRecord(finding) || !told.has(finding.message as string),
+    );
+    if (left.length) rest.findings = left;
+    else delete rest.findings;
+  }
   return {
     notices: Array.isArray(notices)
       ? notices.flatMap((notice) =>
@@ -212,6 +223,39 @@ export function previewNotices(preview: unknown) {
       : [],
     rest,
   };
+}
+
+/** The questions about a VAT return filed outside the engine: a finding that names one is answered
+ * beside it. */
+const answeredInPlace = new Set(['obligation.filed', 'vat.filedContent']);
+export function questionInPlace(details: unknown): AskInput | null {
+  const question = askInput(isRecord(details) ? details.question : null);
+  return question && answeredInPlace.has(question.kind) ? question : null;
+}
+
+/** The questions of a refused preparation, each once. */
+export function problemQuestions(details: unknown): AskInput[] {
+  const problems = isRecord(details) && Array.isArray(details.problems) ? details.problems : [];
+  const found = new Map<string, AskInput>();
+  for (const problem of problems) {
+    const question = questionInPlace(isRecord(problem) ? problem.details : null);
+    if (question) found.set(`${question.kind}|${question.subject.id}`, question);
+  }
+  return [...found.values()];
+}
+
+/** What a prepared return says and asks: its notices that name a question answered in place. */
+export function askingNotices(artifact: { steps: { state: string; detail: string | null }[] }) {
+  const detail = artifact.steps.find((step) => step.state === 'prepared')?.detail;
+  if (!detail) return [];
+  try {
+    return previewNotices(JSON.parse(detail)).notices.flatMap(({ message, question }) => {
+      const asked = questionInPlace({ question });
+      return asked ? [{ message, question: asked }] : [];
+    });
+  } catch {
+    return [];
+  }
 }
 
 /** The issues that keep a year from being final first, in the engine's order. */

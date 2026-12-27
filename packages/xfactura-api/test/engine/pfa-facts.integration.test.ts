@@ -58,11 +58,12 @@ async function start(
   year = 2026,
   more: Record<string, string> = {},
   source: Record<string, unknown> = { method: 'sistem_real', realBasis: 'required' },
+  today = `${year + 1}-01-20`,
 ) {
   const s = await scenario({
     year,
     cui: '18547290',
-    clock: () => Date.parse(`${year + 1}-01-20T10:00:00Z`),
+    clock: () => Date.parse(`${today}T10:00:00Z`),
   });
   open.push(s);
   const owner = s.owner;
@@ -1538,7 +1539,7 @@ describe('What a filed D212 carries to the next years', () => {
   });
 
   test('a loss of before a year the books hold but nobody filed is taken, though that year has no rules', async () => {
-    const b = await start(2024);
+    const b = await start(2024, {}, undefined, '2026-01-20');
     const { s, certificate: evidenceId } = b;
     for (const year of [2025, 2026])
       await s.invoke(s.owner, 'years.create', {

@@ -16,7 +16,9 @@ import { useLoad, useWorkspace } from './workspace';
 import { treatmentLabels, type WorkStepView } from './work-model';
 export { treatmentLabels } from './work-model';
 import { SectionLink } from './navigation';
-import { previewNotices } from './pfa-model';
+import { isStatedKind, previewNotices, questionInPlace } from './pfa-model';
+import { FindingText } from './finding-text';
+import { AskInPlace } from './question-answer';
 import { FactAnswer } from './register-items';
 import { useAccountingData } from './use-data';
 import { WorkDetails } from './work-details';
@@ -120,10 +122,12 @@ export function ReviewedDeclarationAction({
             <ul className="acc-register-issues" aria-label="De știut înainte de autorizare">
               {notices.map(({ message, question }, index) => (
                 <li key={index} className="acc-notice">
-                  <p>{message}</p>
-                  {question ? (
+                  <FindingText message={message} />
+                  {!question ? null : isStatedKind(question.kind) ? (
                     <FactAnswer question={question} onStated={() => void renew()} />
-                  ) : null}
+                  ) : (
+                    <AskInPlace question={question} onAnswered={() => void renew()} />
+                  )}
                 </li>
               ))}
             </ul>
@@ -471,6 +475,7 @@ export function ProposalCard({
     return done;
   };
   const unconfirmed = warnings.filter((warning) => !acknowledged.includes(warning.code));
+  const asked = notes.map((issue) => questionInPlace(issue.details)).find((found) => !!found);
   const assumed = warnings.find((issue) => issue.code === 'HELD_DATE_ASSUMED');
   const open = proposal.status !== 'posted' && proposal.status !== 'withdrawn';
   const presented = useMemo(() => (effect ? presentEffect(effect) : null), [effect]);
@@ -509,14 +514,29 @@ export function ProposalCard({
       {notes.length ? (
         <ul className="acc-review-notes">
           {notes.map((issue) => (
-            <li
-              key={`${issue.code}:${issue.path ?? ''}`}
-              className={issue.severity === 'block' ? 'acc-error' : undefined}
-            >
-              {issue.message}
+            <li key={`${issue.code}:${issue.path ?? ''}`}>
+              <FindingText message={issue.message} blocks={issue.severity === 'block'} />
             </li>
           ))}
         </ul>
+      ) : null}
+      {asked && open && !proposal.redacted ? (
+        <AskInPlace
+          key={`${proposal.version}:${asked.kind}`}
+          question={asked}
+          onAnswered={() => {
+            if (proposal.input && permitted('proposals.revise'))
+              void run(
+                () =>
+                  invoke('proposals.revise', {
+                    proposalId: proposal.id,
+                    version: proposal.version,
+                    input: proposal.input,
+                  }),
+                'Propunerea a fost evaluată din nou, cu răspunsul dat.',
+              );
+          }}
+        />
       ) : null}
       {proposal.status === 'stale' ? (
         <p className="acc-hint">

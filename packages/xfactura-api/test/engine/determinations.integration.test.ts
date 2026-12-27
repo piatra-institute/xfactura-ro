@@ -980,6 +980,7 @@ describe('determinations', () => {
       });
       const rows = () => c.declared('D700.vat_');
       expect(await rows()).toEqual(['D700.vat_monthly_turnover 2026 2026-01-16 due']);
+      c.setToday('2026-01-12');
       await c.filed('D700.vat_monthly_turnover', '2026-01-12');
       expect(await rows()).toEqual(['D700.vat_monthly_turnover 2026 2026-01-16 filed']);
       // Counted from 2024, by the Code as it read in 2025.
@@ -1090,6 +1091,7 @@ describe('determinations', () => {
     test('a quarterly VAT payer: the D700 by 25 January, a warning until then while only unrecorded', async () => {
       const c = await payer([['micro', '2026-01-01']], '2026-01-10', ['quarterly', 'quarterly']);
       expect(await c.declared('D700.vat_')).toEqual(['D700.vat_quarterly 2026 2026-01-26 due']);
+      c.setToday('2026-01-20');
       await c.filed('D700.vat_quarterly', '2026-01-20');
       expect(await c.declared('D700.vat_')).toEqual(['D700.vat_quarterly 2026 2026-01-26 filed']);
 

@@ -1,3 +1,4 @@
+import { holdsVatBeforeOpening } from './vat-before-opening';
 import { and, asc, eq, inArray, isNull, like, or, sql } from 'drizzle-orm';
 import type { Effect, Issue, Loaded, ReadSetEntry } from 'xfactura-core/kernel';
 import { hashOf } from 'xfactura-core/hash';
@@ -13,6 +14,12 @@ import {
   d300RoundingBani,
 } from 'xfactura-core/ro/declarations/d300';
 import {
+  carriedFacilities,
+  negativeLeftOutFrom,
+  type CarriedFacility,
+  type VatFiledCarriedAnswer,
+} from 'xfactura-core/ro/declarations/questions';
+import {
   carriedForward,
   parseTag,
   taxOpeningCorrection,
@@ -21,6 +28,7 @@ import {
 import { vatPeriodEnd, vatPeriodStart } from 'xfactura-core/ro/treatments/vat-settlement';
 import {
   regularizationRow,
+  vatPeriodStanding,
   type FiledContent,
   type FilingState,
   type Regularized,
@@ -31,6 +39,7 @@ import { addDays } from 'xfactura-core/time';
 import type { Transaction } from '../db/database';
 import { entries, lines, proposals } from '../db/schema';
 import { entryStands } from './ledger';
+import { carriedInto, decisionStates, filingDay, setAside } from './outside-vat';
 import { declaredRanges, periodVat } from './period-vat';
 import { loadState } from './state';
 
@@ -80,8 +89,13 @@ export interface VatReturnSummary {
     period: string;
     amount: string;
     rejected?: true;
-    /** Where there are several such periods, each with its own VAT; `period` is the first. */
+    /** Its VAT is paid or offset: nothing of it is owed, and no return declares it. */
+    covered?: true;
+    /** Each such period with its own VAT, where there are several (`period` is the first) or the
+     * one's VAT is not `amount`, which holds what the accounts carry as well. */
     periods?: { period: string; amount: string; rejected?: true }[];
+    /** Those that ended before the opening, with the documents that hold their VAT. */
+    beforeOpening?: VatBeforeOpening[];
   };
   /** The entries a person said ended a debt of the opening. */
   extinguishedOpening?: string[];
@@ -91,11 +105,28 @@ export interface VatReturnSummary {
   /** What a person stated under a payment facility or insolvency, in whole lei: the unpaid VAT
    * (rd. 38) and the negative balance (rd. 41) of the return before that this one does not carry,
    * and the unpaid VAT it does. */
-  facility?: { unpaid?: string; leftOut?: string; negativeLeftOut?: string };
+  facility?: {
+    facility?: CarriedFacility;
+    since?: string;
+    unpaid?: string;
+    leftOut?: string;
+    negative?: string;
+    negativeLeftOut?: string;
+  };
   /** The return's figures are not known: a person recorded it as filed outside the engine without
    * its balances. */
   unstated?: true;
 }
+/** VAT, in lei, of a period of before the opening, booked here from documents that came later. */
+export type VatBeforeOpening = { period: string; amount: string; documents: VatDocument[] };
+/** A document with its VAT and the base, in lei. `reversed`: a storno a later return declares took
+ * it out, and whether it is booked again. */
+export type VatDocument = {
+  name: string;
+  net: string;
+  vat: string;
+  reversed?: 'out' | 'booked_again';
+};
 export type DeclaredOpeningVat = {
   owed: string;
   negative: string;
@@ -199,12 +230,20 @@ export const contradictedMessage = (row: {
  * those of a return prepared here that ANAF does not hold; `filedOtherwise` says
  * its figures are others, and `filedSums` whether it carried what that one left out. One ANAF
  * rejected is in force no more; `rejected` keeps it, for what it declared of the books until its
- * period is opened again.
+ * period is opened again. Of several authorized for a period, only the one that counts
+ * (`versionOf`).
  */
 export async function standingVatReturns(
   tx: Transaction,
   companyId: string,
-  { rejected = false } = {},
+  {
+    rejected = false,
+    confirmed = [],
+  }: {
+    rejected?: boolean;
+    /** The differences of returns filed outside that a person confirms for the return in work. */
+    confirmed?: readonly ConfirmedDifference[];
+  } = {},
 ) {
   const outside = await outsideVatReturns(tx, companyId);
   const figures = (period: string): VatReturnSummary => {
@@ -217,7 +256,7 @@ export async function standingVatReturns(
         };
   };
   const prepared = (await standingReturns(tx, companyId, 'D300'))
-    .filter((row) => rejected || row.state !== 'rejected')
+    .filter((row, _, rows) => row === versionOf(rows, row.period))
     .map((row) =>
       row.state === 'outside'
         ? {
@@ -258,19 +297,218 @@ export async function standingVatReturns(
       summary: figures(period),
     }));
   const returns = [...prepared, ...elsewhere];
-  const found = [];
+  const found: StandingReturn[] = [];
   for (const row of returns)
     found.push({
       ...row,
-      filedSums:
-        row.state === 'outside'
-          ? await filedSumsOf(tx, companyId, { ...row, otherwise: row.filedOtherwise }, returns)
-          : null,
+      underFacility: null,
+      onPaper: false,
+      asConfirmed: false,
+      ...(row.state === 'outside'
+        ? await filedSumsOf(tx, companyId, { ...row, otherwise: row.filedOtherwise }, returns)
+        : untold),
     });
-  return found;
+  await leftOutOnPaper(tx, companyId, found, confirmed);
+  return found.filter((row) => rejected || row.state !== 'rejected');
 }
 
-export type StandingReturn = Awaited<ReturnType<typeof standingVatReturns>>[number];
+type PreparedReturn = Awaited<ReturnType<typeof standingReturns>>[number];
+/** A confirmed difference of a return filed outside from the books, theirs less the books', in bani. */
+export interface ConfirmedDifference {
+  period: string;
+  difference: string;
+}
+/** Whether a return filed outside carried sums that a facility or insolvency bears on. */
+type FiledSums = 'carried' | 'leftOut' | 'unknown';
+export type StandingReturn = Omit<PreparedReturn, 'artifactId'> & {
+  /** Null for one never prepared here. */
+  artifactId: string | null;
+  version: string;
+  answerId: string | null;
+  submittedOn: string | null;
+  booksComplete: boolean | null;
+  contradicted: { payable: number; negative: number } | null;
+  filedOtherwise: boolean;
+  filedSums: FiledSums | null;
+  /** For one filed outside whose sums no return prepared here left out: the state that bears on
+   * them. */
+  underFacility: { facility: CarriedFacility; since: string } | null;
+  /** Whether the sums are the older debt that a confirmed difference is about, with no facility. */
+  onPaper: boolean;
+  /** Whether that difference is the whole of them, so that they are left out as confirmed. */
+  asConfirmed: boolean;
+  /** Of the sums, the part a person said it carried, in whole lei, and the sum it is of. */
+  part: { unpaid?: CarriedPart; negative?: CarriedPart } | null;
+  /** Whether its balance agrees with the books with the sums and without them. */
+  fitsBoth: boolean;
+  /** Whether the books hold in it VAT of before the opening, which it may have left out instead. */
+  olderVat?: boolean;
+  /** Whether a person said what it carried of them (`vat.filedCarried`). */
+  stated: boolean;
+};
+
+export interface CarriedPart {
+  carried: string;
+  of: string;
+  leftOut: string;
+}
+
+/** Of the authorized returns of a period, latest first, the one that counts: the one ANAF holds,
+ * else the latest. */
+function versionOf<Row extends { period: string; state: string }>(
+  rows: readonly Row[],
+  period: string,
+) {
+  const versions = rows.filter((row) => row.period === period);
+  return versions.find(({ state }) => isFiled(state)) ?? versions[0];
+}
+
+/**
+ * What the returns filed outside left out under a facility or insolvency, where no return prepared
+ * here says it: the unpaid VAT carried into the period when the facility began in it or by the day
+ * of the filing, or the negative balance when the insolvency was opened in it. Only the first return
+ * filed after a facility leaves a debt out: not one after a return that did, or that was itself
+ * filed after the facility began, as is any whose period had not ended then. The books with the sum
+ * or without it give the balance filed; when neither does, or both do, a person says
+ * (`vat.filedCarried`). Each counts what those before it left out.
+ *
+ * Without a facility, a difference a person confirmed that is, within the rounding, the whole unpaid
+ * VAT of the returns before it is that VAT left out; any other below the books' is asked about.
+ */
+async function leftOutOnPaper(
+  tx: Transaction,
+  companyId: string,
+  returns: StandingReturn[],
+  given: readonly ConfirmedDifference[],
+) {
+  const asked = returns
+    .filter(
+      (row) =>
+        row.state === 'outside' &&
+        (row.artifactId === null || row.filedOtherwise) &&
+        row.filedSums === null &&
+        row.submittedOn !== null &&
+        !row.summary.unstated,
+    )
+    .sort((a, b) => (vatPeriodStart(a.period) < vatPeriodStart(b.period) ? -1 : 1));
+  if (!asked.length) return;
+  const { loaded: company } = await loadState(tx, companyId, { profile: true });
+  const facts = company.profile.filter(
+    (fact) => fact.axis === 'tax.facilities' && fact.value !== 'state_aid',
+  );
+  const confirmed = [
+    ...given,
+    ...returns.flatMap((row) =>
+      row.state === 'rejected' ? [] : (row.summary.outsideDifferences ?? []),
+    ),
+  ];
+  const answered = new Set(
+    (
+      await tx.all<{ period: string }>(sql`
+        select distinct q.subject_id as period from acc_questions q
+        join acc_question_answers r on r.company_id = q.company_id and r.question_id = q.id
+        where q.company_id = ${companyId} and q.kind = 'vat.filedCarried'`)
+    ).map(({ period }) => period),
+  );
+  if (!facts.length && !confirmed.length && !answered.size) return;
+  const states = await decisionStates(tx, companyId);
+  const opening = await openingVat(tx, companyId);
+  const standing = returns.filter(({ state }) => state !== 'rejected');
+  for (const row of asked) {
+    const [start, end] = [vatPeriodStart(row.period), vatPeriodEnd(row.period)];
+    const began = facts.findLast(
+      (fact) =>
+        start >= negativeLeftOutFrom.insolvency &&
+        fact.effectiveFrom >= start &&
+        fact.effectiveFrom <= row.submittedOn! &&
+        (carriedFacilities as readonly string[]).includes(fact.value),
+    );
+    const applied = returns.some(
+      (other) =>
+        began !== undefined &&
+        vatPeriodStart(other.period) < start &&
+        ((other.submittedOn !== null && other.submittedOn > began.effectiveFrom) ||
+          (!carriedAfterAll(other) &&
+            other.summary.facility?.facility === began.value &&
+            other.summary.facility.since === began.effectiveFrom &&
+            (other.summary.facility.leftOut ?? '0') !== '0')),
+    );
+    const inForce = applied ? undefined : began;
+    const covering = inForce?.value as CarriedFacility | undefined;
+    const opened = facts.find(
+      (fact) =>
+        start >= negativeLeftOutFrom.insolvency &&
+        fact.value === 'insolvency' &&
+        fact.effectiveFrom >= start &&
+        fact.effectiveFrom <= end,
+    );
+    const bears = covering !== undefined || opened !== undefined;
+    const said = confirmed.filter(({ period }) => period === row.period);
+    if (!bears && !said.length && !answered.has(row.period)) continue;
+    const eve = addDays(start, -1);
+    const previous = standing.find(({ period }) => vatPeriodStanding(company, period).end === eve);
+    const first = opening.date !== null && start <= opening.date;
+    if (previous ? previous.summary.unstated || previous.filedSums === 'unknown' : !first) continue;
+    const into = await carriedInto(tx, companyId, {
+      period: row.period,
+      aside: setAside(states, filingDay(row)),
+      filedOn: row.submittedOn!,
+      previous,
+      opening: first ? opening : null,
+      standing,
+      declared: returns,
+      company,
+      opened: opening.date,
+    });
+    const unpaid = covering || !bears ? into.payable / 100n : 0n;
+    const negative = opened ? into.negative / 100n : 0n;
+    // Where the opening leaves a range, nothing says what a return took of it.
+    if ((unpaid <= 0n && negative <= 0n) || into.least !== into.most) continue;
+    const own = await declaredVat(tx, companyId, company, row.period, returns);
+    if (!bears) {
+      const sums = {
+        ...row,
+        onPaper: true,
+        olderVat: await holdsVatBeforeOpening(tx, companyId, row.period, opening.date),
+        summary: {
+          ...row.summary,
+          facility: { ...row.summary.facility, unpaid: '0', leftOut: String(unpaid) },
+        },
+      };
+      const told = await statedOf(tx, companyId, sums);
+      const difference = filedBalance(row) - own - into.least;
+      const about = difference < 0n && said.some((item) => BigInt(item.difference) === difference);
+      if (!told && !about) continue;
+      const apart = difference + unpaid * 100n;
+      const whole =
+        !told && !sums.olderVat && apart <= roundingOf(row) && -apart <= roundingOf(row);
+      Object.assign(
+        row,
+        sums,
+        { asConfirmed: whole },
+        told ?? { filedSums: whole ? 'leftOut' : 'unknown' },
+      );
+      continue;
+    }
+    const facility =
+      unpaid > 0n
+        ? { facility: covering!, since: inForce!.effectiveFrom }
+        : { facility: 'insolvency' as const, since: opened!.effectiveFrom };
+    row.underFacility = facility;
+    row.summary = {
+      ...row.summary,
+      facility: {
+        ...facility,
+        ...(unpaid > 0n ? { unpaid: '0', leftOut: String(unpaid) } : {}),
+        ...(negative > 0n ? { negative: '0', negativeLeftOut: String(negative) } : {}),
+      },
+    };
+    Object.assign(
+      row,
+      await agreement(tx, companyId, row, own + into.least - unpaid * 100n + negative * 100n),
+    );
+  }
+}
 
 /** Whether a return filed outside carried the sums the one prepared here left out. */
 export const carriedAfterAll = (row: { filedSums: string | null }) => row.filedSums === 'carried';
@@ -286,11 +524,20 @@ export function sumsLeftOut({ facility }: VatReturnSummary) {
 }
 
 /** The question whether a return filed outside carried the sums left out here. */
-export const filedCarriedQuestion = (row: { period: string; summary: VatReturnSummary }) => ({
+export const filedCarriedQuestion = (
+  row: Pick<
+    StandingReturn,
+    'period' | 'summary' | 'underFacility' | 'fitsBoth' | 'onPaper' | 'olderVat'
+  >,
+) => ({
   kind: 'vat.filedCarried',
   subject: { kind: 'vatPeriod', id: row.period },
   params: {
     ...sumsLeftOut(row.summary),
+    ...(row.underFacility ? { underFacility: row.underFacility } : {}),
+    ...(row.fitsBoth ? { fitsBoth: true as const } : {}),
+    ...(row.onPaper ? { onPaper: true as const } : {}),
+    ...(row.olderVat ? { olderVat: true as const } : {}),
     filed: {
       payable: String(row.summary.balances?.R41_2 ?? 0),
       negative: String(row.summary.balances?.R42_2 ?? 0),
@@ -309,38 +556,135 @@ async function filedSumsOf(
   companyId: string,
   row: { period: string; summary: VatReturnSummary; otherwise: boolean },
   returns: readonly { period: string }[],
-): Promise<'carried' | 'leftOut' | 'unknown' | null> {
+): Promise<Told> {
   const sums = sumsLeftOut(row.summary);
-  if (!sums) return null;
+  if (!sums) return untold;
   const { balances, rows } = row.summary;
-  if (!row.otherwise || !balances) return 'leftOut';
+  if (!row.otherwise || !balances) return { ...untold, filedSums: 'leftOut' };
   const { loaded: company } = await loadState(tx, companyId, { profile: true });
-  const ranges = declaredRanges(company, row.period, returns);
+  const own = await declaredVat(tx, companyId, company, row.period, returns);
+  return agreement(
+    tx,
+    companyId,
+    { ...row, underFacility: null, fitsBoth: false, onPaper: false },
+    own + inBani(rows?.R35_2) + inBani(rows?.R36_2) - inBani(rows?.R38_2),
+  );
+}
+
+const inBani = (lei: number | string | undefined) => BigInt(lei ?? 0) * 100n;
+
+/** The VAT in the books that a period's return declares, by the days it holds. */
+async function declaredVat(
+  tx: Transaction,
+  companyId: string,
+  company: Loaded,
+  period: string,
+  returns: readonly { period: string }[],
+) {
+  const ranges = declaredRanges(company, period, returns);
   const { loaded } = await loadState(tx, companyId, {
-    taxPeriods: ranges.map(({ period }) => ({ tax: 'VAT', period })),
+    taxPeriods: ranges.map((range) => ({ tax: 'VAT', period: range.period })),
     profile: true,
   });
-  const own = ranges.reduce((sum, range) => sum + periodVat(loaded, range, []), 0n);
-  const lei = (value: number | string | undefined) => BigInt(value ?? 0) * 100n;
-  const without = own + lei(rows?.R35_2) + lei(rows?.R36_2) - lei(rows?.R38_2);
-  const filed = lei(balances.R41_2) - lei(balances.R42_2);
-  const end = vatPeriodEnd(row.period);
-  // The return's own rounding, and half a leu for each balance it carried in.
-  const rounding =
-    150n + d300RoundingBani({ year: Number(end.slice(0, 4)), month: Number(end.slice(5, 7)) });
+  return ranges.reduce((sum, range) => sum + periodVat(loaded, range, []), 0n);
+}
+
+/** What is known of the sums a return filed outside may have carried; `summary` where it carried a
+ * part of them. */
+type Told = Pick<StandingReturn, 'filedSums' | 'fitsBoth' | 'stated' | 'part'> &
+  Partial<Pick<StandingReturn, 'summary'>>;
+const untold: Told = { filedSums: null, fitsBoth: false, stated: false, part: null };
+type Asked = Parameters<typeof filedCarriedQuestion>[0];
+
+/** What a return closed with, in bani: to pay, or below zero to recover. */
+const filedBalance = ({ summary: { balances } }: Pick<StandingReturn, 'summary'>) =>
+  inBani(balances?.R41_2) - inBani(balances?.R42_2);
+/** The return's own rounding, and half a leu for each balance it carried in. */
+const roundingOf = ({ period }: Pick<StandingReturn, 'period'>) => {
+  const end = vatPeriodEnd(period);
+  return 150n + d300RoundingBani({ year: Number(end.slice(0, 4)), month: Number(end.slice(5, 7)) });
+};
+
+/** Which of the two a filed balance agrees with, the books `without` the sums left out or with
+ * them; what a person answered where it is both or neither. */
+async function agreement(
+  tx: Transaction,
+  companyId: string,
+  row: Asked,
+  without: bigint,
+): Promise<Told> {
+  const sums = sumsLeftOut(row.summary)!;
+  const [filed, rounding] = [filedBalance(row), roundingOf(row)];
   const agrees = (books: bigint) => filed - books <= rounding && books - filed <= rounding;
   const left = agrees(without);
-  if (left !== agrees(without + lei(sums.unpaid) - lei(sums.negative)))
-    return left ? 'leftOut' : 'carried';
-  const asked = hashOf(filedCarriedQuestion(row).params);
-  const answers = await tx.all<{ params: string; carried: number }>(sql`
-    select q.params_json as params, json_extract(r.value_json, '$.carried') as carried
+  if (left !== agrees(without + inBani(sums.unpaid) - inBani(sums.negative)))
+    return { ...untold, filedSums: left ? 'leftOut' : 'carried' };
+  const told = await statedOf(tx, companyId, row);
+  return { ...(told ?? { ...untold, filedSums: 'unknown' }), fitsBoth: left };
+}
+
+/** What a person answered about the sums; null while nobody has. */
+async function statedOf(tx: Transaction, companyId: string, row: Asked): Promise<Told | null> {
+  const sums = sumsLeftOut(row.summary)!;
+  const asked = hashOf(filedCarriedQuestion({ ...row, fitsBoth: false, olderVat: false }).params);
+  const answers = await tx.all<{ params: string; value: string }>(sql`
+    select q.params_json as params, r.value_json as value
     from acc_questions q
     join acc_question_answers r on r.company_id = q.company_id and r.question_id = q.id
     where q.company_id = ${companyId} and q.kind = 'vat.filedCarried' and q.subject_id = ${row.period}
     order by coalesce(r.engine_at, 0), q.id, r.seq`);
-  const answer = answers.findLast(({ params }) => hashOf(JSON.parse(params)) === asked);
-  return answer ? (answer.carried ? 'carried' : 'leftOut') : 'unknown';
+  // The question about the same sums, whichever way its text put the comparison.
+  const found = answers.findLast(({ params }) => {
+    const {
+      fitsBoth: _,
+      olderVat: __,
+      ...rest
+    } = JSON.parse(params) as {
+      fitsBoth?: true;
+      olderVat?: true;
+    };
+    return hashOf(rest) === asked;
+  });
+  if (!found) return null;
+  const answer = JSON.parse(found.value) as VatFiledCarriedAnswer;
+  const told = { ...untold, stated: true };
+  if (!answer.carried) return { ...told, filedSums: 'leftOut' };
+  // What it left out after all: the rest of a sum it carried a part of.
+  const rest = (sum = '0', part = sum) => BigInt(sum) - BigInt(part);
+  const unpaid = rest(sums.unpaid, answer.unpaid);
+  const negative = rest(sums.negative, answer.negative);
+  if (unpaid === 0n && negative === 0n) return { ...told, filedSums: 'carried' };
+  const { facility } = row.summary;
+  const plus = (carried = '0', sum = '0', left: bigint) =>
+    String(BigInt(carried) + BigInt(sum) - left);
+  const part = (of: string, left: bigint) => ({
+    carried: plus('0', of, left),
+    of,
+    leftOut: String(left),
+  });
+  return {
+    ...told,
+    filedSums: 'leftOut',
+    part: {
+      ...(sums.unpaid ? { unpaid: part(sums.unpaid, unpaid) } : {}),
+      ...(sums.negative ? { negative: part(sums.negative, negative) } : {}),
+    },
+    summary: {
+      ...row.summary,
+      facility: {
+        ...facility,
+        ...(sums.unpaid
+          ? { unpaid: plus(facility?.unpaid, sums.unpaid, unpaid), leftOut: String(unpaid) }
+          : {}),
+        ...(sums.negative
+          ? {
+              negative: plus(facility?.negative, sums.negative, negative),
+              negativeLeftOut: String(negative),
+            }
+          : {}),
+      },
+    },
+  };
 }
 
 /**

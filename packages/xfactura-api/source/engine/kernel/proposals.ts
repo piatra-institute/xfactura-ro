@@ -19,6 +19,7 @@ import { questionKind } from 'xfactura-core/questions/kinds';
 import { booksSystemOf, singleEntryExcluded } from 'xfactura-core/ro/entity';
 import type { CreditInput } from 'xfactura-core/ro/treatments/invoices';
 import type { GeneralJournalInput } from 'xfactura-core/ro/treatments/ledger';
+import { periodName, vatPeriodEnd } from 'xfactura-core/ro/vat-periods';
 import { regularizeVat, type VatFilings } from 'xfactura-core/ro/vat-regularization';
 import {
   RuleContext,
@@ -92,6 +93,7 @@ import {
   doubtfulStorno,
   vatFilings,
 } from './vat-returns';
+import { booksOpened, filedReturnQuestion } from './vat-before-opening';
 import {
   bookedPositionsById,
   createdPositions,
@@ -607,6 +609,40 @@ export class Proposals {
     return row!.subject;
   }
 
+  /**
+   * The storno of an operation whose VAT is in a period of before the opening, while nobody
+   * recorded the return filed for it: whether that return held the operation decides which period
+   * the storno changes, and once posted it can no longer be moved.
+   */
+  private async unstatedReturnIssues(
+    tx: Transaction,
+    companyId: string,
+    entry: PostedEntry,
+    filings: VatFilings,
+  ): Promise<Issue[]> {
+    const periods = [
+      ...new Set(
+        entry.taxEntries.flatMap(({ tax, taxPeriod, exigibility, ledgerBani }) =>
+          tax === 'VAT' && taxPeriod !== null && exigibility !== null && ledgerBani !== 0n
+            ? [taxPeriod]
+            : [],
+        ),
+      ),
+    ].filter((period) => !filings.has(period));
+    if (!periods.length) return [];
+    const opened = await booksOpened(tx, companyId);
+    return periods
+      .filter((period) => opened !== null && vatPeriodEnd(period) < opened)
+      .map((period) => {
+        const name = periodName(period);
+        return block(
+          'VAT_RETURN_UNSTATED',
+          `Operațiunea are TVA din ${name}, de dinaintea preluării, iar decontul acelei perioade nu este înregistrat ca depus. Stornată acum, ar scădea TVA dintr-un decont care nu a cuprins-o.\nCompletați întâi, mai jos, depunerea decontului pentru ${name}. La „Toate operațiunile din decont sunt deja înregistrate în xFactura” răspundeți „Nu” dacă operațiunea nu era în acel decont. Dacă decontul nu este încă depus, stornați operațiunea după depunere.`,
+          { period, question: filedReturnQuestion(period) },
+        );
+      });
+  }
+
   /** Issues about where the entry would land, found before anyone approves it. */
   private async placement(
     tx: Transaction,
@@ -896,6 +932,10 @@ export class Proposals {
             (input as { date: string }).date,
           )),
         );
+    }
+    if (treatment.id === 'ledger.reverse') {
+      const entry = loaded.entries.get(subject.slice('reverse:'.length));
+      if (entry) issues.push(...(await this.unstatedReturnIssues(tx, companyId, entry, filings)));
     }
     if (treatment.id === 'retail.opening') {
       const issue = await this.retailOpeningIssue(tx, companyId, loaded);

@@ -365,7 +365,8 @@ const waiting = (step: Step, roll: () => number) => {
     step.waits = { for: roll() < 0.5 ? 'rejected' : 'unfiled', settled: roll() < 0.5 };
 };
 async function play(steps: Step[], { missed, registered, ...options }: Played = {}) {
-  const books = await start(options);
+  // The last quarter's return is filed in January.
+  const books = await start({ clock: () => Date.UTC(2027, 0, 20), ...options });
   if (registered) {
     await books.fact('vat.status', 'non_vat', '2026-01-01');
     await books.fact('vat.eu', 'special', '2026-01-01');
@@ -2402,11 +2403,580 @@ describe('what the guard says, and what a person can answer', () => {
     }
   });
 
-  test('VAT of a month before the opening, booked here: the first return waits for its return', async () => {
-    const books = await start({ opening: { account: '4423', amount: 500 } });
-    await books.invoice('sale', 'D1', '2026-01-10', { deliveryDate: '2025-12-20' });
-    const artifact = await books.prepare('D300', '2026-01', { previous: { unpaid: 500 } });
-    expect(uncarriedOf(artifact)).toEqual({ period: '2025-12', amount: '210.00' });
+  describe('VAT of a month before the opening, booked here', () => {
+    const december = async () => {
+      const books = await start({ opening: { account: '4423', amount: 500 } });
+      await booked(books, '01', 1000);
+      const sale = await books.invoice('sale', 'D1', '2026-01-08', { deliveryDate: '2025-12-20' });
+      const artifact = await books.prepare('D300', '2026-01', { previous: { unpaid: 500 } });
+      return { books, sale, artifact };
+    };
+    const recorded = (books: RegularizationBooks, booksComplete: boolean) =>
+      books.filedOutside('2025-12', {
+        payable: 500,
+        negative: 0,
+        refundRequested: false,
+        booksComplete,
+        submittedOn: '2026-01-23',
+      });
+    const storno = (entryId: string, date: string) => ({
+      entryId,
+      date,
+      method: 'red',
+      reason: 'TVA din decembrie nu era în decontul depus',
+    });
+    const complete = 'Toate operațiunile din decont sunt deja înregistrate în xFactura';
+    const filing = {
+      kind: 'obligation.filed',
+      subject: { kind: 'obligation', id: 'D300/2025-12' },
+      params: { kind: 'D300', period: '2025-12' },
+    };
+    /** The difference from the books, once the operations carried in are confirmed. */
+    const differs = async (books: RegularizationBooks) => {
+      const [carried] = await books.problems('2026-01');
+      const { entries } = carried!.details as unknown as { entries: string[] };
+      return (await books.problems('2026-01', { confirmedRegularizations: entries })).find(
+        ({ code }) => code === 'VAT_BALANCE_DIFFERS',
+      );
+    };
+    type Said = { message: string; details?: { question?: object } };
+    /** The note that takes the doubled VAT out, against the opening's account. */
+    const corrected = async (books: RegularizationBooks, vat: number, net: number) => {
+      // The settlement's own debt, beside the opening's.
+      const settled = (await openOn(books, '4423')).find(
+        ({ balance }) => Math.abs(Number(balance)) !== 500,
+      )!;
+      return written(
+        books,
+        {
+          purpose: 'general',
+          lines: [
+            {
+              account: '4423',
+              side: 'D',
+              amount: vat.toFixed(2),
+              openItem: settled.id,
+            },
+            { account: '704', side: 'D', amount: net.toFixed(2) },
+            { account: '1012', side: 'C', amount: (vat + net).toFixed(2) },
+          ],
+        },
+        '2026-01-25',
+      );
+    };
+    /** The storno and the booking again, answering what the app asks. */
+    const omitted = async (
+      books: RegularizationBooks,
+      sale: Awaited<ReturnType<RegularizationBooks['invoice']>>,
+    ) => {
+      const { s } = books;
+      const input = { ...storno(sale.entry!.id, '2026-01-20'), evidenceId: books.evidenceId };
+      const asking = await s.propose('ledger.reverse', input);
+      const issue = asking.issues.find(({ code }) => code === 'VAT_FILED_CONTENT')!;
+      const { id } = await s.invoke<{ id: string }>(
+        s.owner,
+        'questions.ask',
+        (issue.details as { question: object }).question,
+      );
+      await s.invoke(s.reviewer, 'questions.answer', { questionId: id, value: { held: false } });
+      const again = await s.revise('ledger.reverse', asking, input);
+      expect(again.issues.filter(({ severity }) => severity === 'block')).toEqual([]);
+      await s.post(
+        await s.approve(
+          again,
+          s.reviewer,
+          again.issues.filter(({ severity }) => severity === 'ack').map(({ code }) => code),
+        ),
+      );
+      await books.post('invoices.recognize', { documentId: sale.documentId, account: '704' });
+    };
+
+    test('the first return waits, names the document and gives both ways, in order', async () => {
+      const { artifact } = await december();
+      expect(uncarriedOf(artifact)).toEqual({
+        period: '2025-12',
+        amount: '210.00',
+        beforeOpening: [
+          {
+            period: '2025-12',
+            amount: '210.00',
+            documents: [
+              { name: 'documentul nr. D1 din 08.01.2026', net: '1000.00', vat: '210.00' },
+            ],
+          },
+        ],
+      });
+      const notice = summaryOf(artifact).notices![0]! as unknown as Said;
+      expect(notice.details?.question).toEqual(filing);
+      const { message } = notice;
+      expect(message).toContain('jurnalul de vânzări din programul vechi');
+      const [held, left] = message.split('\nDacă nu:\n');
+      expect(held).toMatch(
+        /decembrie 2025[^]*\n- documentul nr\. D1 din 08\.01\.2026: TVA 210\.00 lei\n[^]*\nDacă da:\n1\. .*mai jos.*„Da” la.*\n2\. .*„Regularizare TVA”.*\n3\. .*apare de două ori.*4423 în debit cu 210\.00 lei.*în debit cu 1000\.00 lei.*în credit cu 1210\.00 lei.*\n4\. /,
+      );
+      expect(left).toMatch(
+        /^1\. .*mai jos.*„Nu” la.*\n2\. Stornați.*„Nu”.*\n3\. Înregistrați din nou.*\n4\. /,
+      );
+      expect(held).toContain(complete);
+      expect(message).not.toMatch(/booksComplete|vat\.|confirmed|Întrebări/);
+    });
+
+    test('the return filed then held it: recorded, settled, the doubled VAT corrected or confirmed', async () => {
+      for (const byNote of [true, false]) {
+        const { books } = await december();
+        await recorded(books, true);
+        await settle(books, '2025-12', '2026-01-10', { offsetCarried: false });
+        const problem = await only(books, '01');
+        expect(problem.code).toBe('VAT_BALANCE_DIFFERS');
+        expect(problem.message).toMatch(
+          /documentul nr\. D1[^]*Dacă da:\n.*notă contabilă[^]*confirmați diferența.*pe 4423 rămân 210\.00 lei[^]*Dacă nu:\nNu confirmați[^]*Stornați regularizarea/,
+        );
+        const { difference, question } = problem.details as unknown as {
+          difference: string;
+          question: object;
+        };
+        expect(difference).toBe('-210.00');
+        expect(question).toEqual(filing);
+        if (byNote) await corrected(books, 210, 1000);
+        const confirmed = { difference, reason: 'TVA din decembrie este în soldul preluat.' };
+        const january = await rowsOf(books, '01', byNote ? {} : { confirmedBalance: confirmed });
+        expect([january[0], january[3]]).toEqual([500, 1500]);
+      }
+    });
+
+    test('the return filed then left it out: recorded, reversed, booked again in January', async () => {
+      const { books, sale } = await december();
+      await recorded(books, false);
+      await omitted(books, sale);
+      const january = summaryOf(await books.confirmed('2026-01'));
+      expect([january.rows.R35_2, january.balances.R41_2]).toEqual([500, 1710]);
+    });
+
+    test('a storno waits until the return filed then is recorded, and asks for it', async () => {
+      for (const booksComplete of [true, false]) {
+        const { books, sale } = await december();
+        const input = { ...storno(sale.entry!.id, '2026-01-20'), evidenceId: books.evidenceId };
+        const asking = await books.s.propose('ledger.reverse', input);
+        const issue = asking.issues.find(({ code }) => code === 'VAT_RETURN_UNSTATED')!;
+        expect(issue.severity).toBe('block');
+        expect(issue.message).toMatch(
+          /decembrie 2025[^]*mai jos[^]*nu este încă depus, stornați operațiunea după depunere\.$/,
+        );
+        expect((issue.details as { question: object }).question).toEqual(filing);
+        await recorded(books, booksComplete);
+        const again = await books.s.revise('ledger.reverse', asking, input);
+        const codes = again.issues.map(({ code }) => code);
+        expect(codes).not.toContain('VAT_RETURN_UNSTATED');
+        expect(codes).toContain(booksComplete ? 'VAT_REGULARIZED' : 'VAT_FILED_CONTENT');
+      }
+    });
+
+    test('refused, answered beside the refusal, then the same proposal evaluated again: accepted', async () => {
+      const { books, sale } = await december();
+      const { s } = books;
+      await recorded(books, false);
+      const late = await books.document('sale', 'D2', '2026-01-09', { deliveryDate: '2025-12-21' });
+      const cases = [
+        ['invoices.recognize', { documentId: late.id, account: '704' }],
+        [
+          'ledger.reverse',
+          { ...storno(sale.entry!.id, '2026-01-20'), evidenceId: books.evidenceId },
+        ],
+      ] as const;
+      for (const [treatment, input] of cases) {
+        const refused = await s.invoke<ProposalView>(s.owner, `${treatment}.propose`, input);
+        expect(refused.status).toBe('blocked');
+        const asked = refused.issues.find(({ code }) => code === 'VAT_FILED_CONTENT')!;
+        const { id } = await s.invoke<{ id: string }>(
+          s.owner,
+          'questions.ask',
+          (asked.details as { question: object }).question,
+        );
+        await s.invoke(s.owner, 'questions.answer', { questionId: id, value: { held: false } });
+        // What the card shows and sends back: the stored version, its input as it was.
+        const shown = await s.invoke<ProposalView>(s.owner, 'proposals.get', { id: refused.id });
+        const again = await s.invoke<ProposalView>(s.owner, 'proposals.revise', {
+          proposalId: shown.id,
+          version: shown.version,
+          input: shown.input,
+        });
+        expect(again.id).toBe(refused.id);
+        expect(again.status).toBe('proposed');
+        expect(again.issues.filter(({ severity }) => severity === 'block')).toEqual([]);
+      }
+    });
+
+    /** Books where the storno came before the return filed then was recorded. */
+    const reversedFirst = async () => {
+      const { books, sale } = await december();
+      await books.post('ledger.reverse', {
+        ...storno(await openingEntry(books), '2026-01-01'),
+        evidenceId: books.evidenceId,
+      });
+      await books.post('ledger.reverse', {
+        ...storno(sale.entry!.id, '2026-01-20'),
+        evidenceId: books.evidenceId,
+      });
+      await books.opening(
+        [
+          { account: '5121', side: 'D', amount: '50000.00' },
+          { account: '4423', side: 'C', amount: '500.00', newItem: 'vat' },
+          { account: '1012', side: 'C', amount: '49500.00' },
+        ],
+        { newItems: [{ ref: 'vat', partyId: books.authority.id, dueDate: '2026-01-26' }] },
+      );
+      return { books, sale };
+    };
+
+    const taken =
+      'Un document a fost stornat, iar stornarea a scăzut TVA din decontul de față, nu din cel pentru decembrie 2025.';
+    test('reversed after the return was recorded: the finding says the same of the storno', async () => {
+      const { books, sale } = await december();
+      await recorded(books, true);
+      await settle(books, '2025-12', '2026-01-10', { offsetCarried: false });
+      await books.post('ledger.reverse', {
+        ...storno(sale.entry!.id, '2026-01-20'),
+        evidenceId: books.evidenceId,
+      });
+      expect((await differs(books))!.message).toContain(taken);
+    });
+
+    test('reversed first: booked again and corrected where the return held it, never confirmed', async () => {
+      const { books, sale } = await reversedFirst();
+      const waiting = await books.prepare('D300', '2026-01', { previous: { unpaid: 500 } });
+      const { message } = summaryOf(waiting).notices!.find(
+        ({ code }) => code === 'PREVIOUS_NOT_IN_FORCE',
+      )!;
+      expect(message).toMatch(
+        /D1.*stornat[^]*Dacă da:\n1\. .*„Da” la[^]*\n2\. Înregistrați din nou[^]*\nDacă nu:\nNu confirmați/,
+      );
+      expect(message).toContain(taken);
+      await recorded(books, true);
+      await settle(books, '2025-12', '2026-01-10', { offsetCarried: false });
+      const stopped = await only(books, '01');
+      expect(stopped.code).toBe('VAT_BALANCE_DIFFERS');
+      expect(stopped.message).toMatch(
+        /Dacă da:\n1\. Înregistrați din nou[^]*Dacă nu:\nNu confirmați/,
+      );
+      expect(stopped.message).toContain(taken);
+      expect(stopped.message).not.toMatch(/este corect/);
+      await books.post('invoices.recognize', { documentId: sale.documentId, account: '704' });
+      const doubled = (await differs(books))!;
+      expect(doubled.message).toMatch(/Dacă da:\n1\. TVA apare de două ori/);
+      expect(doubled.message).toMatch(/Dacă nu:\nNu confirmați/);
+      expect(doubled.message).not.toContain('Stornați înregistrarea');
+      await corrected(books, 210, 1000);
+      const january = summaryOf(await books.confirmed('2026-01'));
+      expect([january.rows.R35_2, january.balances.R41_2]).toEqual([500, 1500]);
+    });
+
+    test('two documents, one in the return: only the other is reversed, only the first corrected', async () => {
+      const { books } = await december();
+      const missing = await books.invoice('sale', 'D2', '2026-01-09', {
+        deliveryDate: '2025-12-21',
+        net: '500.00',
+        tax: '105.00',
+        gross: '605.00',
+      });
+      const waiting = await books.prepare('D300', '2026-01', { previous: { unpaid: 500 } });
+      expect(summaryOf(waiting).notices![0]!.message).toMatch(
+        /- documentul nr\. D1 .*: TVA 210\.00 lei\n- documentul nr\. D2 .*: TVA 105\.00 lei\n[^]*Dacă numai unele:\n1\. .*„Nu” la.*\n2\. .*numai documentele care lipseau.*\n3\. .*„Regularizare TVA”.*\n4\. .*numai pentru documentele cuprinse/,
+      );
+      await recorded(books, false);
+      await omitted(books, missing);
+      await settle(books, '2025-12', '2026-01-21', { offsetCarried: false });
+      const problem = (await differs(books))!;
+      expect(problem.message).toContain('documentul nr. D1');
+      expect(problem.message).not.toContain('D2');
+      await corrected(books, 210, 1000);
+      const january = summaryOf(await books.confirmed('2026-01'));
+      expect([january.rows.R35_2, january.balances.R41_2]).toEqual([500, 1605]);
+    });
+
+    test('two documents in the return, one already corrected: the other alone is named', async () => {
+      const { books } = await december();
+      await books.invoice('sale', 'D2', '2026-01-09', {
+        deliveryDate: '2025-12-21',
+        net: '500.00',
+        tax: '105.00',
+        gross: '605.00',
+      });
+      await recorded(books, true);
+      await settle(books, '2025-12', '2026-01-21', { offsetCarried: false });
+      expect((await only(books, '01')).message).toContain('D2');
+      await corrected(books, 210, 1000);
+      const { message } = await only(books, '01');
+      expect(message).toContain('documentul nr. D2');
+      expect(message).not.toContain('D1');
+    });
+
+    test('an opening without VAT: the document is named the same way', async () => {
+      const books = await start();
+      await books.invoice('sale', 'D1', '2026-01-08', { deliveryDate: '2025-12-20' });
+      const { message } = summaryOf(await books.prepare('D300', '2026-01')).notices![0]!;
+      expect(message).toMatch(/documentul nr\. D1[^]*Dacă da:/);
+    });
+
+    test('two months before the opening: both documents, the steps once', async () => {
+      const { books } = await december();
+      await books.invoice('sale', 'D0', '2026-01-07', { deliveryDate: '2025-11-20' });
+      const waiting = await books.prepare('D300', '2026-01', { previous: { unpaid: 500 } });
+      const { message } = summaryOf(waiting).notices![0]!;
+      expect(message).toMatch(/D0[^]*D1/);
+      expect(message.match(/\nDacă da/g)).toHaveLength(1);
+    });
+
+    test('without the previous balance, as on the screen: the refusal asks for the return', async () => {
+      const { books } = await december();
+      const problem = (await books.problems('2026-01')).find(
+        ({ code }) => code === 'OPENING_VAT_UNITEMIZED',
+      )!;
+      expect((problem as unknown as Said).details?.question).toEqual(filing);
+      expect(problem.message).toMatch(/documentul nr\. D1[^]*Dacă da:/);
+    });
+
+    test('left out, and found only after the settlement', async () => {
+      const { books, sale } = await december();
+      await recorded(books, true);
+      const settlement = await settle(books, '2025-12', '2026-01-10', { offsetCarried: false });
+      expect((await only(books, '01')).code).toBe('VAT_BALANCE_DIFFERS');
+      await recorded(books, false);
+      await books.post('ledger.reverse', {
+        ...storno(settlement.entry!.id, '2026-01-10'),
+        evidenceId: books.evidenceId,
+      });
+      await omitted(books, sale);
+      const january = summaryOf(await books.confirmed('2026-01'));
+      expect([january.rows.R35_2, january.balances.R41_2]).toEqual([500, 1710]);
+    });
+
+    /** December's sale settled here beside an opening due on a day, as the return filed then had it. */
+    const settledAgain = async (amount: number, due: string, results = 0) => {
+      const books = await start({ opening: { account: '4423', amount, due, results } });
+      await booked(books, '01', 1000);
+      await books.invoice('sale', 'D1', '2026-01-08', { deliveryDate: '2025-12-20' });
+      await books.filedOutside('2025-12', {
+        payable: amount,
+        negative: 0,
+        refundRequested: false,
+        booksComplete: true,
+        submittedOn: '2026-01-23',
+      });
+      const before = new Set((await openOn(books, '4423')).map(({ id }) => id));
+      await settle(books, '2025-12', '2026-01-10', { offsetCarried: false });
+      const items = await openOn(books, '4423');
+      const itemOf = (on: 'opening' | 'settlement') =>
+        items.find(({ id }) => before.has(id) === (on === 'opening'))!.id;
+      const note = (on: 'opening' | 'settlement') =>
+        written(
+          books,
+          {
+            purpose: 'general',
+            lines: [
+              {
+                account: '4423',
+                side: 'D',
+                amount: '210.00',
+                openItem: itemOf(on),
+              },
+              { account: '704', side: 'D', amount: '1000.00' },
+              { account: '1012', side: 'C', amount: '1210.00' },
+            ],
+          },
+          '2026-01-25',
+        );
+      return { books, note, itemOf };
+    };
+
+    test('the note names the debt it belongs to', async () => {
+      const { books } = await settledAgain(500, '2026-01-26');
+      expect((await differs(books))!.message).toContain(
+        '4423 în debit cu 210.00 lei (pe poziția deschisă de „Regularizare TVA” pentru decembrie 2025, nu pe cea preluată la deschidere; dacă aceasta este deja închisă de o plată, pe cea rămasă), contul de venituri',
+      );
+    });
+
+    /** January's difference from the books and, once confirmed, its rd. 38. */
+    const stopped = async (books: RegularizationBooks) => {
+      const said = (await differs(books))!;
+      expect(said.message).toContain('documentul nr. D1');
+      const { difference } = said.details as unknown as { difference: string };
+      const confirmedBalance = { difference, reason: 'TVA din decembrie este în soldul preluat.' };
+      const january = summaryOf(await books.confirmed('2026-01', { confirmedBalance }));
+      return [difference, january.rows.R35_2 ?? 0];
+    };
+
+    test('an opening that carries expenses and revenue is no note', async () => {
+      const plain = await start({ opening: { account: '4423', amount: 500, results: 300 } });
+      await booked(plain, '01', 1000);
+      await recorded(plain, true);
+      expect((await rowsOf(plain, '01'))[3]).toBe(1500);
+      const { books, note } = await settledAgain(500, '2026-01-26', 300);
+      expect(await stopped(books)).toEqual(['-210.00', 500]);
+      await note('settlement');
+      expect(summaryOf(await books.confirmed('2026-01')).balances.R41_2).toBe(1500);
+    });
+
+    test('a debt cancelled to revenue on the opening is no note either', async () => {
+      for (const cancelled of [200, 210, 500]) {
+        const { books, itemOf } = await settledAgain(500, '2026-01-26');
+        const amount = cancelled.toFixed(2);
+        await written(
+          books,
+          {
+            purpose: 'general',
+            lines: [
+              { account: '4423', side: 'D', amount, openItem: itemOf('opening') },
+              { account: '7588', side: 'C', amount },
+            ],
+          },
+          '2026-01-25',
+        );
+        expect([cancelled, ...(await stopped(books))]).toEqual([
+          cancelled,
+          '-210.00',
+          500 - cancelled,
+        ]);
+      }
+    });
+
+    test('a note in red counts as the one in black', async () => {
+      const { books, itemOf } = await settledAgain(500, '2026-01-26');
+      await written(
+        books,
+        {
+          purpose: 'general',
+          lines: [
+            { account: '4423', side: 'C', amount: '-210.00', openItem: itemOf('settlement') },
+            { account: '704', side: 'C', amount: '-1000.00' },
+            { account: '1012', side: 'C', amount: '1210.00' },
+          ],
+        },
+        '2026-01-25',
+      );
+      expect(summaryOf(await books.confirmed('2026-01')).balances.R41_2).toBe(1500);
+    });
+
+    test('paid with the doubled VAT as well: January is right and says what was overpaid', async () => {
+      for (const paid of [710, 500]) {
+        const { books, note } = await settledAgain(500, '2026-01-26');
+        if (paid === 500) await note('settlement');
+        await payer(books)(paid, 1, '20');
+        const { balances, notices } = summaryOf(await books.confirmed('2026-01'));
+        expect([paid, balances.R41_2]).toEqual([paid, 1000]);
+        const said = (notices ?? []).find(({ code }) => code === 'VAT_BEFORE_OPENING_PAID');
+        if (paid === 500) expect(said).toBeUndefined();
+        else
+          expect(said!.message).toMatch(
+            /depășesc cu 210\.00 lei[^]*decembrie 2025[^]*\n- documentul nr\. D1/,
+          );
+      }
+    });
+
+    test('the note put on either debt: the returns after are the same', async () => {
+      for (const due of ['2026-01-25', '2026-05-25'])
+        for (const on of ['settlement', 'opening'] as const) {
+          const { books, note } = await settledAgain(500, due);
+          await note(on);
+          const january = await books.confirmed('2026-01');
+          expect([due, on, summaryOf(january).balances.R41_2]).toEqual([due, on, 1500]);
+          await books.authorize(january.id);
+          await books.step(january.id, ...books.filing, 'accepted');
+          await settle(books, '2026-01', '2026-01-31', { offsetCarried: true });
+          await booked(books, '02', 100);
+          const february = summaryOf(await books.confirmed('2026-02'));
+          expect([due, on, february.balances.R41_2]).toEqual([due, on, 1600]);
+        }
+    });
+
+    test('the opening paid and no note: the doubled VAT is named whatever the due dates', async () => {
+      for (const due of ['2026-01-25', '2026-01-26', '2026-05-25']) {
+        const { books, note } = await settledAgain(500, due);
+        await payer(books)(500, 1, '20');
+        const said = (await differs(books))!;
+        expect(said.message).toMatch(/documentul nr\. D1[^]*Dacă da:\n1\. TVA apare de două ori/);
+        const { difference } = said.details as unknown as { difference: string };
+        expect([due, difference]).toEqual([due, '-210.00']);
+        const agreed = await books.confirmed('2026-01', {
+          confirmedBalance: { difference, reason: 'TVA din decembrie este în soldul preluat.' },
+        });
+        const january = summaryOf(agreed);
+        expect([due, january.rows.R35_2 ?? 0, january.balances.R41_2]).toEqual([due, 0, 1000]);
+        // The note closes what the payment left open, and nothing differs any more.
+        if (due === '2026-01-25') {
+          await note('settlement');
+          expect(summaryOf(await books.confirmed('2026-01')).balances.R41_2).toBe(1000);
+          continue;
+        }
+        await books.authorize(agreed.id);
+        await books.step(agreed.id, ...books.filing, 'accepted');
+        await settle(books, '2026-01', '2026-01-31', { offsetCarried: true });
+        await booked(books, '02', 100);
+        expect(summaryOf(await books.confirmed('2026-02')).balances.R41_2).toBe(1100);
+      }
+    });
+
+    test('a January filed on paper below the books by as much as the opening: asked, never assumed', async () => {
+      for (const carried of [true, false]) {
+        const books = await start({ opening: { account: '4423', amount: 210 } });
+        await booked(books, '01', 1000);
+        const sale = await books.invoice('sale', 'D1', '2026-01-08', {
+          deliveryDate: '2025-12-20',
+        });
+        const filed = { negative: 0, refundRequested: false };
+        await books.filedOutside('2025-12', {
+          ...filed,
+          payable: 210,
+          booksComplete: false,
+          submittedOn: '2026-01-23',
+        });
+        await omitted(books, sale);
+        await books.filedOutside('2026-01', { ...filed, payable: 1210, booksComplete: true });
+        await settle(books, '2026-01', '2026-01-31', { offsetCarried: true });
+        await booked(books, '02', 100);
+        const differences = (await books.problems('2026-02')).find(
+          ({ code }) => code === 'OUTSIDE_VAT_DIFFERS',
+        )!.details as unknown as { differences: { period: string; difference: string }[] };
+        const confirmedOutside = differences.differences.map(({ period, difference }) => ({
+          period,
+          difference,
+          reason: 'Verificat pe decontul depus la ANAF',
+        }));
+        const asked = (await books.problems('2026-02', { confirmedOutside })).find(
+          ({ code }) => code === 'VAT_FILED_CARRIED',
+        )!;
+        expect(asked.message).toContain('TVA din documente de dinaintea preluării');
+        const { question } = asked.details as unknown as { question: object };
+        const { id } = await books.s.invoke<{ id: string }>(
+          books.s.owner,
+          'questions.ask',
+          question,
+        );
+        await books.s.invoke(books.s.reviewer, 'questions.answer', {
+          questionId: id,
+          value: { carried },
+        });
+        const february = await books.confirmed('2026-02', { confirmedOutside });
+        expect(summaryOf(february).balances.R41_2).toBe(1310);
+        await books.authorize(february.id);
+        await books.step(february.id, ...books.filing, 'accepted');
+        await settle(books, '2026-02', '2026-02-28', { offsetCarried: true });
+        // Its payment lowers rd. 38 only where January carried it.
+        await payer(books)(210, 3, '20');
+        const march = summaryOf(await books.confirmed('2026-03'));
+        expect([carried, march.rows.R35_2]).toEqual([carried, carried ? 1100 : 1310]);
+      }
+    });
+  });
+
+  test('one month without a return after an unpaid one: the message gives its own VAT', async () => {
+    const books = await start();
+    await month(books, '01', 1000);
+    await booked(books, '02', -1000);
+    const artifact = await books.prepare('D300', '2026-03');
+    expect(uncarriedOf(artifact)).toMatchObject({ period: '2026-02', amount: '0.00' });
+    const { message } = summaryOf(artifact).notices![0]!;
+    expect(message).toContain('TVA a perioadei este de 1000.00 lei de recuperat');
+    expect(message).not.toContain(' 0.00 lei');
   });
 
   test('registered in the middle of a quarter, or books open on their first day: the first returns do not wait', async () => {
@@ -2617,6 +3187,25 @@ describe('what a facility left out beside the money and the notes of the books',
       { account: '473', side: 'C', amount: amount.toFixed(2) },
     ];
     return written(books, { purpose: 'general', lines }, date, reference);
+  };
+
+  /** Files a month's return on paper, never prepared here. */
+  const onPaper = async (
+    books: RegularizationBooks,
+    mm: string,
+    vat: number,
+    balance: number,
+    day: string,
+  ) => {
+    if (vat) await booked(books, mm, vat);
+    await books.filedOutside(`2026-${mm}`, {
+      payable: Math.max(balance, 0),
+      negative: Math.max(-balance, 0),
+      refundRequested: false,
+      booksComplete: true,
+      submittedOn: day,
+    });
+    if (vat) await settle(books, `2026-${mm}`, lastDay(Number(mm)));
   };
 
   test('money paid ahead that a return had counted pays nothing of the sum it left out', async () => {
@@ -3078,6 +3667,125 @@ describe('what a facility left out beside the money and the notes of the books',
     }
   });
 
+  test('money on a decision that is not outstanding is the decision’s, never the VAT’s', async () => {
+    const pays = (books: RegularizationBooks, item: string, amount: number, date: string) =>
+      written(
+        books,
+        {
+          purpose: 'general',
+          lines: [
+            { account: '4423', side: 'D', amount: amount.toFixed(2), openItem: item },
+            { account: '473', side: 'C', amount: amount.toFixed(2) },
+          ],
+        },
+        date,
+        `OP-${date}-${amount}`,
+      );
+    /** A decision of 500, of which February's VAT to recover took 200, and March's own 700. */
+    const suspended = async (until?: string, before = 0) => {
+      const books = await start();
+      await month(books, '01', 0);
+      const { documentId } = await decide(books, 'principal', 500, '2026-02-05');
+      const item = await openItem(books, '4423');
+      await month(books, '02', -200);
+      if (before) await pays(books, item, before, '2026-03-03');
+      await standingOf(books, documentId, suspension(books, '2026-03-06', until));
+      await month(books, '03', 700);
+      return { books, item, documentId };
+    };
+    for (const [name, until, decision] of [
+      ['suspended', undefined, 0],
+      ['ended', '2026-05-08', 1],
+    ] as const) {
+      for (const amount of [100, 300, 400, 500]) {
+        const { books, item } = await suspended(until);
+        await pays(books, item, amount, '2026-04-12');
+        // Above the 300 the decision still held, the VAT it was set against is paid.
+        expect([name, amount, await rowsOf(books, '04')]).toEqual([
+          name,
+          amount,
+          [700 - Math.max(amount - 300, 0), decision * Math.max(300 - amount, 0), 0],
+        ]);
+      }
+      // Paid before the suspension.
+      const early = await suspended(until, 100);
+      expect([name, await rowsOf(early.books, '04')]).toEqual([name, [700, decision * 200, 0]]);
+      await pays(early.books, early.item, 250, '2026-04-12');
+      expect([name, await rowsOf(early.books, '04')]).toEqual([name, [650, 0, 0]]);
+      // Reversed, before and after a return read it.
+      for (const read of [false, true]) {
+        const { books, item } = await suspended(until);
+        const { entry } = await pays(books, item, 400, '2026-04-12');
+        if (read) await month(books, '04', 42);
+        await undo(books, entry!.id, read ? '2026-05-12' : '2026-04-14');
+        expect([name, read, await rowsOf(books, read ? '05' : '04')]).toEqual([
+          name,
+          read,
+          [read ? 742 : 700, decision * 300, 0],
+        ]);
+      }
+    }
+    // A payment the books distribute: a person says whether it went to the decision.
+    const { books, documentId } = await suspended();
+    await payer(books)(100, 4, '12');
+    expect(await codes(books, '04')).toEqual(['VAT_DECISION_PAID']);
+    const said = { documentId, amount: '100.00', reason: 'Fișa pe plătitor din 12.05.2026.' };
+    expect(await rowsOf(books, '04', { decisionPaid: [said] })).toEqual([700, 0, 0]);
+  });
+
+  test('a return filed on paper beside a decision not outstanding that VAT to recover had reduced', async () => {
+    const books = await start();
+    await month(books, '01', 0);
+    const { documentId } = await decide(books, 'principal', 500, '2026-02-05');
+    await month(books, '02', -200);
+    await decide(books, 'principal', 300, '2026-03-02');
+    await standingOf(books, documentId, suspension(books, '2026-03-06'));
+    // March's own 700 and the second decision whole.
+    await onPaper(books, '03', 700, 1000, '2026-04-20');
+    expect(await rowsOf(books, '04')).toEqual([700, 300, 0]);
+  });
+
+  test('of two decisions, what the returns took of one is not paid by money on the other', async () => {
+    for (const suspends of [false, true]) {
+      const books = await start();
+      await month(books, '01', 0);
+      await decide(books, 'principal', 200, '2026-02-05');
+      const taken = await openItem(books, '4423');
+      await month(books, '02', -200);
+      const { documentId } = await decide(books, 'principal', 300, '2026-03-02');
+      const other = (await openOn(books, '4423')).find(({ id }) => id !== taken)!.id;
+      const pays = (item: string, amount: string, date: string) =>
+        written(
+          books,
+          {
+            purpose: 'general',
+            lines: [
+              { account: '4423', side: 'D', amount, openItem: item },
+              { account: '473', side: 'C', amount },
+            ],
+          },
+          date,
+          `OP-${date}`,
+        );
+      // Before any return read the second one.
+      await pays(other, '50.00', '2026-03-03');
+      if (suspends) await standingOf(books, documentId, suspension(books, '2026-03-06'));
+      expect([suspends, await rowsOf(books, '03')]).toEqual([suspends, [0, suspends ? 0 : 250, 0]]);
+      await month(books, '03', 700);
+      await pays(other, '100.00', '2026-04-10');
+      expect([suspends, await rowsOf(books, '04')]).toEqual([
+        suspends,
+        [700, suspends ? 0 : 150, 0],
+      ]);
+      // On the one the returns had taken: that VAT is paid.
+      await pays(taken, '80.00', '2026-04-12');
+      expect([suspends, await rowsOf(books, '04')]).toEqual([
+        suspends,
+        [620, suspends ? 0 : 150, 0],
+      ]);
+    }
+  });
+
   test('a payment on a decision taken back: rd. 38 and rd. 39 keep their own', async () => {
     const books = await start();
     await month(books, '01', 0);
@@ -3118,12 +3826,34 @@ describe('what a facility left out beside the money and the notes of the books',
       const recovers = seed % 3 !== 0;
       const decided = seed % 2 === 0;
       const books = await start();
-      const january = 200 + upTo(900);
+      let january = 200 + upTo(900);
+      const recovered = january;
       await month(books, '01', recovers ? -january : january);
       const facility = recovers ? 'insolvency' : 'rescheduling';
       await books.fact('tax.facilities', facility, '2026-02-10');
       let carried = 300 + upTo(900);
-      await month(books, '02', carried, { stated: recovers ? { negative: '0' } : { unpaid: '0' } });
+      // The decision not outstanding for the returns of some months.
+      const state = random(seed * 7177);
+      const from = 3 + Math.floor(state() * 4);
+      const until = from + 1 + Math.floor(state() * 4);
+      const suspends = decided && state() < 0.6;
+      // February's return prepared here, or filed on paper and never prepared.
+      const paper = Math.floor(seed / 6) % 2 === 1;
+      if (paper) {
+        // It may have carried a part of VAT to recover, which a person states.
+        const part = recovers && seed % 5 < 3 ? 20 + upTo(Math.min(january, carried) - 40) : 0;
+        await onPaper(books, '02', carried, carried - part, '2026-03-04');
+        if (part) {
+          const [asked, ...others] = await books.problems('2026-03');
+          expect([asked!.code, others]).toEqual(['VAT_FILED_CARRIED', []]);
+          await answer(books, asked as Asked, { carried: true, negative: String(part) });
+          january -= part;
+          carried -= part;
+        }
+      } else
+        await month(books, '02', carried, {
+          stated: recovers ? { negative: '0' } : { unpaid: '0' },
+        });
       await books.fact('tax.facilities', 'none', '2026-03-01');
       const [old] = await openOn(books, recovers ? '4424' : '4423');
       const leftOut = old!.id;
@@ -3142,11 +3872,6 @@ describe('what a facility left out beside the money and the notes of the books',
         kind: 'ordinary' | 'leftOut' | 'paid';
       }
       const made: Made[] = [];
-      // The decision not outstanding for the returns of some months.
-      const state = random(seed * 7177);
-      const from = 3 + Math.floor(state() * 4);
-      const until = from + 1 + Math.floor(state() * 4);
-      const suspends = decided && state() < 0.6;
       /** What an operation, or taking part of it back, is worth. */
       const count = ({ item, kind }: Pick<Made, 'item' | 'kind'>, amount: number) => {
         if (kind === 'ordinary') return;
@@ -3260,7 +3985,10 @@ describe('what a facility left out beside the money and the notes of the books',
                 : Number(
                     (await openOn(books, '4424')).find(({ id }) => id === leftOut)?.balance ?? 0,
                   );
-          const top = Math.floor(Math.min(swapped - Number(debt.balance), room, held));
+          // On a decision, no more than the balance left out: what a return carried of it came off
+          // the VAT payable, which would be owed again.
+          const spare = kind === 'leftOut' && isDecision && january < recovered ? pool : 1e9;
+          const top = Math.floor(Math.min(swapped - Number(debt.balance), room, held, spare));
           if (top < Math.max(swapped, 1)) {
             // Only taken back.
             if (swapped) {
@@ -3286,11 +4014,15 @@ describe('what a facility left out beside the money and the notes of the books',
         ) as ReturnType<typeof summaryOf> & VatReturnSummary;
         const due = (rows.R35_2 ?? 0) - (rows.R38_2 ?? 0);
         const assessed = rows.R36_2 ?? 0;
+        const said = 'OUTSIDE_VAT_LEFT_OUT';
+        // What was paid of a return filed on paper is said whenever something was.
+        const onlyPaper = paper && n === 3 ? [said, 'PREVIOUS_PAID'] : [];
         expect([
           mm,
           log,
           ...(taken ? [due + assessed] : [due, assessed]),
-          notices?.map(({ code }) => code) ?? [],
+          notices?.map(({ code }) => code).filter((code) => !onlyPaper.includes(code)) ?? [],
+          notices?.some(({ code }) => code === said) ?? false,
           balanceDifference,
         ]).toEqual([
           mm,
@@ -3301,6 +4033,7 @@ describe('what a facility left out beside the money and the notes of the books',
             : assessed === 0 || (suspends && n >= from)
               ? []
               : ['VAT_DECISION_OUTSTANDING'],
+          paper && n === 3,
           undefined,
         ]);
         carried += vat;
@@ -3314,7 +4047,7 @@ describe('what a facility left out beside the money and the notes of the books',
       );
       // Above it, what notes put on the item is carried like any other, and a settlement may take it.
       const rest = Math.abs(Number(now?.balance ?? 0));
-      if (lowest === 0) expect(rest).toBe(pool);
+      if (lowest === 0 && january === recovered) expect(rest).toBe(pool);
     });
 
   const outOf = (books: RegularizationBooks, ground: string, from: string) => ({
@@ -3494,6 +4227,587 @@ describe('what a facility left out beside the money and the notes of the books',
       expect([recovers, await rowsOf(books, '04')]).toEqual([recovers, [742, 0, 0]]);
       expect(await heldOn(books, '4424')).toBe(recovers ? -630 : 0);
     }
+  });
+
+  test('a period with two authorized returns, neither replaced by the other: the last one counts, once', async () => {
+    for (const recovers of [true, false])
+      for (const refused of [true, false]) {
+        const books = await start();
+        await month(books, '01', recovers ? -630 : 840);
+        await books.fact('tax.facilities', recovers ? 'insolvency' : 'rescheduling', '2026-02-05');
+        await booked(books, '02', 700);
+        const [problem] = await books.problems('2026-02');
+        const stated = recovers ? { negative: '0' } : { unpaid: '0' };
+        await answer(books, problem as Asked, { ...stated, reason });
+        const first = await books.prepare('D300', '2026-02');
+        await books.authorize(first.id);
+        if (refused) await books.step(first.id, ...books.filing, 'rejected');
+        await reopened(books, first.id);
+        await settle(books, '2026-02', '2026-02-28');
+        if (recovers) await books.fact('tax.facilities', 'none', '2026-03-01');
+        const second = await books.prepare('D300', '2026-02');
+        // Only drafted, the second replaces nothing.
+        const drafted = summaryOf(await books.prepare('D300', '2026-03')) as VatReturnSummary;
+        expect([refused, drafted.uncarried?.rejected]).toEqual([refused, refused || undefined]);
+        await books.authorize(second.id);
+        expect([recovers, refused, await rowsOf(books, '03')]).toEqual([
+          recovers,
+          refused,
+          [700, 0, 0],
+        ]);
+      }
+  });
+
+  test('of two returns of a period the one ANAF holds counts, else the last; none once that is rejected', async () => {
+    for (const held of [true, false]) {
+      const books = await start();
+      await booked(books, '01', 840);
+      await settle(books, '2026-01', '2026-01-31');
+      const first = await books.prepare('D300', '2026-01');
+      await books.authorize(first.id);
+      await reopened(books, first.id);
+      const second = await books.prepare('D300', '2026-01');
+      await books.authorize(second.id);
+      if (held) await books.step(first.id, ...books.filing, 'accepted');
+      await books.step(second.id, ...books.filing, 'rejected');
+      const february = summaryOf(await books.prepare('D300', '2026-02')) as VatReturnSummary;
+      expect([held, february.rows?.R35_2 ?? 0, february.uncarried?.rejected]).toEqual(
+        held ? [held, 840, undefined] : [held, 0, true],
+      );
+    }
+  });
+
+  test('VAT of a rejected return is declared by none, though money paid ahead or a payment covers it', async () => {
+    for (const ahead of [true, false]) {
+      const books = await start(ahead ? { opening: { account: '4482', amount: 500 } } : {});
+      if (ahead)
+        await itemize(books, '4482', { kind: 'undistributed', type: 'vat', amount: '500.00' });
+      await booked(books, '01', 300);
+      const id = await rejected(books, '2026-01');
+      await settle(books, '2026-01', '2026-01-31');
+      if (!ahead) await payer(books)(300, 2);
+      const february = await books.prepare('D300', '2026-02');
+      const { rows, notices } = summaryOf(february);
+      expect([ahead, rows.R35_2, notices?.map(({ code }) => code)]).toEqual([
+        ahead,
+        undefined,
+        ['PREVIOUS_NOT_IN_FORCE'],
+      ]);
+      expect(notices![0]!.message).toContain(
+        'TVA a perioadei, de 300.00 lei, este plătită sau compensată, dar nu este declarată',
+      );
+      await expect(books.authorize(february.id)).rejects.toThrow();
+      // Filed again, it declares them: nothing is left to say, or to carry.
+      await reopened(books, id);
+      await books.accepted('2026-01');
+      const after = summaryOf(await books.prepare('D300', '2026-02'));
+      expect([ahead, after.rows.R35_2, after.notices]).toEqual([ahead, undefined, undefined]);
+    }
+  });
+
+  test('undeclared VAT is named whatever became of it: to recover, set off, nil, drafted', async () => {
+    const said = async (books: RegularizationBooks, period = '2026-02') => {
+      const { uncarried, notices } = summaryOf(
+        await books.prepare('D300', period),
+      ) as VatReturnSummary & ReturnType<typeof summaryOf>;
+      return uncarried
+        ? [uncarried.amount, uncarried.covered ?? false, notices![0]!.message]
+        : [notices];
+    };
+    const refused = async (books: RegularizationBooks, vat: number) => {
+      if (vat) await booked(books, '01', vat);
+      await rejected(books, '2026-01');
+      if (vat) await settle(books, '2026-01', '2026-01-31', { offsetCarried: true });
+      return said(books);
+    };
+    const toRecover = await start();
+    expect(await refused(toRecover, -300)).toEqual([
+      '-300.00',
+      false,
+      expect.stringContaining('300.00 lei de recuperat'),
+    ]);
+    // February's 300 to pay, rejected, against January's 300 to recover, declared.
+    const setAgainst = await start();
+    await booked(setAgainst, '01', -300);
+    await setAgainst.accepted('2026-01');
+    await settle(setAgainst, '2026-01', '2026-01-31');
+    await booked(setAgainst, '02', 300);
+    await rejected(setAgainst, '2026-02');
+    await settle(setAgainst, '2026-02', '2026-02-28', { offsetCarried: true });
+    expect(await said(setAgainst, '2026-03')).toEqual([
+      '0.00',
+      true,
+      expect.stringContaining('de 300.00 lei, este plătită sau compensată, dar nu este declarată'),
+    ]);
+    // January's 300 to pay and February's 300 to recover, neither declared.
+    const both = await start();
+    for (const [mm, vat] of [
+      ['01', 300],
+      ['02', -300],
+    ] as const) {
+      await booked(both, mm, vat);
+      await settle(both, `2026-${mm}`, lastDay(Number(mm)), { offsetCarried: true });
+    }
+    expect(await said(both, '2026-03')).toEqual([
+      '0.00',
+      true,
+      expect.stringContaining('Sumele sunt plătite sau compensate, dar nu sunt declarate.'),
+    ]);
+    // Nothing was in the period: nothing is undeclared.
+    expect(await refused(await start(), 0)).toEqual([undefined]);
+    // Paid in part.
+    const part = await start();
+    await booked(part, '01', 300);
+    await settle(part, '2026-01', '2026-01-31');
+    await payer(part)(200, 2);
+    expect(await said(part)).toEqual([
+      '100.00',
+      false,
+      expect.stringContaining('este de 300.00 lei, din care conturile mai au 100.00 lei de plată'),
+    ]);
+    // Prepared, not authorized, paid before the return is due.
+    const drafted = await start();
+    await booked(drafted, '01', 300);
+    await drafted.prepare('D300', '2026-01');
+    await settle(drafted, '2026-01', '2026-01-31');
+    await payer(drafted)(300, 2);
+    expect((await said(drafted)).slice(0, 2)).toEqual(['0.00', true]);
+  });
+
+  test('VAT paid that a return declares, or that is none of the books’, is not named', async () => {
+    const silent = async (books: RegularizationBooks, period: string, extra = {}) => {
+      const summary = summaryOf(await books.prepare('D300', period, extra)) as VatReturnSummary;
+      expect([period, summary.uncarried]).toEqual([period, undefined]);
+    };
+    // December's, in the opening and paid.
+    const opened = await start({ opening: { account: '4423', amount: 300 } });
+    await payer(opened)(300, 1);
+    await silent(opened, '2026-01', { previous: { unpaid: 0 } });
+    // Filed outside and recorded.
+    const paper = await start();
+    await onPaper(paper, '01', 300, 300, '2026-02-20');
+    await byHand(paper, '02', 300, '2026-02-24', 'OP-1');
+    await silent(paper, '2026-02');
+    // Registered from March.
+    const registered = await start();
+    await registered.fact('vat.status', 'non_vat', '2026-01-01');
+    await registered.fact('vat.status', 'normal_vat', '2026-03-01');
+    await booked(registered, '03', 300);
+    await silent(registered, '2026-03');
+  });
+
+  test('a return filed on paper that fits the books only without the debt a facility covers left it out', async () => {
+    const books = await start();
+    await month(books, '01', 840);
+    await books.fact('tax.facilities', 'rescheduling', '2026-02-05');
+    await onPaper(books, '02', 700, 700, '2026-03-20');
+    const march = summaryOf(await books.prepare('D300', '2026-03'));
+    expect([march.rows.R35_2, march.notices!.map(({ code }) => code)]).toEqual([
+      700,
+      ['OUTSIDE_VAT_LEFT_OUT'],
+    ]);
+    expect(march.notices![0]!.message).toContain('eșalonarea la plată la 05.02.2026');
+    expect(march.notices![0]!.message).toContain(
+      'Eșalonarea nu acoperă o datorie mai nouă decât aprobarea ei.',
+    );
+    // What was compared, for the person to see.
+    expect(march.notices![0]!.message).toContain('700.00 lei de plată fără această sumă');
+    expect(march.notices![0]!.message).toContain('1540.00 lei de plată cu ea');
+    await byHand(books, '02', 300, '2026-03-22', 'OP-1');
+    expect(await rowsOf(books, '03')).toEqual([700, 0, 0]);
+    await month(books, '03', 42);
+    await byHand(books, '02', 540, '2026-04-22', 'OP-2');
+    await byHand(books, '03', 100, '2026-04-23', 'OP-3');
+    expect(await rowsOf(books, '04')).toEqual([642, 0, 0]);
+  });
+
+  test('the same for the debt of the opening, and for VAT to recover from before the insolvency', async () => {
+    const opened = await start({ opening: { account: '4423', amount: 840 } });
+    await itemize(opened, '4423', {
+      kind: 'principal',
+      type: 'vat',
+      period: '2025-12',
+      amount: '840.00',
+      dueDate: '2026-01-25',
+    });
+    await opened.fact('tax.facilities', 'rescheduling', '2026-01-28');
+    await onPaper(opened, '01', 700, 700, '2026-02-20');
+    await opened.fact('tax.facilities', 'none', '2026-02-21');
+    await payer(opened)(300, 2, '22');
+    expect(await rowsOf(opened, '02')).toEqual([700, 0, 0]);
+
+    const books = await start();
+    await month(books, '01', -630);
+    await books.fact('tax.facilities', 'insolvency', '2026-02-05');
+    await onPaper(books, '02', 700, 700, '2026-03-20');
+    await books.fact('tax.facilities', 'none', '2026-03-01');
+    expect(await rowsOf(books, '03')).toEqual([700, 0, 0]);
+    const both = [await openItem(books, '4423'), await openItem(books, '4424')] as const;
+    await setOff(books, both, 630, '2026-03-25');
+    expect(await rowsOf(books, '03')).toEqual([70, 0, 0]);
+  });
+
+  test('a return filed on paper that fits neither way: a person says whether it carried the debt', async () => {
+    for (const carried of [true, false]) {
+      const books = await start();
+      await month(books, '01', 840);
+      await books.fact('tax.facilities', 'rescheduling', '2026-02-05');
+      await onPaper(books, '02', 700, carried ? 1640 : 800, '2026-03-20');
+      const [asked, ...others] = await books.problems('2026-03');
+      expect([asked!.code, others]).toEqual(['VAT_FILED_CARRIED', []]);
+      expect(asked!.message).toContain('eșalonarea la plată la 05.02.2026');
+      expect(asked!.message).not.toContain('pregătit în xFactura');
+      await answer(books, asked as Asked, { carried });
+      const differs = (await books.problems('2026-03')).find(
+        ({ code }) => code === 'OUTSIDE_VAT_DIFFERS',
+      )!;
+      expect(differs.message).toContain('eșalonarea la plată la 05.02.2026');
+      expect(differs.message).toContain(`${carried ? 'a' : 'nu a'} preluat cei 840 de lei`);
+      expect(differs.details).toMatchObject({ differences: [{ difference: '100.00' }] });
+      // A debt the return carried is still to be left out by the one after it.
+      const verified = { period: '2026-02', difference: '100.00', reason: 'Verificată.' };
+      expect([carried, await codes(books, '03', { confirmedOutside: [verified] })]).toEqual([
+        carried,
+        carried ? ['VAT_CARRIED_FACILITY'] : [],
+      ]);
+    }
+  });
+
+  test('a return filed on paper leaves out under a facility only once, and only a debt older than it', async () => {
+    // Approved before January ended: February's return is not the first one filed after it.
+    const later = await start();
+    await later.fact('tax.facilities', 'rescheduling', '2026-01-10');
+    await month(later, '01', 210);
+    await onPaper(later, '02', 700, 700, '2026-03-20');
+    expect(await codes(later, '03')).toContain('OUTSIDE_VAT_DIFFERS');
+
+    // January's return, on paper too, was filed after the approval.
+    const after = await start();
+    await onPaper(after, '01', 210, 210, '2026-02-20');
+    await after.fact('tax.facilities', 'rescheduling', '2026-02-05');
+    await onPaper(after, '02', 700, 700, '2026-03-20');
+    expect(await codes(after, '03')).toContain('OUTSIDE_VAT_DIFFERS');
+
+    // January's return already left out what the facility covers.
+    const settled = await start({ opening: { account: '4423', amount: 840 } });
+    await itemize(settled, '4423', {
+      kind: 'principal',
+      type: 'vat',
+      period: '2025-12',
+      amount: '840.00',
+      dueDate: '2026-01-25',
+    });
+    await settled.fact('tax.facilities', 'rescheduling', '2026-02-05');
+    const january = await month(settled, '01', 210, { stated: { unpaid: '0' } });
+    expect(summaryOf(january)).toMatchObject({ facility: { leftOut: '840' } });
+    await onPaper(settled, '02', 700, 700, '2026-03-20');
+    expect(await codes(settled, '03')).toContain('OUTSIDE_VAT_DIFFERS');
+
+    // February left the debt out; March drops February's own VAT, which nothing covers.
+    const twice = await start();
+    await month(twice, '01', 840);
+    await twice.fact('tax.facilities', 'rescheduling', '2026-02-05');
+    await onPaper(twice, '02', 700, 700, '2026-03-20');
+    await onPaper(twice, '03', 42, 42, '2026-04-20');
+    const [differs] = await twice.problems('2026-04');
+    expect(differs).toMatchObject({
+      code: 'OUTSIDE_VAT_DIFFERS',
+      details: { differences: [{ period: '2026-03', difference: '-700.00' }] },
+    });
+  });
+
+  test('a return filed on paper that carried a part of the debt: the person states it', async () => {
+    const carriedPart = async (paid: number[]) => {
+      const books = await start();
+      await month(books, '01', 840);
+      await books.fact('tax.facilities', 'rescheduling', '2026-02-05');
+      await onPaper(books, '02', 700, 1040, '2026-03-20');
+      const [asked] = await books.problems('2026-03');
+      expect(asked!.message).toContain('Dacă a preluat doar o parte');
+      await answer(books, asked as Asked, { carried: true, unpaid: '340' });
+      expect(await rowsOf(books, '03')).toEqual([1040, 0, 0]);
+      for (const [n, amount] of paid.entries())
+        await byHand(books, '02', amount, `2026-03-2${n + 2}`, `OP-${n}`);
+      return books;
+    };
+    expect(await rowsOf(await carriedPart([840]), '03')).toEqual([700, 0, 0]);
+    // Which part a payment of less extinguished, a person says as well.
+    for (const [ofLeftOut, owed] of [
+      ['300.00', 1040],
+      ['0.00', 740],
+    ] as const) {
+      const books = await carriedPart([300]);
+      const [asked, ...others] = await books.problems('2026-03');
+      expect([asked!.code, others]).toEqual(['VAT_LEFT_OUT_PAID', []]);
+      await answer(books, asked as Asked, { ofLeftOut });
+      expect([ofLeftOut, await rowsOf(books, '03')]).toEqual([ofLeftOut, [owed, 0, 0]]);
+    }
+    // The same for VAT to recover: 200 of 630 taken to rd. 41.
+    const books = await start();
+    await month(books, '01', -630);
+    await books.fact('tax.facilities', 'insolvency', '2026-02-05');
+    await onPaper(books, '02', 700, 500, '2026-03-20');
+    await books.fact('tax.facilities', 'none', '2026-03-01');
+    const [asked] = await books.problems('2026-03');
+    await answer(books, asked as Asked, { carried: true, negative: '200' });
+    expect(await rowsOf(books, '03')).toEqual([500, 0, 0]);
+  });
+
+  test('a part of the debt left out here that the return filed otherwise carried', async () => {
+    const books = await start();
+    await month(books, '01', 840);
+    await books.fact('tax.facilities', 'rescheduling', '2026-02-05');
+    await booked(books, '02', 700);
+    const [problem] = await books.problems('2026-02');
+    await answer(books, problem as Asked, { unpaid: '100', reason });
+    await books.authorize((await books.prepare('D300', '2026-02')).id);
+    await onPaper(books, '02', 0, 1140, '2026-03-20');
+    await settle(books, '2026-02', '2026-02-28');
+    const [asked] = await books.problems('2026-03');
+    expect(asked).toMatchObject({ details: { question: { params: { unpaid: '740' } } } });
+    // 100 carried as prepared here, and 340 of the 740 it had left out.
+    await answer(books, asked as Asked, { carried: true, unpaid: '340' });
+    expect(await rowsOf(books, '03')).toEqual([1140, 0, 0]);
+    await byHand(books, '02', 840, '2026-03-22', 'OP-1');
+    expect(await rowsOf(books, '03')).toEqual([700, 0, 0]);
+  });
+
+  // Companies whose return on paper carried a part of a debt, paid in several times, some of the
+  // payments taken back: `VAT_PARTS=1-100` runs more.
+  const [earliest, latest] = (process.env.VAT_PARTS ?? '1-6').split('-').map(Number) as [
+    number,
+    number,
+  ];
+  for (let seed = earliest; seed <= latest; seed++)
+    test(`random company ${seed} with a part of the debt carried on paper`, async () => {
+      const roll = random(seed * 5309);
+      const upTo = (top: number) => 1 + Math.floor(roll() * top);
+      const books = await start();
+      const january = 200 + upTo(900);
+      await month(books, '01', january);
+      // Left out for a facility, or forgotten: the difference is confirmed then.
+      const forgotten = seed % 2 === 0;
+      if (!forgotten) await books.fact('tax.facilities', 'rescheduling', '2026-02-05');
+      const february = 100 + upTo(900);
+      const part = forgotten && seed % 4 === 0 ? 0 : 20 + upTo(january - 40);
+      const confirmed = {
+        confirmedOutside: [
+          {
+            period: '2026-02',
+            difference: `-${(january - part).toFixed(2)}`,
+            reason: 'Decontul a uitat soldul.',
+          },
+        ],
+      };
+      let extra = forgotten ? confirmed : {};
+      await onPaper(books, '02', february, february + part, '2026-03-04');
+      if (part) {
+        const [asked, ...others] = await books.problems('2026-03', extra);
+        expect([asked!.code, others]).toEqual(['VAT_FILED_CARRIED', []]);
+        await answer(books, asked as Asked, { carried: true, unpaid: String(part) });
+        extra = {};
+      }
+      // What is owed of the part left out, of the part carried, and of the months after January.
+      let left = january - part;
+      let kept = part;
+      let owed = february;
+      const made: { entryId: string; ofLeft: number; ofKept: number }[] = [];
+      const log: unknown[] = [];
+      for (let n = 3; n <= 5; n++) {
+        const mm = `0${n}`;
+        for (let step = 0; step < 2; step++) {
+          const date = `2026-${mm}-${10 + step * 5}`;
+          const last = made.length && roll() < 0.35 ? made.pop()! : null;
+          if (last) {
+            await undo(books, last.entryId, date);
+            left += last.ofLeft;
+            kept += last.ofKept;
+            log.push([date, 'undo', last.ofLeft, last.ofKept]);
+            continue;
+          }
+          if (left + kept < 1) continue;
+          const amount = roll() < 0.3 ? left + kept : upTo(left + kept);
+          const { entry } = await byHand(books, '02', amount, date, `OP-${date}`);
+          // Of the whole debt, or of one with a single part left, nothing is asked.
+          let ofLeft = Math.min(left, amount);
+          if (left > 0 && kept > 0 && amount + 1 < left + kept) {
+            const [paid, ...more] = await books.problems(`2026-${mm}`, extra);
+            expect([log, paid!.code, more]).toEqual([log, 'VAT_LEFT_OUT_PAID', []]);
+            const lowest = Math.max(amount - kept, 0);
+            ofLeft = lowest + Math.floor(roll() * (ofLeft - lowest + 1));
+            await answer(books, paid as Asked, { ofLeftOut: ofLeft.toFixed(2) });
+          }
+          left -= ofLeft;
+          kept -= amount - ofLeft;
+          made.push({ entryId: entry!.id, ofLeft, ofKept: amount - ofLeft });
+          log.push([date, 'paid', ofLeft, amount - ofLeft]);
+        }
+        const vat = upTo(400);
+        await booked(books, mm, vat);
+        const { rows, balanceDifference } = summaryOf(
+          await books.accepted(`2026-${mm}`, extra),
+        ) as ReturnType<typeof summaryOf> & VatReturnSummary;
+        expect([mm, log, rows.R35_2 ?? 0, balanceDifference]).toEqual([
+          mm,
+          log,
+          kept + owed,
+          undefined,
+        ]);
+        // The return that confirmed the difference seals it.
+        extra = {};
+        owed += vat;
+        await settle(books, `2026-${mm}`, lastDay(n));
+      }
+    });
+
+  test('a part a person says the return carried is named beside the whole', async () => {
+    const books = await start();
+    await month(books, '01', 840);
+    await books.fact('tax.facilities', 'rescheduling', '2026-02-05');
+    await onPaper(books, '02', 700, 1040, '2026-03-20');
+    const [asked] = await books.problems('2026-03');
+    await answer(books, asked as Asked, { carried: true, unpaid: '340' });
+    const { rows, notices } = summaryOf(await books.prepare('D300', '2026-03'));
+    expect(rows.R35_2).toBe(1040);
+    expect(notices![0]!.message).toContain(
+      'a preluat numai 340 din cei 840 de lei de TVA neachitată; 500 de lei au rămas în afara lui, potrivit răspunsului dat de o persoană.',
+    );
+  });
+
+  test('a confirmed difference that is the older debt: the return left it out, and its payment is no other’s', async () => {
+    const differs = (difference: string) => ({
+      confirmedOutside: [{ period: '2026-02', difference, reason: 'Decontul a uitat soldul.' }],
+    });
+    {
+      const books = await start();
+      await month(books, '01', 210);
+      await onPaper(books, '02', 700, 700, '2026-03-20');
+      const extra = differs('-210.00');
+      expect(await rowsOf(books, '03', extra)).toEqual([700, 0, 0]);
+      await byHand(books, '02', 60, '2026-03-24', 'OP-0');
+      expect(await rowsOf(books, '03', extra)).toEqual([700, 0, 0]);
+      await byHand(books, '02', 150, '2026-03-26', 'OP-1');
+      const march = await books.prepare('D300', '2026-03', extra);
+      const { rows, notices } = summaryOf(march);
+      expect([rows.R35_2, notices!.map(({ code }) => code)]).toEqual([
+        700,
+        ['OUTSIDE_VAT_CONFIRMED'],
+      ]);
+      expect(notices![0]!.message).toContain(
+        'se consideră că decontul depus nu a preluat cei 210 lei, iar plata lor nu scade rândul 38. Verificați rândul 38 din decontul depus: dacă i-a preluat',
+      );
+      // Authorized, it seals the difference: the next ones read it there.
+      await books.authorize(march.id);
+      await books.step(march.id, ...books.filing, 'accepted');
+      await byHand(books, '03', 300, '2026-04-20', 'OP-2');
+      expect(await rowsOf(books, '04')).toEqual([400, 0, 0]);
+    }
+  });
+
+  test('a confirmed difference a few lei from the older debt needs no second confirmation', async () => {
+    for (const apart of [-1, 1, 2, -2, -3]) {
+      const books = await start();
+      await month(books, '01', 210);
+      await onPaper(books, '02', 700, 700 + apart, '2026-03-20');
+      const extra = {
+        confirmedOutside: [
+          { period: '2026-02', difference: `${apart - 210}.00`, reason: 'A uitat soldul.' },
+        ],
+      };
+      for (const paid of [false, true]) {
+        if (paid) await byHand(books, '02', 210, '2026-03-26', 'OP-1');
+        const { rows, notices } = summaryOf(await books.prepare('D300', '2026-03', extra));
+        expect([apart, paid, rows.R35_2]).toEqual([apart, paid, 700 + apart]);
+        expect(notices!.map(({ code }) => code).slice(0, 2)).toEqual([
+          'OUTSIDE_VAT_CONFIRMED',
+          'OUTSIDE_VAT_ROUNDING',
+        ]);
+        expect(notices![0]!.message).toContain(
+          `este mai mic decât registrele cu ${210 - apart}.00 lei`,
+        );
+        expect(notices![1]!.message).toContain(
+          `este mai ${apart < 0 ? 'mic' : 'mare'} decât registrele cu ${Math.abs(apart)}.00 lei`,
+        );
+      }
+    }
+  });
+
+  test('a debt a person said was carried stays carried when the difference becomes the whole of it', async () => {
+    const books = await start();
+    await month(books, '01', 840);
+    await onPaper(books, '02', 700, 1330, '2026-03-20');
+    const extra = (difference: string) => ({
+      confirmedOutside: [{ period: '2026-02', difference, reason: 'Verificat.' }],
+    });
+    const [asked] = await books.problems('2026-03', extra('-210.00'));
+    await answer(books, asked as Asked, { carried: true });
+    const filed = {
+      payable: 1330,
+      negative: 0,
+      refundRequested: false,
+      submittedOn: '2026-03-20',
+    };
+    await books.filedOutside('2026-02', { ...filed, booksComplete: false });
+    const late = await books.document('sale', 'S-LATE', '2026-02-12', {
+      net: '3000.00',
+      tax: '630.00',
+      gross: '3630.00',
+    });
+    await books.content(late.id, '2026-02', true);
+    await books.post('invoices.recognize', { documentId: late.id, account: '704' });
+    await books.filedOutside('2026-02', { ...filed, booksComplete: true });
+    await settle(books, '2026-02', '2026-02-28', { round: 2 });
+    expect(await rowsOf(books, '03', extra('-840.00'))).toEqual([1330, 0, 0]);
+    await byHand(books, '02', 840, '2026-03-26', 'OP-1');
+    expect(await rowsOf(books, '03', extra('-840.00'))).toEqual([490, 0, 0]);
+  });
+
+  test('a confirmed difference that is only a part of the older debt: a person says what it carried', async () => {
+    const books = await start();
+    await month(books, '01', 840);
+    await onPaper(books, '02', 700, 1330, '2026-03-20');
+    const extra = {
+      confirmedOutside: [
+        { period: '2026-02', difference: '-210.00', reason: 'Decontul a uitat o parte.' },
+      ],
+    };
+    expect(await codes(books, '03')).toEqual(['OUTSIDE_VAT_DIFFERS']);
+    const [asked, ...others] = await books.problems('2026-03', extra);
+    expect([asked!.code, others]).toEqual(['VAT_FILED_CARRIED', []]);
+    expect(asked!.message).not.toContain('pregătit în xFactura');
+    await answer(books, asked as Asked, { carried: true, unpaid: '630' });
+    expect(await rowsOf(books, '03')).toEqual([1330, 0, 0]);
+    // Which part a payment extinguished, the books do not say either.
+    await byHand(books, '02', 210, '2026-03-26', 'OP-1');
+    const [part, ...more] = await books.problems('2026-03');
+    expect([part!.code, more]).toEqual(['VAT_LEFT_OUT_PAID', []]);
+    expect(part!.message).not.toContain('înlesnire');
+    await answer(books, part as Asked, { ofLeftOut: '210.00' });
+    expect(await rowsOf(books, '03')).toEqual([1330, 0, 0]);
+
+    // The difference has another cause: the debt was carried, and its payment comes off.
+    const other = await start();
+    await month(other, '01', 840);
+    await onPaper(other, '02', 700, 1330, '2026-03-20');
+    const [again] = await other.problems('2026-03', extra);
+    await answer(other, again as Asked, { carried: true });
+    expect(await codes(other, '03')).toEqual(['OUTSIDE_VAT_DIFFERS']);
+    await byHand(other, '02', 210, '2026-03-26', 'OP-1');
+    expect(await rowsOf(other, '03', extra)).toEqual([1120, 0, 0]);
+  });
+
+  test('a debt within the rounding: the question says that the balance fits both ways', async () => {
+    const books = await start();
+    await month(books, '01', 5);
+    await books.fact('tax.facilities', 'rescheduling', '2026-02-05');
+    await onPaper(books, '02', 700, 700, '2026-03-20');
+    const [asked, ...others] = await books.problems('2026-03');
+    expect([asked!.code, others]).toEqual(['VAT_FILED_CARRIED', []]);
+    expect(asked!.message).toContain('atât cu această sumă, cât și fără ea');
+    expect(asked!.message).not.toContain('nici fără ea');
+    await answer(books, asked as Asked, { carried: false });
+    await byHand(books, '02', 5, '2026-03-22', 'OP-1');
+    expect(await rowsOf(books, '03')).toEqual([700, 0, 0]);
   });
 
   test('the opening’s VAT nobody itemized explains the difference to the leu beside a balance left out', async () => {

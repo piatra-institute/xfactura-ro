@@ -319,7 +319,7 @@ const seeds = from
 for (const seed of seeds)
   test(`history ${seed}${seed % 2 ? '' : ', VAT on collection'}`, async () => {
     const cash = seed % 2 === 0;
-    const books = await regularizationBooks(cash, accepts);
+    const books = await regularizationBooks(cash, accepts, { clock: () => Date.UTC(2026, 11, 20) });
     open.push(books);
     await history(books, cash, seed);
   });
