@@ -1156,7 +1156,8 @@ describe('sick leave at rest', () => {
       (await s.invoke<Shown>(actor, 'payroll.runs.get', { runId: run.id })).lines[0]!.issues;
     expect((await issues(s.owner))[0]).toMatchObject({ code: 'SICK_ACCIDENT_UNCONFIRMED' });
     expect(await holds('CCMAM 7', await issues(s.owner))).toBe(true);
-    expect((await issues(s.viewer)).map((issue) => issue.code)).toEqual(['HEALTH_REDACTED']);
+    // A run is pay: a viewer is refused it whole.
+    expect((await s.refused(issues(s.viewer)))?.code).toBe('PAY_DATA');
 
     // The month's absences, as a person answered them.
     const certificate = await s.invoke<{ id: string }>(s.owner, 'evidence.record', {

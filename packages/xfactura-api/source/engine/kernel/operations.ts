@@ -19,6 +19,13 @@ export interface OperationMetadata {
   /** The company data it reads or writes; empty for public reference data. */
   dataClasses: readonly DataClass[];
   /**
+   * For a read declaring `personal`, `payroll` or `health`: true when every role may invoke it,
+   * because its view withholds by itself what the caller may not read, or holds of a person no
+   * more than every role reads: the name, the place in the company, a member's email. Without it a viewer is
+   * refused (`Commands.authorize`) and not offered the operation.
+   */
+  anyRole?: true;
+  /**
    * True when its effect only adds records that bind nothing final, or can be withdrawn,
    * revised, superseded or revoked. False when it commits something final: a posting, an
    * executed action, an issued number, a transmission to ANAF, a recorded filing or outcome, a
@@ -242,6 +249,7 @@ export class OperationRegistry {
         permission: operation.permission,
         effect: operation.effect,
         dataClasses: operation.dataClasses,
+        anyRole: operation.anyRole ?? false,
       }
     );
   };

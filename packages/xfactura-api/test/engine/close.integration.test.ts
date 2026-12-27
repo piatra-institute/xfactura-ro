@@ -10,6 +10,7 @@ import { workKinds, type WorkItem } from '../../source/engine/kernel/work';
 import { FakeEFactura } from './fakes/efactura';
 import { invoiceXml, type XmlInput } from './fixtures/invoice';
 import { pdfDocument, show } from './fixtures/pdf';
+import { withoutRandomIds } from './reads';
 import { journal, scenario, type Scenario } from './scenario';
 
 /*
@@ -1074,9 +1075,13 @@ describe('a confirmation and its facts', () => {
     const request = await s.invoke<ActionView>(s.owner, 'periods.close.request', {
       month: '2026-03',
     });
-    // The fingerprint is random digits, which may spell an amount.
-    const shown = JSON.stringify([after, findingsOf(request)], (key, value) =>
-      key === 'fingerprint' ? undefined : value,
+    // The fingerprint is random digits, which may spell an amount, and so are the ids.
+    const shown = withoutRandomIds(
+      JSON.parse(
+        JSON.stringify([after, findingsOf(request)], (key, value: unknown) =>
+          key === 'fingerprint' ? undefined : value,
+        ),
+      ),
     );
     expect(shown).not.toMatch(/500|90[ .]?000|facts/);
   });

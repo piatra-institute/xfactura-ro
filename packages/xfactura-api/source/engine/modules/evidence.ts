@@ -583,7 +583,7 @@ export class Evidence {
       `Documentul conține ${missing.map((kind) => classNames[kind]).join(', ')}, pe care ${
         reason === 'grant'
           ? 'citirile numite de permisiunea acestui agent nu le acoperă: o permisiune care numește o citire a acestor clase îl citește'
-          : 'rolul de vizualizator nu le citește: le citesc proprietarii și revizorii'
+          : 'un vizitator nu le poate citi; le pot citi proprietarii și revizorii'
       } (clasele: ${missing.join(', ')}).`,
       403,
       { dataClasses: held, missing, reason },

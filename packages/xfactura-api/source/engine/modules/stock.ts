@@ -27,6 +27,7 @@ import {
 import { appendAudit, type Actor, type Commands } from '../kernel/commands';
 import type { CloseCheck } from '../kernel/periods';
 import { entryStands } from '../kernel/ledger';
+import { maskCnpText } from '../kernel/personal';
 import { loadStock } from '../kernel/state';
 import { cleanIdentifierText } from '../kernel/work-names';
 
@@ -555,22 +556,25 @@ export class Stock {
   }
 
   listWarehouses(actor: Actor) {
-    return this.commands.read(actor, 'stock.warehouses.list', async (tx) => ({
-      items: (
-        await tx
-          .select()
-          .from(warehouses)
-          .where(eq(warehouses.companyId, actor.companyId))
-          .orderBy(asc(warehouses.code))
-      ).map((row) => ({
-        id: row.id,
-        code: row.code,
-        name: row.name,
-        keeper: row.keeper,
-        keeperPartyId: row.keeperPartyId,
-      })),
-      next: null,
-    }));
+    return this.commands.read(actor, 'stock.warehouses.list', async (tx, access) => {
+      const personal = (await this.commands.disclosable(tx, actor, access.role))(['personal']);
+      return {
+        items: (
+          await tx
+            .select()
+            .from(warehouses)
+            .where(eq(warehouses.companyId, actor.companyId))
+            .orderBy(asc(warehouses.code))
+        ).map((row) => ({
+          id: row.id,
+          code: row.code,
+          name: row.name,
+          keeper: personal ? row.keeper : maskCnpText(row.keeper, true),
+          keeperPartyId: row.keeperPartyId,
+        })),
+        next: null,
+      };
+    });
   }
 
   /** The register at a date: each position's quantity and value (and layers), and each stock

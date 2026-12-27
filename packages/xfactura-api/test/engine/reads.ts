@@ -62,3 +62,11 @@ export const plain = (read: unknown) => {
     .replace(/-[0-9a-f]{8}@example/g, '@example')
     .replace(/\d{4}-\d\d-\d\dT[\d:.]+Z/g, 'now');
 };
+
+/** A read as text, without its random identifiers (ids, hashes, fingerprints), whose digits may spell
+ * an amount by chance: for a check that it shows none. Everything else stays. */
+export const withoutRandomIds = (read: unknown) =>
+  JSON.stringify(read).replace(
+    /(?<!\w)(?:[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}|[0-9a-f]{64})(?!\w)/g,
+    'id',
+  );

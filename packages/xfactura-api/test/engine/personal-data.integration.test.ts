@@ -8,6 +8,7 @@ import type { Actor } from '../../source/engine/kernel/commands';
 import { differencesWithoutPersons } from '../../source/engine/kernel/personal';
 import type { ProposalView } from '../../source/engine/kernel/views';
 import { pdfDocument, show } from './fixtures/pdf';
+import { everything, withoutRandomIds } from './reads';
 import { journal, scenario, type Scenario } from './scenario';
 
 // Personal data the engine returns (5 November 2026): health data (sick leave, its codes and
@@ -282,6 +283,101 @@ describe('health data', () => {
     ).toMatchObject({ dataClasses: ['payroll', 'personal', 'health'], risk: 'medium' });
   });
 
+  // The reads of the payroll itself answered a viewer with every salary, though no other view did.
+  test('a role that may not read pay is refused the payroll reads, whatever exists, and not offered them', async () => {
+    const refused = [
+      'payroll.contracts.list',
+      'payroll.employees.list',
+      'payroll.garnishments.list',
+      'payroll.reges.list',
+      'payroll.runs.get',
+      'payroll.runs.list',
+    ];
+    const { s, hire, prepare, recognition } = await employer();
+    const answers = async (runId: string) => {
+      const given = [];
+      for (const id of refused)
+        given.push(await s.refused(s.invoke(s.viewer, id, id.endsWith('get') ? { runId } : {})));
+      return given.map((error) => [error?.code, error?.message, error?.details]);
+    };
+    const before = await answers(randomUUID());
+    expect(new Set(before.map((answer) => JSON.stringify(answer))).size).toBe(1);
+    expect(before[0]).toEqual([
+      'PAY_DATA',
+      'Un vizitator nu poate citi datele salariale. Le pot citi proprietarii și revizorii.',
+      { missing: ['payroll', 'personal'], reason: 'role' },
+    ]);
+
+    await s.evidence('certificat.pdf');
+    // Two employees: the books show their sum, as booked, to every role.
+    await hire(['Popescu', 'Ana'], cnp('290050117002'), '7391');
+    await hire(['Ionescu', 'Dan'], cnp('180010112345'), '5204');
+    const run = await prepare();
+    await s.book('payroll.recognize', recognition(run));
+    expect(await answers(run.id)).toEqual(before);
+
+    // The offer follows: discovery, the contract of one operation and a worklist step's `allowed`.
+    type Offer = { capabilities: { id: string }[] };
+    const offered = async (actor: Actor) =>
+      (await s.invoke<Offer>(actor, 'capabilities.list')).capabilities.map((item) => item.id);
+    const [owner, viewer] = [await offered(s.owner), await offered(s.viewer)];
+    expect(await offered(s.reviewer)).toEqual(expect.arrayContaining(refused));
+    const found = await s.list<{ id: string }>(s.viewer, 'capabilities.search', {});
+    expect(found.map((item) => item.id)).toEqual(viewer);
+    expect(
+      (await s.refused(s.invoke(s.viewer, 'capabilities.describe', { id: refused[0]! })))?.code,
+    ).toBe('PAY_DATA');
+    const reads = s.engine.operations.all().filter((item) => item.permission === 'read');
+    expect(
+      reads.map((item) => item.id).filter((id) => owner.includes(id) && !viewer.includes(id)),
+    ).toEqual(refused);
+    // Every read of such data is refused or says that its view withholds it itself.
+    expect(
+      reads
+        .filter((item) =>
+          item.dataClasses.some((kind) => ['personal', 'payroll', 'health'].includes(kind)),
+        )
+        .filter((item) => !refused.includes(item.id))
+        .map((item) => [item.id, item.anyRole]),
+    ).toEqual(
+      [
+        'company.members',
+        'if.members.list',
+        'payroll.absences.list',
+        'pfa.holder',
+        'questions.list',
+        'stock.warehouses.list',
+      ].map((id) => [id, true]),
+    );
+
+    // Nothing else a viewer reads states a salary; the owner reads the payroll as before.
+    const seen = await everything(s, s.viewer);
+    expect(
+      Object.entries(seen).flatMap(([id, read]) =>
+        /7[., ]?391|5[., ]?204/.test(withoutRandomIds(read)) ? [id] : [],
+      ),
+    ).toEqual([]);
+    for (const actor of [s.owner, s.reviewer])
+      for (const id of refused)
+        expect(await s.invoke(actor, id, id.endsWith('get') ? { runId: run.id } : {})).toBeTruthy();
+    expect(await holds('7391', s.invoke(s.reviewer, 'payroll.contracts.list'))).toBe(true);
+  }, 60_000);
+
+  test('a warehouse keeper’s CNP is masked for a viewer', async () => {
+    const { s } = await employer();
+    const code = cnp('290050117002');
+    await s.invoke(s.owner, 'stock.warehouses.create', {
+      code: 'M1',
+      name: 'Magazin',
+      keeper: `Popescu Ana, CNP ${code}`,
+      evidenceId: (await s.evidence('numire.pdf')).id,
+    });
+    const keeper = async (actor: Actor) =>
+      (await s.list<{ keeper: string }>(actor, 'stock.warehouses.list'))[0]!.keeper;
+    expect(await keeper(s.viewer)).toBe('Popescu Ana, CNP *************');
+    expect((await keeper(s.owner)).includes(code)).toBe(true);
+  });
+
   // payroll.runs.get showed a viewer each certificate's issue with its code (a work accident);
   // declarations.prepare told any agent preparing D112 which employee's certificate failed; and
   // ANAF's validator may quote a diagnosis in the return's steps.
@@ -314,11 +410,12 @@ describe('health data', () => {
       'SICK_ACCIDENT_UNCONFIRMED',
     );
     expect(await holds('CCMAM 7', issues(s.owner))).toBe(true);
-    const seen = await issues(s.viewer);
-    expect(seen.map((issue) => issue.code)).toContain('HEALTH_REDACTED');
-    expect(seen.some((issue) => issue.code.startsWith('SICK_'))).toBe(false);
-    expect(await holds('CCMAM', Promise.resolve(seen))).toBe(false);
-    expect(await holds('CCMAM', s.invoke(s.viewer, 'payroll.runs.list'))).toBe(false);
+    // A run is pay: a viewer is refused it whole, its certificates included.
+    for (const read of [issues(s.viewer), s.invoke(s.viewer, 'payroll.runs.list')]) {
+      const refusal = await s.refused(read);
+      expect(refusal?.code).toBe('PAY_DATA');
+      expect(await holds('CCMAM', Promise.resolve(refusal))).toBe(false);
+    }
     expect(await holds('CCMAM 7', s.invoke(s.owner, 'payroll.runs.list'))).toBe(true);
 
     // A certificate without where it was prescribed and its diagnosis stops D112.

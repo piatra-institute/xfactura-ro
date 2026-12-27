@@ -22,6 +22,15 @@ const permissions: Record<Role, readonly Permission[]> = {
 };
 export const roleAllows = (role: Role, permission: Permission) =>
   permissions[role].includes(permission);
+/** Whether a role may read data of this class where the engine holds it in clear. */
+const roleReads = (role: Role, kind: DataClass) =>
+  roleAllows(role, 'write') || !recorded.includes(kind);
+/** The declared classes a role may not read, when the operation is refused to it for them: a read
+ * whose view does not withhold them itself (`anyRole`). */
+const unreadable = (role: Role, declared: ReturnType<OperationPolicy>) =>
+  declared?.permission === 'read' && !declared.anyRole
+    ? declared.dataClasses.filter((kind) => !roleReads(role, kind))
+    : [];
 
 /** The engine's time, in milliseconds since the epoch: what every decision on time reads. */
 export type Clock = () => number;
@@ -169,6 +178,7 @@ export type OperationPolicy = (operation: string) =>
       permission: Permission;
       effect: string;
       dataClasses: readonly DataClass[];
+      anyRole?: boolean;
     }
   | undefined;
 
@@ -200,13 +210,15 @@ export class Commands {
     this.sealer = options.sealer;
   }
 
-  authorize(
+  /** Live authority over an operation: the membership's and the grant's (`authorize`), and, for a
+   * read, that the role may read the classes it declares, before anything is looked up. */
+  async authorize(
     tx: Pick<Transaction, 'select'>,
     actor: Actor,
     permission: Permission,
     operation: string,
   ) {
-    return authorize(
+    const access = await authorize(
       tx,
       actor,
       permission,
@@ -214,12 +226,23 @@ export class Commands {
       (id) => this.policy(id)?.agent ?? false,
       this.clock(),
     );
+    const missing = unreadable(access.role, this.policy(operation));
+    const pay = missing.includes('payroll');
+    requireCondition(
+      !missing.length,
+      pay ? 'PAY_DATA' : 'PERSONAL_DATA',
+      `Un vizitator nu poate citi datele ${pay ? 'salariale' : 'personale'}. Le pot citi proprietarii și revizorii.`,
+      403,
+      { missing, reason: 'role' },
+    );
+    return access;
   }
 
   /**
    * Which operations this principal may invoke now, as `authorize` decides: those its role's
-   * permission allows and, for an agent, that agents may use and its grant names (discovery
-   * always). For a caller already authorized in this transaction, under `role`.
+   * permission allows, reads of classes the role may not read left out, and, for an agent, that
+   * agents may use and its grant names (discovery always). For a caller already authorized in
+   * this transaction, under `role`.
    */
   async usable(
     tx: Pick<Transaction, 'select'>,
@@ -237,6 +260,7 @@ export class Commands {
       return (
         !!declared &&
         roleAllows(role, declared.permission) &&
+        !unreadable(role, declared).length &&
         (!actor.agentId ||
           (!!grant &&
             declared.agent &&
@@ -292,9 +316,7 @@ export class Commands {
     role: Role,
   ): Promise<(classes: readonly DataClass[]) => boolean> {
     const readable = await this.readable(tx, actor);
-    return (classes) =>
-      readable(classes) &&
-      (roleAllows(role, 'write') || !classes.some((kind) => recorded.includes(kind)));
+    return (classes) => readable(classes) && classes.every((kind) => roleReads(role, kind));
   }
 
   /** A `read` that gives a principal who may not read personal data what it returns without the

@@ -415,7 +415,7 @@ describe('what a person decides', () => {
     expect((await kept(await given({ hospitalized: true })))[0]).toMatchObject({ unpaidDays: 0 });
   }, 240_000);
 
-  test('the answer about a programme is shown to readers of health data only', async () => {
+  test('the answer about a programme is shown to readers of the payroll only', async () => {
     const { s, sick } = await employer();
     type Answered = { lines: { answered: unknown[] }[] };
     const given = async (extra: Input) =>
@@ -435,11 +435,12 @@ describe('what a person decides', () => {
       const read = (actor: typeof s.owner) =>
         s.invoke<Answered>(actor, 'payroll.runs.get', { runId: run.id });
       expect((await read(s.owner)).lines[0]!.answered).toEqual(full);
-      const viewed = await read(s.viewer);
-      expect(viewed.lines[0]!.answered).toEqual([{ question: null, redacted: true }]);
-      const listed = await s.list<{ id: string }>(s.viewer, 'payroll.runs.list', {});
-      for (const view of [viewed, listed])
-        expect(JSON.stringify(view)).not.toMatch(/nationalProgramme|CCMAM|sealed/);
+      // A run is pay, which a viewer's role does not read: refused whole, the answer with it.
+      for (const viewed of [read(s.viewer), s.list(s.viewer, 'payroll.runs.list', {})]) {
+        const refusal = await s.refused(viewed);
+        expect(refusal?.code).toBe('PAY_DATA');
+        expect(JSON.stringify(refusal)).not.toMatch(/nationalProgramme|CCMAM|sealed/);
+      }
     }
     // Nothing answered, nothing shown; what the command keeps for a retry is sealed.
     const unanswered = await given({ hospitalized: true });
