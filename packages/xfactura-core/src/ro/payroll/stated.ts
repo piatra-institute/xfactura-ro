@@ -166,7 +166,7 @@ function benefitMismatches(
 /** An employee's absences answered against the days and certificates of the run's lines. */
 function absenceMismatches(
   state: PayrollStatedState,
-  absences: readonly StatedAbsence[],
+  { absences, unscheduled }: { absences: readonly StatedAbsence[]; unscheduled: number },
   lines: readonly PayrollStatedLine[],
   name: string,
 ): Pick<PayrollMismatch, 'code' | 'severity' | 'contractId' | 'message'>[] {
@@ -220,7 +220,10 @@ function absenceMismatches(
   for (const { line, active, most, least, unsaid } of days) {
     const own = { contractId: line.contractId };
     const about = `${name}, contractul ${line.terms.number}`;
-    if (active === least) continue;
+    // The days the schedule leaves free are stated by their number: some may also fall within an
+    // absence, so any number of them explains fewer days worked. None taken out is to confirm.
+    const lowest = Math.max(0, least - unscheduled);
+    if (unscheduled ? active >= lowest && active < least : active === least) continue;
     // Another absence entered as leave with pay is among the active days.
     if (unsaid > 0 && active === most && line.leaveDays === unsaid) continue;
     if (active > most && certain && line.terms.kind === 'employment')
@@ -232,29 +235,32 @@ function absenceMismatches(
       });
     else if (
       // Days missing that nothing stated explains. A part-time contract may have fewer days in
-      // the week, and leave from one of several contracts is stated without saying which.
-      active < least &&
+      // the week, and leave from one of several contracts is stated without saying which; a
+      // full-time day on fewer days a week is stated in the answer.
+      active < lowest &&
       shift === 0 &&
       line.terms.kind === 'employment' &&
       line.terms.dailyHours >= 8 &&
-      (!absences.length || lines.length === 1)
+      (!(absences.length || unscheduled) || lines.length === 1)
     )
       found.push({
         ...own,
         code: 'RUN_ABSENCES',
         severity: 'block',
         message: `${about}: statul de plată are numai ${activeDaysText(active)}, iar ${
-          absences.length
-            ? `absențele declarate pentru lună lasă ${activeDaysText(least)}`
-            : `pentru lună s-a declarat că nu a absentat (${activeDaysText(least)})`
-        }.`,
+          unscheduled
+            ? `absențele și zilele în afara programului de lucru, declarate pentru lună, lasă cel puțin ${activeDaysText(lowest)}`
+            : absences.length
+              ? `absențele declarate pentru lună lasă ${activeDaysText(least)}`
+              : `pentru lună s-a declarat că nu a absentat (${activeDaysText(least)})`
+        }. Dacă programul de lucru nu cuprinde toate zilele lucrătoare ale lunii, adăugați în răspunsul despre absențe zilele în afara programului.`,
       });
     else
       found.push({
         ...own,
         code: 'RUN_DAYS',
         severity: 'ack',
-        message: `${about}: statul de plată are ${activeDaysText(active)}, iar în afara absențelor declarate pentru lună rămân ${daysText(least, 'lucrătoare', 'lucrătoare')}. Confirmați zilele active.`,
+        message: `${about}: statul de plată are ${activeDaysText(active)}, iar în afara absențelor declarate pentru lună ${unscheduled ? 'și a programului de lucru ' : ''}rămân ${daysText(lowest, 'lucrătoare', 'lucrătoare')}. Confirmați zilele active.`,
       });
   }
   return found;
@@ -410,7 +416,12 @@ export function payrollMismatches(state: PayrollStatedState): PayrollMismatch[] 
         message: `${name}: are avantaje declarate pentru lună, dar niciun contract activ. Verificați răspunsul despre avantajele lunii.`,
       });
     if (!stated.absences || !lines.length) continue;
-    const absent = absenceMismatches(state, stated.absences, lines, name);
+    const absent = absenceMismatches(
+      state,
+      { absences: stated.absences, unscheduled: stated.unscheduled ?? 0 },
+      lines,
+      name,
+    );
     const before = lines.flatMap((line) =>
       line.stated?.absences ? [line.stated.absences] : [],
     )[0];

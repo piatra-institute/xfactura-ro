@@ -10,7 +10,7 @@ import type {
   StatedTerms,
 } from 'xfactura-core/kernel';
 import { parseMoney } from 'xfactura-core/money';
-import { monthEnd, monthStart, type LocalDate, type Month } from 'xfactura-core/time';
+import { addMonths, monthEnd, monthStart, type LocalDate, type Month } from 'xfactura-core/time';
 import type { Transaction } from '../db/database';
 import {
   employees,
@@ -177,14 +177,20 @@ function answerFor(answers: readonly Answered[], kind: StatedKind, employeeId: s
 const absencesOf = (answer: Answered | undefined, employeeId: string): StatedAbsence[] | null =>
   answer
     ? answer.items
-        .filter((item) => item.employeeId === employeeId)
+        .filter((item) => item.employeeId === employeeId && item.kind !== 'schedule')
         .map((item) => ({
           kind: item.kind as StatedAbsence['kind'],
           from: item.from as LocalDate,
           to: item.to as LocalDate,
           ...(item.code ? { code: item.code as string } : {}),
+          ...(typeof item.suspended === 'boolean' ? { suspended: item.suspended } : {}),
         }))
     : null;
+/** The working days the answer says an employee's schedule leaves free. */
+const unscheduledOf = (answer: Answered | undefined, employeeId: string) =>
+  (answer?.items ?? [])
+    .filter((item) => item.employeeId === employeeId && item.kind === 'schedule')
+    .reduce((days, item) => days + Number(item.days), 0);
 const benefitsOf = (answer: Answered | undefined, employeeId: string): StatedBenefit[] | null =>
   answer
     ? answer.items
@@ -203,6 +209,69 @@ export async function statedAnswers(tx: Transaction, companyId: string, month: s
     absences: answerFor(answers, 'payroll.absences', employeeId)?.answerId ?? null,
     benefits: answerFor(answers, 'payroll.benefits', employeeId)?.answerId ?? null,
   });
+}
+
+/** An employee's absences as each month's answer in force states them, and what was read of whom. */
+export type StatedAbsences = {
+  stated: { month: Month; absences: StatedAbsence[] }[];
+  /** The month's own answer, null while nobody gave one, and the working days it says the
+   * employee's schedule leaves free. */
+  own: { answerId: string; unscheduled: number } | null;
+  answers: ReadSetEntry[];
+};
+
+/** Reads each employee's absences as stated of a month, of the months before it and, with `ahead`,
+ * of the next one, by the answers in force. Each month's answers are read once. */
+export function statedAbsences(tx: Transaction, companyId: string, seal: Seal) {
+  let asked: Promise<string[]> | undefined;
+  const byMonth = new Map<string, Promise<Answered[]>>();
+  const answersFor = (month: string) => {
+    const read = byMonth.get(month) ?? answersOf(tx, companyId, month, seal);
+    byMonth.set(month, read);
+    return read;
+  };
+  const monthsAsked = async () =>
+    (
+      await tx
+        .selectDistinct({ month: sql<string>`json_extract(${questions.params}, '$.month')` })
+        .from(questions)
+        .where(and(eq(questions.companyId, companyId), eq(questions.kind, 'payroll.absences')))
+    )
+      .map((row) => row.month)
+      .sort();
+  return async (month: string) => {
+    const next = addMonths(month as Month, 1);
+    const months: { month: Month; answers: Answered[] }[] = [];
+    for (const of of await (asked ??= monthsAsked()))
+      if (of <= next) months.push({ month: of as Month, answers: await answersFor(of) });
+    return (employeeId: string, ahead: boolean): StatedAbsences => {
+      const own = months.flatMap(({ month: of, answers }) => {
+        const answer = answerFor(answers, 'payroll.absences', employeeId);
+        return answer && (ahead || of <= month) ? [{ month: of, answer }] : [];
+      });
+      const monthly = own.find((item) => item.month === month)?.answer;
+      return {
+        own: monthly
+          ? { answerId: monthly.answerId, unscheduled: unscheduledOf(monthly, employeeId) }
+          : null,
+        stated: own.map(({ month: of, answer }) => ({
+          month: of,
+          absences: absencesOf(answer, employeeId) ?? [],
+        })),
+        // The next month's answer tells something even when it names no absence.
+        answers: own
+          .filter(
+            ({ month: of, answer }) =>
+              of > month || answer.items.some((item) => item.employeeId === employeeId),
+          )
+          .map(({ answer }) => ({
+            kind: 'answer' as const,
+            id: answer.questionId,
+            version: answer.answerId,
+          })),
+      };
+    };
+  };
 }
 
 type Terms = typeof employmentTerms.$inferSelect;
@@ -279,6 +348,7 @@ export async function payrollStated(
       employeeId,
       {
         absences: absencesOf(answerFor(answers, 'payroll.absences', employeeId), employeeId),
+        unscheduled: unscheduledOf(answerFor(answers, 'payroll.absences', employeeId), employeeId),
         benefits: benefitsOf(answerFor(answers, 'payroll.benefits', employeeId), employeeId),
       },
     ]),

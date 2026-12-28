@@ -229,6 +229,17 @@ describe('question kinds', () => {
         ],
       }).success,
     ).toBe(false);
+    // Whether the contract was suspended is asked only of an absence the law does not settle.
+    const suspension = (kind: string, suspended?: boolean) =>
+      absences.answer({ month: '2026-10' }).safeParse({
+        absences: [{ employeeId: log, kind, from: '2026-10-05', to: '2026-10-05', suspended }],
+      }).success;
+    expect([true, false, undefined].map((value) => suspension('other', value))).toEqual([
+      true,
+      true,
+      true,
+    ]);
+    expect([suspension('unpaid', true), suspension('unpaid')]).toEqual([false, true]);
 
     const deferral = questionKinds['deferral.schedule'];
     expect(deferral.answer({}).safeParse({ from: '2026-10', months: 121 }).success).toBe(false);

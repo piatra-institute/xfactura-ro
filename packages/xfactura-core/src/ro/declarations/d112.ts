@@ -269,9 +269,11 @@ export type D112Insured = {
     normHours: number;
     /** A_sal1 (B1_sal1): the monthly gross base salary of the contract. */
     baseSalary: number;
-    /** A_6 (B1_6): hours actually worked in the month. */
+    /** A_6 (B1_6): hours worked in the month, those of the sick days the employer pays for included
+     * (OPANAF nr. 605/2026 anexa nr. 6, section A rd. 5: „considerate ore efectiv lucrate”). */
     hoursWorked: number;
-    /** A_7 (B1_7): hours the contract was suspended in the month, medical leave included. */
+    /** A_7 (B1_7): hours the contract was suspended in the month, but for the sick days the employer
+     * pays for (rd. 6). */
     hoursSuspended: number;
     /** A_8 (B1_15, B2_2, B4_1): days worked. */
     daysWorked: number;

@@ -722,6 +722,8 @@ export interface StatedAbsence {
   to: LocalDate;
   /** The medical certificate's indemnity code, when stated. */
   code?: string;
+  /** Another absence: whether the contract was suspended on its days, once stated. */
+  suspended?: boolean;
 }
 
 /** A benefit in kind: its kind, and its value in bani as stated in the answer or in the run. */
@@ -735,6 +737,8 @@ export interface StatedBenefit {
 export interface StatedMonth {
   absences: readonly StatedAbsence[] | null;
   benefits: readonly StatedBenefit[] | null;
+  /** The working days the answer about absences says the contract's schedule leaves free. */
+  unscheduled?: number;
 }
 
 /** The terms of a contract that count in a payroll month. */

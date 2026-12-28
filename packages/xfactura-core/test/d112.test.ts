@@ -189,8 +189,8 @@ const sick = (certificates: D112SickCertificate[] = sickCertificates, patch: Pat
     ...patch,
     employment: {
       baseSalary: 6000,
-      hoursWorked: 72,
-      hoursSuspended: 104,
+      hoursWorked: 144,
+      hoursSuspended: 32,
       daysWorked: 9,
       unemploymentBase: 4368,
       camBase: 4000,
@@ -905,7 +905,7 @@ describe('D112 medical leave', () => {
       ...elements(xml, 'asiguratD'),
     ]).toEqual([
       '<asiguratB1 B1_1="1" B1_sal1="6000" B1_sal2="4368" B1_2="0" B1_3="N" B1_4="8" B1_5="4000"' +
-        ' B1_6="72" B1_7="104" B1_8="0" B1_9="0" B1_10="4368" B1_15="9" B1_16="0" B1_17="0"/>',
+        ' B1_6="144" B1_7="32" B1_8="0" B1_9="0" B1_10="4368" B1_15="9" B1_16="0" B1_17="0"/>',
       '<asiguratB2 B2_2="9" B2_3="0" B2_4="0" B2_5="2455" B2_6="0" B2_7="0" B2_5P="0" B2_6P="0"' +
         ' B2_7P="0" B2_5S="0" B2_5C="0" B2_6S="0" B2_6C="0" B2_7S="0" B2_7C="0"/>',
       '<asiguratB3 B3_1="11" B3_2="0" B3_3="0" B3_4="0" B3_5="0" B3_6="11" B3_7="1913" B3_7D="0"' +

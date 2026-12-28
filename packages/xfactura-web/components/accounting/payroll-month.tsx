@@ -52,6 +52,7 @@ const absenceLabels = {
   medical: 'concediu medical',
   unpaid: 'concediu fără plată',
   other: 'altă absență',
+  schedule: 'zile în afara programului de lucru',
 };
 const reasons = [
   { id: 'error', label: 'O eroare găsită după înregistrare' },
@@ -335,7 +336,7 @@ export function PayrollMonth({
             none="Niciun salariat nu a absentat."
             open="Nu s-a răspuns încă la întrebarea despre absențe."
             row={(absence) =>
-              `${nameOf(absence.employeeId)}: ${absenceLabels[absence.kind]}, ${formatInterval(absence.from, absence.to)}`
+              `${nameOf(absence.employeeId)}: ${absenceLabels[absence.kind]}${absence.days ? ` (${absence.days})` : ''}, ${formatInterval(absence.from, absence.to)}`
             }
           />
           <AskInPlace

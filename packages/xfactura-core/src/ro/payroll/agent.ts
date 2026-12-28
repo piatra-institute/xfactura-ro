@@ -136,6 +136,14 @@ export const detectors: readonly PayrollDetector[] = [
   },
   {
     kind: 'payroll.due',
+    code: 'D112.differs',
+    summary:
+      'A month whose filed D112, compared with the books as they are now, is to be checked and may need a rectifying D112; listed only for a caller who may read health data.',
+    rules: [],
+    next: [{ operation: 'declarations.prepare', by: 'agent' }],
+  },
+  {
+    kind: 'payroll.due',
     code: 'recompute',
     summary:
       'A posted month from January 2026 whose amounts the calculation no longer gives, or that it can no longer check without an answer: corrected in month order.',

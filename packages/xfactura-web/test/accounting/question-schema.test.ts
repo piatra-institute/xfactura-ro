@@ -123,8 +123,10 @@ test('a month’s absences are answered row by row, as the engine takes them', (
     ['kind', 'select'],
     ['from', 'date'],
     ['to', 'date'],
+    ['days', 'integer'],
     ['code', 'text'],
     ['certificateEvidenceId', 'evidence'],
+    ['suspended', 'boolean'],
   ]);
   // No row: nobody was absent.
   const none = enteredAnswer(variant!.fields, new FormData());
@@ -136,21 +138,44 @@ test('a month’s absences are answered row by row, as the engine takes them', (
   for (const key of ['2', '3']) {
     data.append('absences', key);
     data.set(`absences.${key}.employeeId`, id);
-    data.set(`absences.${key}.kind`, key === '2' ? 'medical' : 'unpaid');
+    data.set(`absences.${key}.kind`, key === '2' ? 'medical' : 'other');
     data.set(`absences.${key}.from`, '2026-10-05');
     data.set(`absences.${key}.to`, '2026-10-06');
     data.set(`absences.${key}.code`, key === '2' ? '01' : '');
     data.set(`absences.${key}.certificateEvidenceId`, key === '2' ? id : '');
+    // Left without a choice for the medical leave, answered „Nu” for the other absence.
+    data.set(`absences.${key}.suspended`, key === '2' ? '' : 'false');
   }
   const answer = enteredAnswer(variant!.fields, data);
   const dates = { from: '2026-10-05', to: '2026-10-06' };
   expect(answer).toEqual({
     absences: [
       { employeeId: id, kind: 'medical', ...dates, code: '01', certificateEvidenceId: id },
-      { employeeId: id, kind: 'unpaid', ...dates },
+      { employeeId: id, kind: 'other', ...dates, suspended: false },
     ],
   });
   expect(kind.answer(params as never).safeParse(answer).success).toBe(true);
+});
+
+test('the days a schedule leaves free are one row, with their number', () => {
+  const params = { month: '2026-10' };
+  const kind = questionKind('payroll.absences')!;
+  const [variant] = answerVariants('payroll.absences', params)!;
+  const id = '7d1f6f7e-9d5c-4c6a-8f55-0b8a3c0d9e11';
+  const takes = (absence: string, days: string, to = '2026-10-31') => {
+    const data = new FormData();
+    data.append('absences', '1');
+    const row = { employeeId: id, kind: absence, from: '2026-10-01', to, days };
+    for (const [name, value] of Object.entries(row)) data.set(`absences.1.${name}`, value);
+    const answer = enteredAnswer(variant!.fields, data);
+    return kind.answer(params as never).safeParse(answer).success;
+  };
+  expect(takes('schedule', '9')).toBe(true);
+  expect([
+    takes('schedule', ''),
+    takes('unpaid', '9'),
+    takes('schedule', '9', '2026-11-30'),
+  ]).toEqual([false, false, false]);
 });
 
 test('a month’s benefits are rows with an amount and a document; no other list has a form', () => {

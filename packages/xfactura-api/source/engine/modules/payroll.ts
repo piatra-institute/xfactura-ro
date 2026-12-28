@@ -57,8 +57,6 @@ import {
 import type { Transaction } from '../db/database';
 import { PartyIdentities } from '../db/identity';
 import {
-  artifactEvents,
-  artifacts,
   employees,
   employmentTerms,
   entries,
@@ -408,7 +406,11 @@ export { Sealer };
 /** The month's posted payroll runs, by round: each posting's run, while its entry stands. */
 export async function postedRuns(tx: Transaction, companyId: string, month: string) {
   const rows = await tx
-    .select({ input: proposalVersions.input, subject: proposals.subjectKey })
+    .select({
+      input: proposalVersions.input,
+      subject: proposals.subjectKey,
+      postedAt: entries.postedAt,
+    })
     .from(entries)
     .innerJoin(
       proposals,
@@ -433,8 +435,79 @@ export async function postedRuns(tx: Transaction, companyId: string, month: stri
     .map((row) => ({
       round: Number(row.subject.split(':')[2]),
       runId: (JSON.parse(row.input) as { runId: string }).runId,
+      postedAt: row.postedAt,
     }))
     .sort((a, b) => a.round - b.round);
+}
+
+/** The first month OPANAF nr. 605/2026 applies to (art. 6 alin. (1)). The months before are under
+ * the common order 2.066/248/1.377/3.103/2025, which the sources do not have. */
+export const instructionsFrom = '2026-07';
+/** The order's place, cited in brackets, for a month it applies to. */
+export const orderCited = (month: string, place: string) =>
+  month >= instructionsFrom ? ` (OPANAF nr. 605/2026 ${place})` : '';
+
+/** A month's D112 as ANAF has it last: the run it declares and the hash of its days not worked
+ * (`summary.away`), or, for one a person recorded as filed outside since (`obligation.filed`), only
+ * when that was recorded, for nobody told its content. */
+export type FiledD112 = {
+  runId: string | null;
+  away: string | null;
+  outsideAt: string | null;
+  /** Whether it may declare this posted run: the outside one, when recorded after its posting. */
+  declares: (run: { runId: string; postedAt: string }) => boolean;
+};
+
+/** The last D112 submitted of each month that has one filed from here, in month order. One
+ * prepared only, or rejected by ANAF, is not filed. */
+export async function filedD112s(
+  tx: Transaction,
+  companyId: string,
+): Promise<Map<string, FiledD112>> {
+  const rows = await tx.all<{
+    month: string;
+    summary: string | null;
+    filedAt: string;
+    outsideAt: string | null;
+  }>(sql`
+    select a.period as month,
+      (select e.detail from acc_artifact_events e
+        where e.company_id = a.company_id and e.artifact_id = a.id and e.state = 'prepared'
+        order by e.seq limit 1) as summary,
+      f.created_at as filedAt,
+      (select max(r.created_at) from acc_questions q
+        join acc_question_answers r on r.company_id = q.company_id and r.question_id = q.id
+        where q.company_id = a.company_id and q.kind = 'obligation.filed'
+          and q.subject_kind = 'obligation' and q.subject_id = 'D112/' || a.period) as outsideAt
+    from acc_artifacts a
+    join acc_artifact_events f on f.company_id = a.company_id and f.artifact_id = a.id
+      and f.seq = (select min(e.seq) from acc_artifact_events e
+        where e.company_id = a.company_id and e.artifact_id = a.id
+          and e.state in ('submitted', 'accepted'))
+    where a.company_id = ${companyId} and a.kind = 'D112'
+      and (select e.state from acc_artifact_events e
+        where e.company_id = a.company_id and e.artifact_id = a.id
+          and e.state in ('submitted', 'accepted', 'rejected')
+        order by e.seq desc limit 1) <> 'rejected'
+    order by a.period, f.created_at, a.created_at, f.rowid`);
+  return new Map(
+    rows.map((row) => {
+      const { runId = null, away = null } = JSON.parse(row.summary ?? '{}') as {
+        runId?: string;
+        away?: string;
+      };
+      const outsideAt = row.outsideAt && row.outsideAt >= row.filedAt ? row.outsideAt : null;
+      return [
+        row.month,
+        {
+          runId,
+          away,
+          outsideAt,
+          declares: (run) => (outsideAt ? run.postedAt <= outsideAt : run.runId === runId),
+        },
+      ];
+    }),
+  );
 }
 
 /** The month's posted payroll run: the latest round standing, which a correction makes the
@@ -2851,7 +2924,7 @@ export class Payroll {
   /**
    * The worklist's payroll items (`payroll.due`): each REGES-ONLINE transmission not recorded,
    * blocking once its deadline passed or when the deadline is not sourced; each month corrected
-   * after its D112 was filed, whose rectifying D112 is still to prepare; and each posted month
+   * after its D112 was filed, whose rectifying D112 is still to file; and each posted month
    * the calculation no longer gives (`outdated`), or that no longer matches the terms and answers
    * in force (`restated`), named by its month only.
    */
@@ -2893,44 +2966,16 @@ export class Payroll {
         ],
       });
     }
-    // A month corrected after its D112 was filed: the filed return declares an earlier run.
-    const rows = await tx
-      .select({
-        id: artifacts.id,
-        period: artifacts.period,
-        state: artifactEvents.state,
-        detail: artifactEvents.detail,
-      })
-      .from(artifacts)
-      .innerJoin(
-        artifactEvents,
-        and(
-          eq(artifactEvents.companyId, artifacts.companyId),
-          eq(artifactEvents.artifactId, artifacts.id),
-        ),
-      )
-      .where(and(eq(artifacts.companyId, companyId), eq(artifacts.kind, 'D112')))
-      .orderBy(asc(artifactEvents.seq));
-    const returns = new Map<string, { period: string; runId: string | null; filed: boolean }>();
-    for (const row of rows) {
-      const item = returns.get(row.id) ?? { period: row.period, runId: null, filed: false };
-      if (row.state === 'prepared' && row.detail)
-        item.runId = (JSON.parse(row.detail) as { runId?: string }).runId ?? null;
-      if (row.state === 'submitted' || row.state === 'accepted') item.filed = true;
-      returns.set(row.id, item);
-    }
-    const months = [
-      ...new Set([...returns.values()].filter((item) => item.filed).map((item) => item.period)),
-    ];
-    for (const month of months.sort()) {
-      const current = await postedRun(tx, companyId, month);
-      const declared = [...returns.values()].filter((item) => item.period === month);
-      if (!current || declared.some((item) => item.runId === current)) continue;
+    // A month corrected after its D112 was filed: the last return filed declares an earlier run.
+    for (const [month, filed] of await filedD112s(tx, companyId)) {
+      const run = (await postedRuns(tx, companyId, month)).at(-1);
+      if (!run || filed.declares(run)) continue;
+      const current = run.runId;
       items.push({
         subject: { kind: 'declaration', id: `D112:${month}` },
         severity: 'block',
         period: month,
-        message: `Statul de plată pentru ${month} a fost corectat după depunerea D112: depuneți D112 rectificativă pentru lună (OPANAF nr. 605/2026 anexa nr. 6 cap. II pct. 2).`,
+        message: `Statul de plată pentru ${month} a fost corectat după depunerea D112: depuneți D112 rectificativă pentru lună${orderCited(month, 'anexa nr. 6 cap. II pct. 2')}.`,
         details: { month, runId: current, rules: ['ro.payroll.correction.retroactive'] },
         labels: {
           month: periodLabel('Lună'),

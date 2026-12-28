@@ -365,7 +365,7 @@ describe('a run that no longer matches what is stated', () => {
         code: 'RUN_ABSENCES',
         severity: 'block',
         message:
-          'Ene Ana, contractul CIM-1: statul de plată are numai 12 zile active, iar pentru lună s-a declarat că nu a absentat (22 de zile active).',
+          'Ene Ana, contractul CIM-1: statul de plată are numai 12 zile active, iar pentru lună s-a declarat că nu a absentat (22 de zile active). Dacă programul de lucru nu cuprinde toate zilele lucrătoare ale lunii, adăugați în răspunsul despre absențe zilele în afara programului.',
       }),
     ]);
     const refused = await recognize(same);
@@ -391,6 +391,31 @@ describe('a run that no longer matches what is stated', () => {
     expect(codes((await prepare(pay(18, '5400.00'), own)).mismatches)).toEqual(['ack RUN_DAYS']);
     await raise('2026-10-01', '6000', { dailyHours: 4 });
     expect(codes((await prepare(pay(12, '3273.00'))).mismatches)).toEqual(['ack RUN_DAYS']);
+  });
+
+  test('full days on fewer days a week: the answer says how many the schedule leaves free', async () => {
+    const { prepare, absent, unpaid, pay, post } = await employer();
+    const free = (days: number) => ({
+      kind: 'schedule',
+      from: '2026-10-01',
+      to: '2026-10-31',
+      days,
+    });
+    await absent();
+    const three = pay(13, '3545.00');
+    expect(codes((await prepare(three)).mismatches)).toEqual(['block RUN_ABSENCES']);
+    // A day fewer than the run needs is still a day nobody told of.
+    await absent(free(8));
+    expect(codes((await prepare(three)).mismatches)).toEqual(['block RUN_ABSENCES']);
+    await absent(free(9));
+    expect((await prepare(three)).mismatches).toEqual([]);
+    // Every day of the month paid as worked, although some are free: to confirm.
+    expect(codes((await prepare()).mismatches)).toEqual(['ack RUN_DAYS']);
+    // A week of leave has 3 days of work: 10 are left.
+    await absent(free(9), unpaid('2026-10-05', '2026-10-09'));
+    expect((await prepare(pay(10, '2727.00'))).mismatches).toEqual([]);
+    await absent(free(9));
+    expect((await post(await prepare(three))).status).toBe('posted');
   });
 
   test('the pay entered against the base salary in force: less for a whole month is refused', async () => {

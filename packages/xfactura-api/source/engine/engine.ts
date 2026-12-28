@@ -319,7 +319,7 @@ import {
 } from './modules/production';
 import { d394Declaration } from './modules/d394';
 import { d406Declaration } from './modules/d406';
-import { d112Declaration } from './modules/d112';
+import { d112Declaration, d112Work } from './modules/d112';
 import { d205Declaration } from './modules/d205';
 import { d207Declaration } from './modules/d207';
 import { d212Declaration } from './modules/d212';
@@ -1134,7 +1134,10 @@ export class Engine {
         schemes: (tx, companyId, today) => schemeWork(tx, companyId, today),
         yearEnd: async (tx, companyId, today) =>
           yearEndWork(tx, companyId, today, await this.proposals.ruleContext(tx, companyId)),
-        payroll: (tx, companyId, today) => this.payroll.work(tx, companyId, today),
+        payroll: async (tx, companyId, today) => [
+          ...(await this.payroll.work(tx, companyId, today)),
+          ...(await d112Work(tx, companyId, secret)),
+        ],
         trade: (tx, companyId, today) => this.trade.work(tx, companyId, today),
         retail: async (tx, companyId, today) =>
           retailWork(tx, companyId, today, await this.proposals.ruleContext(tx, companyId)),

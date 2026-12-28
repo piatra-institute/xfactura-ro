@@ -9,7 +9,7 @@ import { actionDecisions, actionExecutions, actionRequests, type Role } from '..
 import type { Access, Actor, Commands, Permission } from './commands';
 import { requireActiveApprover, requireSegregated, segregationOn } from './controls';
 import { entryTextKeys, maskCnps, payClasses, previewWithoutPersons } from './personal';
-import { declarationClasses } from '../modules/declarations';
+import { declarationClasses, noticesWithoutHealth } from '../modules/declarations';
 import { previewWithoutPay } from './salaries';
 import { hashedClasses } from './withheld-hashes';
 
@@ -330,7 +330,8 @@ export class Actions {
    * accounts' open items and its findings name no employee, `previewWithoutPersons`; a batch's
    * members and a template's backtest show a payment of pay without the person,
    * `previewWithoutPay`), and a caller who may not read personal data in clear no CNP (a finding
-   * quoting a record, a figure's document number in the input). Nor does either read a hash as the engine keeps it
+   * quoting a record, a figure's document number in the input), and one who may not read health
+   * data no notice of a return about someone's absence. Nor does either read a hash as the engine keeps it
    * (`WithheldHashes`): the preview's, which `actions.approve` takes in both forms, and those the
    * input, the preview and the result hold. A return's XML hash is null to who may not read its
    * classes, as `declarations.list` gives it. */
@@ -356,6 +357,11 @@ export class Actions {
     const kind = view.operation === 'declarations.authorize' && (preview as { kind?: string }).kind;
     if (kind && !disclosable(declarationClasses(kind)))
       preview = { ...(preview as Record<string, JsonValue>), xmlHash: null };
+    if (kind && !disclosable(['health'])) {
+      const { notices, ...rest } = preview as { notices?: JsonValue[] } & Record<string, JsonValue>;
+      const told = noticesWithoutHealth(notices);
+      preview = { ...rest, ...(told.length ? { notices: told } : {}) } as JsonValue;
+    }
     const shown = { ...view, input, preview };
     return disclosable(hashedClasses)
       ? shown

@@ -291,6 +291,9 @@ describe('what a month still asks before it is computed', () => {
     const other = { ...medical, kind: 'other' as const };
     expect(messages(undefined, [other], [], true)).toHaveLength(1);
     expect(messages({ ...emptyEntry, leaveDays: 3 }, [other], [], true)).toEqual([]);
+    const free = { ...medical, kind: 'schedule' as const, days: 9 };
+    expect(messages(undefined, [free], [], true)[0]).toContain('în afara programului');
+    expect(messages({ ...emptyEntry, activeDays: 13 }, [free], [], true)).toEqual([]);
   });
   test('amounts that would replace the salary without naming it', () => {
     const bonus = { key: '1', kind: 'bonus', amount: '500.00', label: 'Primă' };

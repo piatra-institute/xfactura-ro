@@ -234,8 +234,8 @@ export function payrollReturn(half: 1 | 2) {
     employment: {
       ...ordinary.employment,
       baseSalary: 6000,
-      hoursWorked: 72,
-      hoursSuspended: 104,
+      hoursWorked: 144,
+      hoursSuspended: 32,
       daysWorked: 9,
       unemploymentBase: 4368,
       camBase: 4000,

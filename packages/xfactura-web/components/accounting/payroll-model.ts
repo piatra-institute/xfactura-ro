@@ -137,11 +137,14 @@ export const needsBirthDate = (cnp: string) => /^[789]/.test(cnp.trim());
 
 export type Absence = {
   employeeId: string;
-  kind: 'medical' | 'unpaid' | 'other';
+  /** `schedule`: working days the contract's schedule leaves free, by their number (`days`). */
+  kind: 'medical' | 'unpaid' | 'other' | 'schedule';
   from: string;
   to: string;
+  days?: number;
   code?: string;
   certificateEvidenceId?: string;
+  suspended?: boolean;
 };
 export type Benefit = {
   employeeId: string;
@@ -472,6 +475,10 @@ export function entryProblems(
   if (absences.some(({ kind }) => kind === 'unpaid') && activeDays === null)
     problems.push(
       'Salariatul a avut concediu fără plată: completați zilele active, fără zilele acestui concediu.',
+    );
+  if (absences.some(({ kind }) => kind === 'schedule') && activeDays === null)
+    problems.push(
+      'Salariatul are zile lucrătoare în afara programului de lucru: completați zilele active, fără aceste zile.',
     );
   if (
     absences.some(({ kind }) => kind === 'other') &&

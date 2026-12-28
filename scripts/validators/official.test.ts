@@ -1153,8 +1153,8 @@ const sickEmployee = insured({
   from: '2022-06-01',
   employment: {
     baseSalary: 6000,
-    hoursWorked: 72,
-    hoursSuspended: 104,
+    hoursWorked: 136,
+    hoursSuspended: 40,
     daysWorked: 9,
     unemploymentBase: 4369,
     camBase: 3816,
@@ -1230,8 +1230,8 @@ const sickLeave: Record<string, D112> = {
         ...fullTimeEmployee,
         employment: {
           baseSalary: 6000,
-          hoursWorked: 120,
-          hoursSuspended: 40,
+          hoursWorked: 144,
+          hoursSuspended: 16,
           daysWorked: 15,
           unemploymentBase: 5124,
           camBase: 4968,
@@ -1274,8 +1274,8 @@ const sickLeave: Record<string, D112> = {
       ...fullTimeEmployee,
       employment: {
         baseSalary: 6000,
-        hoursWorked: 160,
-        hoursSuspended: 16,
+        hoursWorked: 176,
+        hoursSuspended: 0,
         daysWorked: 20,
         unemploymentBase: 5767,
         camBase: 5767,
@@ -1728,7 +1728,7 @@ describe('official D112 validation of medical leave', () => {
       // The same employee in section A: the structure does not allow D beside it.
       const sectionA = mutate(
         '<asiguratB1 B1_1="1" B1_sal1="6000" B1_sal2="4369"',
-        '<asiguratA A_1="1" A_sal1="6000" A_sal2="4369" A_2="0" A_3="N" A_4="8" A_5="3816" A_6="72" A_7="104" A_8="9" A_9="4369" A_11="4369" A_12="437" A_13="4369" A_14="1092" A_13P="0" A_14P="0" A_11P="0" A_12P="0" A_14D="0" A_12D="0" A_13S="0" A_13C="0"/>\n    <asiguratX',
+        '<asiguratA A_1="1" A_sal1="6000" A_sal2="4369" A_2="0" A_3="N" A_4="8" A_5="3816" A_6="136" A_7="40" A_8="9" A_9="4369" A_11="4369" A_12="437" A_13="4369" A_14="1092" A_13P="0" A_14P="0" A_11P="0" A_12P="0" A_14D="0" A_12D="0" A_13S="0" A_13C="0"/>\n    <asiguratX',
       )
         .replace(/ *<asiguratX [^>]*\/>\n( *<asiguratB[234] [^>]*\/>\n){3}/, '')
         .replace('E3_1="B"', 'E3_1="A"');

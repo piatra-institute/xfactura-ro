@@ -245,6 +245,10 @@ export interface Draft {
   withheld?: Withheld;
 }
 
+/** An item whose being there already tells of data of `visibleTo`'s classes is listed only for a
+ * caller who may read them; its detector leaves it out, so that no cursor or count tells of it. */
+type Hidden = { visibleTo?: readonly DataClass[] };
+
 /** A question about a member of a family enterprise (`pit.member`), as a step asks it or an open
  * one's item shows it, without their name. */
 const withoutMember = (asked: { [key: string]: JsonValue }) =>
@@ -268,6 +272,8 @@ export interface WorkContext {
   companyId: string;
   /** The engine's Bucharest date. */
   today: LocalDate;
+  /** Whether the caller may read data of these classes (`Hidden`). */
+  discloses: Caller['discloses'];
 }
 
 /** What the caller may do and read, which the steps it is shown depend on. */
@@ -1841,6 +1847,7 @@ export type YearEndWorkItem = {
   next: WorkStep[];
   withheld?: Withheld;
 };
+export type PayrollWorkItem = YearEndWorkItem & Hidden;
 export type YearEndWorkOf = (
   tx: Transaction,
   companyId: string,
@@ -1883,15 +1890,20 @@ function yearEndDetector(source: YearEndWorkOf): Detector {
 // after a correction (core ro/payroll/agent.ts).
 
 /** An item of the payroll module, as the worklist reads it. */
-export type PayrollWorkOf = YearEndWorkOf;
+export type PayrollWorkOf = (
+  tx: Transaction,
+  companyId: string,
+  today: LocalDate,
+) => Promise<PayrollWorkItem[]>;
 
 function payrollDetector(source: PayrollWorkOf): Detector {
   const cursorOf = (item: YearEndWorkItem) => `${item.subject.kind}:${item.subject.id}`;
   return {
     id: 'payroll',
     kinds: ['payroll.due'],
-    async list({ tx, companyId, today }, page) {
+    async list({ tx, companyId, today, discloses }, page) {
       const found = (await source(tx, companyId, today))
+        .filter((item) => !item.visibleTo || discloses(item.visibleTo))
         .sort((a, b) => cursorOf(a).localeCompare(cursorOf(b)))
         .filter((item) =>
           page.only !== undefined
@@ -3362,8 +3374,13 @@ export class Work {
     };
   }
 
-  private context(tx: Transaction, companyId: string): WorkContext {
-    return { tx, companyId, today: bucharestDate(this.clock()) };
+  private context(tx: Transaction, companyId: string, caller: Caller): WorkContext {
+    return {
+      tx,
+      companyId,
+      today: bucharestDate(this.clock()),
+      discloses: caller.discloses,
+    };
   }
 
   /**
@@ -3627,8 +3644,8 @@ export class Work {
 
   list(actor: Actor, input: z.infer<typeof workListInput>) {
     return this.commands.read(actor, 'work.list', async (tx, access) => {
-      const context = this.context(tx, actor.companyId);
       const caller = await this.caller(tx, actor, access.role);
+      const context = this.context(tx, actor.companyId, caller);
       const asOfSeq = await auditHead(tx, actor.companyId);
       let start = 0;
       let resume: string | null = null;
@@ -3701,8 +3718,8 @@ export class Work {
    * yet: a zero is said only by a complete count.
    */
   async tally(tx: Transaction, actor: Actor, role: Role, deadline: number) {
-    const context = this.context(tx, actor.companyId);
     const caller = await this.caller(tx, actor, role);
+    const context = this.context(tx, actor.companyId, caller);
     const asOfSeq = await auditHead(tx, actor.companyId);
     const by = { person: 0, agent: 0, neither: 0 };
     const severity: Record<WorkSeverity, number> = { block: 0, warn: 0, info: 0 };
@@ -3746,7 +3763,8 @@ export class Work {
   }
 
   /** The item of this kind about this subject, if it still waits. */
-  private async find(context: WorkContext, id: string, caller: Caller) {
+  private async find(tx: Transaction, companyId: string, id: string, caller: Caller) {
+    const context = this.context(tx, companyId, caller);
     const { kind, subject } = parseItemId(id);
     const found: Draft[] = [];
     for (const detector of this.byKind.get(kind)!)
@@ -3766,7 +3784,8 @@ export class Work {
   get(actor: Actor, input: z.infer<typeof workGetInput>) {
     return this.commands.read(actor, 'work.get', async (tx, access) => {
       const found = await this.find(
-        this.context(tx, actor.companyId),
+        tx,
+        actor.companyId,
         input.id,
         await this.caller(tx, actor, access.role),
       );
@@ -3814,7 +3833,7 @@ export class Work {
         403,
       );
       // Only the item's fingerprint and severity decide here, never its steps.
-      const found = await this.find(this.context(tx, actor.companyId), input.id, {
+      const found = await this.find(tx, actor.companyId, input.id, {
         agent: !!actor.agentId,
         roleAllows: () => false,
         allowed: () => false,

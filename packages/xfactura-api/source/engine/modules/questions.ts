@@ -691,7 +691,7 @@ export const absencesView = z.object({
       at: z.string(),
       /** The answer kept as evidence (`health`, `payroll`, `personal`). */
       evidenceId: z.string(),
-      /** As answered: `{ employeeId, kind, from, to, code?, certificateEvidenceId? }`; null and
+      /** As answered: `{ employeeId, kind, from, to, days?, code?, certificateEvidenceId?, suspended? }`; null and
        * `redacted` for a caller who may not read health data. */
       absences: z.array(z.unknown()).nullable(),
       redacted: z.literal(true).optional(),

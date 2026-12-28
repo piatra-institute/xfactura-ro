@@ -226,9 +226,14 @@ const deferralSchedule = define({
 const absence = z
   .object({
     employeeId: z.uuid(),
-    kind: z.enum(['medical', 'unpaid', 'other']),
+    /** `schedule` is no absence: working days of the month on which the contract's schedule has no
+     * work (three days a week), told as their number between two dates. */
+    kind: z.enum(['medical', 'unpaid', 'other', 'schedule']),
     from: day,
     to: day,
+    /** For `schedule`: how many working days between `from` and `to` the schedule leaves free, but
+     * for those another absence of the answer covers. */
+    days: z.number().int().min(1).max(23).optional(),
     /** The medical certificate's code of indemnity (cod indemnizație), for sick leave. */
     code: z
       .string()
@@ -236,6 +241,10 @@ const absence = z
       .optional(),
     /** The medical certificate (certificat de concediu medical). */
     certificateEvidenceId: z.uuid().optional(),
+    /** For another absence: whether the contract was suspended on those days (child-raising leave,
+     * Codul muncii art. 51 alin. (1); an unjustified absence only as the collective agreement, the
+     * contract or the internal rules provide, alin. (2)). D112 asks for it. */
+    suspended: z.boolean().optional(),
   })
   .strict()
   .refine((value) => value.from <= value.to, {
@@ -245,12 +254,22 @@ const absence = z
   .refine((value) => value.kind !== 'medical' || value.certificateEvidenceId !== undefined, {
     message: 'Concediul medical se dovedește cu certificatul medical.',
     path: ['certificateEvidenceId'],
+  })
+  .refine((value) => value.kind === 'other' || value.suspended === undefined, {
+    message:
+      'Suspendarea contractului se precizează numai la altă absență: concediul medical și cel fără plată îl suspendă prin lege.',
+    path: ['suspended'],
+  })
+  .refine((value) => (value.kind === 'schedule') === (value.days !== undefined), {
+    message:
+      'Numărul de zile se completează la zilele în afara programului de lucru, și numai la ele.',
+    path: ['days'],
   });
 
 const payrollAbsences = define({
   id: 'payroll.absences',
   summary:
-    "A month's absences of the employees before its payroll is prepared: sick leave with each medical certificate as evidence, unpaid and other leave; none is an empty list.",
+    "A month's absences of the employees before its payroll is prepared: sick leave with each medical certificate as evidence, unpaid leave, any other absence with whether it suspended the contract, and how many working days the contract's schedule leaves free; none is an empty list.",
   holds: 'perPeriod',
   subjects: ['company', 'employee'],
   params: z.object({ month }).strict(),
@@ -263,7 +282,13 @@ const payrollAbsences = define({
         // stated with its own dates, a medical certificate covers days of one month only.
         for (const [index, item] of absences.entries()) {
           const [first, last] = [item.from.slice(0, 7), item.to.slice(0, 7)];
-          if (item.kind === 'medical' && first !== last)
+          if (item.kind === 'schedule' && (first !== params.month || last !== params.month))
+            context.addIssue({
+              code: 'custom',
+              message: `Zilele în afara programului de lucru se declară pentru fiecare lună: alegeți prima și ultima zi din luna ${params.month.split('-').reverse().join('.')}.`,
+              path: ['absences', index, 'from'],
+            });
+          else if (item.kind === 'medical' && first !== last)
             context.addIssue({
               code: 'custom',
               message:

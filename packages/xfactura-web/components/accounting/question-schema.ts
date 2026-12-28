@@ -220,7 +220,9 @@ const ownLabels: Record<string, Record<string, string>> = {
     kind: 'Felul absenței',
     from: 'Prima zi',
     to: 'Ultima zi',
+    days: 'Numărul de zile',
     certificateEvidenceId: 'Certificatul medical',
+    suspended: 'Contractul a fost suspendat',
   },
   'payroll.benefits': {
     kind: 'Felul avantajului',
@@ -304,6 +306,7 @@ const ownEnumLabels: Record<string, Record<string, string>> = {
     medical: 'Concediu medical',
     unpaid: 'Concediu fără plată',
     other: 'Altă absență',
+    schedule: 'Zile în afara programului de lucru (nu este absență)',
   },
   'payroll.benefits': {
     car: 'Autoturismul firmei, folosit și în scop personal',
@@ -333,8 +336,10 @@ const variantLabels: Record<string, string[]> = {
 const listedAnswers: Record<string, string> = { 'provisions.review': 'obligations' };
 const fieldConditions: Record<string, Record<string, string>> = {
   'payroll.absences': {
+    days: 'la zilele în afara programului de lucru, fără cele din concediul medical',
     code: 'la concediul medical',
     certificateEvidenceId: 'obligatoriu la concediul medical',
+    suspended: 'la altă absență',
   },
   'vehicle.use': {
     logEvidenceId: 'necesară dacă vehiculul este folosit exclusiv pentru activitatea economică',
