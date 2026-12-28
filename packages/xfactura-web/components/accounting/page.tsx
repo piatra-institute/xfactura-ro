@@ -81,7 +81,8 @@ function Accounting() {
         token: invite,
       });
       setSelected(joined.id);
-      history.replaceState(null, '', '/contabilitate');
+      // The address names the company joined, or a reload would open the first of several.
+      history.replaceState(null, '', companyUrl(joined.id));
     }
     const choices = await get<Company[]>('/api/accounting/v1/companies');
     setPerson(user);

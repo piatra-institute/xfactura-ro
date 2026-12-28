@@ -653,6 +653,8 @@ async function viewer(page: Page, browser: Browser, info: TestInfo, company: str
   await guest.getByLabel('Parolă', { exact: true }).fill('synthetic-browser-password');
   await guest.getByRole('button', { name: 'Intră în cont', exact: true }).click();
   await expect(currentCompany(guest)).toHaveText(company);
+  // The person may belong to other companies too: a reload stays in the one they were invited to.
+  await expect(guest).toHaveURL(/\?company=[0-9a-f-]{36}$/);
   return guest;
 }
 
