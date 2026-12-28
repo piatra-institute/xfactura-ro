@@ -10,6 +10,8 @@ import type { Transaction } from '../db/database';
 import {
   artifactEvents,
   artifacts,
+  bankMovements,
+  bankStatements,
   commands,
   documents,
   employmentTerms,
@@ -26,7 +28,7 @@ import {
   spvMessages,
   type Role,
 } from '../db/schema';
-import { idSchema, type Actor, type Commands } from '../kernel/commands';
+import { idSchema, roleAllows, type Actor, type Commands } from '../kernel/commands';
 import { asksAboutCnp, maskCnpText, printsCnp, shownFilename } from '../kernel/personal';
 import { evidenceUsed, legacyBenefits, q } from '../kernel/work';
 import { answerMediaType } from '../db/invariants';
@@ -54,6 +56,7 @@ import {
   pdfTextSettled,
   type PdfText,
 } from '../adapters/pdf-text';
+import { movementTexts } from './treasury';
 
 export const evidenceInput = z
   .object({
@@ -401,8 +404,24 @@ const xmlSeen = (text: string) =>
       },
     );
 
-/** Whether a text prints a CNP as a text is read (`maskCnpText`). */
-const textPrintsCnp = (text: string) => maskCnpText(text) !== text;
+/** An MT940 statement's own text, told by its fields (its reference, an entry, an entry's text): its
+ * lines break at a width, also inside a number. */
+const mt940Text = /^:(?:20|61|86):/m;
+/** A camt.053 statement's own text, and where one text of a payment ends and the next starts. */
+const camtText = /camt\.053/;
+const nextText = /\s{0,40}<\/(?:[\w-]+:)?Ustrd>\s*<(?:[\w-]+:)?Ustrd>\s*/g;
+/** A bank's text as its import joins it, a payment's texts one per line, without the empty lines an
+ * MT940 may have; null for a text that is not a bank's. */
+function bankText(text: string) {
+  if (mt940Text.test(text)) return text.replace(/\n(?:[ \t]*\n)+/g, '\n');
+  return camtText.test(text) ? text.replace(nextText, '\n') : null;
+}
+/** Whether a text prints a CNP as a text is read (`maskCnpText`), over two lines too in a bank's. */
+const textPrintsCnp = (text: string) => {
+  const bank = bankText(text);
+  const read = bank ?? text;
+  return maskCnpText(read, false, [], bank !== null) !== read;
+};
 
 /** Whether a file's lines print a CNP: an XML's as they are written, its comments included, and as
  * its reader sees them. */
@@ -840,11 +859,11 @@ export class Evidence {
   /**
    * Refuses a file whose data classes the caller may not read (`Commands.disclosable`): a
    * return's XML with CNPs and diagnoses to an agent whose grant reads no payroll, or to a viewer.
-   * Returns what the file holds when its text is still to be read for a CNP: a document was
-   * recorded from it, and the caller may not read personal data.
+   * Returns what the file holds when its text is still to be read for a CNP: the caller may not
+   * read personal data, and a document was recorded from the file or the caller's role is a viewer's.
    */
   private async requireReadable(
-    tx: Pick<Transaction, 'select'>,
+    tx: Transaction,
     actor: Actor,
     role: Role,
     record: EvidenceRecord,
@@ -867,12 +886,41 @@ export class Evidence {
     if (!(await recordedDocuments(tx, actor.companyId, [id])).length) {
       const archive = await this.copyOf(tx, record);
       if (archive) return this.requireReadable(tx, actor, role, record, archive);
-      // A file no document was recorded from (a bank statement, a contract nobody recorded, an
-      // e-Factura archive and its XML whose message recorded none) is given as it is to every
-      // reader of evidence, whatever its text prints: nothing here reads it.
-      return null;
+      // A file no document was recorded from (a bank statement, imported or not, a contract nobody
+      // recorded, an e-Factura archive and its XML whose message recorded none) is given to an
+      // agent of an owner or a reviewer as it is, so that it may import or record it. Whoever only
+      // reads the books, and an agent of theirs, is refused one whose text prints a CNP.
+      if (roleAllows(role, 'write')) return null;
+      // What an import read, however the file writes it: the file is refused when one of its
+      // movements is shown without a CNP.
+      if (await this.movementsPrintCnp(tx, actor.companyId, id))
+        withhold({ classes, reason: readable(['personal']) ? 'role' : 'grant' }, ['personal']);
     }
     return { classes, reason: readable(['personal']) ? 'role' : 'grant' };
+  }
+
+  /** Whether a movement of a statement imported from this file is masked where movements are listed
+   * (`movementTexts`). */
+  private async movementsPrintCnp(tx: Transaction, companyId: string, id: string) {
+    const movements = await tx
+      .select({
+        id: bankMovements.id,
+        reference: bankMovements.reference,
+        counterparty: bankMovements.counterparty,
+      })
+      .from(bankMovements)
+      .innerJoin(
+        bankStatements,
+        and(
+          eq(bankStatements.companyId, bankMovements.companyId),
+          eq(bankStatements.id, bankMovements.statementId),
+        ),
+      )
+      .where(and(eq(bankStatements.companyId, companyId), eq(bankStatements.evidenceId, id)));
+    const shown = await movementTexts(tx, companyId, { personal: false }, movements);
+    return movements.some((movement) =>
+      [movement.reference, movement.counterparty].some((text) => shown(movement.id, text) !== text),
+    );
   }
 
   /**

@@ -205,7 +205,7 @@ const settled = (tx: Transaction, companyId: string) =>
  * entry that explains it names glued to other digits too (`recordTexts`, the movement one record;
  * `individualsByEntry`).
  */
-async function movementTexts(
+export async function movementTexts(
   tx: Transaction,
   companyId: string,
   reads: { personal: boolean },

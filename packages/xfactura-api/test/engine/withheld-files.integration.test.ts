@@ -5,7 +5,7 @@ import type { Actor } from '../../source/engine/kernel/commands';
 import { cnpMask } from '../../source/engine/kernel/personal';
 import type { TextLayer } from '../../source/engine/modules/evidence';
 import { FakeEFactura } from './fakes/efactura';
-import { iban, mtEmpty } from './fixtures/bank';
+import { camt, camtEntry, iban, mt940, mtEmpty } from './fixtures/bank';
 import { invoiceXml, type XmlInput } from './fixtures/invoice';
 import { pdfDocument, show } from './fixtures/pdf';
 import { vatBooks } from './fixtures/vat-carry';
@@ -538,13 +538,120 @@ describe('a file a document was recorded from', () => {
     for (const file of [photo, scan])
       expect(await readers(made, file.evidenceId)).toEqual(everyone);
   });
+});
 
-  // Whether a bank statement's own file is withheld is not settled: until it is, a file no
-  // document was recorded from is read by whoever reads evidence (docs/AGENT_API.md).
-  test('a file no document was recorded from is read as it is', async () => {
+describe('a file no document was recorded from', () => {
+  // An agent imports and records such files, so it reads them; a viewer only reads the books.
+  const viewerRefused = { ...everyone, viewer: [refused, refused] };
+  const statement = (text: string) => mt940.replace('Factura INV-1\nDetalii continuate', text);
+
+  test('is refused to a viewer when its text prints a CNP, whatever its format', async () => {
     const made = await company();
-    const id = await fileOf(made.s, 'extras.pdf', 'application/pdf', printing('extras'));
+    const { s } = made;
+    const csv = (text: string) => `Data;Suma;Detalii\n05.10.2026;-100,00;${text}\n`;
+    const transfer = (text: string) =>
+      camt({ entries: camtEntry({ amount: '100.00', bankRef: 'P-1', text }) });
+    const cases: Record<string, [filename: string, mediaType: string, bytes: string]> = {
+      mt940: ['a.sta', 'text/plain', statement(`Plata Ion Exemplu CNP ${cnp}`)],
+      // The bank breaks the line inside the number, or between two of its subfields.
+      broken: ['b.sta', 'text/plain', statement(`Plata ${cnp.slice(0, 8)}\n${cnp.slice(8)}`)],
+      windows: [
+        'c.sta',
+        'application/octet-stream',
+        statement(`Plata ${cnp.slice(0, 8)}\n${cnp.slice(8)}`).replaceAll('\n', '\r\n'),
+      ],
+      subfields: [
+        'd.sta',
+        'text/plain',
+        statement(`000+20Plata+25${cnp.slice(0, 9)}+26${cnp.slice(9)}`),
+      ],
+      camt: ['e.xml', 'application/xml', transfer(`Plata Ion Exemplu CNP ${cnp}`)],
+      csv: ['f.csv', 'text/csv', csv(`Plata Ion Exemplu ${cnp}`)],
+      blank: ['l.sta', 'text/plain', statement(`Plata ${cnp.slice(0, 9)}\n\n${cnp.slice(9)}`)],
+      texts: [
+        'm.xml',
+        'application/xml',
+        camt({
+          entries: camtEntry({
+            amount: '100.00',
+            bankRef: 'P-1',
+            details: `<NtryDtls><TxDtls><RmtInf><Ustrd>${cnp.slice(0, 9)}</Ustrd>\n<Ustrd>${cnp.slice(9)}</Ustrd></RmtInf></TxDtls></NtryDtls>`,
+          }),
+        }),
+      ],
+      line: ['n.xml', 'application/xml', transfer(`${cnp.slice(0, 9)}\n${cnp.slice(9)}`)],
+      code: ['o.xml', 'application/xml', transfer(`${cnp.slice(0, 9)}&#10;${cnp.slice(9)}`)],
+    };
+    for (const [name, file] of Object.entries(cases))
+      expect([name, await readers(made, await fileOf(s, ...file))]).toEqual([name, viewerRefused]);
+    const pdf = await fileOf(
+      s,
+      'g.pdf',
+      'application/pdf',
+      pdfDocument([{ content: show(72, 780, `Beneficiar Ion Exemplu, CNP ${cnp}`) }]),
+    );
+    expect(await readers(made, pdf)).toEqual(viewerRefused);
+
+    const plain: typeof cases = {
+      mt940: ['h.sta', 'text/plain', mt940],
+      camt: ['i.xml', 'application/xml', camt()],
+      csv: ['j.csv', 'text/csv', csv('Factura INV-1')],
+      // Outside a bank's own text numbers on two lines are two numbers.
+      lines: ['k.txt', 'text/plain', `Cod ${cnp.slice(0, 8)}\n${cnp.slice(8)}`],
+    };
+    for (const [name, file] of Object.entries(plain))
+      expect([name, await readers(made, await fileOf(s, ...file))]).toEqual([name, everyone]);
+  });
+
+  test('stays refused to a viewer once the statement is imported, and its movements masked', async () => {
+    const made = await company();
+    const { s } = made;
+    await s.invoke(s.owner, 'treasury.createAccount', {
+      kind: 'bank',
+      name: 'Cont RON',
+      iban,
+      currency: 'RON',
+      ledgerAccount: '5121',
+      openedOn: '2026-01-01',
+    });
+    // A NUL in another entry leaves the file without a text of its own; its import reads it.
+    const id = await fileOf(
+      s,
+      'extras.sta',
+      'text/plain',
+      statement(`Plata Ion Exemplu CNP ${cnp}`).replace('Comision bancar', 'Comision\0bancar'),
+    );
     expect(await readers(made, id)).toEqual(everyone);
+    await s.invoke(s.owner, 'bank.import', { evidenceId: id, financialYearId: s.year.id });
+    expect(await readers(made, id)).toEqual(viewerRefused);
+    const movements = await s.list<{ reference: string }>(s.viewer, 'bank.movements');
+    const shown = JSON.stringify(movements);
+    expect(shown).toContain(`Plata Ion Exemplu CNP ${cnpMask}`);
+    expect(shown.includes(cnp)).toBe(false);
+  });
+
+  test('an e-Factura archive that recorded no document is refused to a viewer for what it prints', async () => {
+    const made = await company();
+    const { s } = made;
+    const report = (index: number, message: string) =>
+      zipSync({
+        [`${index}.xml`]: strToU8(
+          `<header xmlns="mfp:anaf:dgti:efactura:mesajEroriFactuta:v1" Index_incarcare="${index}"><Error errorMessage="${message}"/></header>`,
+        ),
+      });
+    const names = await fileOf(s, '8001.zip', 'application/zip', report(8001, `CNP ${cnp}`));
+    const none = await fileOf(s, '8002.zip', 'application/zip', report(8002, 'Eroare'));
+    for (const evidenceId of [names, none])
+      await s.invoke(s.owner, 'spv.importArchive', { evidenceId });
+    // Its text mode gives none of an archive's bytes: only the whole file says anything.
+    expect(await readers(made, names)).toEqual({ ...everyone, viewer: ['read', refused] });
+    expect(await readers(made, none)).toEqual(everyone);
+  });
+
+  test('is refused to a viewer whole when nobody can tell what it prints', async () => {
+    const made = await company();
+    const id = await fileOf(made.s, 'extras.pdf', 'application/pdf', '%PDF-1.7\nstricat');
+    expect((await readers(made, id)).viewer).toEqual(['read', refused]);
   });
 });
 
