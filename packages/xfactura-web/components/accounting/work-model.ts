@@ -506,6 +506,7 @@ export const treatmentLabels: Record<string, string> = {
   'ledger.general': 'Notă contabilă',
   'ledger.reverse': 'Stornare',
   'vat.settle': 'Regularizare TVA',
+  'payroll.recognize': 'Stat de plată',
   'invoices.recognize': 'Factură',
   'invoices.credit': 'Notă de credit',
   'bank.settle': 'Mișcare bancară',
@@ -565,12 +566,13 @@ const collectorFilters: Record<string, Record<string, string>> = {
   'ledger.general': { register: 'jurnal', entry: 'new' },
 };
 /** The screen a person starts a treatment from about something the books hold: a period's VAT on
- * its D300's card, an entry's reversal on the entry's sheet. Null without the period or entry. */
+ * its D300's card, an entry's reversal on the entry's sheet, a month's payroll in Salarii. Null
+ * without the period, the entry or the month. */
 export function startingScreen(
   treatment: unknown,
   input: unknown,
 ): { section: Section; filters: Record<string, string> } | null {
-  const { period, entryId, date } = (input ?? {}) as Record<string, unknown>;
+  const { period, entryId, date, month } = (input ?? {}) as Record<string, unknown>;
   if (treatment === 'vat.settle' && typeof period === 'string')
     return { section: 'deadlines', filters: { return: `D300|${period}` } };
   if (treatment === 'ledger.reverse' && typeof entryId === 'string')
@@ -582,6 +584,8 @@ export function startingScreen(
         ...(typeof date === 'string' ? { registerEntryDate: date, reversalOf: entryId } : {}),
       },
     };
+  if (treatment === 'payroll.recognize' && typeof month === 'string')
+    return { section: 'registers', filters: { register: 'salarii', registerMonth: month } };
   return null;
 }
 const screenOfStep = (step: WorkStepView) =>
@@ -615,6 +619,11 @@ Object.assign(operations, {
   'assets.register': { label: 'Înregistrează mijlocul fix', section: 'registers', collector: true },
   'assets.recordFiscal': {
     label: 'Înregistrează baza fiscală',
+    section: 'registers',
+    collector: true,
+  },
+  'payroll.runs.prepare': {
+    label: 'Calculează salariile',
     section: 'registers',
     collector: true,
   },
@@ -678,6 +687,8 @@ export function stepFilters(step: WorkStepView): Record<string, string> {
       ...(typeof assetId === 'string' ? { registerAsset: assetId } : {}),
     };
   }
+  if (step.operation === 'payroll.runs.prepare')
+    return startingScreen('payroll.recognize', step.inputHint)?.filters ?? { register: 'salarii' };
   return step.operation === 'proposals.propose'
     ? (screenOfStep(step)?.filters ?? collectorFilters[String(step.inputHint.treatment)] ?? {})
     : {};

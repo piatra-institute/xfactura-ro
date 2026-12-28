@@ -994,7 +994,7 @@ export function openAnswer(
 export const healthIssue = {
   code: 'HEALTH_REDACTED',
   message:
-    'O problemă privind un concediu medical (date de sănătate), pe care această identitate nu o poate citi: o vede un proprietar sau un revizor.',
+    'O problemă privind absențele sau concediul medical al unui salariat (date de sănătate), pe care această identitate nu o poate citi: o vede un proprietar sau un revizor.',
 } as const;
 
 /** A payroll line's issues as a reader who may not read health data sees them: those of its

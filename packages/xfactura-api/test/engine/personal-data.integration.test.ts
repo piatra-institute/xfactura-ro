@@ -637,11 +637,22 @@ describe('the views writes return', () => {
           .answers[0]!.value,
       ).toEqual({ absences: sick });
 
-    // Posted by the agent once a person approved it: the posted view is redacted the same way.
-    const posted = await s.invoke<ProposalView>(agent, 'ledger.post', {
+    // The run pays the whole month, so the sick leave stated for it stops the approval, and says
+    // so without the person or the certificate. Taken back, the run is recognized as it is.
+    expect(revised.status).toBe('blocked');
+    expect(revised.issues.map((issue) => issue.code)).toEqual(['RUN_ABSENCES']);
+    expect(JSON.stringify(revised.issues)).not.toMatch(/Popescu|cod 08/);
+    await absences(s.owner, []);
+    const cleared = await s.invoke<ProposalView>(s.owner, 'payroll.recognize.revise', {
       proposalId: revised.id,
       version: revised.version,
-      effectHash: (await s.approve(revised)).effectHash,
+      input: recognition(run),
+    });
+    // Posted by the agent once a person approved it: the posted view is redacted the same way.
+    const posted = await s.invoke<ProposalView>(agent, 'ledger.post', {
+      proposalId: cleared.id,
+      version: cleared.version,
+      effectHash: (await s.approve(cleared)).effectHash,
     });
     expect(posted.status).toBe('posted');
     summed(posted);

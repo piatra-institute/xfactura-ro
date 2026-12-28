@@ -254,7 +254,30 @@ const payrollAbsences = define({
   holds: 'perPeriod',
   subjects: ['company', 'employee'],
   params: z.object({ month }).strict(),
-  answer: () => z.object({ absences: z.array(absence).max(500) }).strict(),
+  answer: (params) =>
+    z
+      .object({ absences: z.array(absence).max(500) })
+      .strict()
+      .superRefine(({ absences }, context) => {
+        // The answer is about one month: a leave that began before it or goes on after it is
+        // stated with its own dates, a medical certificate covers days of one month only.
+        for (const [index, item] of absences.entries()) {
+          const [first, last] = [item.from.slice(0, 7), item.to.slice(0, 7)];
+          if (item.kind === 'medical' && first !== last)
+            context.addIssue({
+              code: 'custom',
+              message:
+                'Un certificat de concediu medical acoperă zile dintr-o singură lună: treceți fiecare certificat separat, în luna lui.',
+              path: ['absences', index, 'to'],
+            });
+          else if (first > params.month || last < params.month)
+            context.addIssue({
+              code: 'custom',
+              message: `Absența nu are nicio zi în luna ${params.month.split('-').reverse().join('.')}.`,
+              path: ['absences', index, 'from'],
+            });
+        }
+      }),
   prompt: (subject, params) =>
     `Ce absențe au avut ${subject.kind === 'employee' ? 'salariatul' : 'salariații'} în luna ${params.month} (concedii medicale, cu certificatele, concedii fără plată și altele)? Dacă nu au fost, răspundeți cu o listă goală.`,
   evidence: (value) =>

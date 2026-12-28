@@ -120,6 +120,9 @@ export type Workspace = {
   formError: string;
   evidence: Evidence[];
   version: number;
+  /** What a screen holds unsent while another one is shown, by a key of its own. In memory only,
+   * for as long as the company is open. */
+  unsent: Map<string, unknown>;
   /** The last `company.summary` read: no data before the first read or when it could not be read,
    * `loading` while it is read again. */
   summary: { data: Summary | null; error: string; loading: boolean };
@@ -186,6 +189,7 @@ export default function WorkspaceView({
   const [years, setYears] = useState<Year[]>([]);
   const [evidence, setEvidence] = useState<Evidence[]>([]);
   const [version, setVersion] = useState(0);
+  const [unsent] = useState(() => new Map<string, unknown>());
   const [error, setError] = useState('');
   const [loadError, setLoadError] = useState('');
   const [notice, setNotice] = useState('');
@@ -362,6 +366,7 @@ export default function WorkspaceView({
     formError: profile ? '' : formError || loadError,
     evidence,
     version,
+    unsent,
     summary: {
       data: summary?.data ?? null,
       error: summary?.error ?? '',

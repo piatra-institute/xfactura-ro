@@ -15,6 +15,7 @@ type Schema = {
   minimum?: number;
   maximum?: number;
   minItems?: number;
+  maxItems?: number;
 };
 export type AnswerField = {
   name: string;
@@ -32,7 +33,9 @@ export type AnswerField = {
     | 'evidenceIds'
     | 'fact'
     | 'item'
-    | 'person';
+    | 'person'
+    | 'employee'
+    | 'rows';
   options?: { value: string; label: string }[];
   minLength?: number;
   maxLength?: number;
@@ -40,6 +43,15 @@ export type AnswerField = {
   max?: number;
   decimal: boolean;
   condition?: string;
+  /** The fields of each row of a list, and how its rows are named. */
+  rows?: { fields: AnswerField[] } & RowTexts;
+};
+type RowTexts = {
+  /** One row, before its number. */
+  one: string;
+  add: string;
+  /** What an answer without rows says. */
+  none: string;
 };
 export type AnswerVariant = { label: string; fields: AnswerField[] };
 
@@ -177,6 +189,9 @@ const fieldLabels: Record<string, string> = {
   carried: 'Decontul depus a preluat suma',
   ofLeftOut: 'Din plată, partea care a stins suma nepreluată la rd. 38 (lei)',
   enteredOn: 'Data înscrierii organului fiscal la masa credală',
+  employeeId: 'Salariat',
+  description: 'Descriere',
+  code: 'Codul de indemnizație',
   confirmedOn: 'Data confirmării acordului sau a omologării planului de restructurare',
 };
 /** A figure of a year before the books (`year.figures`), as the year's statements name it. */
@@ -201,9 +216,37 @@ const ownLabels: Record<string, Record<string, string>> = {
   'pit.asset': { until: 'Verificat până la', note: 'Ce s-a cumpărat' },
   'pit.car': { member: 'Membrul care îl folosește' },
   'provisions.review': { none: 'Nu există astfel de obligații' },
+  'payroll.absences': {
+    kind: 'Felul absenței',
+    from: 'Prima zi',
+    to: 'Ultima zi',
+    certificateEvidenceId: 'Certificatul medical',
+  },
+  'payroll.benefits': {
+    kind: 'Felul avantajului',
+    value: 'Valoarea din document',
+    evidenceId: 'Documentul valorii',
+  },
   'vat.filedCarried': {
     unpaid: 'Partea preluată la rd. 38 (lei)',
     negative: 'Partea preluată la rd. 41 (lei)',
+  },
+};
+/** The lists a person answers row by row; a list of any other kind has no form. */
+const rowTexts: Record<string, Record<string, RowTexts>> = {
+  'payroll.absences': {
+    absences: {
+      one: 'Absența',
+      add: 'Adaugă o absență',
+      none: 'Niciun salariat nu a absentat în această lună.',
+    },
+  },
+  'payroll.benefits': {
+    benefits: {
+      one: 'Avantajul',
+      add: 'Adaugă un avantaj',
+      none: 'Niciun salariat nu a primit avantaje în natură în această lună.',
+    },
   },
 };
 /** Nested values travel through the form under a name with a dot. */
@@ -255,6 +298,21 @@ const enumLabels: Record<string, string> = {
   insolvency: 'Insolvență',
   bankruptcy: 'Faliment declarat',
 };
+/** A choice's label where a kind of question reads it differently from the others. */
+const ownEnumLabels: Record<string, Record<string, string>> = {
+  'payroll.absences': {
+    medical: 'Concediu medical',
+    unpaid: 'Concediu fără plată',
+    other: 'Altă absență',
+  },
+  'payroll.benefits': {
+    car: 'Autoturismul firmei, folosit și în scop personal',
+    housing: 'Locuință',
+    gift: 'Cadou',
+    insurance: 'Primă de asigurare',
+    other: 'Alt avantaj',
+  },
+};
 const variantLabels: Record<string, string[]> = {
   'evidence.missing': ['Atașez documentul', 'Explic de ce lipsește'],
   'determination.confirm': ['Confirm încadrarea', 'Indic altă încadrare'],
@@ -274,6 +332,10 @@ const variantLabels: Record<string, string[]> = {
  * has one. */
 const listedAnswers: Record<string, string> = { 'provisions.review': 'obligations' };
 const fieldConditions: Record<string, Record<string, string>> = {
+  'payroll.absences': {
+    code: 'la concediul medical',
+    certificateEvidenceId: 'obligatoriu la concediul medical',
+  },
   'vehicle.use': {
     logEvidenceId: 'necesară dacă vehiculul este folosit exclusiv pentru activitatea economică',
     exception: 'necesară dacă indici documentul excepției',
@@ -303,6 +365,7 @@ const fieldConditions: Record<string, Record<string, string>> = {
 };
 const dates = new Set([
   'from',
+  'to',
   'until',
   'costsUntil',
   'effectiveFrom',
@@ -320,6 +383,82 @@ function filedBalance(name: string, period: unknown) {
   if ((name !== 'payable' && name !== 'negative') || typeof period !== 'string') return undefined;
   const words = d300BalanceNames(period)[name];
   return `${words[0]!.toUpperCase()}${words.slice(1)}, lei`;
+}
+
+/** The control of one value of an answer; null without a Romanian label for it or its choices. */
+function answerField(
+  kindId: string,
+  params: Record<string, unknown>,
+  name: string,
+  field: Schema,
+  required: boolean,
+): AnswerField | null {
+  const label =
+    ownLabels[kindId]?.[name] ??
+    (kindId === 'obligation.filed' ? filedBalance(name, params.period) : undefined) ??
+    fieldLabels[name];
+  if (!label) return null;
+  let type: AnswerField['type'];
+  let options: AnswerField['options'];
+  if (field.type === 'array' && name === 'evidenceIds' && field.items?.format === 'uuid')
+    type = 'evidenceIds';
+  else if (field.type === 'string' && field.format === 'uuid') {
+    if (name.endsWith('EvidenceId') || name === 'evidenceId') type = 'evidence';
+    else if (name === 'supersedesId') type = 'fact';
+    else if (name === 'employeeId') type = 'employee';
+    else if (name === 'itemId') type = 'item';
+    else if (name === 'partyId') type = 'person';
+    else return null;
+  } else if (kindId === 'choice' && name === 'value') {
+    if (!Array.isArray(params.options)) return null;
+    options = params.options as { value: string; label: string }[];
+    type = 'select';
+  } else if (field.enum || field.const !== undefined) {
+    const values = field.enum ?? [field.const];
+    options = [];
+    for (const value of values) {
+      const label =
+        typeof value === 'boolean'
+          ? value
+            ? 'Da'
+            : 'Nu'
+          : (ownEnumLabels[kindId]?.[String(value)] ??
+            enumLabels[String(value)] ??
+            (name === 'clause' || name === 'period' ? String(value) : undefined));
+      if (!label) return null;
+      options.push({ value: String(value), label });
+    }
+    type = field.type === 'boolean' ? 'boolean' : 'select';
+  } else if (field.type === 'boolean') {
+    type = 'boolean';
+    options = [
+      { value: 'true', label: 'Da' },
+      { value: 'false', label: 'Nu' },
+    ];
+  } else if (field.type === 'integer') type = 'integer';
+  else if (field.type === 'string')
+    type =
+      kindId === 'payroll.benefits' && name === 'value'
+        ? 'money'
+        : kindId === 'deferral.schedule' && name === 'from'
+          ? 'month'
+          : dates.has(name)
+            ? 'date'
+            : 'text';
+  else return null;
+  return {
+    name,
+    label,
+    type,
+    options,
+    required: type === 'evidenceIds' ? (field.minItems ?? 0) > 0 : required,
+    minLength: field.minLength,
+    maxLength: field.maxLength,
+    min: field.minimum,
+    max: field.maximum,
+    decimal: decimals.has(name),
+    condition: fieldConditions[kindId]?.[name],
+  };
 }
 
 /** Render only shapes whose fields and choices have a Romanian label. Refinements stay with
@@ -371,69 +510,40 @@ export function answerVariants(
           }
           continue;
         }
-        const label =
-          ownLabels[kindId]?.[name] ??
-          (kindId === 'obligation.filed' ? filedBalance(name, params.period) : undefined) ??
-          fieldLabels[name];
-        if (!label) return null;
-        const required = object.required?.includes(name) ?? false;
-        let type: AnswerField['type'];
-        let options: AnswerField['options'];
-        if (field.type === 'array' && name === 'evidenceIds' && field.items?.format === 'uuid')
-          type = 'evidenceIds';
-        else if (field.type === 'string' && field.format === 'uuid') {
-          if (name.endsWith('EvidenceId') || name === 'evidenceId') type = 'evidence';
-          else if (name === 'supersedesId') type = 'fact';
-          else if (name === 'itemId') type = 'item';
-          else if (name === 'partyId') type = 'person';
-          else return null;
-        } else if (kindId === 'choice' && name === 'value') {
-          if (!Array.isArray(params.options)) return null;
-          options = params.options as { value: string; label: string }[];
-          type = 'select';
-        } else if (field.enum || field.const !== undefined) {
-          const values = field.enum ?? [field.const];
-          options = [];
-          for (const value of values) {
-            const label =
-              typeof value === 'boolean'
-                ? value
-                  ? 'Da'
-                  : 'Nu'
-                : (enumLabels[String(value)] ??
-                  (name === 'clause' || name === 'period' ? String(value) : undefined));
-            if (!label) return null;
-            options.push({ value: String(value), label });
+        const texts = rowTexts[kindId]?.[name];
+        if (texts && field.type === 'array' && field.items?.type === 'object') {
+          const rows: AnswerField[] = [];
+          for (const [part, value] of Object.entries(field.items.properties ?? {})) {
+            const shown = answerField(
+              kindId,
+              params,
+              part,
+              value,
+              field.items.required?.includes(part) ?? false,
+            );
+            if (!shown) return null;
+            rows.push(shown);
           }
-          type = field.type === 'boolean' ? 'boolean' : 'select';
-        } else if (field.type === 'boolean') {
-          type = 'boolean';
-          options = [
-            { value: 'true', label: 'Da' },
-            { value: 'false', label: 'Nu' },
-          ];
-        } else if (field.type === 'integer') type = 'integer';
-        else if (field.type === 'string')
-          type =
-            kindId === 'deferral.schedule' && name === 'from'
-              ? 'month'
-              : dates.has(name)
-                ? 'date'
-                : 'text';
-        else return null;
-        fields.push({
+          fields.push({
+            name,
+            label: questionLabels[kindId]!,
+            type: 'rows',
+            required: false,
+            max: field.maxItems,
+            decimal: false,
+            rows: { fields: rows, ...texts },
+          });
+          continue;
+        }
+        const shown = answerField(
+          kindId,
+          params,
           name,
-          label,
-          type,
-          options,
-          required: type === 'evidenceIds' ? (field.minItems ?? 0) > 0 : required,
-          minLength: field.minLength,
-          maxLength: field.maxLength,
-          min: field.minimum,
-          max: field.maximum,
-          decimal: decimals.has(name),
-          condition: fieldConditions[kindId]?.[name],
-        });
+          field,
+          object.required?.includes(name) ?? false,
+        );
+        if (!shown) return null;
+        fields.push(shown);
       }
       variants.push({ label: variantLabels[kindId]?.[index] ?? 'Răspuns', fields });
     }
@@ -461,23 +571,45 @@ export function answerFields(value: Record<string, unknown>) {
 export function enteredAnswer(fields: AnswerField[], data: FormData) {
   const answer: Record<string, unknown> = {};
   for (const field of fields) {
-    if (field.type === 'evidenceIds') {
-      answer[field.name] = data.getAll(field.name);
+    if (field.rows) {
+      // A list's rows are named by their keys, in the order they are on screen.
+      const { fields: parts } = field.rows;
+      answer[field.name] = data
+        .getAll(field.name)
+        .map((key) =>
+          Object.fromEntries(entered(parts, data, `${rowName(field.name, String(key))}.`)),
+        );
       continue;
     }
-    const value = String(data.get(field.name) ?? '');
-    if (!field.required && value === '') continue;
     if (field.name.startsWith(nested)) {
+      const value = String(data.get(field.name) ?? '');
+      if (!field.required && value === '') continue;
       const values = (answer.values ??= {}) as Record<string, unknown>;
       values[field.name.slice(nested.length)] = field.decimal ? value.replace(',', '.') : value;
       continue;
     }
-    answer[field.name] =
-      field.type === 'integer'
-        ? Number(value)
-        : field.type === 'boolean'
-          ? value === 'true'
-          : value;
+    Object.assign(answer, Object.fromEntries(entered([field], data)));
   }
   return answer;
+}
+
+/** The name a row's fields start with in the form. */
+export const rowName = (list: string, key: string) => `${list}.${key}`;
+
+/** The values given to these fields, under the names they have in the form after `prefix`. */
+function entered(fields: AnswerField[], data: FormData, prefix = '') {
+  const values: [string, unknown][] = [];
+  for (const { name, type, required } of fields) {
+    if (type === 'evidenceIds') {
+      values.push([name, data.getAll(prefix + name)]);
+      continue;
+    }
+    const value = String(data.get(prefix + name) ?? '');
+    if (!required && value === '') continue;
+    values.push([
+      name,
+      type === 'integer' ? Number(value) : type === 'boolean' ? value === 'true' : value,
+    ]);
+  }
+  return values;
 }

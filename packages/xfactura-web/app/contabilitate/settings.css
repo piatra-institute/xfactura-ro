@@ -864,6 +864,115 @@
   accent-color: var(--acc-accent);
 }
 
+/* Salarii: the employees, the month from its questions to its booking, and every payroll */
+.acc-payroll {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 32px;
+}
+.accounting .acc-payroll > h2 {
+  margin: 0;
+}
+/* Descriptions differ in length: the fields of a row keep their labels level. */
+.acc-payroll .acc-activity-fields {
+  align-items: start;
+}
+.acc-payroll .acc-fact-upload {
+  align-self: end;
+}
+.accounting .acc-payroll-month > h4 {
+  margin: 28px 0 10px;
+}
+.accounting .acc-payroll-month > h3 + h4 {
+  margin-top: 0;
+}
+.acc-payroll-differences {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: start;
+  gap: 10px;
+  margin: 0 0 24px;
+  padding: 14px 16px;
+  border-radius: 8px;
+  background: var(--acc-warning-subtle);
+}
+.accounting .acc-payroll-differences > :is(p, ul) {
+  margin: 0;
+}
+.acc-payroll-part {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: start;
+  gap: 14px;
+  min-width: 0;
+  margin: 0;
+  padding: 16px 0 0;
+  border: 0;
+  border-top: 1px solid var(--acc-border);
+}
+.acc-payroll-part > legend {
+  float: left;
+  width: 100%;
+  padding: 0;
+  font-weight: 600;
+}
+.acc-payroll-part > :is(.acc-activity-fields, .acc-activity-member) {
+  width: 100%;
+}
+.accounting .acc-payroll-part > .acc-hint {
+  margin: 0;
+}
+.acc-payroll-entries > li > div {
+  flex: 1;
+  min-width: 0;
+}
+.acc-payroll-entries > li strong,
+.acc-payroll-entries > li .acc-cell-note {
+  display: block;
+}
+.acc-payroll-entries > li .acc-cell-note {
+  color: var(--acc-text-muted);
+  font-size: var(--acc-text-sm);
+}
+.accounting .acc-payroll-entries > li p {
+  margin: 4px 0 0;
+}
+.acc-payroll-answers {
+  display: grid;
+  gap: 4px;
+  margin: 0 0 8px;
+  padding-left: 20px;
+  list-style: disc;
+}
+
+/* A question answered with a list: one row under another, each with its own fields */
+.acc-answer-rows {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: start;
+  gap: 18px;
+  margin-bottom: 18px;
+}
+.acc-answer-rows > fieldset {
+  position: relative;
+  width: 100%;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.acc-answer-rows > fieldset > legend {
+  margin-bottom: 10px;
+  padding: 0;
+  font-weight: 600;
+}
+.acc-answer-rows .acc-answer-remove {
+  position: absolute;
+  top: -30px;
+  right: 0;
+}
+
 /* What keeps a register open, and what the person tells it */
 .acc-register-issues,
 .acc-register-item-list {

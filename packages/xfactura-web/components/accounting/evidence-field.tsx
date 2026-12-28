@@ -13,10 +13,10 @@ export const documentsOf = (evidence: readonly Evidence[]) =>
   evidence.filter((file) => file.mediaType !== statementType && file.filename);
 
 /** The document a form cites: one already kept, or a file sent when the form is. */
-export function useEvidenceChoice(initial: string | null = null) {
+export function useEvidenceChoice(initial: string | null = null, initialFile: File | null = null) {
   const { upload } = useWorkspace();
   const [documentId, setDocumentId] = useState<string | null>(initial);
-  const [file, setFile] = useState<File | null>(null);
+  const [file, setFile] = useState<File | null>(initialFile);
   return {
     documentId,
     file,

@@ -122,6 +122,14 @@ describe('payroll', () => {
       'C 436 93.00',
     ]);
     const posted = await s.post(await s.approve(proposal));
+    const ofMonth = async (month: string) =>
+      (
+        await s.list<{ id: string; status: string }>(s.owner, 'proposals.list', {
+          subject: `payroll:${month}:`,
+        })
+      ).map(({ id, status }) => [id, status]);
+    expect(await ofMonth('2026-10')).toEqual([[proposal.id, 'posted']]);
+    expect(await ofMonth('2026-11')).toEqual([]);
     expect(await balance(s, '421')).toEqual({ debit: '0.00', credit: '2699.00' });
     expect(await balance(s, '436')).toEqual({ debit: '0.00', credit: '93.00' });
     expect((await s.refused(prepare()))?.code).toBe('RUN_POSTED');
@@ -559,6 +567,41 @@ describe('payroll', () => {
       ],
     });
     expect(run.lines[0]!.issues.map((issue) => issue.code)).toEqual(['RELIEF_UNSETTLED']);
+  });
+
+  test('a contract states its kind, which a new version of its terms repeats', async () => {
+    const { s, hire } = await employer();
+    const { id, contractId } = await hire(['Ene', 'Ana'], cnp('290050112345'), {
+      baseSalary: '6000',
+      kind: 'mandate',
+    });
+    await hire(['Toma', 'Ion'], cnp('188020312345'), { baseSalary: '6000' });
+    const kinds = async () =>
+      (
+        await s.invoke<{ items: { contractId: string; versions: { kind: string }[] }[] }>(
+          s.owner,
+          'payroll.contracts.list',
+        )
+      ).items
+        .map(({ versions }) => versions.map(({ kind }) => kind))
+        .sort((a, b) => b.length - a.length);
+    expect((await kinds()).flat().sort()).toEqual(['employment', 'mandate']);
+    const raise = {
+      contractId,
+      employeeId: id,
+      number: 'CIM-Ene',
+      startDate: '2026-01-05',
+      effectiveFrom: '2026-10-01',
+      baseSalary: '7000',
+      dailyHours: 8,
+      mainJob: true,
+      occupation: '251201',
+    };
+    await expect(s.invoke(s.owner, 'payroll.contracts.record', raise)).rejects.toMatchObject({
+      code: 'TERMS_KIND',
+    });
+    await s.invoke(s.owner, 'payroll.contracts.record', { ...raise, kind: 'mandate' });
+    expect((await kinds())[0]).toEqual(['mandate', 'mandate']);
   });
 
   test('sick leave the payroll cannot compute stops the run', async () => {

@@ -49,6 +49,9 @@ export const answerInput = z
     questionId: z.uuid(),
     /** The answer, as the kind's answer schema reads it (`questions.list` shows the prompt). */
     value: z.unknown(),
+    /** The answer the person had before them (`answer.id`), null for none: refused when another
+     * was recorded since, instead of replacing it unseen. Omitted, the answer is recorded. */
+    expectedAnswerId: z.uuid().nullable().optional(),
   })
   .strict();
 export const withdrawInput = z.object({ questionId: z.uuid(), reason }).strict();
@@ -412,6 +415,13 @@ export class Questions {
       async (tx, access) => {
         const asked = await this.find(tx, actor.companyId, input.questionId);
         requireCondition(!asked.withdrawn, 'QUESTION_WITHDRAWN', 'Întrebarea a fost retrasă.', 409);
+        requireCondition(
+          input.expectedAnswerId === undefined ||
+            input.expectedAnswerId === (asked.answer?.id ?? null),
+          'ANSWER_CHANGED',
+          'Altcineva a răspuns între timp la această întrebare. Verificați răspunsul păstrat înainte de a-l înlocui.',
+          409,
+        );
         const kind = kindOf(asked.row.kind);
         const params = kind.params.parse(JSON.parse(asked.row.params));
         refuseRetired(kind, params);
@@ -645,6 +655,7 @@ export class Questions {
           questionId: answered.row.id,
           answerId: answered.answer.id,
           subject,
+          at: new Date(answered.answer.engineAt ?? 0).toISOString(),
           evidenceId: answered.answer.evidenceId,
           ...(shown
             ? {
@@ -675,6 +686,9 @@ export const absencesView = z.object({
       questionId: z.string(),
       answerId: z.string(),
       subject: z.object({ kind: z.string(), id: z.string() }),
+      /** When it was answered: an answer about the company speaks for an employee who answered
+       * before it only when it names them. */
+      at: z.string(),
       /** The answer kept as evidence (`health`, `payroll`, `personal`). */
       evidenceId: z.string(),
       /** As answered: `{ employeeId, kind, from, to, code?, certificateEvidenceId? }`; null and

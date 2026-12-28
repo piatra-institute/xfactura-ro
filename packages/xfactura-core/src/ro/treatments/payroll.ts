@@ -16,6 +16,7 @@ import { monthEnd, monthStart, type LocalDate, type Month } from '../../time';
 import { entityFormOf, familyEmployerMessage } from '../entity';
 import { obligationDue } from '../obligations';
 import { payrollPaymentPeriod, type PayrollPeriod } from '../payroll/quarterly';
+import { mismatchIssues, payrollMismatches } from '../payroll/stated';
 
 const block = (code: string, message: string, path?: string): Issue => ({
   code,
@@ -101,10 +102,14 @@ function bookingOf(run: Run) {
  * A correction of a posted month is a later round: its run is the month computed again, and it
  * books only the difference from the run it corrects, red storno where an amount fell, on the day
  * it is given; the tax and contributions keep the month's due date.
+ *
+ * A run is refused when the contracts' terms in force or the answers about the month's absences
+ * and benefits say otherwise than it does (`payrollMismatches`), whenever they were stated: both
+ * are reads, so an approved version is stale once they change.
  */
 export const payrollRecognition: Treatment<PayrollInput> = {
   id: 'payroll.recognize',
-  version: 3,
+  version: 4,
   description: 'Statul de plată al lunii: salariile, contribuțiile și impozitul reținut.',
   input: payrollInput,
   agent: true,
@@ -114,6 +119,7 @@ export const payrollRecognition: Treatment<PayrollInput> = {
   subject: (input) => `payroll:${input.month}:${input.round}`,
   plan: (input) => ({
     payrollRuns: [input.runId, ...(input.corrects ? [input.corrects] : [])],
+    payrollStated: [input.runId],
     parties: [input.authorityId],
     profile: true,
     ...(input.corrects && input.date ? { turnover: [benefitsBooked(input, input.date)] } : {}),
@@ -125,12 +131,20 @@ export const payrollRecognition: Treatment<PayrollInput> = {
     if (!run)
       return { effect: null, issues: [block('RUN', 'Statul de plată nu există.', 'runId')] };
     if (run.month !== input.month || run.round !== input.round)
-      issues.push(block('RUN', `Statul de plată este pentru ${run.month}, runda ${run.round}.`));
+      issues.push(
+        block(
+          'RUN',
+          `Statul de plată este pentru ${run.month}${run.round > 1 ? `, corecția nr. ${run.round - 1}` : ', nu pentru o corecție'}.`,
+        ),
+      );
     if (run.state !== 'prepared')
       issues.push(block('RUN_SUPERSEDED', 'Statul de plată a fost înlocuit de un calcul nou.'));
     if (run.issues > 0)
       issues.push(block('RUN_BLOCKED', 'Statul de plată are probleme nerezolvate.'));
     if (!run.lines.length) issues.push(block('RUN_EMPTY', 'Statul de plată nu are salariați.'));
+    const stated = loaded.payrollStated.get(input.runId);
+    const mismatches = stated ? mismatchIssues(payrollMismatches(stated)) : [];
+    issues.push(...mismatches.filter((issue) => issue.severity === 'block'));
     if ((run.corrects ?? undefined) !== input.corrects)
       issues.push(
         block(
@@ -425,7 +439,7 @@ export const payrollRecognition: Treatment<PayrollInput> = {
       date,
       journalClass: 'general',
       journalCode: 'SALARII',
-      description: `Stat de plată ${input.month}${input.round > 1 ? ` (corecție, runda ${input.round})` : ''}`,
+      description: `Stat de plată ${input.month}${input.round > 1 ? ` (corecția nr. ${input.round - 1})` : ''}`,
       lines,
       openItems,
       taxEntries: [],
@@ -455,6 +469,6 @@ export const payrollRecognition: Treatment<PayrollInput> = {
         },
       },
     };
-    return { effect, issues };
+    return { effect, issues: mismatches };
   },
 };

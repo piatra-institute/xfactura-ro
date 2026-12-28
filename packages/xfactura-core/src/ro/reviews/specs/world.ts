@@ -50,6 +50,7 @@ export function emptyLoaded(profile: ProfileFact[]): Loaded {
     balances: [],
     taxLedger: new Map(),
     payrollRuns: new Map(),
+    payrollStated: new Map(),
     turnover: new Map(),
     itemLines: new Map(),
     assets: new Map(),

@@ -42,6 +42,10 @@ export interface ReadPlan {
   taxPeriods?: { tax: string; period: string }[];
   /** Payroll runs with their computed lines. A run never changes; superseding it does. */
   payrollRuns?: string[];
+  /** What is stated now of the months of these payroll runs (`Loaded.payrollStated`): the terms
+   * in force of each contract and the answers about the month's absences and benefits. A later
+   * version of the terms or a later answer makes the proposal stale. */
+  payrollStated?: string[];
   /** Debit and credit turnover of the accounts under some prefixes, posted in a date range. */
   turnover?: TurnoverQuery[];
   /** What the lines tagged with an analytics item booked on the accounts under some prefixes, per
@@ -460,8 +464,11 @@ export interface ReadSetEntry {
     /** A document group's standing booking, or its absence. */
     | 'documentBooking'
     /** A question a proposal's basis cites, by its id: the version is its latest answer's id
-     * (the engine adds it, and loads the answer into `Loaded.answers`). */
+     * (the engine adds it, and loads the answer into `Loaded.answers`). So a question about a
+     * payroll month's absences or benefits (`ReadPlan.payrollStated`). */
     | 'answer'
+    /** The contracts active in a payroll month, each at its terms in force. */
+    | 'payrollTerms'
     /** A stock position (`item|warehouse`) or the whole register (`*`): its moves posted. */
     | 'stock'
     /** The production catalogue (`catalogue`) and, with lines, its tagged lines in a range. */
@@ -708,6 +715,83 @@ export interface PayrollRunState {
   lines: readonly PayrollLineState[];
 }
 
+/** An absence as a person answered it (`payroll.absences`). */
+export interface StatedAbsence {
+  kind: 'medical' | 'unpaid' | 'other';
+  from: LocalDate;
+  to: LocalDate;
+  /** The medical certificate's indemnity code, when stated. */
+  code?: string;
+}
+
+/** A benefit in kind: its kind, and its value in bani as stated in the answer or in the run. */
+export interface StatedBenefit {
+  kind: string;
+  label: string;
+  value: bigint;
+}
+
+/** What an answer says of one employee's month. `null`: nobody answered for them. */
+export interface StatedMonth {
+  absences: readonly StatedAbsence[] | null;
+  benefits: readonly StatedBenefit[] | null;
+}
+
+/** The terms of a contract that count in a payroll month. */
+export interface StatedTerms {
+  seq: number;
+  number: string;
+  kind: 'employment' | 'mandate';
+  startDate: LocalDate;
+  endDate: LocalDate | null;
+  dailyHours: number;
+  baseSalary: bigint;
+}
+
+/** What one line of a run was computed from, as far as it is stated elsewhere. */
+export interface PayrollStatedLine {
+  contractId: string;
+  employeeId: string;
+  /** The terms it was computed with. */
+  terms: StatedTerms;
+  activeDays: number | null;
+  /** The pay for the time worked, in bani: the month's `salary` items. */
+  salary: bigint;
+  /** The annual leave among the active days, and its pay (the `leave` items); no days when they
+   * were not given. */
+  leaveDays: number | null;
+  leavePay: bigint;
+  /** Its medical certificates. */
+  sick: readonly { series: string; number: string; code: string; from: LocalDate; to: LocalDate }[];
+  /** Its benefits, each at the value given; null for a run that kept only their taxable part. */
+  benefits: readonly StatedBenefit[] | null;
+  benefitKinds: readonly string[];
+  /** The answers in force when it was computed; null for a run that did not keep them. */
+  stated: StatedMonth | null;
+}
+
+/** A payroll run beside what is stated of its month now (`ReadPlan.payrollStated`). */
+export interface PayrollStatedState {
+  month: string;
+  workingDays: number;
+  lines: readonly PayrollStatedLine[];
+  /** The terms in force of each contract active in the month, with the base salary each of its
+   * versions sets from a day on, in the order they were recorded: of two in force on a day, the
+   * later recorded holds. */
+  contracts: ReadonlyMap<
+    string,
+    {
+      employeeId: string;
+      terms: StatedTerms;
+      salaries: readonly { from: LocalDate; baseSalary: bigint }[];
+    }
+  >;
+  /** The answers in force, by employee: those the month's contracts or answers name. */
+  stated: ReadonlyMap<string, StatedMonth>;
+  /** By employee. */
+  names: ReadonlyMap<string, string>;
+}
+
 /**
  * A person's answer to a question a proposal's basis cites (`questions.answer`): its latest
  * answer, which the read-set records. The engine loads the basis's answers, never a plan.
@@ -742,6 +826,8 @@ export interface Loaded {
   /** By `${tax}|${period}`. */
   taxLedger: ReadonlyMap<string, TaxPeriodLedger>;
   payrollRuns: ReadonlyMap<string, PayrollRunState>;
+  /** By run id. */
+  payrollStated: ReadonlyMap<string, PayrollStatedState>;
   /** By `turnoverKey(query)`: each account with posted lines in the range. */
   turnover: ReadonlyMap<string, readonly AccountTurnover[]>;
   /** By `itemLinesKey(query)`: each item, account and open item with tagged lines. */

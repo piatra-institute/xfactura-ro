@@ -111,3 +111,58 @@ test('the provisions’ review is answered here when there is nothing to provide
   const answer = enteredAnswer(variant!.fields, data);
   expect(kind.answer({ year: 2025 } as never).safeParse(answer).success).toBe(true);
 });
+
+test('a month’s absences are answered row by row, as the engine takes them', () => {
+  const params = { month: '2026-10' };
+  const kind = questionKind('payroll.absences')!;
+  const [variant] = answerVariants('payroll.absences', params)!;
+  const [list] = variant!.fields;
+  expect(list).toMatchObject({ name: 'absences', type: 'rows' });
+  expect(list!.rows!.fields.map(({ name, type }) => [name, type])).toEqual([
+    ['employeeId', 'employee'],
+    ['kind', 'select'],
+    ['from', 'date'],
+    ['to', 'date'],
+    ['code', 'text'],
+    ['certificateEvidenceId', 'evidence'],
+  ]);
+  // No row: nobody was absent.
+  const none = enteredAnswer(variant!.fields, new FormData());
+  expect(none).toEqual({ absences: [] });
+  expect(kind.answer(params as never).safeParse(none).success).toBe(true);
+  const id = '7d1f6f7e-9d5c-4c6a-8f55-0b8a3c0d9e11';
+  const data = new FormData();
+  // The first row was removed, so the keys do not start at one.
+  for (const key of ['2', '3']) {
+    data.append('absences', key);
+    data.set(`absences.${key}.employeeId`, id);
+    data.set(`absences.${key}.kind`, key === '2' ? 'medical' : 'unpaid');
+    data.set(`absences.${key}.from`, '2026-10-05');
+    data.set(`absences.${key}.to`, '2026-10-06');
+    data.set(`absences.${key}.code`, key === '2' ? '01' : '');
+    data.set(`absences.${key}.certificateEvidenceId`, key === '2' ? id : '');
+  }
+  const answer = enteredAnswer(variant!.fields, data);
+  const dates = { from: '2026-10-05', to: '2026-10-06' };
+  expect(answer).toEqual({
+    absences: [
+      { employeeId: id, kind: 'medical', ...dates, code: '01', certificateEvidenceId: id },
+      { employeeId: id, kind: 'unpaid', ...dates },
+    ],
+  });
+  expect(kind.answer(params as never).safeParse(answer).success).toBe(true);
+});
+
+test('a month’s benefits are rows with an amount and a document; no other list has a form', () => {
+  const [variant] = answerVariants('payroll.benefits', { month: '2026-10' })!;
+  expect(
+    variant!.fields[0]!.rows!.fields.map(({ name, type, required }) => [name, type, required]),
+  ).toEqual([
+    ['employeeId', 'employee', true],
+    ['kind', 'select', true],
+    ['description', 'text', true],
+    ['value', 'money', true],
+    ['evidenceId', 'evidence', true],
+  ]);
+  expect(answerVariants('micro.conditions', { year: 2026 })).toBeNull();
+});

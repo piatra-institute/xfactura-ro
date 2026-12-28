@@ -20,7 +20,7 @@ import VatJournals from './vat-journals';
 import { useWorkspace } from './workspace';
 
 /**
- * Each register, the read operation it rests on, whether it is read for a month, and whose books
+ * Each register, the operation it rests on, whether it is read for a month, and whose books
  * it belongs to: a company's double entry, or the single entry of a PFA, an II or an IF. The
  * journal entries behind a single-entry register stay readable, under their own name.
  */
@@ -71,7 +71,8 @@ const registers = [
   },
   { id: 'stocuri', label: 'Stocuri', operation: 'stock.register', monthly: true },
   { id: 'mijloace', label: 'Mijloace fixe', operation: 'assets.list', monthly: false },
-  { id: 'salarii', label: 'Salarii', operation: 'payroll.runs.list', monthly: false },
+  // Pay is personal data: the register is for those who prepare it, not for everyone who reads.
+  { id: 'salarii', label: 'Salarii', operation: 'payroll.runs.prepare', monthly: true },
 ] as const;
 type RegisterId = (typeof registers)[number]['id'];
 
@@ -176,6 +177,6 @@ function Register({ id, month }: { id: RegisterId; month: string }) {
     case 'mijloace':
       return <Assets />;
     case 'salarii':
-      return <Payroll />;
+      return <Payroll month={month} />;
   }
 }

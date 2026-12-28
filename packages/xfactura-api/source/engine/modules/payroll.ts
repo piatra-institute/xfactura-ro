@@ -16,6 +16,7 @@ import {
   giftOccasions,
   minimumExemptions,
   payItemKinds,
+  payrollMismatches,
   regesDeadline,
   voucherExcess,
   type BenefitInput,
@@ -26,6 +27,7 @@ import {
   type PayIssue,
   type PayItemKind,
   type PayResult,
+  type PayrollMismatch,
   type RegesField,
 } from 'xfactura-core/ro/payroll';
 import { d112PrescriptionPlaces } from 'xfactura-core/ro/declarations/d112';
@@ -71,6 +73,8 @@ import {
   payrollRuns,
   proposals,
   proposalVersions,
+  questionAnswers,
+  questions,
   regesRecords,
   type Role,
 } from '../db/schema';
@@ -78,6 +82,7 @@ import { Sealer } from '../db/seal';
 import { appendAudit, type Actor, type Commands } from '../kernel/commands';
 import {
   healthClasses,
+  healthIssue,
   issuesWithoutHealth,
   openIssues,
   openRecords,
@@ -87,6 +92,7 @@ import {
   compared,
 } from '../kernel/personal';
 import { entryStands } from '../kernel/ledger';
+import { payrollStated, statedAnswers, type GivenEntry } from '../kernel/payroll-stated';
 import { loadState } from '../kernel/state';
 import { employmentContracts, requireHeadcount, runsOn, type ContractDays } from './headcount';
 import type { YearEndWorkItem } from '../kernel/work';
@@ -644,6 +650,22 @@ function benefitRecord(results: readonly BenefitResult[]) {
     steps: result.steps.map((item) => ({ ...item, amount: String(item.amount) })),
   }));
 }
+/** An entry as its line keeps it (`GivenEntry`): the diagnosis and the CNP of a person cared for
+ * are sealed with their certificate alone, and never given back. */
+function givenEntry({
+  contractId: _contract,
+  sickLeave,
+  ...entry
+}: NonNullable<z.infer<typeof runInput>['entries']>[number]): GivenEntry {
+  return {
+    ...entry,
+    ...(sickLeave
+      ? {
+          sickLeave: sickLeave.map(({ diagnosis: _diagnosis, careCnp: _cnp, ...item }) => item),
+        }
+      : {}),
+  };
+}
 export type StoredBenefit = ReturnType<typeof benefitRecord>[number];
 
 /** What a line keeps of its calculation's input: `PayInput` with its amounts as strings. */
@@ -654,7 +676,12 @@ type KeptInput = Omit<PayInput, 'baseSalary' | 'items' | 'unionDues' | 'reliefDe
   items: { kind: PayItemKind; amount: string; label: string }[];
   reliefDecided?: { amount: string; evidenceId: string };
   sick?: (StoredSick | Sealed)[];
+  leave?: { days: number };
+  benefits?: StoredBenefit[];
+  given?: (GivenEntry | Sealed)[];
 };
+/** What a reader who may not read health data sees of a difference in the month's absences. */
+type RedactedMismatch = typeof healthIssue & { severity: PayrollMismatch['severity'] };
 const calculationOf = (input: string) =>
   (JSON.parse(input) as { calculation?: number }).calculation;
 
@@ -1069,6 +1096,7 @@ export class Payroll {
       ).map((row) => [row.id, row]),
     );
 
+    const answersFor = await statedAnswers(tx, actor.companyId, input.month, this.sealer);
     const lines: (typeof payrollLines.$inferInsert)[] = [];
     for (const [contractId, versions] of byContract) {
       const inForce = versions.filter((version) => version.effectiveFrom <= end);
@@ -1356,6 +1384,11 @@ export class Payroll {
         input: canonical({
           ...(payInput ?? { activeDays: activeDays ?? null, items: items ?? null }),
           calculation: payrollCalculation,
+          // The answers it was computed under and the entry it was computed from, which its
+          // recognition compares with the terms and answers in force (`payrollStated`) and a
+          // later computation of the month starts from (`entry` of the run's view).
+          stated: answersFor(terms.employeeId),
+          given: sealRecords(this.sealer, actor.companyId, entry ? [givenEntry(entry)] : []),
           ...(leave ? { leave } : {}),
           // Each certificate sealed whole (`sealRecords`): opened only to continue its episode
           // next month and to write D112 (`openSick`).
@@ -2819,7 +2852,8 @@ export class Payroll {
    * The worklist's payroll items (`payroll.due`): each REGES-ONLINE transmission not recorded,
    * blocking once its deadline passed or when the deadline is not sourced; each month corrected
    * after its D112 was filed, whose rectifying D112 is still to prepare; and each posted month
-   * the calculation no longer gives (`outdated`), named by its month only.
+   * the calculation no longer gives (`outdated`), or that no longer matches the terms and answers
+   * in force (`restated`), named by its month only.
    */
   async work(tx: Transaction, companyId: string, today: LocalDate): Promise<YearEndWorkItem[]> {
     const items: YearEndWorkItem[] = [];
@@ -2932,6 +2966,16 @@ export class Payroll {
         },
         next: [{ operation: 'payroll.runs.prepare', by: 'human', inputHint: { month } }],
       });
+    for (const { month, runId } of await this.restated(tx, companyId))
+      items.push({
+        subject: { kind: 'payroll', id: `restated:${month}` },
+        severity: 'warn',
+        period: month,
+        message: `Statul de plată înregistrat pentru ${month} nu mai corespunde contractelor sau celor declarate despre lună: pregătiți o corecție a lunii.`,
+        details: { month, runId },
+        labels: { month: periodLabel('Lună'), runId: idLabel('Stat de plată', 'payrollRun') },
+        next: [{ operation: 'payroll.runs.prepare', by: 'human', inputHint: { month } }],
+      });
     return items;
   }
 
@@ -2969,8 +3013,16 @@ export class Payroll {
     if ((await this.commands.disclosable(tx, actor, role))(healthClasses))
       return {
         ...run,
+        mismatches: openRecords<PayrollMismatch | RedactedMismatch>(
+          this.sealer,
+          actor.companyId,
+          run.mismatches,
+        ),
         lines: run.lines.map((line) => ({
           ...line,
+          entry: line.entry
+            ? openRecords<EnteredEntry>(this.sealer, actor.companyId, [line.entry])[0]!
+            : null,
           issues: openIssues(this.sealer, actor.companyId, line.issues),
           answered: openRecords<ProgrammeAnswer | RedactedAnswer>(
             this.sealer,
@@ -2979,10 +3031,20 @@ export class Payroll {
           ),
         })),
       };
+    const severities = new Set(
+      (run.mismatches ?? []).flatMap((item) =>
+        'health' in item ? [(item as unknown as RedactedMismatch).severity] : [],
+      ),
+    );
     return {
       ...run,
+      mismatches: [
+        ...(run.mismatches ?? []).filter((item) => !('health' in item)),
+        ...[...severities].map((severity) => ({ ...healthIssue, severity })),
+      ],
       lines: run.lines.map((line) => ({
         ...line,
+        entry: null,
         issues: issuesWithoutHealth(line.issues as PayIssue[]),
         // A result kept for a retry before 26 December 2026 has none.
         answered: line.answered?.length ? [{ question: null, redacted: true as const }] : [],
@@ -3029,6 +3091,8 @@ export class Payroll {
       )
       .where(and(eq(payrollLines.companyId, companyId), eq(payrollLines.runId, runId)))
       .orderBy(asc(parties.name), asc(payrollLines.contractId));
+    const mismatches =
+      last!.state === 'prepared' ? await this.mismatches(tx, companyId, run.month, runId) : [];
     return {
       id: run.id,
       month: run.month,
@@ -3038,8 +3102,19 @@ export class Payroll {
       workingDays: run.workingDays,
       state: last!.state,
       issues: run.issues,
+      // Where it differs from the terms and answers in force: those about absences are health
+      // data, sealed in the result the command keeps and opened by `shown`.
+      mismatches: mismatches.map((item) =>
+        item.health
+          ? sealRecords<PayrollMismatch>(this.sealer, companyId, [item], ({ severity }) => ({
+              health: true,
+              severity,
+            }))[0]!
+          : item,
+      ) as (PayrollMismatch | RedactedMismatch | Sealed)[],
       lines: rows.map(({ line, name }) => {
-        const kept = JSON.parse(line.input) as { sick?: (StoredSick | Sealed)[] };
+        const kept = JSON.parse(line.input) as KeptInput;
+        const entered = enteredOf(kept);
         const result = JSON.parse(line.result) as {
           issues?: ((PayIssue & { health?: true }) | Sealed<{ health: true }>)[];
           steps?: { code: string; amount: string; decided?: { evidenceId: string } }[];
@@ -3099,11 +3174,134 @@ export class Payroll {
             ),
           ) as (ProgrammeAnswer | RedactedAnswer | Sealed)[],
           issues: result.issues ?? [],
+          // What it was computed from, sealed as the line keeps it: `shown` opens it.
+          entry: (entered && sealRecords(this.sealer, companyId, [entered])[0]!) as
+            EnteredEntry | Sealed | null,
         };
       }),
     };
   }
+
+  /**
+   * Where a run in force differs from the terms and answers of its month now. None for a run a
+   * posted correction replaced, nor for a posted one whose differences a correction prepared
+   * since answers without changing any amount: nothing is left to post. The same pay kept after
+   * the base salary changed is not such an answer: nobody would have confirmed it.
+   */
+  private async mismatches(
+    tx: Transaction,
+    companyId: string,
+    month: string,
+    runId: string,
+  ): Promise<PayrollMismatch[]> {
+    const found = async (id: string) => {
+      const stated = await payrollStated(tx, companyId, id, this.sealer);
+      return {
+        mismatches: stated ? payrollMismatches(stated.state) : [],
+        bases: new Map(stated?.state.lines.map((line) => [line.contractId, line.terms.baseSalary])),
+      };
+    };
+    const posted = await postedRuns(tx, companyId, month);
+    const place = posted.findIndex((item) => item.runId === runId);
+    if (place >= 0 && place < posted.length - 1) return [];
+    const { mismatches: own, bases } = await found(runId);
+    if (place < 0 || !own.some((item) => item.severity === 'block')) return own;
+    const correction = (await this.runsOf(tx, companyId, month)).find(
+      (run) => run.state === 'prepared' && run.round > posted.at(-1)!.round,
+    );
+    if (!correction) return own;
+    const { loaded } = await loadState(tx, companyId, { payrollRuns: [runId, correction.id] });
+    const amounts = (id: string) => {
+      const run = loaded.payrollRuns.get(id)!;
+      return run.issues ? null : canonical(run.lines);
+    };
+    if (amounts(correction.id) !== amounts(runId)) return own;
+    const again = await found(correction.id);
+    return again.mismatches.some(
+      (item) =>
+        item.severity === 'block' ||
+        (item.code === 'RUN_PAY' &&
+          again.bases.get(item.contractId!) !== bases.get(item.contractId!)),
+    )
+      ? own
+      : [];
+  }
+
+  /** The posted months whose run no longer matches the terms or the answers stated since. */
+  private async restated(tx: Transaction, companyId: string) {
+    const months = await tx
+      .selectDistinct({ month: payrollRuns.month })
+      .from(payrollRuns)
+      .where(
+        and(
+          eq(payrollRuns.companyId, companyId),
+          // Only a month someone answered about, or whose contracts have several versions.
+          sql`(exists (select 1 from ${questionAnswers} a
+                join ${questions} q on q.company_id = a.company_id and q.id = a.question_id
+                where a.company_id = "acc_payroll_runs"."company_id"
+                  and q.kind in ('payroll.absences', 'payroll.benefits')
+                  and json_extract(q.params_json, '$.month') = "acc_payroll_runs"."month")
+            or exists (select 1 from ${employmentTerms} t
+                where t.company_id = "acc_payroll_runs"."company_id"
+                  and t.effective_from <= "acc_payroll_runs"."month" || '-31'
+                  and not exists (select 1 from ${payrollLines} l
+                    where l.company_id = t.company_id and l.run_id = "acc_payroll_runs"."id"
+                      and l.contract_id = t.contract_id and l.terms_seq >= t.seq)))`,
+        ),
+      )
+      .orderBy(asc(payrollRuns.month));
+    const found: { month: string; runId: string }[] = [];
+    for (const { month } of months) {
+      const runId = await postedRun(tx, companyId, month);
+      if (!runId) continue;
+      const mismatches = await this.mismatches(tx, companyId, month, runId);
+      if (mismatches.some((item) => item.severity === 'block')) found.push({ month, runId });
+    }
+    return found;
+  }
 }
+
+/**
+ * What a line was computed from, as `payroll.runs.prepare` takes it. A line that did not keep its
+ * entry gives what it kept in clear: its days and the amounts a person entered; `incomplete`
+ * names what else it had.
+ */
+export type EnteredEntry = GivenEntry & { incomplete?: string[] };
+function enteredOf(kept: KeptInput): EnteredEntry | Sealed | null {
+  if (kept.given) return kept.given[0] ?? null;
+  const items = (kept.items ?? []).filter((item) => enteredKinds.includes(item.kind));
+  const [only] = items;
+  const contractual =
+    items.length === 1 && only!.kind === 'salary' && only!.amount === kept.baseSalary;
+  const entered = kept.leave || contractual ? [] : items;
+  const benefits = (kept.benefits ?? []).map((item) => item.label);
+  const incomplete = [...benefits, ...(kept.sick?.length ? ['Concediu medical'] : [])];
+  if (!entered.length && !kept.leave && !incomplete.length && kept.activeDays === kept.workingDays)
+    return null;
+  return {
+    ...(kept.activeDays === kept.workingDays || typeof kept.activeDays !== 'number'
+      ? {}
+      : { activeDays: kept.activeDays }),
+    ...(kept.leave ? { leaveDays: kept.leave.days } : {}),
+    ...(entered.length
+      ? {
+          items: entered.map((item) => ({
+            kind: item.kind,
+            amount: lei(BigInt(item.amount)),
+            label: item.label,
+          })),
+        }
+      : {}),
+    ...(incomplete.length ? { incomplete } : {}),
+  };
+}
+const enteredKinds: readonly PayItemKind[] = [
+  'salary',
+  'bonus',
+  'leave',
+  'meal_vouchers',
+  'holiday_vouchers',
+];
 
 function termsView(row: Terms) {
   return {
@@ -3121,5 +3319,7 @@ function termsView(row: Terms) {
     childrenInSchool: row.childrenInSchool,
     unionDues: lei(row.unionDuesBani),
     minimumExemption: row.minimumExemption,
+    /** A new version of the terms repeats it (`TERMS_KIND`). */
+    kind: row.kind,
   };
 }

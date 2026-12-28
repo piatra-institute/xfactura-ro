@@ -36,6 +36,7 @@ import type {
   PartyRecord,
   PartyStatus,
   PayrollRunState,
+  PayrollStatedState,
   PostedEntry,
   ProductionQuery,
   ProductionState,
@@ -79,6 +80,8 @@ import {
   paidTo,
 } from './ledger';
 import { movementParts } from './movement-details';
+import { payrollStated } from './payroll-stated';
+import type { Seal } from './personal';
 import { rootOf } from './sources';
 import {
   actionExecutions,
@@ -876,7 +879,13 @@ function periodsOf(tax: typeof taxEntries.$inferSelect) {
   return { own: ownVatPeriod(entry), listed: listedVatPeriod(entry) };
 }
 
-export async function loadState(tx: Transaction, companyId: string, plan: ReadPlan) {
+export async function loadState(
+  tx: Transaction,
+  companyId: string,
+  plan: ReadPlan,
+  /** Opens a payroll month's absences, kept sealed (`ReadPlan.payrollStated`). */
+  seal?: Seal,
+) {
   const readSet: ReadSetEntry[] = [];
   const locked = await lockedYears(tx, companyId);
   const years: FiscalYear[] = (
@@ -1523,6 +1532,14 @@ export async function loadState(tx: Transaction, companyId: string, plan: ReadPl
     readSet.push({ kind: 'payrollRun', id, version: `${run.resultHash}/${last!.state}` });
   }
 
+  const payrollStatedMap = new Map<string, PayrollStatedState>();
+  for (const id of new Set(plan.payrollStated ?? [])) {
+    const found = await payrollStated(tx, companyId, id, seal);
+    if (!found) continue;
+    payrollStatedMap.set(id, found.state);
+    readSet.push(...found.readSet);
+  }
+
   const mixed = new Map<string, MixedClosing>();
   const mixedReads = new Map<string, ReturnType<typeof mixedClosings>>();
   /** Keeps the range's entries nobody can tell the closing of; what the read's version adds. */
@@ -2057,6 +2074,7 @@ export async function loadState(tx: Transaction, companyId: string, plan: ReadPl
     balances,
     taxLedger,
     payrollRuns: payrollRunMap,
+    payrollStated: payrollStatedMap,
     turnover,
     itemLines: itemLineMap,
     assets: assetMap,
@@ -2121,6 +2139,7 @@ export function mergeStates(
     balances: first.loaded.balances.length ? first.loaded.balances : second.loaded.balances,
     taxLedger: merge(first.loaded.taxLedger, second.loaded.taxLedger),
     payrollRuns: merge(first.loaded.payrollRuns, second.loaded.payrollRuns),
+    payrollStated: merge(first.loaded.payrollStated, second.loaded.payrollStated),
     turnover: merge(first.loaded.turnover, second.loaded.turnover),
     itemLines: merge(first.loaded.itemLines, second.loaded.itemLines),
     assets: merge(first.loaded.assets, second.loaded.assets),

@@ -18,6 +18,7 @@ import {
 } from 'xfactura-core/kernel';
 import { questionKind } from 'xfactura-core/questions/kinds';
 import { booksSystemOf, singleEntryExcluded } from 'xfactura-core/ro/entity';
+import { mismatchesWithoutPay } from 'xfactura-core/ro/payroll/stated';
 import type { CreditInput } from 'xfactura-core/ro/treatments/invoices';
 import { settledSince } from 'xfactura-core/ro/texts';
 import type { GeneralJournalInput } from 'xfactura-core/ro/treatments/ledger';
@@ -909,7 +910,7 @@ export class Proposals {
     input: unknown,
     basis: Basis | null = null,
   ): Promise<Evaluated> {
-    let state = await loadState(tx, companyId, treatment.plan(input));
+    let state = await loadState(tx, companyId, treatment.plan(input), this.commands.sealer);
     // The answers the basis cites, as the person gave them: a treatment that needs a fact reads
     // only those, and a later answer makes the version stale.
     const cited = await basisAnswers(tx, companyId, basis, this.commands.sealer);
@@ -1781,7 +1782,11 @@ export class Proposals {
           storedBasis(row),
         );
         // The refusal's issues are the proposal's, shown as its view shows them.
-        const cnps = (await this.commands.disclosable(tx, actor, access.role))(['personal']);
+        const disclosable = await this.commands.disclosable(tx, actor, access.role);
+        const cnps = disclosable(['personal']);
+        const issues = disclosable(payClasses)
+          ? evaluated.issues
+          : mismatchesWithoutPay(evaluated.issues);
         requireCondition(
           evaluated.effectHash === row.effectHash,
           'STALE',
@@ -1792,7 +1797,7 @@ export class Proposals {
             ? 'Registrele s-au schimbat de la aprobare. Retrageți propunerea și pregătiți-o din nou.'
             : staleEvaluation,
           409,
-          { issues: cnps ? evaluated.issues : maskCnps(evaluated.issues) },
+          { issues: cnps ? issues : maskCnps(issues) },
         );
         await this.write(tx, actor, input.proposalId, input.version, evaluated, {
           approvalId: approval.id,
@@ -2523,7 +2528,8 @@ export class Proposals {
         );
     const paysPay = (view: ProposalView) =>
       !pay && (salaries.has(view.subject) || !!(view.effect && payPayment(view.effect.lines)));
-    const shown = (view: ProposalView): ProposalView => {
+    const shown = (stored: ProposalView): ProposalView => {
+      const view = pay ? stored : { ...stored, issues: mismatchesWithoutPay(stored.issues) };
       if (paysPay(view))
         return {
           ...view,

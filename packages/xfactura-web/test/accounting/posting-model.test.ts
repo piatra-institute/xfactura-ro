@@ -186,6 +186,23 @@ describe('where a person starts a treatment', () => {
       reversalOf: 'e1',
     });
   });
+  test('a month’s payroll, computed or booked, in Salarii', () => {
+    const month = { register: 'salarii', registerMonth: '2026-10' };
+    const book = step('payroll.recognize', { month: '2026-10' });
+    expect([hasCollector(book), stepSection(book), stepFilters(book)]).toEqual([
+      true,
+      'registers',
+      month,
+    ]);
+    const compute = { ...book, operation: 'payroll.runs.prepare', inputHint: { month: '2026-10' } };
+    expect([hasCollector(compute), stepSection(compute), stepFilters(compute)]).toEqual([
+      true,
+      'registers',
+      month,
+    ]);
+    expect(stepFilters({ ...compute, inputHint: {} })).toEqual({ register: 'salarii' });
+    expect(startingScreen('payroll.recognize', {})).toBeNull();
+  });
   test('without the period or the entry, or for another treatment, there is no such screen', () => {
     expect(startingScreen('vat.settle', {})).toBeNull();
     expect(startingScreen('ledger.reverse', undefined)).toBeNull();

@@ -3,6 +3,7 @@ import { describe, expect, test } from 'bun:test';
 import { matchesOption } from '../../components/accounting/ui/fields';
 import {
   dateRangeProblem,
+  formally,
   formatDateTyping,
   moneyProblem,
   monthProblem,
@@ -285,4 +286,18 @@ describe('a combobox option', () => {
     expect(matchesOption('5121 Conturi la bănci în lei', 'CONTURI lei')).toBe(true);
     expect(matchesOption('4111 Clienți', 'furn')).toBe(false);
   });
+});
+
+test('an amount below zero is refused only where the field says so', () => {
+  expect(moneyProblem('-5', 'RON', false, true)).toBe('Suma nu poate fi negativă.');
+  expect(moneyProblem('5', 'RON', false, true)).toBe('');
+  expect(moneyProblem('-5')).toBe('');
+});
+
+test('a refusal said in the formal address', () => {
+  expect(formally(moneyProblem('', 'RON', true))).toBe('Completați suma.');
+  expect(formally(moneyProblem('abc'))).toMatch(/^Scrieți /);
+  expect(formally('Ziua scrisă nu există în calendar; verifică data.')).toBe(
+    'Ziua scrisă nu există în calendar; verificați data.',
+  );
 });

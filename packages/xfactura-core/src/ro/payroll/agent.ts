@@ -142,6 +142,14 @@ export const detectors: readonly PayrollDetector[] = [
     rules: ['ro.payroll.correction.retroactive'],
     next: [{ operation: 'payroll.runs.prepare', by: 'human' }],
   },
+  {
+    kind: 'payroll.due',
+    code: 'restated',
+    summary:
+      'A posted month whose contracts, or whose answered absences or benefits, now say otherwise than its run: checked against the run and corrected.',
+    rules: [],
+    next: [{ operation: 'payroll.runs.prepare', by: 'human' }],
+  },
 ];
 
 export const templates: readonly string[] = [];

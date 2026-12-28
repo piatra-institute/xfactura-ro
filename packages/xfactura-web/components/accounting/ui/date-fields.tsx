@@ -16,7 +16,7 @@ import { formatDate, formatMonth, monthName } from '../format';
 import { Button, IconButton } from './button';
 import { FormValue, useFocusAfterRender } from './form-value';
 import { icons } from './icons';
-import { formatDateTyping, monthProblem, readDate, writtenWhole } from './validation';
+import { formally, formatDateTyping, monthProblem, readDate, writtenWhole } from './validation';
 
 export type DateFieldProps = {
   label: string;
@@ -35,6 +35,8 @@ export type DateFieldProps = {
   /** A problem found outside the field (by the engine), shown as the field's own. */
   errorMessage?: string;
   className?: string;
+  /** Says what is wrong in the formal address (`formally`). */
+  formal?: boolean;
 };
 
 /**
@@ -58,6 +60,7 @@ export function DateField({
   description,
   errorMessage,
   className,
+  formal,
 }: DateFieldProps) {
   const input = useRef<HTMLInputElement>(null);
   const controlled = value !== undefined;
@@ -69,7 +72,8 @@ export function DateField({
   const bounds = { minValue, maxValue, isRequired };
   const reading = readDate(text, bounds);
   const iso = 'iso' in reading ? reading.iso : null;
-  const problem = 'problem' in reading ? reading.problem : '';
+  const refused = 'problem' in reading ? reading.problem : '';
+  const problem = formal ? formally(refused) : refused;
   // A value set from outside shows when it names another day than the text reads as.
   const [given, setGiven] = useState(value);
   if (controlled && value !== given) {

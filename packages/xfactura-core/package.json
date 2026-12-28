@@ -60,6 +60,7 @@
     "./ro/treatments/vat-registration": "./src/ro/treatments/vat-registration.ts",
     "./ro/exempt": "./src/ro/exempt/index.ts",
     "./ro/treatments/prorata": "./src/ro/treatments/prorata.ts",
+    "./ro/payroll/stated": "./src/ro/payroll/stated.ts",
     "./ro/payroll": "./src/ro/payroll/index.ts",
     "./ro/treatments/payroll": "./src/ro/treatments/payroll.ts",
     "./ro/declarations/d394": "./src/ro/declarations/d394.ts",

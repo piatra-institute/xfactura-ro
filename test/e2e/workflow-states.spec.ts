@@ -92,8 +92,8 @@ test('questions retain pagination, open-first chronology, filters, names and uns
   });
   const third = question('old-open', {
     createdAt: '2026-01-02T00:00:00Z',
-    kind: 'payroll.absences',
-    params: { month: '2026-01' },
+    kind: 'micro.conditions',
+    params: { year: 2026 },
   });
   const withdrawn = question('withdrawn', { status: 'withdrawn' });
   const cursors: unknown[] = [];

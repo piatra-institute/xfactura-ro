@@ -29,10 +29,25 @@ export function monthProblem(
     : `Alege o lună până la ${formatMonth(maxValue!)}.`;
 }
 
+/** A field's refusal as a screen that addresses the person formally says it. */
+export const formally = (problem: string) =>
+  problem
+    .replace(/^Completează /, 'Completați ')
+    .replace(/^Scrie /, 'Scrieți ')
+    .replace('verifică ', 'verificați ');
+
 /** An amount as typed: whether it reads as an amount in the currency, and whether one is required. */
-export function moneyProblem(text: string, currency = 'RON', isRequired = false) {
+export function moneyProblem(
+  text: string,
+  currency = 'RON',
+  isRequired = false,
+  /** Whether an amount below zero is refused. */
+  nonNegative = false,
+) {
   if (!text.trim()) return isRequired ? 'Completează suma.' : '';
-  if (parseMoney(text, currency) !== null) return '';
+  const amount = parseMoney(text, currency);
+  if (amount !== null)
+    return nonNegative && amount.startsWith('-') ? 'Suma nu poate fi negativă.' : '';
   const digits = currencyExponent(currency);
   return digits === 0
     ? 'Scrie suma ca 1.234, fără zecimale.'

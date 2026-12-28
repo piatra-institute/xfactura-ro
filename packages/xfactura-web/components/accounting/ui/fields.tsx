@@ -21,7 +21,7 @@ import {
 import { formatMoneyInput, parseMoney } from '../format';
 import { FormValue, useFocusAfterRender } from './form-value';
 import { icons } from './icons';
-import { moneyProblem } from './validation';
+import { formally, moneyProblem } from './validation';
 
 /** What every field shares: a visible label, an optional hint and an error the field reports. */
 type FieldBase = {
@@ -126,6 +126,10 @@ export type MoneyFieldProps = FieldBase & {
   defaultValue?: string;
   onChange?: (value: string | null) => void;
   currency?: string;
+  /** Refuses an amount below zero. */
+  nonNegative?: boolean;
+  /** Says what is wrong in the formal address (`formally`). */
+  formal?: boolean;
 };
 
 /**
@@ -144,6 +148,8 @@ export function MoneyField({
   defaultValue,
   onChange,
   currency = 'RON',
+  nonNegative,
+  formal,
   isRequired,
   isDisabled,
   isInvalid,
@@ -163,7 +169,8 @@ export function MoneyField({
     if (!focused && controlled) setText(value ? formatMoneyInput(value, currency) : '');
   }, [controlled, value, focused, currency]);
   const parsed = text.trim() ? parseMoney(text, currency) : null;
-  const problem = moneyProblem(text, currency, isRequired);
+  const found = moneyProblem(text, currency, isRequired, nonNegative);
+  const problem = formal ? formally(found) : found;
   const shown = problem && (attempted || (touched && text.trim() !== '')) ? problem : '';
   return (
     <AriaTextField

@@ -5,8 +5,8 @@ import type { ProposalView } from 'xfactura-api/contracts';
 import { canonical } from 'xfactura-core/hash';
 import { questionKind } from 'xfactura-core/questions/kinds';
 import { SectionLink, useAccountingNavigation } from './navigation';
-import { AnswerForm, UploadAnswerEvidence } from './question-answer';
-import { answerFields, answerVariants, questionLabels } from './question-schema';
+import { AnswerForm, UploadAnswerEvidence, citesDocuments } from './question-answer';
+import { answerFields, answerVariants, questionLabels, type AnswerField } from './question-schema';
 import { ActorName, RecordNames, StockItemName, useSubjectName, withoutIds } from './record-names';
 import { AccountingTime, useOpenedHeading } from './presentation';
 import { readPages, useAccountingData } from './use-data';
@@ -249,7 +249,11 @@ function QuestionCard({
     setAnswerError('');
     await act(
       async () => {
-        const answered = await invoke('questions.answer', { questionId: question.id, value });
+        const answered = await invoke('questions.answer', {
+          questionId: question.id,
+          value,
+          expectedAnswerId: question.answer?.id ?? null,
+        });
         filter({ question: question.id, questionStatus: null });
         try {
           const candidates = await readPages<ProposalView>(invoke, 'proposals.list', {
@@ -453,15 +457,14 @@ function QuestionCard({
                   busy={busy || unavailable}
                   error={answerError}
                   answer={answer}
+                  kept={question.answer?.value}
                   person={
                     question.kind === 'pit.holder' && record(question.answer?.value)
                       ? String(question.answer.value.partyId ?? '')
                       : ''
                   }
                 />
-                {variants.some((variant) =>
-                  variant.fields.some((field) => ['evidence', 'evidenceIds'].includes(field.type)),
-                ) ? (
+                {citesDocuments(variants) ? (
                   <UploadAnswerEvidence disabled={busy || unavailable} />
                 ) : null}
               </>
@@ -570,8 +573,11 @@ function PersonName({ id }: { id: string }) {
   return <>{people?.find((person) => person.id === id)?.name ?? 'Partener indisponibil'}</>;
 }
 
+const EmployeeName = ({ id }: { id: string }) => (
+  <>{useSubjectName({ kind: 'employee', id }).name}</>
+);
+
 function AnswerValue({ question }: { question: Question }) {
-  const { evidence } = useWorkspace();
   const variants = answerVariants(question.kind, question.params);
   const kept = question.answer?.value;
   if (!variants || !record(kept)) return <WorkDetails value={kept} />;
@@ -580,6 +586,18 @@ function AnswerValue({ question }: { question: Question }) {
     Object.keys(value).every((key) => variant.fields.some((field) => field.name === key)),
   )?.fields;
   if (!fields) return <WorkDetails value={value} />;
+  return <AnswerValues fields={fields} value={value} />;
+}
+
+/** An answer's values under their fields' labels; a list's rows one under another. */
+function AnswerValues({
+  fields,
+  value,
+}: {
+  fields: AnswerField[];
+  value: Record<string, unknown>;
+}) {
+  const { evidence } = useWorkspace();
   return (
     <dl className="acc-work-details">
       {fields
@@ -590,7 +608,21 @@ function AnswerValue({ question }: { question: Question }) {
             <div key={field.name}>
               <dt>{field.label}</dt>
               <dd className={field.decimal ? 'acc-decimal-input' : undefined}>
-                {field.type === 'item' ? (
+                {field.rows && Array.isArray(entry) ? (
+                  entry.length ? (
+                    entry.map((row, index) => (
+                      <AnswerValues
+                        key={index}
+                        fields={field.rows!.fields}
+                        value={row as Record<string, unknown>}
+                      />
+                    ))
+                  ) : (
+                    field.rows.none
+                  )
+                ) : field.type === 'employee' ? (
+                  <EmployeeName id={String(entry)} />
+                ) : field.type === 'item' ? (
                   <StockItemName id={String(entry)} />
                 ) : field.type === 'person' ? (
                   <PersonName id={String(entry)} />

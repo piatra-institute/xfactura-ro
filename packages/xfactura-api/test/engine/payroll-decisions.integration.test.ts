@@ -492,9 +492,10 @@ describe('what a person decides', () => {
 describe('months computed with earlier rules', () => {
   test('the version of the calculation and the treatment’s are raised together', () => {
     // A new calculation makes the approved proposals of the old one stale only through the
-    // treatment's version: raise both, then this pair.
+    // treatment's version: raise both, then this pair. The treatment's alone is raised when the
+    // recognition checks more of a run without paying it otherwise.
     expect({ treatment: payrollRecognition.version, calculation: payrollCalculation }).toEqual({
-      treatment: 3,
+      treatment: 4,
       calculation: 2,
     });
   });
