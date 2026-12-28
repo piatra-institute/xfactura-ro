@@ -21,6 +21,9 @@ export class ApiError extends Error {
 const pending = new Map<string, string>();
 export const companyPath = (id: string) => `/api/accounting/v1/companies/${encodeURIComponent(id)}`;
 
+export const evidencePath = (companyId: string, id: string) =>
+  `${companyPath(companyId)}/evidence/${encodeURIComponent(id)}`;
+
 async function read<T>(response: Response): Promise<T> {
   const body = await response.json();
   if (!response.ok) {
@@ -82,6 +85,26 @@ export async function upload(companyId: string, file: File) {
       body,
     }),
   );
+}
+/** A kept file as the engine gives it, with its name; a refusal is an `ApiError` with its reason. */
+export async function download(companyId: string, evidenceId: string) {
+  const response = await fetch(evidencePath(companyId, evidenceId), {
+    credentials: 'same-origin',
+    cache: 'no-store',
+  });
+  if (!response.ok) return read<never>(response);
+  const named = /filename\*=UTF-8''([^;]+)/.exec(response.headers.get('Content-Disposition') ?? '');
+  return { blob: await response.blob(), name: named ? decodeURIComponent(named[1]!) : 'document' };
+}
+/** Saves a file among the browser's downloads. */
+export function saveFile(blob: Blob, name: string) {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = name;
+  link.click();
+  // A browser may ask before it saves the file: the address stays good while it does.
+  setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }
 export async function signIn(email: string, password: string) {
   const response = await fetch('/api/accounting/auth/sign-in/email', {

@@ -2,7 +2,7 @@
 
 import { Fragment, useState } from 'react';
 import type { ActionView } from 'xfactura-api/contracts';
-import { ApiError, companyPath } from './api';
+import { ApiError, download, saveFile } from './api';
 import { SectionLink, useAccountingNavigation } from './navigation';
 import { ActorName, RecordNames } from './record-names';
 import { ReviewedDeclarationAction } from './review';
@@ -749,20 +749,12 @@ function ReturnLife({
                 )?.evidenceId;
                 if (!evidenceId) throw new Error('Motorul nu a indicat PDF-ul exportat.');
                 setPdf({ artifactId: artifact.id, evidenceId });
-                const response = await fetch(
-                  `${companyPath(company.id)}/evidence/${encodeURIComponent(evidenceId)}`,
-                  { credentials: 'same-origin', cache: 'no-store' },
-                );
-                if (!response.ok)
+                const { blob } = await download(company.id, evidenceId).catch(() => {
                   throw new Error(
                     'PDF-ul a fost produs, dar descărcarea nu a reușit. Folosește documentul din parcursul declarației.',
                   );
-                const url = URL.createObjectURL(await response.blob());
-                const link = document.createElement('a');
-                link.href = url;
-                link.download = `${artifact.kind}-${artifact.period}.pdf`;
-                link.click();
-                setTimeout(() => URL.revokeObjectURL(url), 1000);
+                });
+                saveFile(blob, `${artifact.kind}-${artifact.period}.pdf`);
               }, 'PDF-ul a fost exportat pentru semnare.')
             }
           >

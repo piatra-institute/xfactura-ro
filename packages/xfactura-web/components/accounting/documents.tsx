@@ -3,7 +3,8 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { DropZone, FileTrigger, type FileDropItem } from 'react-aria-components';
 import type { ProposalView } from 'xfactura-api/contracts';
-import { ApiError, companyPath } from './api';
+import { ApiError } from './api';
+import { EvidenceLink } from './evidence-link';
 import { formatDate, formatMoney } from './format';
 import { followLink, useAccountingNavigation } from './navigation';
 import { accountOptions, isVatAccount, useAccounts, type Account } from './reference-data';
@@ -143,7 +144,7 @@ const shownFiles = 8;
 
 /** The files kept, newest first, each with the imports it can go through. */
 function Files() {
-  const { company, can, evidence, invoke, act, year } = useWorkspace();
+  const { can, evidence, invoke, act, year } = useWorkspace();
   const [shown, setShown] = useState(shownFiles);
   const [busy, setBusy] = useState(false);
   const files = useMemo(() => [...evidence].reverse(), [evidence]);
@@ -198,13 +199,7 @@ function Files() {
               <tr key={file.id}>
                 <td data-label="Fișier">
                   {file.filename ? (
-                    <a
-                      href={`${companyPath(company.id)}/evidence/${encodeURIComponent(file.id)}`}
-                      target="_blank"
-                      rel="noreferrer"
-                    >
-                      {file.filename}
-                    </a>
+                    <EvidenceLink id={file.id}>{file.filename}</EvidenceLink>
                   ) : (
                     <span className="acc-hint">Fișier cu acces restricționat</span>
                   )}

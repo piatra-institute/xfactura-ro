@@ -193,6 +193,14 @@
 .accounting .acc-error {
   color: var(--acc-danger);
 }
+.accounting .acc-link-error {
+  display: block;
+  max-width: 60ch;
+  margin-top: 4px;
+  font-size: var(--acc-text-sm);
+  font-weight: 400;
+  white-space: normal;
+}
 .accounting .acc-decimal-input {
   text-align: right;
   font-variant-numeric: tabular-nums;

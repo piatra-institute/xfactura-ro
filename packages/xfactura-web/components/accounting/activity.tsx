@@ -2,8 +2,9 @@
 
 import { useId, useMemo, useRef, useState, type FormEvent } from 'react';
 import { isValidCnp } from 'xfactura-core/ro/identifiers';
-import { ApiError, companyPath } from './api';
+import { ApiError } from './api';
 import { EvidenceField, useEvidenceChoice } from './evidence-field';
+import { EvidenceLink } from './evidence-link';
 import { formatDate, todayInRomania } from './format';
 import {
   agreementOn,
@@ -737,7 +738,7 @@ export function FormFoot({
 
 /** An IF's members and shares, by the agreement in force. */
 function Members() {
-  const { can, company, evidence } = useWorkspace();
+  const { can, evidence } = useWorkspace();
   const day = useYearDay();
   const agreements = useAgreements();
   const [editing, setEditing] = useState(false);
@@ -776,7 +777,7 @@ function Members() {
               {file ? (
                 <>
                   {' · '}
-                  <a href={`${companyPath(company.id)}/evidence/${file.id}`}>{file.filename}</a>
+                  <EvidenceLink id={file.id}>{file.filename}</EvidenceLink>
                 </>
               ) : null}
             </caption>

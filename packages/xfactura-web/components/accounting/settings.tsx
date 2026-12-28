@@ -1,8 +1,8 @@
 'use client';
 
 import { useState, type FormEvent } from 'react';
-import { companyPath } from './api';
 import { EvidenceField, statementType, useEvidenceChoice } from './evidence-field';
+import { EvidenceLink } from './evidence-link';
 import { formatDate, formatDateTime } from './format';
 import { ActorName, RecordNames } from './record-names';
 import { useAccountingData } from './use-data';
@@ -309,7 +309,7 @@ function FactEditor({
 
 /** Every fact recorded on an axis, in effect order; a replaced one stays, marked. */
 function FactHistory({ item }: { item: ProfileItem }) {
-  const { company, evidence } = useWorkspace();
+  const { evidence } = useWorkspace();
   return (
     <table className="acc-history-table">
       <caption className="acc-visually-hidden">Istoric: {item.name}</caption>
@@ -344,9 +344,7 @@ function FactHistory({ item }: { item: ProfileItem }) {
                 {!file?.filename ? null : file.mediaType === statementType ? (
                   'Declarație'
                 ) : (
-                  <a href={`${companyPath(company.id)}/evidence/${fact.evidenceId}`}>
-                    {file.filename}
-                  </a>
+                  <EvidenceLink id={fact.evidenceId}>{file.filename}</EvidenceLink>
                 )}
               </td>
               <td className="acc-history-date" data-label="Înregistrat la">

@@ -1,18 +1,10 @@
-import type { Browser, Page, TestInfo } from '@playwright/test';
-import { e2eClock } from '../../playwright.config';
+import type { Page, TestInfo } from '@playwright/test';
 import { camt, camtEntry, iban } from '../../packages/xfactura-api/test/engine/fixtures/bank';
 import type { ProposalView } from '../../packages/xfactura-api/source/engine/contracts';
 import { capability, evidence } from './support/books';
 import { approveInPlace, choose, select } from './support/entry';
-import { signInWithCompany } from './support/session';
-import {
-  createCompany,
-  currentCompany,
-  expectTheme,
-  openSection,
-  openTab,
-  typeDate,
-} from './support/shell';
+import { signInWithCompany, viewer } from './support/session';
+import { createCompany, expectTheme, openSection, openTab, typeDate } from './support/shell';
 import { expect, test } from './support/test';
 
 /*
@@ -630,33 +622,6 @@ test('a year reopened for a late entry has its result reversed and closed again'
   await expect(january).not.toContainText('Rezultatul exercițiului încheiat la 31.12.2025');
   expect(errors).toEqual([]);
 });
-
-/** Signs in the project's second person, invited as a viewer, in a browser of their own. */
-async function viewer(page: Page, browser: Browser, info: TestInfo, company: string) {
-  const email = `bank-${info.project.name}@example.test`;
-  const { token } = await capability<{ token: string }>(page, 'company.invite', {
-    email,
-    role: 'viewer',
-  });
-  const { viewport, userAgent, deviceScaleFactor, isMobile, hasTouch } = info.project.use;
-  const context = await browser.newContext({
-    viewport,
-    userAgent,
-    deviceScaleFactor,
-    isMobile,
-    hasTouch,
-  });
-  await context.clock.setFixedTime(e2eClock);
-  const guest = await context.newPage();
-  await guest.goto(`/contabilitate#invite=${token}`);
-  await guest.getByLabel('Email', { exact: true }).fill(email);
-  await guest.getByLabel('Parolă', { exact: true }).fill('synthetic-browser-password');
-  await guest.getByRole('button', { name: 'Intră în cont', exact: true }).click();
-  await expect(currentCompany(guest)).toHaveText(company);
-  // The person may belong to other companies too: a reload stays in the one they were invited to.
-  await expect(guest).toHaveURL(/\?company=[0-9a-f-]{36}$/);
-  return guest;
-}
 
 test('a viewer reads what the year still needs and is offered no step', async ({
   page,

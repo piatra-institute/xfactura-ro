@@ -1,7 +1,7 @@
 'use client';
 
 import type { ReactNode } from 'react';
-import { companyPath } from './api';
+import { EvidenceLink } from './evidence-link';
 import { Chip } from './ui';
 import {
   isReturnKey,
@@ -271,18 +271,14 @@ function PartyName({ id }: { id: string }) {
   );
 }
 export function EvidenceName({ id }: { id: string }) {
-  const { company, evidence } = useWorkspace();
+  const { evidence } = useWorkspace();
   const file = evidence.find((candidate) => candidate.id === id);
   return file?.filename ? (
-    <a href={`${companyPath(company.id)}/evidence/${encodeURIComponent(file.id)}`}>
-      {file.filename}
-    </a>
+    <EvidenceLink id={file.id}>{file.filename}</EvidenceLink>
   ) : file ? (
     <span>Fișier cu acces restricționat</span>
   ) : (
-    <a href={`${companyPath(company.id)}/evidence/${encodeURIComponent(id)}`}>
-      Deschide documentul păstrat
-    </a>
+    <EvidenceLink id={id}>Deschide documentul păstrat</EvidenceLink>
   );
 }
 export function DocumentName({ id }: { id: string }) {

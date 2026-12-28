@@ -632,9 +632,9 @@ function withhold({ classes, reason }: Held, missing: readonly DataClass[]): nev
     'EVIDENCE_CLASS',
     `Documentul conține ${missing.map((kind) => classNames[kind]).join(', ')}, pe care ${
       reason === 'grant'
-        ? 'citirile numite de permisiunea acestui agent nu le acoperă: o permisiune care numește o citire a acestor clase îl citește'
+        ? `citirile numite de permisiunea acestui agent nu le acoperă: o permisiune care numește o citire a acestor clase îl citește (clasele: ${missing.join(', ')})`
         : 'un vizitator nu le poate citi; le pot citi proprietarii și revizorii'
-    } (clasele: ${missing.join(', ')}).`,
+    }.`,
     403,
     { dataClasses: [...new Set([...classes, ...missing])], missing, reason },
   );

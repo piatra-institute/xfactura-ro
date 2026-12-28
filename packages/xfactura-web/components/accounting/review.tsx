@@ -3,7 +3,7 @@
 import { useEffect, useId, useMemo, useState } from 'react';
 import type { ActionView } from 'xfactura-api/contracts';
 import { reasonLabels } from 'xfactura-core/bank/reasons';
-import { ApiError, companyPath, field } from './api';
+import { ApiError, field } from './api';
 import {
   presentEffect,
   unrendered,
@@ -24,6 +24,7 @@ import { FactAnswer } from './register-items';
 import { TaxDistribution } from './tax-distribution';
 import { useAccountingData } from './use-data';
 import { WorkDetails } from './work-details';
+import { EvidenceLink } from './evidence-link';
 import { formatAmount, formatDate, formatMoney } from './format';
 import {
   Button,
@@ -870,17 +871,11 @@ export function ProposalCard({
   );
 }
 
-function EvidenceLink({ id }: { id: string }) {
-  const { company, evidence } = useWorkspace();
+function EvidenceFile({ id }: { id: string }) {
+  const { evidence } = useWorkspace();
   const file = evidence.find((candidate) => candidate.id === id);
   return (
-    <a
-      href={`${companyPath(company.id)}/evidence/${encodeURIComponent(id)}`}
-      target="_blank"
-      rel="noreferrer"
-    >
-      {file?.filename ?? 'Deschide documentul justificativ'}
-    </a>
+    <EvidenceLink id={id}>{file?.filename ?? 'Deschide documentul justificativ'}</EvidenceLink>
   );
 }
 
@@ -901,7 +896,7 @@ function DocumentEvidence({ id }: { id: string }) {
       </p>
       {data.totals ? <p>{formatMoney(data.totals.gross, data.currency ?? 'RON')}</p> : null}
       {data.evidenceId ? (
-        <EvidenceLink id={data.evidenceId} />
+        <EvidenceFile id={data.evidenceId} />
       ) : (
         <p className="acc-hint">Documentul nu indică un fișier original.</p>
       )}
@@ -972,7 +967,7 @@ function ProposalEvidence({ proposal }: { proposal: ProposalRead }) {
           {documents.map((id) => (
             <DocumentEvidence key={id} id={id} />
           ))}
-          {evidenceId ? <EvidenceLink id={evidenceId} /> : null}
+          {evidenceId ? <EvidenceFile id={evidenceId} /> : null}
           {movementId ? <MovementEvidence id={movementId} /> : null}
           {!documents.length && !evidenceId && !movementId ? (
             <p className="acc-hint">Datele propunerii nu indică un document justificativ.</p>

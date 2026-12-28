@@ -2,9 +2,9 @@
 
 import { useState, type FormEvent } from 'react';
 import { FormFoot, PersonField, useHolder, useIncomeSources } from './activity';
-import { companyPath } from './api';
 import type { Declaration } from './deadlines';
 import { EvidenceField, useEvidenceChoice } from './evidence-field';
+import { EvidenceLink } from './evidence-link';
 import { formatAmount, formatDate } from './format';
 import { SectionLink } from './navigation';
 import { compareD212, d212Summary, hiddenText, sourcesOfYear } from './pfa-model';
@@ -244,7 +244,7 @@ export function FiledByHand({
   period: string;
   person?: D212Person;
 }) {
-  const { can, invoke, act, company, evidence } = useWorkspace();
+  const { can, invoke, act, evidence } = useWorkspace();
   const receipt = useEvidenceChoice();
   const [editing, setEditing] = useState(false);
   const area = useFormFocus(editing);
@@ -321,9 +321,9 @@ export function FiledByHand({
           <div>
             <dt>Recipisa</dt>
             <dd>
-              <a href={`${companyPath(company.id)}/evidence/${filed.evidenceId}`}>
+              <EvidenceLink id={filed.evidenceId}>
                 {evidence.find((file) => file.id === filed.evidenceId)?.filename ?? 'Recipisa'}
-              </a>
+              </EvidenceLink>
             </dd>
           </div>
         </dl>

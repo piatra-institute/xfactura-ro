@@ -2,13 +2,13 @@
 
 import { useEffect, useState, type MouseEvent, type ReactNode } from 'react';
 import type { ProposalView } from 'xfactura-api/contracts';
-import { companyPath } from './api';
 import { useAccountingNavigation } from './navigation';
 import { AccountingTime, useOpenedHeading } from './presentation';
 import { ActorName } from './record-names';
 import { useAccountingData } from './use-data';
 import { treatmentLabels } from './work-model';
 import { useWorkspace, type Workspace, type Year } from './workspace';
+import { EvidenceLink } from './evidence-link';
 import { formatAmount, formatDate } from './format';
 import { Button, MonthField } from './ui';
 
@@ -319,7 +319,7 @@ function OriginalDocument({
   proposal: ProposalView | null;
   proposalLoading: boolean;
 }) {
-  const { can, company } = useWorkspace();
+  const { can } = useWorkspace();
   const input = proposal?.input ?? null;
   const documentId = typeof input?.documentId === 'string' ? input.documentId : null;
   const directEvidenceId = typeof input?.evidenceId === 'string' ? input.evidenceId : null;
@@ -367,9 +367,7 @@ function OriginalDocument({
         <>
           {can('evidence.get') ? (
             <p>
-              <a href={`${companyPath(company.id)}/evidence/${encodeURIComponent(evidenceId)}`}>
-                Descarcă documentul original
-              </a>
+              <EvidenceLink id={evidenceId}>Descarcă documentul original</EvidenceLink>
             </p>
           ) : null}
           {!can('evidence.read') ? (
